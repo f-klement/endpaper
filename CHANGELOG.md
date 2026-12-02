@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.22.3
+
+_2026-12-02_
+
+**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for cross-spawn, terser, ws.
+
+- GHSA-GHV9-86VM-4V8M (critical) in cross-spawn
+- GHSA-6JPM-P5CQ-9Q44 (medium) in terser
+- GHSA-37G9-W4HG-H9QR (high) in ws
+
 ## v0.22.2
 
 _2026-11-28_
