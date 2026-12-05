@@ -14,6 +14,7 @@ import {
 import { SettingsSection } from "../../../components";
 import SecretField from "../../components/SecretField";
 import ToggleField from "../../components/ToggleField";
+import DaysField from "./DaysField";
 import { SenderHealthLine } from "../../../components";
 
 /**
@@ -81,6 +82,9 @@ const SAVE_CLASS =
 
 const HINT_CLASS = "text-xs text-paper-600 dark:text-paper-400";
 
+/** The server's `MAX_NOTICE_LEAD_DAYS`: a patron is warned at most a month ahead. */
+const NOTICE_LEAD_MAX_DAYS = 30;
+
 const LABEL_CLASS =
   "block text-xs font-medium text-paper-600 dark:text-paper-300";
 
@@ -144,6 +148,13 @@ export default function ReminderSendersSection({
         isSaving={isSaving}
         onSave={onSave}
         health={health[OverdueSender.email]}
+      />
+
+      <PatronMailBlock
+        settings={settings}
+        isSaving={isSaving}
+        onSave={onSave}
+        health={health}
       />
 
       <div className="space-y-3 pt-4 border-t border-paper-200 dark:border-paper-700">
@@ -250,6 +261,145 @@ function TelegramChatField({ settings, isSaving, onSave }: ChannelProps) {
 
 interface MailBlockProps extends ChannelProps {
   health: SenderHealth | undefined;
+}
+
+/** Every switched-on sender's record, since this block draws four of them. */
+interface PatronMailBlockProps extends ChannelProps {
+  health: Partial<Record<OverdueSender, SenderHealth>>;
+}
+
+/**
+ * The patron's own overdue notice (#24): one switch over the mail server the
+ * block above configures, so it has no fields of its own.
+ */
+function PatronMailBlock({
+  settings,
+  isSaving,
+  onSave,
+  health,
+}: PatronMailBlockProps) {
+  const { t } = useTranslation();
+
+  return (
+    <div className="space-y-3 pt-4 border-t border-paper-200 dark:border-paper-700">
+      <h3 className="text-sm font-medium text-paper-700 dark:text-paper-200">
+        {t("settings.patronMail")}
+      </h3>
+      <ToggleField
+        label={t("settings.patronMailEnable")}
+        hint={t("settings.patronMailHint")}
+        checked={settings.overdue_patron_mail_enabled ?? false}
+        disabled={isSaving}
+        onChange={(checked) => onSave({ overdue_patron_mail_enabled: checked })}
+      />
+      <SenderHealthLine health={health[OverdueSender.patron_mail]} />
+      {/* The privacy note at the top of this section does not apply here:
+          this mail has one reader, the patron holding the book. */}
+      <p className={`${HINT_CLASS} leading-relaxed`}>
+        {t("settings.patronMailPrivacyNote")}
+      </p>
+      <PickupMailToggle
+        settings={settings}
+        isSaving={isSaving}
+        onSave={onSave}
+        ready={health[OverdueSender.pickup_ready]}
+        lapsing={health[OverdueSender.pickup_lapsing]}
+      />
+      <DueSoonMailToggle
+        settings={settings}
+        isSaving={isSaving}
+        onSave={onSave}
+        health={health[OverdueSender.due_soon]}
+      />
+    </div>
+  );
+}
+
+/** The two pickup notices' records: one switch, two senders (owner, Q253). */
+interface PickupMailProps extends ChannelProps {
+  ready: SenderHealth | undefined;
+  lapsing: SenderHealth | undefined;
+}
+
+/**
+ * The ready mail (ticket 845): its own switch, off by default (owner, Q250),
+ * so turning on the overdue email above does not send it.
+ */
+function PickupMailToggle({
+  settings,
+  isSaving,
+  onSave,
+  ready,
+  lapsing,
+}: PickupMailProps) {
+  const { t } = useTranslation();
+
+  return (
+    <>
+      <ToggleField
+        label={t("settings.pickupMailEnable")}
+        hint={t("settings.pickupMailHint")}
+        checked={settings.pickup_patron_mail_enabled ?? false}
+        disabled={isSaving}
+        onChange={(checked) => onSave({ pickup_patron_mail_enabled: checked })}
+      />
+      <SenderHealthLine health={ready} />
+      {/* The lapsing mail goes under the same switch (owner, Q251), so its
+          lead sits under it rather than beside a switch of its own. */}
+      <DaysField
+        id="pickup-lapsing-lead-days"
+        label="settings.pickupLapsingDays"
+        hint="settings.pickupLapsingDaysHint"
+        saveLabel="settings.daysSave"
+        stored={settings.pickup_lapsing_lead_days}
+        fallback={1}
+        max={NOTICE_LEAD_MAX_DAYS}
+        isSaving={isSaving}
+        onSave={(days) => onSave({ pickup_lapsing_lead_days: days })}
+      />
+      {/* The lapsing notice's own line, under its lead. */}
+      <SenderHealthLine health={lapsing} />
+    </>
+  );
+}
+
+/**
+ * The due soon mail (ticket 845): its own switch, off by default, and how
+ * many days ahead (owner, Q252).
+ */
+function DueSoonMailToggle({
+  settings,
+  isSaving,
+  onSave,
+  health,
+}: MailBlockProps) {
+  const { t } = useTranslation();
+
+  return (
+    <>
+      <ToggleField
+        label={t("settings.dueSoonMailEnable")}
+        hint={t("settings.dueSoonMailHint")}
+        checked={settings.due_soon_patron_mail_enabled ?? false}
+        disabled={isSaving}
+        onChange={(checked) =>
+          onSave({ due_soon_patron_mail_enabled: checked })
+        }
+      />
+      <SenderHealthLine health={health} />
+      <DaysField
+        id="due-soon-days"
+        label="settings.dueSoonDays"
+        hint="settings.dueSoonDaysHint"
+        saveLabel="settings.daysSave"
+        stored={settings.due_soon_days}
+        fallback={3}
+        max={NOTICE_LEAD_MAX_DAYS}
+        isSaving={isSaving}
+        onSave={(days) => onSave({ due_soon_days: days })}
+      />
+    </>
+  );
 }
 
 /** The mail fields a deployment may pin from its environment. */

@@ -243,9 +243,13 @@ class TestTheIndexArmBites:
         about which three, and the next partial index should have to be written
         down here by somebody who checked it carries both clauses."""
         assert {index.name for index in _indexes() if _where_clause(index, SQLITE)} == {
-            "uq_books_isbn_single_copy",
+            "uq_card_fee_rules_one_current_per_key",
+            "uq_fee_rules_one_current_per_key",
+            "uq_holds_one_waiting_per_patron_title",
             "uq_loans_one_open_per_book",
+            "uq_patron_categories_current_name",
             "uq_password_reset_requests_live",
+            "uq_pickups_one_live_per_book",
         }
 
     def test_an_index_with_only_a_sqlite_clause_is_caught(self):

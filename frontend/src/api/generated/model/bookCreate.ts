@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { Acquisition } from "./acquisition.ts";
 import type { BookCondition } from "./bookCondition.ts";
 import type { BookFormat } from "./bookFormat.ts";
 import type { BookIdentifierIn } from "./bookIdentifierIn.ts";
@@ -13,6 +14,7 @@ import type { OwnershipStatus } from "./ownershipStatus.ts";
 import type { RecordOrigin } from "./recordOrigin.ts";
 
 export interface BookCreate {
+  acquisition?: Acquisition | null;
   author?: string | null;
   /** The credited names one by one, for a source that separated them. Each name is reordered from surname first where it has one comma and is not followed by a suffix such as Jr. or a designator such as Inc., and the names are stored joined with ', ' in place of author. Sent with author, author must be these names joined with ', ', or blank when they name nobody; anything else is refused. */
   authors?: string[] | null;
@@ -41,6 +43,7 @@ export interface BookCreate {
   purchased_at?: string | null;
   record_modified_here?: boolean;
   record_origin?: RecordOrigin;
+  record_typed_catalogue?: string | null;
   series_index?: number | null;
   series_name?: string | null;
   subtitle?: string | null;

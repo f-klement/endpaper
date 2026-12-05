@@ -1,5 +1,6 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+import covers
 from models import QUOTE_NOTE_MAX, QUOTE_TEXT_MAX
 from schemas.common import UtcDateTime
 from schemas.progress import MAX_PAGE
@@ -85,3 +86,9 @@ class QuoteWithBookOut(QuoteOut):
     book_title: str
     book_author: str | None = None
     book_cover_url: str | None = None
+
+    @model_validator(mode="after")
+    def show_the_cover_under_this_copy(self) -> QuoteWithBookOut:
+        """A held cover's URL named for this copy, for `BookColumns`'s reason."""
+        self.book_cover_url = covers.for_item(self.book_cover_url, self.book_id)
+        return self

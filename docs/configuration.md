@@ -20,8 +20,12 @@ without a restart. A few of those settings can also be pinned from the environme
 - [Where a credential lives](#where-a-credential-lives)
 - [Catalogue logins](#catalogue-logins)
 - [Google Books and Goodreads](#google-books-and-goodreads)
+- [Free online copies](#free-online-copies)
 - [ORCID](#orcid)
+- [Readium LCP](#readium-lcp)
 - [Behind a reverse proxy](#behind-a-reverse-proxy)
+- [Patron validation for EZproxy](#patron-validation-for-ezproxy)
+- [Logs](#logs)
 - [Data and backups](#data-and-backups)
 - [Upgrading](#upgrading)
 - [Recovering the only admin](#recovering-the-only-admin)
@@ -102,13 +106,17 @@ shown. `.env.example` in the repository root is a commented sample file to start
 | Variable | Default | What it does |
 |---|---|---|
 | `SECRET_KEY` | a development placeholder | Signs the session tokens. **Set it**: [Before you expose it](#before-you-expose-it) |
-| `APP_ENV` | production | `dev` relaxes the startup check on `SECRET_KEY` and nothing else. Any other value, a misspelling included, means production |
+| `APP_ENV` | production | `dev` relaxes the startup check on `SECRET_KEY` and makes [`LOG_FORMAT`](#logging) default to text, nothing else. Any other value, a misspelling included, means production |
 | `DATA_DIR` | `/app/data` in the container, `./data` outside one | Where the SQLite file, the cover images and the catalogue key file live. The one path worth persisting |
+| `TZ` | empty | The server's time zone by name, such as `Europe/Berlin`. Until an admin saves the library profile, its editor offers this zone, else the one `/etc/localtime` names, else UTC, and an upgrade stores it for a library that has opening hours and no zone. A name the image holds no zone for is ignored |
 | `ALLOW_REGISTRATION` | `true` | `false` refuses new signups. Read on every request, so it takes effect without a restart |
 | `SERVE_FRONTEND` | `true` | `false` runs the API without the web client, for a host nobody browses. Every path outside the API then answers a plain 404, because there are no client routes to serve the page for |
 | `CORS_ORIGINS` | empty | A comma separated list of browser origins allowed to make signed in calls. Needed only when the web client is served from a different origin than the API, which the image never does |
-| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest: [Reminders](#reminders) |
+| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, and the month end snapshots of the library's statistics: [Reminders](#reminders) |
 | `ENABLE_READWISE_TICKER` | `true` | `false` stops the daily Readwise pull. Members can still pull from their account page. A pull needs outbound HTTPS to `readwise.io` |
+| `ALLOW_TYPED_CATALOGUES` | `false` | `true` lets an admin add a catalogue this build does not ship, in library mode, by typing its SRU address (a typed Z39.50 catalogue waits on a measured probe). Such a catalogue is asked only by ISBN, after every other catalogue missed, through a door that refuses a non public address, a redirect and most privileged ports: [security](security.md#typed-catalogues) |
+| `WEB_CONCURRENCY` | empty | Read by uvicorn: how many server processes to start, one when empty. Leave it unset or at 1. The tickers and an admin's open access run each live in one process's memory, so a second process runs its own and a poll may reach the wrong one. Above 1, the server logs a warning at startup: [Free online copies](#free-online-copies) |
+| `LENDING_STORE_DIR` | empty | The folder library mode lends ebook files from, mounted read only. Endpaper reads a file there and keeps no copy; an admin records which file a copy is and the rights it is lent on. Empty means no file is lent. An environment variable and never a setting, so no admin session can point the server at a path of its choosing |
 
 ### Database
 
@@ -135,6 +143,13 @@ and `TELEGRAM_*` ones in [Reminders](#reminders), and the catalogue key and logi
 |---|---|---|
 | `GOOGLE_BOOKS_API_KEY` | empty | Pins the Google Books key from the deployment rather than the settings screen: [Google Books and Goodreads](#google-books-and-goodreads) |
 
+### Logging
+
+| Variable | Default | What it does |
+|---|---|---|
+| `LOG_FORMAT` | empty | `json` writes one JSON object per line, for a log collector; `text` writes one readable line per record. Empty means `json`, or `text` under `APP_ENV=dev`. Any other value means `json`: [Logs](#logs) |
+| `LOG_LEVEL` | `INFO` | The lowest level written: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. Any other value means `INFO` |
+
 ## The database
 
 **SQLite is the primary target.** It is the default, needs no server, and is what the
@@ -152,9 +167,10 @@ Spell the URL with the driver named:
 DATABASE_URL=postgresql+pg8000://user:password@host/endpaper
 ```
 
-The `pg8000` driver is in the image, so nothing has to be installed. **A bare
-`postgresql://` fails**, because it asks SQLAlchemy for its default Postgres driver, which
-the image does not carry. Do not put `?sslmode=` in the URL either: this driver does not
+The `pg8000` driver is in the image, so nothing has to be installed. **Startup refuses a
+bare `postgresql://`**, and any driver but `pg8000`, with a message naming the spelling above:
+the bare scheme asks SQLAlchemy for its default Postgres driver, which the image does not
+carry. Do not put `?sslmode=` in the URL either: this driver does not
 accept it, and the first connection fails. TLS is `DATABASE_SSL_MODE`'s job.
 
 ### TLS to Postgres
@@ -269,10 +285,22 @@ Mail certificates and host names are always verified, and nothing switches that 
 `MAIL_DEBUG`, the eighth of the usual `MAIL_*` names, is deliberately not read: Python's
 SMTP client writes the login exchange to the log under it, mail password included.
 
+**Every message the server writes is in the default language**, the one an admin picks under
+Settings, Appearance as *Default language for new visitors*: the digest by mail and on
+Telegram, a page to the admins, a patron's overdue notice and invite, and an address
+confirmation. A member's own language does not reach them, since a household mailbox has many
+readers and a patron has no language setting. A sentence not yet translated is sent in English.
+
 **The digest runs inside the web process, once an hour**, and assumes there is exactly one
 such process, which the image guarantees. If you run more than one, set
 `ENABLE_OVERDUE_TICKER=false` and send the digest from a scheduled job instead, through
-`POST /api/loans/overdue/notify`. That route is for admins only: under `local` or `ldap`
+`POST /api/loans/overdue/notify`. The same tick deletes returned loans past the retention
+period the circulation settings set, so the job also calls `POST /api/loans/circulation/prune`,
+or no returned loan is ever deleted. That route also purges what patron accounts no longer need,
+as the tick does; without it a patron's mistyped passwords are never forgotten and add up, over
+months, toward the hold that only a reset lifts. The tick also takes the month end snapshots the
+library statistics keep, so in library mode the job calls `POST /api/statistics/snapshots` too,
+or no month is recorded. Every one of these routes is for admins only: under `local` or `ldap`
 the job signs in through `POST /auth/login` as an admin and sends the token it gets back
 as `Authorization: Bearer`, and under `proxy` it has to come through the proxy as an
 admin. A token lasts a week, so sign in on every run.
@@ -364,10 +392,28 @@ Both are configured in the app: sign in as an admin and open Settings.
 - **Goodreads** has no API here. The setting only shows or hides a link that looks a book
   up on Goodreads.
 
+## Free online copies
+
+A member may ask, from a book page, for a free legal online copy of a book with an ISBN or a
+DOI. Crossref is asked for the DOI, and Unpaywall for the copy only once an admin sets
+**Settings**, **Catalogue sources**, **Open access**: Unpaywall requires a contact address
+with every request, and that address leaves the server with each lookup. Use a role address
+rather than a person's. Empty, the default, means only Crossref is asked.
+
+An admin may also ask the same two services about the whole library at once, from the card
+beneath the address: every held book they can see with an ISBN and no DOI, one edition a
+second, which is Crossref's limit. The run goes on in the background, can be stopped, and
+lists its offers to keep one at a time or together. **It is held in the server's memory
+only: a restart ends it and drops its offers**, and it is started again from the card.
+**The run, like the overdue reminder ticker, needs the one server process the image starts.**
+Leave `WEB_CONCURRENCY` unset or at 1: uvicorn starts that many processes, each with its own
+run, and the server logs a warning at startup when it is above one.
+
 ## ORCID
 
-An author lookup asks ORCID's public API for a name that neither the GND nor the Library of
-Congress name authority file holds. It needs no key and has no setting.
+In library mode, an author lookup asks ORCID's public API for a name that neither the GND nor
+the Library of Congress name authority file holds. Outside library mode it asks ORCID only to
+resolve an ORCID iD already stored for the author. It needs no key and has no setting of its own.
 
 **ORCID's terms make that API free for non commercial use, and they bind whoever runs the
 deployment, not Endpaper.** Its [Public APIs Terms of
@@ -380,6 +426,60 @@ define the term:
 
 Asking without a client registration does not change that: the terms name the anonymous API
 among the APIs they cover.
+
+## Readium LCP
+
+**Experimental: verified against the test profile only.** Endpaper works with a Readium LCP
+server; it is not certified by EDRLab, and no library has yet reported a production run. It
+encrypts nothing and signs nothing: the library runs the servers, holds the production
+certificate and encrypts its own files, and Endpaper asks them for licences.
+
+The settings exist in library mode only, and only an admin reads or writes them, under
+Settings. A household is answered as if they were not there.
+
+| Setting | What it holds |
+|---|---|
+| Server version | `v1`, a License Server beside a Status Server, or `v2`, one server answering both |
+| License Server | The License Server's address, http or https, with no user name, query or fragment |
+| Status Server | The Status Server's address, under the same rule. v1 only: a v2 server answers status at its own address, so a Status Server for it is refused |
+| User name | The account the servers' private routes take. One pair serves both v1 servers |
+| Password | Sealed with the [key](#the-key) and never shown again but masked, beside the other secrets. Left blank it keeps the stored one, unless a server address changed: a password goes only to the addresses it was entered with, so it is asked for again. Cleared it removes it. Refused while the deployment has no key, and asked for again once the key is lost |
+| Provider URI | The provider a licence names, an absolute URI |
+
+**LCP stays off until every setting is filled.** Until then no LCP route answers but the
+settings themselves, and a partial entry is stored and waits. *Test the servers* asks each one
+a question that needs the login, and says whether it answered, refused the login, could not be
+reached, or answered something Endpaper cannot read.
+
+The servers are usually on the library's own network, so their addresses may be private ones.
+Endpaper follows no redirect from them and reads at most a megabyte of an answer.
+Over http the login travels unencrypted, so use https unless the server is on this host or a
+network you trust.
+
+### Linking a file to its LCP content
+
+**Experimental, like the rest of LCP.** A lendable file is linked to the content id the
+License Server holds its encryption under, so a licence can name it. Endpaper asks the License
+Server for the id before storing it, and refuses an id the server does not hold, an id already
+linked to another file, and a file with no rights basis. Changing the file's path or
+withdrawing its basis drops the link.
+
+An admin links a file by hand through the API (`PUT /api/lcp/copies/{book_id}`), or
+`lcpencrypt` posts the id itself once it has encrypted the file. Give it the Book's notify
+address, with the LCP user name and password from the settings above in it:
+
+```bash
+lcpencrypt -input moby-dick.epub -contentid <content id> \
+  -notify 'https://<user name>:<password>@<endpaper host>/api/lcp/copies/<book id>/notify' ...
+```
+
+`lcpencrypt` sends that pair as HTTP basic auth; Endpaper holds it to the stored LCP
+credential and counts a wrong one as it counts a failed sign in. It takes no session, and
+reaches a public Book only, so a file on a private Book is linked by its admin, by hand. Behind
+a forward authentication portal, let `/api/lcp/copies/<book id>/notify` through it, or the
+portal answers `lcpencrypt` instead of Endpaper.
+The password travels in the request, so give `-notify` an https address unless Endpaper is on
+the same host or a network you trust.
 
 ## Behind a reverse proxy
 
@@ -398,6 +498,115 @@ at the container's port 8000.
   the client sent: [Proxy](#proxy).
 - **One origin.** The proxy serves the API and the web client together, so `CORS_ORIGINS`
   stays empty.
+
+## Patron validation for EZproxy
+
+A library that licenses e-content behind EZproxy can let EZproxy ask Endpaper whether a
+patron's card number (or account username) and password are valid. The answer is `+VALID`
+or `+INVALID` and nothing else: no name, no contact detail, no reason. It is no for an
+unknown card, a wrong password and a card whose expiry date has passed in the library's time
+zone. Fees at the desk's block do not change it: they stop borrowing, not e-content.
+
+It exists only where patron accounts do: library mode, HTTPS, and not `AUTH_MODE=proxy`.
+**It is off until an admin turns it on**, and each EZproxy server that may ask is a named caller with
+its own secret, which the server makes and shows once. An admin manages both in
+**Settings**, **Your library**, **Patron validation for EZproxy**, which shows a new caller's
+secret once with its `user.txt` line filled in, or through the API (`/api/patron-validation`).
+
+| Route | Who | What |
+|---|---|---|
+| `GET /api/patron-validation` | admin | the switches and the callers, never a secret |
+| `PUT /api/patron-validation` | admin | `{"enabled": true, "sip2_enabled": false}`: this door, and [SIP2](#sip2); a switch left out stays as it is |
+| `POST /api/patron-validation/callers` | admin | `{"name": "EZproxy"}`; answers the caller with its `secret`, this once |
+| `DELETE /api/patron-validation/callers/{id}` | admin | withdraws the caller; its secret opens nothing from then on |
+| `POST /api/patron-validation/check` | a caller | a form post of `secret`, `user`, `pass` and, if the proxy has it, `ip` |
+
+In EZproxy's `user.txt`, with the secret in place of `SECRET`:
+
+```text
+::external=https://library.example/api/patron-validation/check,post=secret=SECRET&user=^u&pass=^p&ip=^i
+```
+
+The secret goes in the form body, not the URL, so it stays out of access logs. A lost secret
+is not recovered: remove the caller and add another. To change a secret, add a second caller,
+put its secret in `user.txt`, and remove the first. A card number may be typed in either case.
+**The card number is tried first**: a patron whose username is another patron's card number
+signs in at EZproxy with their own card number instead.
+
+Each caller may check 300 times a minute, counted apart from every other caller, and each
+patron's address 20 times a minute within that. `ip=^i` is what lets one person typing at the
+login page shut out only themselves; without it they can spend the caller's whole minute.
+Ten wrong checks in a row for one patron rest the door for that patron for 15 minutes, and each
+further ten since the last right answer double the rest, up to a day; the
+patron's own sign in is not affected
+([security](security.md#ezproxy-may-ask-whether-a-patron-is-valid-and-learns-yes-or-no)).
+EZproxy's `IntruderIPAttempts` and `IntruderUserAttempts` throttle in front of all this.
+
+### SIP2
+
+A vendor that speaks SIP2 rather than EZproxy's form asks the same question on a port of its
+own, over TLS only: login (93), SC status (99), patron status (23), patron information (63) and
+end patron session (35). Any other message closes the connection. The vendor logs in with a
+caller's name as `CN` and its secret as `CO`, and sends the patron's card number or username as
+`AA` and their password as `AD`; a request without a password is answered not valid. The
+answer is the door's: `BL` and `CQ` both `Y` or both `N`, and no name.
+
+The listener starts only when all three variables are set, and one or two of them stops the
+app at startup. It answers only while the SIP2 switch is on (`sip2_enabled` above), so an admin
+opens SIP2 and EZproxy apart. Publish the port as you publish 8000, for example `6001:6001`
+under `ports` in `docker-compose.yml`, and mount the certificate and key read only.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `SIP2_PORT` | empty | The TCP port the SIP2 listener takes inside the container. Empty leaves it off |
+| `SIP2_CERT_FILE` | empty | The listener's certificate chain, PEM, as a path inside the container. TLS 1.2 or later |
+| `SIP2_KEY_FILE` | empty | The certificate's private key, PEM, as a path inside the container |
+
+A caller shares its 300 checks a minute and every patron's rest with the EZproxy door. At most
+16 connections are open at once and 4 from one address (an IPv6 /64 counts as one), a handshake
+has 10 seconds, a connection idle for 2 minutes is closed, and a line longer than 2,050 bytes
+closes it. Ten connections in a minute from one address that end without a login close that
+address's next connections before their handshake until the minute has passed
+([security](security.md#sip2-asks-the-same-question-over-tls)).
+
+The certificate and key are read once, at startup: restart the app after renewing them, or
+vendors are refused once the old certificate expires.
+
+## Logs
+
+The server writes its log to standard error, uvicorn's own lines included, in the rendering
+`LOG_FORMAT` chooses. A JSON record carries these keys:
+
+| Key | What it holds |
+|---|---|
+| `timestamp` | when, in UTC with its offset, to the millisecond |
+| `level` | `debug`, `info`, `warning`, `error` or `critical` |
+| `logger` | which part of the server wrote it, such as `endpaper.auth` |
+| `event` | what happened, as a dotted name such as `sign_in.refused`, or `null` for a line not yet given one |
+| `message` | the same in a sentence, for a person |
+| `request_id`, `method`, `route`, `member_id` | the request it was written in, when there was one. `route` is the path template, such as `/api/books/{book_id}`, never the path itself |
+| `job`, `job_id`, `member_id` | the work it was written in, when no request carries it: a listener's connection or a ticker's pass, and its own id |
+| `exception` | the traceback, when the record carries one |
+
+Any further key is the event's own detail, such as `status`, `duration_ms` or `reason`.
+
+**An event name is `noun.verb`, in the past tense**: `sign_in.succeeded`,
+`catalogue.lookup_failed`. A failure or a refusal is an event of its own, so counting one is a
+filter on the name alone. Every request ends with one `request.completed` record carrying its
+status and duration, which replaces uvicorn's access log. The duration ends at the answer's
+last byte, so a background task after it, such as a mail, is not in it.
+
+**The request id** is taken from an incoming `X-Request-ID` header of at most 64 letters,
+digits, dots, underscores and hyphens, and is made up otherwise. Either way the response
+carries it back in `X-Request-ID`, so a reverse proxy that sets one can find its request here.
+
+**What a record never carries**: a name or username, an email or postal address, a password,
+a token, an API key, a card number, a patron barcode or PIN, or a title from a shelf the
+reader of the log could not see. A member appears by id. As a safety net, a detail key whose
+name says it holds one of those is written as `[redacted]`, at any depth, and a detail whose
+value is not a plain number, text, date, or a list or mapping of those is written as its
+type's name, such as `<LoginRequest>`. In the text rendering a control character, a newline
+included, is written as its escape.
 
 ## Data and backups
 
@@ -418,6 +627,8 @@ newer version that cannot read an archive refuses it and says which format it is
 - **A restore replaces everything** in the library. It asks first.
 - **A restore signs everybody out**, because the accounts table it brings back may give a
   live session's account number to somebody else.
+- **A restore ends every scanning station**, for the same reason. An admin enrols each one
+  again; the list on Settings, Data and accounts shows which ended.
 - **The archive does not carry the key** its logins and settings secrets are sealed with.
   Keep the recovery phrase with it:
   [Catalogue logins](#catalogue-logins).

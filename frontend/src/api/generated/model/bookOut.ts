@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { Acquisition } from "./acquisition.ts";
 import type { BookCondition } from "./bookCondition.ts";
 import type { BookFormat } from "./bookFormat.ts";
 import type { BookIdentifierOut } from "./bookIdentifierOut.ts";
@@ -18,6 +19,7 @@ import type { RecordOrigin } from "./recordOrigin.ts";
 import type { RefusedAssertionOut } from "./refusedAssertionOut.ts";
 import type { TagOut } from "./tagOut.ts";
 import type { UserOut } from "./userOut.ts";
+import type { WithdrawalReason } from "./withdrawalReason.ts";
 
 /**
  * One Book, as one member sees it. The wire shape, flat and unchanged.
@@ -37,6 +39,8 @@ import type { UserOut } from "./userOut.ts";
  * alphabetical whatever this says.
  */
 export interface BookOut {
+  accession?: string | null;
+  acquisition?: Acquisition | null;
   active_loan: LoanOut | null;
   added_at: string;
   added_by?: UserOut | null;
@@ -52,6 +56,7 @@ export interface BookOut {
   deleted_at?: string | null;
   description: string | null;
   discuss_with: UserOut[];
+  existing_number?: string | null;
   format?: BookFormat | null;
   google_books_id?: string | null;
   id: number;
@@ -77,6 +82,7 @@ export interface BookOut {
   purchase_price_minor?: number | null;
   purchase_source?: string | null;
   purchased_at?: string | null;
+  record_catalogue_label?: string | null;
   record_modified_here?: boolean | null;
   record_origin?: RecordOrigin | null;
   refused_identifiers?: RefusedAssertionOut[];
@@ -85,5 +91,7 @@ export interface BookOut {
   subtitle: string | null;
   tags?: TagOut[];
   title: string;
+  withdrawal_reason?: WithdrawalReason | null;
+  withdrawn_at?: string | null;
   year: number | null;
 }

@@ -15,6 +15,7 @@ import config
 import mailer
 import settings_store
 from enums import SettingKey
+from mail_text import Said
 from tests.conftest import forget_any_encryption_key
 
 
@@ -231,21 +232,21 @@ class TestTheConfigDoesNotPrintItsPassword:
 
 class TestSend:
     def test_starttls_before_anything_is_sent(self, configured, smtp):
-        mailer.send(mailer.checked_config(configured), "subject", "body")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         conversation = smtp.made[0].calls
         assert conversation.index("starttls") < conversation.index("send_message")
 
     def test_implicit_tls_uses_the_ssl_class_and_never_starttls(self, configured, smtp):
         settings_store.set_value(configured, SettingKey.MAIL_USE_TLS, "false")
         settings_store.set_value(configured, SettingKey.MAIL_USE_SSL, "true")
-        mailer.send(mailer.checked_config(configured), "subject", "body")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         assert "starttls" not in smtp.made[0].calls
         assert smtp.made[0].context is not None
 
     def test_verification_cannot_be_switched_off(self, configured, smtp):
         """There is no setting for it, and this is what that buys: the context
         checks the hostname and requires a certificate, on every send."""
-        mailer.send(mailer.checked_config(configured), "subject", "body")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         context = smtp.made[0].starttls_context
         assert context.check_hostname is True
         assert context.verify_mode is ssl.CERT_REQUIRED
@@ -268,17 +269,17 @@ class TestSend:
 
         monkeypatch.setattr(FakeSMTP, "__init__", refuse_starttls)
         with pytest.raises(smtplib.SMTPNotSupportedError):
-            mailer.send(mailer.checked_config(configured), "subject", "body")
+            mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         assert "send_message" not in smtp.made[0].calls
 
     def test_it_logs_in_only_when_a_username_is_set(self, configured, smtp):
-        mailer.send(mailer.checked_config(configured), "subject", "body")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         assert "login" not in smtp.made[0].calls
 
     def test_it_logs_in_when_one_is(self, configured, smtp):
         settings_store.set_value(configured, SettingKey.MAIL_USERNAME, "library")
         settings_store.set_value(configured, SettingKey.MAIL_PASSWORD, "hunter2")
-        mailer.send(mailer.checked_config(configured), "subject", "body")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         assert smtp.made[0].login_with == ("library", "hunter2")
 
     def test_a_partly_accepted_envelope_is_a_failure(self, configured, smtp, monkeypatch):
@@ -292,32 +293,32 @@ class TestSend:
 
         monkeypatch.setattr(FakeSMTP, "__init__", refuse_one)
         with pytest.raises(smtplib.SMTPRecipientsRefused):
-            mailer.send(mailer.checked_config(configured), "subject", "body")
+            mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
 
     def test_the_subject_carries_no_title(self, configured, smtp):
         """A subject is a header, is stored by every hop, and shows on a locked
         phone. The books are in the body, where the privacy rule already ran."""
-        mailer.send(mailer.checked_config(configured), "3 overdue books", "Dune: Kim")
+        mailer.send(mailer.checked_config(configured), Said("3 overdue books"), Said("Dune: Kim"))
         message = smtp.made[0].messages[0]
         assert message["Subject"] == "3 overdue books"
         assert "Dune" not in message["Subject"]
 
     def test_the_body_survives_a_title_outside_ascii(self, configured, smtp):
-        mailer.send(mailer.checked_config(configured), "subject", "Schöne Grüße 日本")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("Schöne Grüße 日本"))
         message = smtp.made[0].messages[0]
         assert "Schöne Grüße 日本" in message.get_content()
 
     def test_it_carries_a_date_and_a_message_id(self, configured, smtp):
         """Without them a household mail server may score the reminder as spam,
         and a reminder in a spam folder is a reminder that did not happen."""
-        mailer.send(mailer.checked_config(configured), "subject", "body")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         message = smtp.made[0].messages[0]
         assert message["Date"]
         assert message["Message-ID"]
 
     def test_every_recipient_is_on_the_envelope(self, configured, smtp):
         settings_store.set_value(configured, SettingKey.OVERDUE_MAIL_TO, "a@example.org,b@example.org")
-        mailer.send(mailer.checked_config(configured), "subject", "body")
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         assert smtp.made[0].messages[0]["To"] == "a@example.org, b@example.org"
 
 

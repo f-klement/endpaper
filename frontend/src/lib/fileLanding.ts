@@ -416,8 +416,7 @@ export async function reportEach<T = DigitalReferenceIn>(
  * - `at-ceiling`: on the holder, and a Book there refused a file for holding
  *   as many as a Book may.
  * - `tie`: the server refused the add as a duplicate and named no Book, which
- *   is a tie between Books outside one copy group and also how a holder the
- *   member cannot see answers. No file lands.
+ *   is a tie between Books outside one instance. No file lands.
  * - `in-trash`: refused because only the member's trash view holds the ISBN,
  *   one holder not being the member's own (`refusedForTheTrash`). It names no
  *   Book either, and is not a tie: the member can put that Book back, or ask
@@ -718,9 +717,9 @@ export function countLandings(landings: readonly Landing[]): LandingCounts {
  * Thrown by a caller for a `tie`, so its row says what that refusal means
  * rather than the server's sentence for any duplicate.
  *
- * **The server answers a tie between Books outside one copy group and a
- * holder hidden from this member alike**, a 409 with no `book_id`, so the
- * sentence a page gives it must be true of both. `status` is the duplicate's,
+ * **The server answers a tie between Books outside one instance** with a 409
+ * and no `book_id`, so the sentence a page gives it names neither Book. A Book
+ * this member cannot see refuses nothing. `status` is the duplicate's,
  * so a card with no sentence of its own still lists it as one.
  */
 export class HeldUnnamed extends Error {

@@ -1,0 +1,324 @@
+"""The staff record of one patron, its notes, and the admin's export of a patron.
+
+**The record is the desk's column** (Q132): what a member in library mode and
+an admin both read. It carries the card's last four and **no contact field at
+all**, so contact cannot reach a member by a route that forgets to null it;
+an admin reads contact and the full card on `PatronOut`, and every fee line
+on the ledger. **Notes are on the record and in the export, nowhere else**
+(Q133): no other schema has a field a note could be put in.
+"""
+
+from datetime import date
+from typing import Annotated, Final
+
+from pydantic import AfterValidator, BaseModel, Field
+
+from enums import (
+    CodeDelivery,
+    FeeKind,
+    HoldSource,
+    HoldState,
+    LoanRequestStatus,
+    PatronCodePurpose,
+    PaymentMethod,
+    PickupSource,
+    PickupState,
+    SettlementKind,
+)
+from models import PATRON_NOTE_MAX
+from schemas.common import UtcDateTime
+from schemas.patron import PatronOut
+
+
+def _a_note(value: str) -> str:
+    """The text trimmed at both ends, refused where nothing is left."""
+    text = value.strip()
+    if not text:
+        raise ValueError("A note may not be blank.")
+    return text
+
+
+class PatronNoteIn(BaseModel):
+    """A note written at the desk, or an admin's correction of one."""
+
+    body: Annotated[str, Field(min_length=1, max_length=PATRON_NOTE_MAX), AfterValidator(_a_note)]
+
+
+class PatronNoteOut(BaseModel):
+    """One staff note, with who wrote it and when."""
+
+    id: int
+    body: str
+    #: The member who wrote it, by username.
+    written_by: str
+    written_at: UtcDateTime
+    #: When an admin last changed the text; null while it is as written.
+    edited_at: UtcDateTime | None = None
+
+
+class RecordLoanOut(BaseModel):
+    """One loan on the record, open or returned.
+
+    **`title` and `book_id` are null together for a copy the viewer may not
+    see** (Q132): the row says the patron had a copy, and its dates, and not
+    which. `in_building` marks a reading room loan (ticket 848), and is false
+    on such a row, which names no shelf either.
+    """
+
+    id: int
+    book_id: int | None = None
+    title: str | None = None
+    loaned_at: UtcDateTime
+    due_at: UtcDateTime | None = None
+    returned_at: UtcDateTime | None = None
+    overdue: bool = False
+    in_building: bool = False
+
+
+class RecordFeeOut(BaseModel):
+    """One fee with something still owed on it, as the desk collects it."""
+
+    id: int
+    kind: FeeKind
+    owed_minor: int
+    charged_at: UtcDateTime
+    #: The book it was charged on, titled as the record's loans are; null for a
+    #: hand charge, a copy the viewer may not see, or a loan retention removed.
+    title: str | None = None
+
+
+class PatronRecordOut(BaseModel):
+    """One patron as staff at the desk read them: a member in library mode, or an admin."""
+
+    id: int
+    surname: str
+    given_names: str | None = None
+    card_last_four: str
+    expires_on: date | None = None
+    #: The category's name, null for none; and the fee mark, so the desk knows
+    #: why nothing is owed. Both null in a household, where fees do not exist.
+    category: str | None = None
+    fee_exempt: bool | None = None
+    #: Whether the patron has an account of their own. An admin reads the rest
+    #: of it on `PatronOut.account`.
+    has_account: bool
+    open_loans: list[RecordLoanOut]
+    #: The returned loans retention still keeps, newest first, at most
+    #: `HISTORY_SHOWN` of them; `history_more` says that more are kept.
+    history: list[RecordLoanOut]
+    history_more: bool
+    #: What is left on every fee, in `currency`: the fees' own, else the
+    #: library's, and null only where the library has none.
+    currency: str | None = None
+    owed_minor: int
+    #: Whether the balance reaches the block, so the desk refuses the next loan.
+    blocks_lending: bool
+    open_fees: list[RecordFeeOut]
+    notes: list[PatronNoteOut]
+
+
+#: The most returned loans the record lists. The export carries every one.
+HISTORY_SHOWN: Final = 100
+
+
+class ExportSettlementOut(BaseModel):
+    """One part of a fee settled: paid on a receipt, waived, or written off at erasure."""
+
+    kind: SettlementKind
+    amount_minor: int
+    at: UtcDateTime
+    #: Who took the payment or waived it, by username; null for a write off.
+    by: str | None = None
+    #: Why it was waived; null for a payment and a write off.
+    reason: str | None = None
+    #: The receipt a payment was taken on.
+    receipt_id: int | None = None
+
+
+class ExportFeeOut(BaseModel):
+    """One fee in the export, settled or not, with every settlement made on it."""
+
+    id: int
+    kind: FeeKind
+    currency: str
+    amount_minor: int
+    owed_minor: int
+    late_days: int | None = None
+    charged_days: int | None = None
+    charged_at: UtcDateTime
+    reason: str | None = None
+    title: str | None = None
+    settlements: list[ExportSettlementOut]
+
+
+class ExportReceiptOut(BaseModel):
+    """One receipt the patron was given, voided ones included; the receipt number is `id`.
+    What it paid on each fee is under that fee's `settlements`."""
+
+    id: int
+    currency: str
+    total_minor: int
+    method: PaymentMethod
+    taken_at: UtcDateTime
+    taken_by: str
+    at_station: bool
+    voided_at: UtcDateTime | None = None
+    voided_by: str | None = None
+    void_reason: str | None = None
+
+
+class ExportRefundOut(BaseModel):
+    """One refund the patron was given on a found copy's replacement, voided ones
+    included; the refund's number is `id` and its fee is `fee_id`."""
+
+    id: int
+    fee_id: int
+    currency: str
+    amount_minor: int
+    method: PaymentMethod
+    given_at: UtcDateTime
+    given_by: str
+    at_station: bool
+    voided_at: UtcDateTime | None = None
+    voided_by: str | None = None
+    void_reason: str | None = None
+
+
+class ExportSessionOut(BaseModel):
+    """One sign in to the patron's own account, as kept until `patron_access.purge`
+    removes it. Never its token."""
+
+    started_at: UtcDateTime
+    last_seen_at: UtcDateTime
+    ended_at: UtcDateTime | None = None
+    #: The Lectern it was opened at; null from home.
+    device_id: int | None = None
+
+
+class ExportCodeOut(BaseModel):
+    """One invite or reset code issued to the patron, as kept until
+    `patron_access.purge` removes it. Never the code or its digest."""
+
+    purpose: PatronCodePurpose
+    delivery: CodeDelivery
+    created_at: UtcDateTime
+    expires_at: UtcDateTime
+    used_at: UtcDateTime | None = None
+    #: The admin who issued it, by username; null for a reset the patron asked for.
+    issued_by: str | None = None
+
+
+class ExportRequestOut(BaseModel):
+    """One loan request filed for the patron, in the export, titled whoever owns the copy (Q238)."""
+
+    id: int
+    title: str | None = None
+    requested_at: UtcDateTime
+    status: LoanRequestStatus
+    due_at: UtcDateTime | None = None
+    decided_at: UtcDateTime | None = None
+
+
+class ExportPickupOut(BaseModel):
+    """One copy put aside for the patron, live or closed, in the export.
+
+    Titled whoever owns the copy, as the patron's own loans are (Q234): the
+    hold was theirs. `state` is as stored, so a `ready` row past `expires_at`
+    reads `ready` until a write stores `lapsed`.
+    """
+
+    id: int
+    title: str | None = None
+    source: PickupSource
+    state: PickupState
+    requested_at: UtcDateTime
+    ready_at: UtcDateTime | None = None
+    expires_at: UtcDateTime | None = None
+    closed_at: UtcDateTime | None = None
+    #: Who closed it, by username; null where nobody at the desk did.
+    closed_by: str | None = None
+    #: When a copy that lapsed or was cancelled at the counter went back to its shelf.
+    put_back_at: UtcDateTime | None = None
+    #: The admin who put it aside past the patron's limit (Q145), by username.
+    over_limit_by: str | None = None
+    #: The loan collection issued; null until collected, or once retention removed it.
+    loan_id: int | None = None
+
+
+class ExportHoldOut(BaseModel):
+    """One place the patron held in a title's queue, waiting or closed, in the export.
+
+    Titled whoever owns the copies, as their loans are (Q234). `state` is as
+    stored, so a `waiting` row past `not_wanted_after` reads `waiting` until a
+    write stores `expired`. Its place in the queue is computed, never kept, so
+    it is not here.
+    """
+
+    id: int
+    title: str | None = None
+    source: HoldSource
+    state: HoldState
+    placed_at: UtcDateTime
+    #: Who placed it at the desk, by username; null for the patron's own.
+    placed_by: str | None = None
+    #: The admin who placed it past the patron's limit (Q145), by username.
+    over_limit_by: str | None = None
+    not_wanted_after: date | None = None
+    suspended_until: date | None = None
+    closed_at: UtcDateTime | None = None
+    #: Who closed it, by username; null where the patron or nobody did.
+    closed_by: str | None = None
+    #: The pickup a copy coming in filed for it; null until filled.
+    pickup_id: int | None = None
+
+
+#: What the export leaves out, and why, written into every file so that the
+#: admin answering an access request knows what else to say. **Each line names
+#: a field or table that exists**: a new table about a patron joins the export
+#: or this list, and `TestEveryPatronTableIsAccountedFor` in the router tests
+#: refuses one that does neither.
+LEFT_OUT: Final = (
+    "Secrets: the account's password hash, each code's digest and each payment's request key. "
+    "A session's token is never stored. None of them says anything about the patron, and each "
+    "would let its holder act as the patron or the desk.",
+    "Failed sign ins: they are counted under a digest of the name typed, never under a patron, "
+    "so none can be found for one patron, and each count lapses on its own.",
+    "Loans, fees, receipts and refunds no longer linked to the patron: the retention period or an "
+    "erasure removed the loans and cleared the patron from the fees, receipts and refunds.",
+    "Which loan request a pickup was filed from: the request is listed under `requests` with its "
+    "own dates, and the link is the desk's bookkeeping, saying nothing the two rows do not.",
+    "In `record`, `open_loans` lists only the copies the exporting admin may see; `loans` lists every loan.",
+)
+
+
+class PatronExportOut(BaseModel):
+    """What this application holds about one patron, for a right of access request (Q133).
+
+    The register's record with its contact, account and waiting code; every
+    loan retention keeps; every fee with its settlements, every receipt and
+    refund, and every loan request, pickup and hold; the account's sessions and codes,
+    never a secret; the calendar years the patron borrowed in, which the
+    statistics keep after the loans are gone; and **every staff note**, which
+    the patron never sees on a screen but may ask to read. A loan, a fee on
+    one, a loan request, a pickup and a hold are titled even where the copy is
+    another member's private book (Q234, Q238).
+    `left_out` says in the file what is not here, and why.
+    """
+
+    exported_at: UtcDateTime
+    record: PatronOut
+    category: str | None = None
+    loans: list[RecordLoanOut]
+    fees: list[ExportFeeOut]
+    receipts: list[ExportReceiptOut]
+    refunds: list[ExportRefundOut]
+    requests: list[ExportRequestOut]
+    pickups: list[ExportPickupOut]
+    holds: list[ExportHoldOut]
+    sessions: list[ExportSessionOut]
+    codes: list[ExportCodeOut]
+    #: The calendar years, in the library's zone, the patron borrowed in at
+    #: least once, oldest first: no copy, no date and no count is kept.
+    borrower_years: list[int]
+    notes: list[PatronNoteOut]
+    left_out: list[str]

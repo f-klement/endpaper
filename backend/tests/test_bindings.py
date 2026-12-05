@@ -154,7 +154,6 @@ ASNAME_READS: Final[dict[str, dict[str, int]]] = {
         "TestARecordAgreesWithTheColumnsItFeeds."
         "test_every_ceiling_comes_from_the_module_that_declares_the_columns": 1,
     },
-    "test_classifications.py": {"_imported": 3},
     "test_cover_store.py": {"_names_used": 1},
     "test_database.py": {
         "TestEveryEngineHidesItsParameters.test_no_engine_builder_is_imported_under_another_name": 1,

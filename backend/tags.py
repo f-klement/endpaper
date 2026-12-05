@@ -323,7 +323,7 @@ class Vocabulary:
     tell.** The CSV import matched by folded name against every row with no
     viewer and **completed** the attach, onto a Book that defaults to public:
     the name then counts for every member, so `listable` volunteers it to all
-    of them, and on an instance publishing its catalogue it reaches a reader
+    of them, and on a deployment publishing its catalogue it reaches a reader
     with no session. No member can undo that, since `delete_tag` is admin
     only.
 

@@ -4,6 +4,7 @@ import { useTranslation } from "../../../i18n";
 import {
   PALETTES,
   isConstructed,
+  paletteName,
   readPaletteColours,
   useTheme,
   type PaletteColours,
@@ -17,7 +18,7 @@ import ChoiceTile from "./ChoiceTile";
  * Page, card, ink and the two accents, which is the smallest set that tells one
  * palette from another: half of what separates Gruvbox from Everforest is how
  * far the card stands off the page, so a single colour chip would make several
- * of the ten look alike.
+ * of them look alike.
  *
  * Nothing here is a hex. The values come from the shipped stylesheet through
  * `readPaletteColours`, so a tile cannot disagree with the palette it applies.
@@ -61,7 +62,7 @@ function Swatch({ colours }: { colours: PaletteColours | undefined }) {
 }
 
 /**
- * The ten palettes.
+ * Every palette, in catalogue order.
  *
  * The colours are read once per mode rather than per render, in a layout
  * effect: `readPaletteColours` puts each palette on the document in turn to
@@ -87,7 +88,7 @@ export default function PaletteChoice() {
       {PALETTES.map((palette) => (
         <ChoiceTile
           key={palette.id}
-          name={palette.label}
+          name={paletteName(palette.id, t)}
           hint={palette.modes[theme] ?? undefined}
           notes={[
             palette.attribution
@@ -102,7 +103,7 @@ export default function PaletteChoice() {
                     theme === "light"
                       ? "appearance.constructedLight"
                       : "appearance.constructedDark",
-                    { palette: palette.label },
+                    { palette: paletteName(palette.id, t) },
                   ),
                 ]
               : []),

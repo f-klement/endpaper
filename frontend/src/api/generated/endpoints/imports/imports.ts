@@ -5,32 +5,63 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import type {
+  DataTag,
+  DefinedInitialDataOptions,
+  DefinedUseQueryResult,
   MutationFunction,
   QueryClient,
+  QueryFunction,
+  QueryKey,
+  UndefinedInitialDataOptions,
   UseMutationOptions,
   UseMutationResult,
+  UseQueryOptions,
+  UseQueryResult,
 } from "@tanstack/react-query";
 
 import type {
+  ApplyHarvestParams,
   BodyImportCsv,
   BodyImportMarc,
   BodyPreviewImport,
   BodyPreviewMarc,
   HTTPValidationError,
+  HarvestPreviewOut,
+  HarvestResultOut,
   ImportCsvParams,
   ImportMarcParams,
   ImportPreviewOut,
   ImportResultOut,
   MarcPreviewOut,
+  PreviewHarvestParams,
   PreviewImportParams,
   Refusal,
+  ResumableHarvestOut,
 } from "../../model";
 
 import { customFetch } from "../../../mutator.ts";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+const withQueryKey = <T extends object, K>(
+  query: T,
+  queryKey: K,
+): T & { queryKey: K } => {
+  const result = { queryKey } as T & { queryKey: K };
+  for (const key of Object.keys(query)) {
+    // The explicit queryKey always wins, matching the previous
+    // `{ ...query, queryKey }` spread where it was set last.
+    if (key === "queryKey") continue;
+    Object.defineProperty(result, key, {
+      enumerable: true,
+      configurable: true,
+      get: () => (query as Record<string, unknown>)[key],
+    });
+  }
+  return result;
+};
 
 export const getImportCsvUrl = (params?: ImportCsvParams) => {
   const normalizedParams = new URLSearchParams();
@@ -67,7 +98,7 @@ export const getImportCsvUrl = (params?: ImportCsvParams) => {
  *
  * A review the file carries is kept as a **private** note: visible to the
  * member who imported it and to nobody else, because the column another app
- * called "private notes" must not become an instance-visible note under their
+ * called "private notes" must not become a deployment-visible note under their
  * own name. Notes written here through the app are unaffected and stay
  * visible to whoever can see the book.
  *
@@ -172,7 +203,7 @@ export type ImportCsvMutationVariables = {
  *
  * A review the file carries is kept as a **private** note: visible to the
  * member who imported it and to nobody else, because the column another app
- * called "private notes" must not become an instance-visible note under their
+ * called "private notes" must not become a deployment-visible note under their
  * own name. Notes written here through the app are unaffected and stay
  * visible to whoever can see the book.
  *
@@ -215,6 +246,475 @@ export const useImportCsv = <
 > => {
   return useMutation(getImportCsvMutationOptions(options), queryClient);
 };
+export const getApplyHarvestUrl = (params: ApplyHarvestParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/imports/harvest?${stringifiedParams}`
+    : `/api/imports/harvest`;
+};
+
+/**
+ * Harvest the configured repository into the catalogue.
+ *
+ * Matching asks first for the Book an earlier harvest of this repository
+ * created from the same record, by its OAI identifier, so a Book corrected
+ * here since that run is still found. Then it is `import_marc`'s, as this admin sees
+ * the shelf: ISBN, then author and title together, so a record crediting
+ * somebody never matches on its title alone, while a record crediting nobody
+ * matches a Book crediting nobody by its title. A matched Book has its gaps
+ * filled and nothing overwritten. **A created Book is nobody's, public, keeps
+ * its record's identifier and points at the run** this records in `harvests`.
+ * **No heading is written**: a harvest confirms no record (owner, 2026-11-20),
+ * so a created Book's headings, and those of a Book keyed by the same
+ * identifier, wait as suggestions an admin confirms or discards on the Book,
+ * counted in `headings_pending`. A Book matched by ISBN or by author and
+ * title gets none, and a run read in Dublin Core, whose subjects name no
+ * scheme, raises none at all. A deleted record is counted
+ * and deletes nothing. A 409 while another harvest is running, and one when
+ * `repository` is not the address stored now: the client held another when it
+ * read the preview, whether the stored one was saved before that read or after
+ * it, so the preview it showed was labelled with an address this would not
+ * harvest.
+ *
+ * **A truncated run records where it stopped**, and `continues` carries on
+ * from there as a new run, which records where it stopped in turn: the
+ * preview's `not_resumable` 409 applies here too, checked again under the
+ * one run lock, so two tabs cannot both continue one run.
+ * @summary Apply Harvest
+ */
+export const applyHarvest = async (
+  params: ApplyHarvestParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<HarvestResultOut> => {
+  return customFetch<HarvestResultOut>(getApplyHarvestUrl(params), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getApplyHarvestMutationKey = () => ["applyHarvest"] as const;
+
+export const getApplyHarvestMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof applyHarvest>>,
+    TError,
+    ApplyHarvestMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof applyHarvest>>,
+  TError,
+  ApplyHarvestMutationVariables,
+  TContext
+> => {
+  const mutationKey = getApplyHarvestMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof applyHarvest>>,
+    ApplyHarvestMutationVariables
+  > = (props) => {
+    const { params } = props ?? {};
+
+    return applyHarvest(params, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApplyHarvestMutationResult = NonNullable<
+  Awaited<ReturnType<typeof applyHarvest>>
+>;
+
+export type ApplyHarvestMutationError = Refusal | HTTPValidationError;
+export type ApplyHarvestMutationVariables = { params: ApplyHarvestParams };
+
+/**
+ * Harvest the configured repository into the catalogue.
+ *
+ * Matching asks first for the Book an earlier harvest of this repository
+ * created from the same record, by its OAI identifier, so a Book corrected
+ * here since that run is still found. Then it is `import_marc`'s, as this admin sees
+ * the shelf: ISBN, then author and title together, so a record crediting
+ * somebody never matches on its title alone, while a record crediting nobody
+ * matches a Book crediting nobody by its title. A matched Book has its gaps
+ * filled and nothing overwritten. **A created Book is nobody's, public, keeps
+ * its record's identifier and points at the run** this records in `harvests`.
+ * **No heading is written**: a harvest confirms no record (owner, 2026-11-20),
+ * so a created Book's headings, and those of a Book keyed by the same
+ * identifier, wait as suggestions an admin confirms or discards on the Book,
+ * counted in `headings_pending`. A Book matched by ISBN or by author and
+ * title gets none, and a run read in Dublin Core, whose subjects name no
+ * scheme, raises none at all. A deleted record is counted
+ * and deletes nothing. A 409 while another harvest is running, and one when
+ * `repository` is not the address stored now: the client held another when it
+ * read the preview, whether the stored one was saved before that read or after
+ * it, so the preview it showed was labelled with an address this would not
+ * harvest.
+ *
+ * **A truncated run records where it stopped**, and `continues` carries on
+ * from there as a new run, which records where it stopped in turn: the
+ * preview's `not_resumable` 409 applies here too, checked again under the
+ * one run lock, so two tabs cannot both continue one run.
+ * @summary Apply Harvest
+ */
+export const useApplyHarvest = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof applyHarvest>>,
+      TError,
+      ApplyHarvestMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof applyHarvest>>,
+  TError,
+  ApplyHarvestMutationVariables,
+  TContext
+> => {
+  return useMutation(getApplyHarvestMutationOptions(options), queryClient);
+};
+export const getPreviewHarvestUrl = (params?: PreviewHarvestParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/imports/harvest/preview?${stringifiedParams}`
+    : `/api/imports/harvest/preview`;
+};
+
+/**
+ * Harvest the configured repository and report what an apply would do, writing nothing.
+ *
+ * Admin only, library mode and the harvester's switch required. The counts are
+ * `preview_marc`'s, over the harvested records, with a record an earlier
+ * harvest of this repository created counted as already held, as the apply
+ * matches it; `deleted` and `truncated` are the run's own. Rate limited with
+ * the imports, and a 409 while another harvest, preview or apply, is running.
+ * With `continues`, it reads on from where that truncated run stopped, and a
+ * 409 `not_resumable` when that run is not `resumable_harvest`'s.
+ *
+ * **`async`, unlike the file routes**, because the wait is the network: the
+ * fetch runs on the event loop through `fetch.py`, and the counting, which
+ * blocks on the database, runs in a thread, as `routers/opds.py::sync` does.
+ * @summary Preview Harvest
+ */
+export const previewHarvest = async (
+  params?: PreviewHarvestParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<HarvestPreviewOut> => {
+  return customFetch<HarvestPreviewOut>(getPreviewHarvestUrl(params), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getPreviewHarvestMutationKey = () => ["previewHarvest"] as const;
+
+export const getPreviewHarvestMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof previewHarvest>>,
+    TError,
+    PreviewHarvestMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof previewHarvest>>,
+  TError,
+  PreviewHarvestMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPreviewHarvestMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof previewHarvest>>,
+    PreviewHarvestMutationVariables
+  > = (props) => {
+    const { params } = props ?? {};
+
+    return previewHarvest(params, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PreviewHarvestMutationResult = NonNullable<
+  Awaited<ReturnType<typeof previewHarvest>>
+>;
+
+export type PreviewHarvestMutationError = Refusal | HTTPValidationError;
+export type PreviewHarvestMutationVariables = { params?: PreviewHarvestParams };
+
+/**
+ * Harvest the configured repository and report what an apply would do, writing nothing.
+ *
+ * Admin only, library mode and the harvester's switch required. The counts are
+ * `preview_marc`'s, over the harvested records, with a record an earlier
+ * harvest of this repository created counted as already held, as the apply
+ * matches it; `deleted` and `truncated` are the run's own. Rate limited with
+ * the imports, and a 409 while another harvest, preview or apply, is running.
+ * With `continues`, it reads on from where that truncated run stopped, and a
+ * 409 `not_resumable` when that run is not `resumable_harvest`'s.
+ *
+ * **`async`, unlike the file routes**, because the wait is the network: the
+ * fetch runs on the event loop through `fetch.py`, and the counting, which
+ * blocks on the database, runs in a thread, as `routers/opds.py::sync` does.
+ * @summary Preview Harvest
+ */
+export const usePreviewHarvest = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof previewHarvest>>,
+      TError,
+      PreviewHarvestMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof previewHarvest>>,
+  TError,
+  PreviewHarvestMutationVariables,
+  TContext
+> => {
+  return useMutation(getPreviewHarvestMutationOptions(options), queryClient);
+};
+export const getResumableHarvestUrl = () => {
+  return `/api/imports/harvest/resumable`;
+};
+
+/**
+ * The run of the stored repository a harvest may carry on from, or null.
+ *
+ * Admin only, library mode and the harvester's switch required. The latest
+ * run of the repository, offered only while a cap, the deadline or a busy
+ * repository cut it short: pass its id as `continues` to the preview and the
+ * apply. Reads the database alone; the repository is not asked.
+ * @summary Resumable Harvest
+ */
+export const resumableHarvest = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ResumableHarvestOut | null> => {
+  return customFetch<ResumableHarvestOut | null>(getResumableHarvestUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getResumableHarvestQueryKey = () => {
+  return [`/api/imports/harvest/resumable`] as const;
+};
+
+export const getResumableHarvestQueryOptions = <
+  TData = Awaited<ReturnType<typeof resumableHarvest>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof resumableHarvest>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getResumableHarvestQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof resumableHarvest>>
+  > = ({ signal }) => resumableHarvest({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof resumableHarvest>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ResumableHarvestQueryResult = NonNullable<
+  Awaited<ReturnType<typeof resumableHarvest>>
+>;
+export type ResumableHarvestQueryError = Refusal;
+
+/**
+ * The run of the stored repository a harvest may carry on from, or null.
+ *
+ * Admin only, library mode and the harvester's switch required. The latest
+ * run of the repository, offered only while a cap, the deadline or a busy
+ * repository cut it short: pass its id as `continues` to the preview and the
+ * apply. Reads the database alone; the repository is not asked.
+ * @summary Resumable Harvest
+ */
+export function useResumableHarvest<
+  TData = Awaited<ReturnType<typeof resumableHarvest>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof resumableHarvest>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof resumableHarvest>>,
+          TError,
+          Awaited<ReturnType<typeof resumableHarvest>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The run of the stored repository a harvest may carry on from, or null.
+ *
+ * Admin only, library mode and the harvester's switch required. The latest
+ * run of the repository, offered only while a cap, the deadline or a busy
+ * repository cut it short: pass its id as `continues` to the preview and the
+ * apply. Reads the database alone; the repository is not asked.
+ * @summary Resumable Harvest
+ */
+export function useResumableHarvest<
+  TData = Awaited<ReturnType<typeof resumableHarvest>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof resumableHarvest>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof resumableHarvest>>,
+          TError,
+          Awaited<ReturnType<typeof resumableHarvest>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The run of the stored repository a harvest may carry on from, or null.
+ *
+ * Admin only, library mode and the harvester's switch required. The latest
+ * run of the repository, offered only while a cap, the deadline or a busy
+ * repository cut it short: pass its id as `continues` to the preview and the
+ * apply. Reads the database alone; the repository is not asked.
+ * @summary Resumable Harvest
+ */
+export function useResumableHarvest<
+  TData = Awaited<ReturnType<typeof resumableHarvest>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof resumableHarvest>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The run of the stored repository a harvest may carry on from, or null.
+ *
+ * Admin only, library mode and the harvester's switch required. The latest
+ * run of the repository, offered only while a cap, the deadline or a busy
+ * repository cut it short: pass its id as `continues` to the preview and the
+ * apply. Reads the database alone; the repository is not asked.
+ * @summary Resumable Harvest
+ */
+export function useResumableHarvest<
+  TData = Awaited<ReturnType<typeof resumableHarvest>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof resumableHarvest>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getResumableHarvestQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getImportMarcUrl = (params?: ImportMarcParams) => {
   const normalizedParams = new URLSearchParams();
 
@@ -384,12 +884,12 @@ export const getPreviewMarcUrl = () => {
  * double my catalogue" has to be answerable before the write.
  *
  * **Every answer the import acts on is counted, not only the match.**
- * `already_held` counts what it will match, `blocked` what it will refuse for
- * an ISBN this member cannot see, `in_trash` what only their trash holds and
- * `ambiguous` what two Books answer, through `importing.recognise_stored`,
- * the same index and the same question `MarcImport` asks, over the same
- * stored records. Counting only the first overstated what an import would add
- * by exactly the number of records another member holds privately.
+ * `already_held` counts what it will match, `in_trash` what only their trash
+ * holds and `ambiguous` what two Books answer, through
+ * `importing.recognise_stored`, the same index and the same question
+ * `MarcImport` asks, over the same stored records. Each reads only Books
+ * this member can see: a record whose ISBN only hidden Books hold is created
+ * as their own, and counted with the records nothing holds.
  *
  * **What is left is an upper bound rather than an equality, and it errs
  * towards promising less.** The index is read once here and grows during an
@@ -397,15 +897,6 @@ export const getPreviewMarcUrl = () => {
  * so a work listed twice in one file is created once and matched once, while
  * this counts both as additions. Measured, two identical records: the preview
  * would add 2 and the import created 1 and matched 1.
- *
- * **`blocked` describes the default.** It is the refusal `create_missing`
- * reaches, and this endpoint takes no `create_missing` because the import
- * defaults it true. With it off nothing is created, so nothing can be refused
- * for a collision.
- *
- * **And it under-counts** where a record's ISBN is held invisibly but its
- * title and author match a visible Book: that is a match, not a refusal. See
- * `MarcPreviewOut`.
  *
  * Rate limited together with the import, so a preview and the import that
  * follows it spend two of the three a minute allows. Parsing is the expensive
@@ -481,12 +972,12 @@ export type PreviewMarcMutationVariables = { data: BodyPreviewMarc };
  * double my catalogue" has to be answerable before the write.
  *
  * **Every answer the import acts on is counted, not only the match.**
- * `already_held` counts what it will match, `blocked` what it will refuse for
- * an ISBN this member cannot see, `in_trash` what only their trash holds and
- * `ambiguous` what two Books answer, through `importing.recognise_stored`,
- * the same index and the same question `MarcImport` asks, over the same
- * stored records. Counting only the first overstated what an import would add
- * by exactly the number of records another member holds privately.
+ * `already_held` counts what it will match, `in_trash` what only their trash
+ * holds and `ambiguous` what two Books answer, through
+ * `importing.recognise_stored`, the same index and the same question
+ * `MarcImport` asks, over the same stored records. Each reads only Books
+ * this member can see: a record whose ISBN only hidden Books hold is created
+ * as their own, and counted with the records nothing holds.
  *
  * **What is left is an upper bound rather than an equality, and it errs
  * towards promising less.** The index is read once here and grows during an
@@ -494,15 +985,6 @@ export type PreviewMarcMutationVariables = { data: BodyPreviewMarc };
  * so a work listed twice in one file is created once and matched once, while
  * this counts both as additions. Measured, two identical records: the preview
  * would add 2 and the import created 1 and matched 1.
- *
- * **`blocked` describes the default.** It is the refusal `create_missing`
- * reaches, and this endpoint takes no `create_missing` because the import
- * defaults it true. With it off nothing is created, so nothing can be refused
- * for a collision.
- *
- * **And it under-counts** where a record's ISBN is held invisibly but its
- * title and author match a visible Book: that is a match, not a refusal. See
- * `MarcPreviewOut`.
  *
  * Rate limited together with the import, so a preview and the import that
  * follows it spend two of the three a minute allows. Parsing is the expensive

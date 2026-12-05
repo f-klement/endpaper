@@ -225,6 +225,17 @@ class TestOwnershipAndLocation:
 
         assert res.json() == {"updated": 0, "unchanged": 1, "skipped": 0}
 
+    def test_a_copy_on_loan_is_left_out_of_a_withdrawal(self, client, admin, make_book, db):
+        """`set_ownership` refuses the one copy; a selection leaves it and withdraws the rest."""
+        out, shelved = make_book(admin["headers"], title="A"), make_book(admin["headers"], title="B")
+        lent = {"book_id": out["id"], "loaned_to_name": "Kim"}
+        assert client.post("/api/loans", json=lent, headers=admin["headers"]).status_code == 201
+
+        res = bulk(client, admin["headers"], [out["id"], shelved["id"]], "set_ownership", "withdrawn")
+
+        assert res.json() == {"updated": 1, "unchanged": 1, "skipped": 0}
+        assert db.get(Book, out["id"]).ownership == "owned"
+
     def test_an_unknown_ownership_is_a_400(self, client, admin, make_book):
         book = make_book(admin["headers"])
         res = bulk(client, admin["headers"], [book["id"]], "set_ownership", "borrowed")
@@ -276,6 +287,20 @@ class TestDelete:
 
         assert res.json() == {"updated": 0, "unchanged": 0, "skipped": 1}
         assert client.get(f"/api/books/{private['id']}", headers=admin["headers"]).status_code == 200
+
+    def test_a_copy_on_loan_is_left_out_of_the_trash_with_its_loan_open(self, client, admin, make_book, db):
+        """`delete_book` refuses the one copy; a selection leaves it and trashes the rest."""
+        from models import Loan
+
+        out, shelved = make_book(admin["headers"], title="A"), make_book(admin["headers"], title="B")
+        lent = {"book_id": out["id"], "loaned_to_name": "Kim"}
+        assert client.post("/api/loans", json=lent, headers=admin["headers"]).status_code == 201
+
+        res = bulk(client, admin["headers"], [out["id"], shelved["id"]], "delete")
+
+        assert res.json() == {"updated": 1, "unchanged": 1, "skipped": 0}
+        assert db.get(Book, out["id"]).deleted_at is None
+        assert db.query(Loan).filter(Loan.book_id == out["id"]).one().returned_at is None
 
 
 class TestPermissionsAndCounts:
@@ -330,7 +355,7 @@ class TestEveryVerbHasAHandler:
     """
 
     def test_the_table_and_the_enum_agree(self):
-        """The live pairing, red the day an eighth member lands without one."""
+        """The live pairing, red the day a member lands without one."""
         assert set(books_router._BULK_HANDLERS) == set(BulkAction)
 
     def test_a_verb_with_no_handler_is_reported(self):

@@ -1,0 +1,701 @@
+"""The words of every message the server writes to a person, in each language the app speaks.
+
+A mail, a Telegram message and a page to the admins are written in the instance's
+`default_locale`, the default language an admin picks in Settings. A member's own
+language never reaches here: one household digest has many readers, and a patron
+has no setting of their own. A key one language lacks is written in English, so a
+sentence added to `ENGLISH` alone still sends.
+
+**The backend's own catalogue rather than `frontend/src/i18n/`**, because the image
+ships the frontend built and the server has no `en.ts` to read at run time, and
+because no string here is shown in the browser. The rules the frontend's catalogues
+keep are kept here too, by `tests/test_mail_text.py`: both languages carry the same
+keys and the same placeholders, no string uses a dash as punctuation, and German
+addresses nobody.
+
+Every value is a `str.format` template. `say` raises `KeyError` for a placeholder
+it was not given, so a message cannot leave with one unfilled; a value is passed
+as a field and never formatted itself, so a book titled `{count}` stays a title.
+
+An admin may put the library's own wording in place of a shipped sentence. `say`
+reads it from the `Voice` a sender builds once per send, and `refusal` is the one
+rule such a text meets. `MESSAGES` and `SHARED` place every key on exactly one card
+of the admin's screen, refused at import otherwise.
+"""
+
+import dataclasses
+import unicodedata
+from collections import Counter
+from collections.abc import Iterable, Mapping, Set
+from datetime import date, datetime
+from enum import StrEnum
+from string import Formatter
+from types import MappingProxyType
+from typing import Final, Literal, NewType
+
+from sqlalchemy.orm import Session
+
+import settings_store
+from enums import Locale, SettingKey
+from money import exponent
+
+ENGLISH: Final[Mapping[str, str]] = {
+    "date.long": "{day} {month} {year}",
+    "time.short": "{hour}:{minute} UTC",
+    "month.1": "January",
+    "month.2": "February",
+    "month.3": "March",
+    "month.4": "April",
+    "month.5": "May",
+    "month.6": "June",
+    "month.7": "July",
+    "month.8": "August",
+    "month.9": "September",
+    "month.10": "October",
+    "month.11": "November",
+    "month.12": "December",
+    "overdue.subject.one": "{count} overdue book",
+    "overdue.subject.other": "{count} overdue books",
+    "overdue.days.one": "{count} day",
+    "overdue.days.other": "{count} days",
+    "overdue.untitled": "Untitled",
+    "overdue.noName": "no name sent",
+    "overdue.entry": "{title}: {borrower}, {days} overdue",
+    "overdue.entryReadingRoom": "{title}: {borrower}, {days} overdue, Reading room",
+    "overdue.more": "and {count} more.",
+    "patron.greeting": "Hello {name},",
+    "patron.greetingUnnamed": "Hello,",
+    "patron.intro.one": "The library's records show this book you borrowed as overdue:",
+    "patron.intro.other": "The library's records show these books you borrowed as overdue:",
+    "patron.entry": "{title}: due {due}, {days} overdue",
+    "patron.ask.one": "Please bring it back, or ask the library for more time.",
+    "patron.ask.other": "Please bring them back, or ask the library for more time.",
+    "patron.fee": "A fee of {amount} has built up so far.",
+    "patron.closing": "",
+    "ready.subject.one": "{count} book is ready to collect",
+    "ready.subject.other": "{count} books are ready to collect",
+    "ready.intro.one": "The library has put this book aside for you to collect:",
+    "ready.intro.other": "The library has put these books aside for you to collect:",
+    "ready.entry": "{title}: collect by {until}",
+    "ready.ask.one": "Please collect it at the desk. After that day it goes back on the shelf.",
+    "ready.ask.other": "Please collect them at the desk. After the day named, each goes back on the shelf.",
+    "ready.closing": "",
+    "lapsing.subject.one": "{count} book waiting for you goes back on the shelf soon",
+    "lapsing.subject.other": "{count} books waiting for you go back on the shelf soon",
+    "lapsing.intro.one": "A reminder: this book put aside for you has not been collected yet:",
+    "lapsing.intro.other": "A reminder: these books put aside for you have not been collected yet:",
+    "lapsing.ask.one": "Please collect it at the desk by that day, or it goes back on the shelf.",
+    "lapsing.ask.other": "Please collect them at the desk by the day named, or each goes back on the shelf.",
+    "lapsing.closing": "",
+    "dueSoon.subject.one": "{count} book is due back soon",
+    "dueSoon.subject.other": "{count} books are due back soon",
+    "dueSoon.intro.one": "A reminder: this book you borrowed is due back soon:",
+    "dueSoon.intro.other": "A reminder: these books you borrowed are due back soon:",
+    "dueSoon.entry": "{title}: due {due}",
+    "dueSoon.ask.one": "Please bring it back by then, or ask the library for more time.",
+    "dueSoon.ask.other": "Please bring them back by then, or ask the library for more time.",
+    "dueSoon.closing": "",
+    "verify.subject": "Confirm your address",
+    "verify.body": (
+        "Someone asked to confirm this address for the account {username}.\n\n"
+        "Your confirmation code is: {code}\n\n"
+        "Enter it on the sign in screen. It stops working in {hours} hours.\n\n"
+        "If this was not you, nothing has happened and you can ignore this."
+    ),
+    "invite.subject": "Your library account",
+    "invite.body": (
+        "The library has invited you to an account of your own, where you choose "
+        "a username and a password.\n\n"
+        "Your invite code is: {code}\n\n"
+        "{where}\n\n"
+        "The code stops working {ends}. If you did not expect this, you can ignore it."
+    ),
+    "invite.whereLink": (
+        "Open this link to choose them:\n{link}\n\nOr type the code on the library's join page."
+    ),
+    "invite.whereNoLink": ("Type the code on the library's join page, which the library can point you to."),
+    "reset.subject": "Your library password",
+    "reset.body": (
+        "A new password was asked for on your library account, {username}.\n\n"
+        "Your reset code is: {code}\n\n"
+        "{where}\n\n"
+        "The code stops working {ends}. If you did not expect this, you can ignore it."
+    ),
+    "reset.whereLink": (
+        "Open this link to choose a new one:\n{link}\n\n"
+        "Or type the code on the library's password reset page."
+    ),
+    "reset.whereNoLink": (
+        "Type the code on the library's password reset page, which the library can point you to."
+    ),
+    "code.endsInAnHour": "in an hour",
+    "code.endsOn": "on {date}",
+    "fileLoan.subject": "Your file loan",
+    "fileLoan.body": (
+        "You borrowed {title} until {until}.\n\n"
+        "Sign in and open the book to download it:\n{link}\n\n"
+        "The download works {downloads} times, until {ends}. "
+        "The file carries a mark naming this loan, never your name."
+    ),
+    "fileLoan.ends": "{date}, {time}",
+    "fileLoan.closing": "",
+    "passwordChanged.subject": "Your library password was changed",
+    "passwordChanged.body": (
+        "The password of your library account, {username}, was just changed.\n\n"
+        "If that was you, there is nothing to do. If it was not, ask at the library's desk "
+        "for a reset straight away."
+    ),
+    "page.patronSignIn.subject": "Patron sign in: many failures",
+    "page.patronSignIn.text": (
+        "At least {page_after} patron sign ins, codes and proxy checks failed within an hour. "
+        "Somebody may be trying common passwords over many names. Each name rests after "
+        "{rest_after} wrong guesses and is held after {hold_after}."
+    ),
+    "page.patronResets.subject": "Patron password resets: the hour's ceiling",
+    "page.patronResets.text": (
+        "The forgotten password form sent {ceiling} reset mails within an hour, "
+        "the most it sends; no more go until the hour is out. "
+        "Somebody may be asking for resets over many names."
+    ),
+}
+
+GERMAN: Final[Mapping[str, str]] = {
+    "date.long": "{day}. {month} {year}",
+    "time.short": "{hour}:{minute} Uhr UTC",
+    "month.1": "Januar",
+    "month.2": "Februar",
+    "month.3": "März",
+    "month.4": "April",
+    "month.5": "Mai",
+    "month.6": "Juni",
+    "month.7": "Juli",
+    "month.8": "August",
+    "month.9": "September",
+    "month.10": "Oktober",
+    "month.11": "November",
+    "month.12": "Dezember",
+    "overdue.subject.one": "{count} überfälliges Buch",
+    "overdue.subject.other": "{count} überfällige Bücher",
+    "overdue.days.one": "{count} Tag",
+    "overdue.days.other": "{count} Tage",
+    "overdue.untitled": "Ohne Titel",
+    "overdue.noName": "kein Name übermittelt",
+    "overdue.entry": "{title}: {borrower}, {days} überfällig",
+    "overdue.entryReadingRoom": "{title}: {borrower}, {days} überfällig, Lesesaal",
+    "overdue.more": "und {count} weitere.",
+    "patron.greeting": "Guten Tag {name},",
+    "patron.greetingUnnamed": "Guten Tag,",
+    "patron.intro.one": "Laut den Unterlagen der Bibliothek ist dieses ausgeliehene Buch überfällig:",
+    "patron.intro.other": "Laut den Unterlagen der Bibliothek sind diese ausgeliehenen Bücher überfällig:",
+    "patron.entry": "{title}: fällig am {due}, {days} überfällig",
+    "patron.ask.one": "Bitte das Buch zurückbringen oder die Bibliothek um eine Verlängerung bitten.",
+    "patron.ask.other": "Bitte die Bücher zurückbringen oder die Bibliothek um eine Verlängerung bitten.",
+    "patron.fee": "Bisher ist eine Gebühr von {amount} angefallen.",
+    "patron.closing": "",
+    "ready.subject.one": "{count} Buch liegt zur Abholung bereit",
+    "ready.subject.other": "{count} Bücher liegen zur Abholung bereit",
+    "ready.intro.one": "Die Bibliothek hat dieses Buch zur Abholung zurückgelegt:",
+    "ready.intro.other": "Die Bibliothek hat diese Bücher zur Abholung zurückgelegt:",
+    "ready.entry": "{title}: abholbar bis {until}",
+    "ready.ask.one": "Bitte das Buch an der Ausleihe abholen. Nach diesem Tag geht es zurück ins Regal.",
+    "ready.ask.other": (
+        "Bitte die Bücher an der Ausleihe abholen. "
+        "Nach dem jeweils genannten Tag geht jedes zurück ins Regal."
+    ),
+    "ready.closing": "",
+    "lapsing.subject.one": "{count} zurückgelegtes Buch geht bald zurück ins Regal",
+    "lapsing.subject.other": "{count} zurückgelegte Bücher gehen bald zurück ins Regal",
+    "lapsing.intro.one": "Zur Erinnerung: Dieses zurückgelegte Buch wurde noch nicht abgeholt:",
+    "lapsing.intro.other": "Zur Erinnerung: Diese zurückgelegten Bücher wurden noch nicht abgeholt:",
+    "lapsing.ask.one": (
+        "Bitte das Buch bis zu diesem Tag an der Ausleihe abholen, sonst geht es zurück ins Regal."
+    ),
+    "lapsing.ask.other": (
+        "Bitte die Bücher bis zum jeweils genannten Tag an der Ausleihe abholen, "
+        "sonst geht jedes zurück ins Regal."
+    ),
+    "lapsing.closing": "",
+    "dueSoon.subject.one": "{count} Buch ist bald fällig",
+    "dueSoon.subject.other": "{count} Bücher sind bald fällig",
+    "dueSoon.intro.one": "Zur Erinnerung: Dieses ausgeliehene Buch ist bald fällig:",
+    "dueSoon.intro.other": "Zur Erinnerung: Diese ausgeliehenen Bücher sind bald fällig:",
+    "dueSoon.entry": "{title}: fällig am {due}",
+    "dueSoon.ask.one": (
+        "Bitte das Buch bis dahin zurückbringen oder die Bibliothek um eine Verlängerung bitten."
+    ),
+    "dueSoon.ask.other": (
+        "Bitte die Bücher bis dahin zurückbringen oder die Bibliothek um eine Verlängerung bitten."
+    ),
+    "dueSoon.closing": "",
+    "verify.subject": "Adresse bestätigen",
+    "verify.body": (
+        "Für das Konto {username} wurde angefragt, diese Adresse zu bestätigen.\n\n"
+        "Der Bestätigungscode lautet: {code}\n\n"
+        "Den Code bitte auf der Anmeldeseite eingeben. Er verliert nach {hours} Stunden "
+        "seine Gültigkeit.\n\n"
+        "Wer das nicht angefragt hat, kann diese Nachricht ignorieren; es ist nichts geschehen."
+    ),
+    "invite.subject": "Eigener Zugang zur Bibliothek",
+    "invite.body": (
+        "Die Bibliothek lädt zu einem eigenen Zugang ein, für den sich ein Benutzername "
+        "und ein Passwort wählen lassen.\n\n"
+        "Der Einladungscode lautet: {code}\n\n"
+        "{where}\n\n"
+        "Der Code verliert {ends} seine Gültigkeit. Wer diese Nachricht nicht "
+        "erwartet hat, kann sie ignorieren."
+    ),
+    "invite.whereLink": (
+        "Dieser Link öffnet die Seite dafür:\n{link}\n\n"
+        "Alternativ den Code auf der Beitrittsseite der Bibliothek eingeben."
+    ),
+    "invite.whereNoLink": (
+        "Den Code auf der Beitrittsseite der Bibliothek eingeben; die Bibliothek nennt "
+        "deren Adresse auf Nachfrage."
+    ),
+    "reset.subject": "Passwort für den Bibliothekszugang",
+    "reset.body": (
+        "Für den Bibliothekszugang {username} wurde ein neues Passwort angefragt.\n\n"
+        "Der Code zum Zurücksetzen lautet: {code}\n\n"
+        "{where}\n\n"
+        "Der Code verliert {ends} seine Gültigkeit. Wer diese Nachricht nicht "
+        "erwartet hat, kann sie ignorieren."
+    ),
+    "reset.whereLink": (
+        "Dieser Link öffnet die Seite für ein neues Passwort:\n{link}\n\n"
+        "Alternativ den Code auf der Seite zum Zurücksetzen des Passworts eingeben."
+    ),
+    "reset.whereNoLink": (
+        "Den Code auf der Seite zum Zurücksetzen des Passworts eingeben; die Bibliothek "
+        "nennt deren Adresse auf Nachfrage."
+    ),
+    "code.endsInAnHour": "in einer Stunde",
+    "code.endsOn": "am {date}",
+    "fileLoan.subject": "Ausleihe einer Datei",
+    "fileLoan.body": (
+        "{title} ist bis zum {until} ausgeliehen.\n\n"
+        "Nach der Anmeldung lässt sich die Datei auf der Seite des Buchs herunterladen:\n{link}\n\n"
+        "Der Download funktioniert {downloads} Mal, bis zum {ends}. "
+        "Die Datei trägt eine Markierung, die diese Ausleihe nennt, nie einen Namen."
+    ),
+    "fileLoan.ends": "{date}, {time}",
+    "fileLoan.closing": "",
+    "passwordChanged.subject": "Das Passwort des Bibliothekszugangs wurde geändert",
+    "passwordChanged.body": (
+        "Das Passwort des Bibliothekszugangs {username} wurde soeben geändert.\n\n"
+        "War das eine eigene Änderung, ist nichts weiter zu tun. Andernfalls bitte sofort "
+        "an der Ausleihtheke ein neues Passwort erfragen."
+    ),
+    "page.patronSignIn.subject": "Anmeldung von Benutzer:innen: viele Fehlversuche",
+    "page.patronSignIn.text": (
+        "Mindestens {page_after} Anmeldungen von Benutzer:innen, Codes und Proxyprüfungen sind "
+        "innerhalb einer Stunde gescheitert. Möglicherweise werden gängige Passwörter über "
+        "viele Namen hinweg ausprobiert. Jeder Name pausiert nach {rest_after} falschen "
+        "Versuchen und wird nach {hold_after} gesperrt."
+    ),
+    "page.patronResets.subject": "Passwort zurücksetzen: Höchstzahl der Stunde erreicht",
+    "page.patronResets.text": (
+        "Das Formular für vergessene Passwörter hat innerhalb einer Stunde {ceiling} Mails "
+        "zum Zurücksetzen versandt, so viele wie es höchstens versendet; bis die Stunde um "
+        "ist, geht keine weitere hinaus. Möglicherweise werden Rücksetzungen für viele "
+        "Namen angefragt."
+    ),
+}
+
+#: One catalogue per language the app speaks. Refused at import when a `Locale`
+#: has none, because `say` would otherwise raise on every send in that language.
+CATALOGUES: Final[Mapping[Locale, Mapping[str, str]]] = {Locale.EN: ENGLISH, Locale.DE: GERMAN}
+
+if set(CATALOGUES) != set(Locale):
+    raise RuntimeError(f"mail_text has no catalogue for {sorted(set(Locale) - set(CATALOGUES))}")
+
+
+# Every message the server sends, and the keys it reads. The admin screen edits a
+# message's own keys on its card and the shared ones on a card of their own.
+
+
+class Channel(StrEnum):
+    """How a message travels. Each one carries plain text only."""
+
+    MAIL = "mail"
+    TELEGRAM = "telegram"
+    WEBHOOK = "webhook"
+
+
+@dataclasses.dataclass(frozen=True)
+class Message:
+    """One message: the keys only it reads, the shared keys it also reads, how it travels.
+
+    `security` marks a mail a person needs to reach their account or a file. Its
+    working parts, `{code}` and `{link}`, are the required placeholders `refusal`
+    keeps, as it keeps every message's.
+    """
+
+    keys: frozenset[str]
+    shared: frozenset[str]
+    channels: frozenset[Channel]
+    security: bool = False
+
+
+def _pair(key: str) -> set[str]:
+    return {f"{key}.one", f"{key}.other"}
+
+
+_MAIL: Final = frozenset({Channel.MAIL})
+_PAGED: Final = frozenset(Channel)
+_GREETING: Final = frozenset({"patron.greeting", "patron.greetingUnnamed"})
+_DATE: Final = frozenset({"date.long", *(f"month.{month}" for month in range(1, 13))})
+_ENDS: Final = frozenset({"code.endsInAnHour", "code.endsOn"})
+
+#: The keys more than one message reads.
+SHARED: Final[frozenset[str]] = frozenset(
+    {*_GREETING, *_DATE, *_ENDS, "overdue.untitled", *_pair("overdue.days"), "ready.entry"}
+)
+
+
+def _notice(name: str, *, own: frozenset[str] = frozenset(), shared: frozenset[str] = frozenset()) -> Message:
+    keys = {*_pair(f"{name}.subject"), *_pair(f"{name}.intro"), *_pair(f"{name}.ask"), f"{name}.closing"}
+    return Message(
+        keys=frozenset(keys) | own,
+        shared=_GREETING | _DATE | {"overdue.untitled"} | shared,
+        channels=_MAIL,
+    )
+
+
+def _code_mail(name: str) -> Message:
+    keys = {f"{name}.subject", f"{name}.body", f"{name}.whereLink", f"{name}.whereNoLink"}
+    return Message(keys=frozenset(keys), shared=_DATE | _ENDS, channels=_MAIL, security=True)
+
+
+def _page(name: str) -> Message:
+    return Message(
+        keys=frozenset({f"page.{name}.subject", f"page.{name}.text"}), shared=frozenset(), channels=_PAGED
+    )
+
+
+MESSAGES: Final[Mapping[str, Message]] = {
+    "overdueDigest": Message(
+        keys=frozenset(
+            {
+                *_pair("overdue.subject"),
+                "overdue.noName",
+                "overdue.entry",
+                "overdue.entryReadingRoom",
+                "overdue.more",
+            }
+        ),
+        shared=frozenset({"overdue.untitled", *_pair("overdue.days")}),
+        channels=frozenset({Channel.MAIL, Channel.TELEGRAM}),
+    ),
+    "patronOverdue": Message(
+        keys=frozenset(
+            {*_pair("patron.intro"), "patron.entry", *_pair("patron.ask"), "patron.fee", "patron.closing"}
+        ),
+        shared=_GREETING | _DATE | {"overdue.untitled", *_pair("overdue.days")},
+        channels=_MAIL,
+    ),
+    "ready": _notice("ready", shared=frozenset({"ready.entry"})),
+    "lapsing": _notice("lapsing", shared=frozenset({"ready.entry"})),
+    "dueSoon": _notice("dueSoon", own=frozenset({"dueSoon.entry"})),
+    "verify": Message(
+        keys=frozenset({"verify.subject", "verify.body"}), shared=frozenset(), channels=_MAIL, security=True
+    ),
+    "invite": _code_mail("invite"),
+    "reset": _code_mail("reset"),
+    "passwordChanged": Message(
+        keys=frozenset({"passwordChanged.subject", "passwordChanged.body"}),
+        shared=frozenset(),
+        channels=_MAIL,
+        security=True,
+    ),
+    "fileLoan": Message(
+        keys=frozenset(
+            {"fileLoan.subject", "fileLoan.body", "fileLoan.ends", "fileLoan.closing", "time.short"}
+        ),
+        shared=_DATE,
+        channels=_MAIL,
+        security=True,
+    ),
+    "patronSignIn": _page("patronSignIn"),
+    "patronResets": _page("patronResets"),
+}
+
+
+def partition_faults(
+    keys: Iterable[str], messages: Mapping[str, Message], shared: frozenset[str]
+) -> list[str]:
+    """Each key of `keys` no group holds or two hold, or a group names that `keys` lacks.
+
+    The groups are every message's own keys and `shared`. A key a message reads
+    as shared and `shared` lacks is a fault too, or a card would show another's
+    key. Empty when every key is editable in exactly one place.
+    """
+    groups = [*(message.keys for message in messages.values()), shared]
+    held = Counter(key for group in groups for key in group)
+    read_as_shared = {key for message in messages.values() for key in message.shared}
+    named = read_as_shared | set(held)
+    catalogued = set(keys)
+    return sorted(
+        [f"{key}: in no message" for key in catalogued - set(held)]
+        + [f"{key}: in {count} groups" for key, count in held.items() if count > 1]
+        + [f"{key}: not a key" for key in named - catalogued]
+        + [f"{key}: shared but not in SHARED" for key in read_as_shared - shared]
+    )
+
+
+# Refused at import, as `book_columns.py` refuses a column: a key added to the
+# catalogue and classified nowhere would be a sentence no admin can adapt.
+if _faults := partition_faults(ENGLISH, MESSAGES, SHARED):
+    raise RuntimeError(f"mail_text's messages do not partition the catalogue: {_faults}")
+
+
+def placeholders(template: str) -> set[str]:
+    """The field names `template` takes. The rule both catalogues keep and an override meets."""
+    return {field for _, field, _, _ in Formatter().parse(template) if field is not None}
+
+
+class Refusal(StrEnum):
+    """Why `refusal` turns a library's text away."""
+
+    UNKNOWN_KEY = "unknown_key"
+    BRACE = "brace"
+    UNKNOWN_PLACEHOLDER = "unknown_placeholder"
+    MISSING_PLACEHOLDER = "missing_placeholder"
+    FIELD_ACCESS = "field_access"
+    FORMAT_SPEC = "format_spec"
+    EMPTY = "empty"
+    CONTROL = "control"
+    TOO_LONG = "too_long"
+
+
+#: A subject is a mail header line and a Telegram page's first line; a body
+#: under 2,000 keeps the longest page under Telegram's 4,096 units.
+SUBJECT_MAX: Final = 200
+TEXT_MAX: Final = 2000
+
+#: The one field a closing paragraph may name: the library's name from its profile.
+CLOSING_FIELDS: Final = frozenset({"library"})
+
+
+def refusal(key: str, text: str) -> Refusal | None:
+    """Why `text` cannot stand for `key`, or None when `say` can send it.
+
+    **Only what would break the send or reach past `str.format`'s fields**: the
+    words themselves are the library's, so no house rule and no link check is
+    applied (owner, Q281 and Q282). Every placeholder the shipped text takes is
+    required, which is what keeps `{code}` and `{link}` in a security mail. A
+    closing is the exception: shipped blank, it may stay blank, and it takes
+    `{library}` and nothing else (owner, Q280).
+    """
+    if key not in ENGLISH:
+        return Refusal.UNKNOWN_KEY
+    if _is_closing(key):
+        return _closing_refusal(key, text)
+    shipped = placeholders(ENGLISH[key])
+    return _shape_refusal(key, text) or _field_refusal(text, shipped, shipped)
+
+
+def _is_closing(key: str) -> bool:
+    return key.split(".")[-1] == "closing"
+
+
+def _closing_refusal(key: str, text: str) -> Refusal | None:
+    # Blank is the shipped closing and means none is sent, so `empty` does not apply.
+    if not text.strip():
+        return None
+    return _shape_refusal(key, text) or _field_refusal(text, CLOSING_FIELDS, set())
+
+
+def _is_subject(key: str) -> bool:
+    return "subject" in key.split(".")
+
+
+def _shape_refusal(key: str, text: str) -> Refusal | None:
+    subject = _is_subject(key)
+    # A blank greeting would open a mail on an empty line.
+    if not text.strip():
+        return Refusal.EMPTY
+    # A line break in a header makes `EmailMessage` raise, so the mail never leaves.
+    # It splits with `str.splitlines`, which breaks on U+2028 and U+2029 as well
+    # as on control characters: a word processor pastes either.
+    refused = {"Cc", "Zl", "Zp"} if subject else {"Cc"}
+    allowed = "" if subject else "\n"
+    if any(unicodedata.category(char) in refused and char not in allowed for char in text):
+        return Refusal.CONTROL
+    if len(text) > (SUBJECT_MAX if subject else TEXT_MAX):
+        return Refusal.TOO_LONG
+    return None
+
+
+def _field_refusal(text: str, allowed: Set[str], required: Set[str]) -> Refusal | None:
+    try:
+        fields = [
+            (field, spec, conversion)
+            for _, field, spec, conversion in Formatter().parse(text)
+            if field is not None
+        ]
+    except ValueError:
+        return Refusal.BRACE
+    for field, spec, conversion in fields:
+        if found := _one_field_refusal(field, spec, conversion, allowed):
+            return found
+    if required - {field for field, _, _ in fields}:
+        return Refusal.MISSING_PLACEHOLDER
+    return None
+
+
+def _one_field_refusal(
+    field: str, spec: str | None, conversion: str | None, allowed: Set[str]
+) -> Refusal | None:
+    # An attribute or an index walks the object passed; a spec such as
+    # `:>99999999` is a memory bomb. No shipped text uses either.
+    if "." in field or "[" in field:
+        return Refusal.FIELD_ACCESS
+    if spec or conversion:
+        return Refusal.FORMAT_SPEC
+    if field not in allowed:
+        return Refusal.UNKNOWN_PLACEHOLDER
+    return None
+
+
+#: A text this module wrote: what `say` and its helpers return, and the one type a
+#: send takes, so mypy refuses a string written anywhere else on its way out.
+#: Constructed here alone, which `test_house_rules` holds.
+Said = NewType("Said", str)
+
+#: One line of a message: a text this module wrote, or the blank between paragraphs.
+Line = Said | Literal[""]
+
+#: A value from a record, such as a title or a username, filled into a text as it is.
+#: Built by `datum`, which `test_house_rules` holds to no word of its own.
+Datum = NewType("Datum", str)
+
+#: An address for a `{link}` field. Built by `link`, which refuses whitespace.
+Link = NewType("Link", str)
+
+#: What a text's fields take. A bare `str` is not among them, so a word written
+#: in code, a `strftime` month included, is refused by mypy before it is sent.
+FieldValue = Said | Datum | Link | int
+
+
+def datum(value: str) -> Datum:
+    """`value`, read from a record, as a field: a title, a name, a code."""
+    return Datum(value)
+
+
+def link(url: str) -> Link:
+    """`url` as a `{link}` field. Raises `ValueError` on whitespace.
+
+    An address holds none, and a sentence cannot be written without it, so no
+    word reaches a mail as part of a link.
+    """
+    if any(char.isspace() for char in url):
+        raise ValueError("A link holds no whitespace.")
+    return Link(url)
+
+
+def lines(parts: Iterable[Line]) -> Said:
+    """`parts` as one text, a line each."""
+    return Said("\n".join(parts))
+
+
+def stopped(text: Said) -> Said:
+    """`text` ended with a full stop, as a header line is."""
+    return Said(f"{text}.")
+
+
+def head(text: Said, length: int) -> Said:
+    """The first `length` code points of `text`, for a channel with a ceiling."""
+    return Said(text[:length])
+
+
+@dataclasses.dataclass(frozen=True)
+class Voice:
+    """The language a message is written in and the library's own texts in it.
+
+    Built once per run by `voice` and passed down, so a run of many mails reads
+    the settings once and a subject and its body come from one read.
+    `overrides` holds this language's texts only, each already passed by `refusal`.
+    `library` is the name a closing paragraph may sign with.
+    """
+
+    locale: Locale
+    overrides: Mapping[str, str] = dataclasses.field(default_factory=lambda: MappingProxyType({}))
+    library: str = ""
+
+
+def voice(db: Session) -> Voice:
+    """The instance's default language: one household digest has many readers, and a patron has no setting."""
+    return Voice(
+        settings_store.get_locale(db, SettingKey.DEFAULT_LOCALE),
+        library=settings_store.get_raw(db, SettingKey.LIBRARY_NAME).strip(),
+    )
+
+
+def say(voice: Voice, key: str, /, **fields: FieldValue) -> Said:
+    """The `key` sentence, filled from `fields`.
+
+    The library's text in the voice's language first, then the shipped text in
+    that language, then shipped English: an English override never stands in for
+    a sentence German lacks. Raises `KeyError` for a key English lacks and for a
+    placeholder not given.
+    """
+    return Said(_template(voice, key).format(**fields))
+
+
+def _template(voice: Voice, key: str) -> str:
+    return voice.overrides.get(key, CATALOGUES[voice.locale].get(key, ENGLISH[key]))
+
+
+def counted(voice: Voice, key: str, count: int, /, **fields: FieldValue) -> Said:
+    """`say` of `key.one` for one and `key.other` otherwise, with `count` filled.
+
+    The two forms both languages have. A language with more would add its own rule here.
+    """
+    form = "one" if count == 1 else "other"
+    return say(voice, f"{key}.{form}", count=count, **fields)
+
+
+def long_date(voice: Voice, value: date) -> Said:
+    """`value` as a reader in the voice's language writes a date out: 30 November 2026, 30. November 2026.
+
+    From the catalogue rather than `strftime("%B")`, which names the month in the
+    process's C locale, English whatever the library speaks.
+    """
+    month = say(voice, f"month.{value.month}")
+    return say(voice, "date.long", day=value.day, month=month, year=value.year)
+
+
+def short_time(voice: Voice, value: datetime) -> Said:
+    """`value`'s hour and minute as a reader in the voice's language writes them, in UTC: 14:05 UTC."""
+    return say(voice, "time.short", hour=Datum(f"{value.hour:02}"), minute=Datum(f"{value.minute:02}"))
+
+
+def closing(voice: Voice, message: str) -> list[Line]:
+    """The library's closing paragraph for `message` and the blank line before it, or nothing.
+
+    `message` is the key family, `patron` for `patron.closing`. Shipped blank in
+    every language, so a mail gains one only where the library wrote it. Nothing
+    too for a closing naming `{library}` on an instance with no library name,
+    which would otherwise end the mail on a sentence missing its last word.
+    """
+    key = f"{message}.closing"
+    if not voice.library and "library" in placeholders(_template(voice, key)):
+        return []
+    text = say(voice, key, library=Datum(voice.library))
+    return ["", text] if text.strip() else []
+
+
+def amount(voice: Voice, minor: int, currency: str) -> Datum:
+    """`minor` units of `currency` as a reader in the voice's language writes them: 2.50 EUR, 2,50 EUR.
+
+    The code rather than a symbol, after the amount in either language; the
+    screens write English as `EUR 2.50`, so the two differ there. No
+    grouping of thousands: a fee a notice names is a few late days, and a
+    separator the reader's language does not use would read as the decimal one.
+    Integer arithmetic, not a float, so no amount is ever a cent off.
+    """
+    digits = exponent(currency)
+    whole, part = divmod(minor, 10**digits)
+    point = "," if voice.locale is Locale.DE else "."
+    units = f"{whole}{point}{part:0{digits}d}" if digits else str(whole)
+    return Datum(f"{units} {currency}")

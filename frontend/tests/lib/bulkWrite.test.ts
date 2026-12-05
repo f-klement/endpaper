@@ -363,6 +363,12 @@ function writersIn(ast: Node): Set<string> {
  * `for` keyword: `bodies.reduce(async (p, b) => { await p; await post(b) },
  * Promise.resolve())` is a sequential write of a whole shelf and holds no loop
  * statement at all.
+ *
+ * A third shape is a known blind spot: a function that calls itself is not
+ * read as repetition, so a recursive walk of writes passes both rules. It is
+ * left because the guard protects a shelf's worth of writes, and the one
+ * deliberate recursion, `underTheCap` in `src/lib/welcomeImage.ts`, is at most
+ * three encodes of one local image and writes nothing.
  */
 function offences(
   source: string,

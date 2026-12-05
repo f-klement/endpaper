@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 
 import App from "./app/App";
+import { watchChunkLoads } from "./app/chunkLoads";
 import { applyAppearance, patternFor, readCachedAppearance } from "./theme";
 import "./index.css";
 
@@ -18,6 +19,9 @@ import "./index.css";
 // account's stored preference as soon as the session is known.
 const bootAppearance = readCachedAppearance();
 applyAppearance(bootAppearance, patternFor(bootAppearance.wallpaper));
+
+// Before the first render, which may already be opening a page's chunk.
+watchChunkLoads(window);
 
 const container = document.getElementById("root");
 if (!container) {

@@ -187,7 +187,7 @@ class Reading:
         from and the reason a debugging session on a developer's machine can
         raise `OperationalError` where CI and production would not.
 
-        **6** callers, and **none** of them is the size of the library:
+        **None** of its callers is the size of the library:
 
         | Caller | Bounded by |
         |---|---|
@@ -209,17 +209,12 @@ class Reading:
         stops it going stale the way its two predecessors did, one counting
         two library sized callers and one claiming none.
 
-        **A caller is a function, not a call**, which is why the count above
-        says callers. The pass keys a row on the enclosing function, so two
-        calls in one body are one row. **The two numbers coincide today**,
-        because each of the six bodies calls once; the word is what stays
-        right when one of them calls twice.
+        **A caller is a function, not a call**: the pass keys a row on the
+        enclosing function, so two calls in one body are one row.
 
-        **What that pass checks is the first column and the count above it.**
-        The bound in the second column is prose, except for the one figure the
-        concluding paragraph turns on, which is pinned below. A caller that
-        keeps its row while quietly losing its bound is outside what any test
-        here sees.
+        **What that pass checks is the first column.** The bound in the second
+        column is prose. A caller that keeps its row while quietly losing its
+        bound is outside what any test here sees.
 
         **The export was the second library sized caller and is not any
         more.** It resolved the whole visible shelf and asked here for a
@@ -231,23 +226,15 @@ class Reading:
         as columns and serialises nothing, so it no longer reaches
         `books_to_out` at all. What is left of `books_to_out` is a page for
         `list_books`, `list_trash` and the loans list, bounded by
-        `MAX_PAGE_SIZE`, and a copy group for `list_copies`, which is one row
+        `MAX_PAGE_SIZE`, and an instance for `list_copies`, which is one row
         for almost every Book.
 
         So the ceiling of 32,766 is no longer reachable from any route: the
-        largest call here is a bulk mark of **500** ids. **That figure is
-        `BulkRequest.book_ids`'s own maximum and is read back off the schema**
-        by the same test, because both of this analysis's historical failures
-        were in the conclusion under the table rather than in the roster, and
-        a conclusion whose only number is unpinned is the shape that failed
-        twice. **It appears once in this docstring and the test holds it to
-        once**, since the table cell above used to carry a second copy that
-        the pin did not reach: the bound belongs in one sentence and the cell
-        names the schema instead. It is written
-        down because the bound is real and a future caller could walk into it,
-        not because anything is near it. If one does, the fix is a temporary
-        table, not a bigger IN, which is the same answer `Shelf.matching`
-        gives.
+        largest call here is a bulk mark, bounded by `BulkRequest.book_ids`'s
+        own maximum. It is written down because the bound is real and a future
+        caller could walk into it, not because anything is near it. If one
+        does, the fix is a temporary table, not a bigger IN, which is the same
+        answer `Shelf.matching` gives.
         """
         ids = frozenset(book_ids)
         rows: dict[int, UserBook] = {}

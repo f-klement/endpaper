@@ -1,0 +1,895 @@
+"""The circulation desk's rules: which copies a scan names, the loan terms, and
+how long loan history is kept.
+
+The routes are `routers/loans.py`'s desk and circulation routes; the writes to
+a loan row are `lending.py`'s. This module decides what they are asked to do.
+
+## A scan names copies, not a copy
+
+A scanner delivers a string and nothing else, so the desk takes **either** an
+accession number or an ISBN from the first request (ticket 25), and
+`accession.classify` tells them apart by shape before any lookup. An accession
+number names one copy, and so does a copy's existing number, the one it
+carried before this app (ticket 830). An ISBN names a title, and a library without a label
+printer scans nothing else, so a scan answers every copy it matches and the
+desk picks: that is the primary path for an equipment free library, not a
+fallback.
+
+## Loan terms follow the shelf, then the borrower's category
+
+A loan's terms split in two by what each is about. **The item half**, the
+period and the renewals, comes from the first row found of `(category,
+collection)`, `(default, collection)`, `(category, default)`, `(default,
+default)`: the copy's collection outranks the borrower's category (owner,
+Q192), so a short shelf stays short for a category with terms of its own, and
+a cell is where an exception goes. **The borrower half**, the open loan and
+open request limits, is the category's alone (Q194): `(category, default)`,
+then `(default, default)`. A key the borrower or the copy lacks is skipped.
+`_precedence` is the one spelling, and it differs from `fees._precedence` on
+purpose: a fee is about who pays, a period about the thing borrowed.
+
+Each half falls back a whole row at a time, never a field at a time (owner,
+Q140): a null in a row means "no due date" or "no limit", not "inherit". A
+copy of the fallback made at opt in does not follow a later change to it. In
+library mode members and admins borrow under the category
+`SettingKey.MEMBER_LOAN_CATEGORY` names, else the default. In a household no
+category and no collection is read, and a typed name or a member follows no
+terms but the renewals cap (design section 3): `borrower_terms`.
+
+## A due date never lands on a closed day
+
+A due date the desk computes, at issue, at a renewal and at an approval, moves to
+the next day the library is open (`due_at`, `on_an_open_day`), by the closed
+days an overdue fee skips (`OpeningHours.closed_on`), as calendar dates in the
+library's zone (`fees.zone`). **Library mode with hours and a zone only**: a
+household, a library with no table and one with no zone chosen keep the plain
+date. With no zone there is no local date to read, and west of Greenwich the
+UTC date turns over before the local one does, so it would move a loan due in
+the evening of an open day. A date typed by the lender stays the lender's at issue. When an admin
+closes the library on a day, `move_off_closed_days` moves the loans already out
+that fall due on it, a typed date included: no column says which date was typed.
+
+## Retention deletes nothing until somebody has read the count
+
+A household keeps loan history; a library keeps it for `LIBRARY_RETENTION_DAYS`
+unless an admin chose otherwise. Either way **no loan is deleted until an admin
+has applied a period**, so switching library mode on, which says nothing about
+deleting data, deletes nothing by itself. **And a period that would delete
+loans sooner than the one in force asks for their count first**, every time,
+not only the first: `set_retention`.
+
+## What a deleted loan leaves behind
+
+A loan the prune or a purge deletes is counted into its item's month,
+`models.CirculationMonth`, from the rows the delete returned and in the same
+transaction (`lending._delete_counting`); a private Book's loans are counted
+nowhere. `statistics` reads those counts for an admin, years after the loans
+are gone.
+"""
+
+import logging
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from typing import Final, Literal
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+import accession
+import digital_loans
+import fees
+import isbn
+import lending
+import settings_store
+from database import hold_book_ceilings
+from enums import LendingWillingness, OwnershipStatus, PickupSource, SettingKey
+from models import (
+    PICKUP_HOLD_DEFAULT_DAYS,
+    RETENTION_MAX_DAYS,
+    Book,
+    Loan,
+    LoanRule,
+    Patron,
+    Pickup,
+    User,
+)
+from schemas.library import OpeningHours
+from shelf import Shelf, held_copies_of
+
+logger = logging.getLogger(__name__)
+
+#: How many days past a closed one the next open day is looked for. **A year
+#: and a day**: a dated exception may open a day of a week that is otherwise
+#: closed, and exceptions are entered for the year ahead. Past it, a library
+#: closed every day finds none and the due date stands, rather than the search
+#: running for ever.
+OPEN_DAY_SEARCH_DAYS: Final = 366
+
+#: The most copies one scan answers. A title held in more copies than this is
+#: an inventory, not a desk's choice, and the desk scans its label instead.
+COPIES_MAX: Final = 50
+
+#: How long a library keeps a returned loan when nobody chose. Short, because a
+#: library holds loan history as a liability rather than as memory, and long
+#: enough to answer "did this come back?" a quarter later (owner, 2026-11-23).
+LIBRARY_RETENTION_DAYS: Final = 90
+
+#: What `SettingKey.LOAN_RETENTION` holds for "keep every loan".
+FOREVER: Final = "forever"
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One set of loan terms. `models.LoanRule` says what each field means."""
+
+    loan_period_days: int | None
+    renewals_allowed: int
+    max_concurrent_loans: int | None
+    max_open_requests: int | None
+    pickup_hold_days: int = PICKUP_HOLD_DEFAULT_DAYS
+
+
+#: The rule an empty `loan_rules` table reads as: four weeks, two renewals, no
+#: limit on how many loans one patron holds, and five live requests. **The
+#: five is a bound, not a preference**: a `requested` pickup never lapses
+#: (pickup design of ticket 825, section 1), so with none one patron could put
+#: aside the first copy of every title. Migration `f841c5a2d9e7` wrote it on
+#: every borrower row that named none; an admin may clear it on the terms screen.
+DEFAULT_RULE: Final = Rule(
+    loan_period_days=28, renewals_allowed=2, max_concurrent_loans=None, max_open_requests=5
+)
+
+
+class UnreadableCode(ValueError):
+    """A scanned string no copy and no book can carry, by its shape alone."""
+
+
+@dataclass(frozen=True)
+class Scan:
+    """What a scan read, and the copies it names that this viewer may see."""
+
+    reading: accession.Reading
+    copies: list[Book]
+
+
+def desk_ownerships(*, returning: bool) -> tuple[OwnershipStatus, ...]:
+    """The ownerships a desk action resolves: an owned copy, and for a return a
+    lost one too, which the return finds (ticket 844). A checkout or a renewal
+    never resolves a lost copy, so it is the 404 an absent one is."""
+    if returning:
+        return (OwnershipStatus.OWNED, OwnershipStatus.LOST)
+    return (OwnershipStatus.OWNED,)
+
+
+def copies(shelf: Shelf, code: str, *, lendable: bool = True, returning: bool = False) -> Scan:
+    """The copies a scanned or typed `code` names, oldest first.
+
+    **Through the Shelf**, so a copy private to somebody else, or in the trash,
+    is not found: a scan answers what an id in the path answers. **The desk
+    asks for `lendable` copies**, owned and physical: a wishlist row sharing the
+    ISBN is not on the shelf to be lent, and a digital copy is requested rather
+    than lent (`lending.is_requested_not_lent`). Maintenance asks for every
+    copy, because the record it opens is one to correct whatever its status,
+    and a copy maintenance cannot reach could never be put right. A desk
+    return asks for `returning` as well, so a lost copy is found
+    (`desk_ownerships`). The caller passes the Shelf, so the one way past a joined station's
+    narrowing is a Shelf built by `Shelf.at_the_desk`, whose callers are
+    counted, and never a keyword here.
+    """
+    reading = accession.classify(code)
+    if lendable:
+        shelf = shelf.where(Book.ownership.in_(desk_ownerships(returning=returning)))
+    found = _named(shelf, code, reading).limited(COPIES_MAX, Book.id.asc())
+    if not lendable:
+        return Scan(reading=reading, copies=list(found))
+    return Scan(reading=reading, copies=[book for book in found if not lending.is_requested_not_lent(book)])
+
+
+def _named(shelf: Shelf, code: str, reading: accession.Reading) -> Shelf:
+    """`shelf` narrowed to what `code` names, or `UnreadableCode` where it names nothing by its shape.
+
+    An ISBN names every copy under any stored form of it. A label, or a code a
+    copy may carry as its existing number (`accession.existing_number`), names
+    the copy carrying it in either column (`Shelf.labelled`). **Decided by
+    shape alone**: an existing number no visible copy carries answers no
+    copies rather than 400, so the answer never tells a private copy's number
+    from one nobody holds. A card names no copy, and a misread label, card or
+    ISBN is unreadable, which is what its check digit is for.
+    """
+    if reading == "isbn":
+        return shelf.where(Book.isbn.in_(isbn.equivalent_forms(accession.without_wedge_noise(code))))
+    typed = accession.without_wedge_noise(code) if reading == "accession" else accession.existing_number(code)
+    if typed is None:
+        raise UnreadableCode(code)
+    return shelf.labelled(typed)
+
+
+#: One key of the terms: a patron category and a collection, None for the
+#: default on either side.
+RuleKey = tuple[int | None, int | None]
+
+
+def terms_for(db: Session, category_id: int | None, collection_id: int | None = None) -> Rule:
+    """The loan terms a borrower in `category_id` borrows a copy filed in
+    `collection_id` under: the item half and the borrower half, each the first
+    row found in its own order (module docstring), else `DEFAULT_RULE`'s.
+
+    A patron with no category and a copy on no shelf pass None; who passes
+    what is `borrower_terms`. Every door reads this rather than a row, so the
+    order and the fallback have one spelling: `_precedence`.
+    """
+    rows = _keyed(db, category_id, collection_id)
+    item = _first(rows, _precedence(category_id, collection_id))
+    limits = _first(rows, _precedence(category_id, None))
+    return replace(
+        limits[1], loan_period_days=item[1].loan_period_days, renewals_allowed=item[1].renewals_allowed
+    )
+
+
+def item_terms(
+    db: Session, category_id: int | None, collection_id: int | None
+) -> tuple[RuleKey | None, Rule]:
+    """The item half for one key and the key it came from, None for
+    `DEFAULT_RULE`: what the terms screen shows a key without a row of its own."""
+    return _first(_keyed(db, category_id, collection_id), _precedence(category_id, collection_id))
+
+
+def _keyed(db: Session, category_id: int | None, collection_id: int | None) -> dict[RuleKey, LoanRule]:
+    """The rows any key of this pair's two orders names, in one statement."""
+    category = LoanRule.category_id.is_(None) | (LoanRule.category_id == category_id)
+    shelf = LoanRule.collection_id.is_(None) | (LoanRule.collection_id == collection_id)
+    rows = db.scalars(select(LoanRule).where(category, shelf))
+    return {(row.category_id, row.collection_id): row for row in rows}
+
+
+def _precedence(category_id: int | None, collection_id: int | None) -> list[RuleKey]:
+    """The keys in the order the item half asks them, each once. **The
+    collection before the category** (owner, Q192). With no collection it is
+    the borrower half's order; with no category the first is the second."""
+    keys: list[RuleKey] = [
+        (category_id, collection_id),
+        (None, collection_id),
+        (category_id, None),
+        (None, None),
+    ]
+    return list(dict.fromkeys(keys))
+
+
+def _first(rows: dict[RuleKey, LoanRule], order: list[RuleKey]) -> tuple[RuleKey | None, Rule]:
+    found = next((key for key in order if key in rows), None)
+    return (None, DEFAULT_RULE) if found is None else (found, _as_rule(rows[found]))
+
+
+def _as_rule(row: LoanRule) -> Rule:
+    return Rule(
+        loan_period_days=row.loan_period_days,
+        renewals_allowed=row.renewals_allowed,
+        max_concurrent_loans=row.max_concurrent_loans,
+        max_open_requests=row.max_open_requests,
+        pickup_hold_days=row.pickup_hold_days,
+    )
+
+
+def own_terms(db: Session, category_id: int | None, collection_id: int | None = None) -> Rule | None:
+    """The terms this key opted in to, or None where it falls back."""
+    row = _row(db, category_id, collection_id)
+    return None if row is None else _as_rule(row)
+
+
+def keyed_by_collection(db: Session) -> list[LoanRule]:
+    """Every row naming a collection, a collection's own and the cells, by id."""
+    return list(db.scalars(select(LoanRule).where(LoanRule.collection_id.is_not(None)).order_by(LoanRule.id)))
+
+
+def borrower_terms(
+    db: Session, patron_id: int | None, user_id: int | None, *, collection_id: int | None
+) -> Rule | None:
+    """The terms a loan to this borrower of a copy filed in `collection_id`
+    follows, as they stand now: a patron id or a user id, the other None. None
+    where the loan follows no terms.
+
+    * **A patron**: in library mode, `terms_for` their category and the copy's
+      collection. **The default alone in a household**, whatever the patron
+      or the shelf carries: a library switched back keeps its patrons'
+      categories and its shelves' terms, and a household can neither see nor
+      edit either, so lending under them there would follow a row its admin
+      cannot reach.
+    * **A member or an admin**: in library mode, `terms_for` the category
+      `member_category` names and the copy's collection. **None in a
+      household**, where members lend to each other and a limit or a filled
+      due date would be a regression (design section 3).
+    * **A typed name**: None.
+    """
+    if not settings_store.library_mode(db):
+        return None if patron_id is None else terms_for(db, None)
+    if patron_id is not None:
+        return terms_for(db, _patron_category(db, patron_id), collection_id)
+    if user_id is not None:
+        return terms_for(db, member_category(db), collection_id)
+    return None
+
+
+#: Why a patron may not ask for a title now, as `may_file` answers it: a card
+#: past its `expires_on`, fees at the block, a copy of the title out to them,
+#: at the request limit, or already holding a live request for the title.
+RequestRefusal = Literal[
+    "card_expired", "fee_blocked", "already_has_it", "request_limit", "already_requested"
+]
+
+
+def may_file(db: Session, patron_id: int, instance_id: int, now: datetime) -> RequestRefusal | None:
+    """Whether this patron may ask for a copy of this title at `now`; the refusal, else None.
+
+    **One function for every door a patron asks through** (design 2 of ticket
+    825, section 8): the signed in request here, the card typed at a Lectern
+    later. **The card first**: an expired card and one at the fee block are
+    refused, as section 6 lists them beside the limit, so a request never
+    takes a copy off the shelf that the desk would refuse at collection.
+    **Then a title out to them**: a copy on loan to the patron is refused
+    `already_has_it` whether or not another is in, so the ask never puts a
+    second copy aside where `lending.place_hold` would refuse a place.
+    **Then the count**: one live request per title, and no more live requests
+    than the patron's terms allow (`request_limit`), none where they name
+    none. A live request is a live
+    pickup holding a copy for them, whichever door filed it
+    (`lending.live_pickups_for`), so a lapsed one counts no more, **or a
+    waiting hold**, their place in the title's queue
+    (`lending.open_requests_of`). The caller holds the patron's row first, so
+    two requests at once count each other on Postgres.
+    """
+    return (
+        _card_refusal(db, patron_id, now)
+        or _out_to_them(db, patron_id, instance_id)
+        or _count_refusal(db, patron_id, instance_id, now)
+    )
+
+
+def _card_refusal(db: Session, patron_id: int, now: datetime) -> RequestRefusal | None:
+    """`card_expired` past the card's last day where the library is, `fee_blocked` at the block, else None."""
+    expires_on = db.scalar(select(Patron.expires_on).where(Patron.id == patron_id))
+    if expires_on is not None and expires_on < library_today(db, now):
+        return "card_expired"
+    return "fee_blocked" if fees.at_the_limit(db, patron_id) else None
+
+
+def _out_to_them(db: Session, patron_id: int, instance_id: int) -> RequestRefusal | None:
+    """`already_has_it` where a copy of this title the public sees is on loan to the patron, else None.
+
+    Over the public copies, as `withdraw_request` reads them: a loan of a
+    private copy is not the public title's to know, as `lending.place_hold`
+    reads only the copies a hold could bind. Without it a patron with the
+    title out has a second copy put aside whenever one is in.
+    """
+    copies = Shelf.seen_by_the_public(db).where(Book.instance_id == instance_id).select(Book.id).all()
+    loans = lending.Loans.open_on(db, [row.id for row in copies]).values()
+    return "already_has_it" if any(loan.loaned_to_patron_id == patron_id for loan in loans) else None
+
+
+def library_today(db: Session, now: datetime) -> date:
+    """The date at naive UTC `now` where the library is, or in UTC where it names no zone."""
+    zone = fees.zone(db)
+    return now.date() if zone is None else now.replace(tzinfo=UTC).astimezone(zone).date()
+
+
+def _count_refusal(db: Session, patron_id: int, instance_id: int, now: datetime) -> RequestRefusal | None:
+    """`already_requested` or `request_limit` from the patron's live pickups and waiting holds, else None.
+
+    **A waiting hold is a request** (ticket 843, design section 3): it is the
+    patron in the title's queue, so a second ask for the title is refused as
+    one, and it counts against the limit as a copy put aside does
+    (`lending.open_requests_of`).
+    """
+    live = lending.live_pickups_for(db, patron_id, now)
+    asked = instance_id in _titles_of(db, [pickup.book_id for pickup in live])
+    if asked or lending.waits_for(db, patron_id, instance_id, now):
+        return "already_requested"
+    at_the_limit = lending.at_the_request_limit(db, patron_id, request_limit(db, patron_id), now)
+    return "request_limit" if at_the_limit else None
+
+
+def request_limit(db: Session, patron_id: int) -> lending.RequestLimit:
+    """How many live requests this patron may hold: their terms' `max_open_requests`, None for none.
+
+    **Every request door reads the figure here** (ticket 841, phase 5), and
+    `lending.Placing` takes nothing else: the patron's own at home or at a
+    Lectern through `may_file` and `routers/patron._join_the_queue`, the
+    desk's through `routers/loans._placing`, so no two doors can hold one
+    patron to two figures. **A request names a title, not a copy**, so no
+    shelf's terms apply to it.
+    """
+    terms = borrower_terms(db, patron_id, None, collection_id=None)
+    return lending.RequestLimit(None if terms is None else terms.max_open_requests)
+
+
+def withdraw_request(db: Session, patron_id: int, instance_id: int, now: datetime) -> int:
+    """Cancel the patron's own live request for this title, releasing its copy; how many closed. Flushed.
+
+    The patron's bound on what `may_file` lets them hold: a request they no
+    longer want frees its copy at once rather than waiting on the inbox. Read
+    through the public Shelf, as `copy_to_put_aside` chose the copy. **Their
+    place in the title's queue too** (ticket 843), since the same ask placed
+    it where no copy was in.
+    """
+    copies = Shelf.seen_by_the_public(db).where(Book.instance_id == instance_id).select(Book.id).all()
+    released = lending.cancel_for_patron(db, patron_id, [row.id for row in copies], now)
+    return released + lending.withdraw_hold(db, patron_id, instance_id, now)
+
+
+def _titles_of(db: Session, book_ids: list[int]) -> set[int]:
+    """The titles these copies are of, read through the public Shelf; empty for no copies."""
+    if not book_ids:
+        return set()
+    rows = Shelf.seen_by_the_public(db).where(Book.id.in_(book_ids)).select(Book.instance_id).all()
+    return {row.instance_id for row in rows}
+
+
+def copy_to_put_aside(
+    db: Session, instance_id: int, now: datetime, passing: Collection[int] = ()
+) -> Book | None:
+    """The copy of this title a patron's request puts aside: the first in, by shelf, that a patron may borrow.
+
+    **Bound at request time** (pickup design, section 1), so the fetcher has a
+    shelf to walk to. A held copy (`shelf.held_copies_of`, the one answer to
+    "is it in" a reader sees), not out at `now` (`lending.unavailable_on`), in
+    shelf order: its place, then its id. **Only a copy a patron's collection
+    would end in a loan**: not a file, not a copy the library does not lend or
+    keeps reserved, restricted or for approval, since an approval copy waits on
+    an admin rather than a fetcher (Q96). **A copy that may go home before a
+    reading room one** (`lending.home_first`, ticket 848): a reading room copy
+    is offered only where no other copy is in, and is lent for the day once
+    collected. None where no copy qualifies.
+    `passing` names copies to pass over, as one just taken by another request.
+    """
+    held = sorted(held_copies_of(db, [instance_id]), key=lambda copy: (copy.location or "", copy.id))
+    out = lending.unavailable_on(db, [copy.id for copy in held], now)
+    candidates = [copy.id for copy in held if copy.id not in out and copy.id not in passing]
+    if not candidates:
+        return None
+    books = {book.id: book for book in Shelf.seen_by_the_public(db).where(Book.id.in_(candidates)).all()}
+    borrowable = [books[i] for i in candidates if i in books and _a_patron_may_borrow(books[i])]
+    return next(iter(lending.home_first(borrowable)), None)
+
+
+def _a_patron_may_borrow(book: Book) -> bool:
+    """Whether a lend of this copy to a patron passes with no admin's word and no acknowledgement."""
+    if lending.is_requested_not_lent(book) or book.lending == LendingWillingness.NEVER:
+        return False
+    return not (lending.is_reserved(book) or lending.is_restricted(book) or lending.needs_approval(book))
+
+
+#: How many copies a Not found tries before it gives up passing a pickup on:
+#: each it tries was read in and was taken meanwhile by another request.
+_PASS_ON_TRIES: Final = 3
+
+
+def not_found(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -> Pickup | None:
+    """Close a pickup as not found and pass it to the next copy in; the new pickup, else None. Flushed.
+
+    **The next copy in by shelf** (Q102), as the request door binds one
+    (`copy_to_put_aside`), held before it is put aside. **An approval's
+    pickup is not passed on**: an admin approved that copy, and another one
+    would be an approval nobody gave. Where none is passed, a hold the
+    pickup filled waits again at its old place (`lending.release_hold`), so
+    the next copy back reaches that patron first.
+    """
+    lending.not_found(db, pickup, now, by_user_id)
+    passed = None if pickup.source == PickupSource.APPROVAL else _pass_on(db, pickup, now)
+    if passed is None:
+        lending.release_hold(db, [pickup])
+    return passed
+
+
+def _pass_on(db: Session, closed: Pickup, now: datetime) -> Pickup | None:
+    """`closed`'s pickup filed on the first copy still in once held, passing over the one not found."""
+    passing = [closed.book_id]
+    for _ in range(_PASS_ON_TRIES):
+        copy = copy_to_put_aside(db, closed.book.instance_id, now, passing=passing)
+        if copy is None:
+            return None
+        passed = lending.pass_on(db, closed, copy.id, now) if hold_book_ceilings(db, copy.id) else None
+        if passed is not None:
+            return passed
+        passing.append(copy.id)
+    return None
+
+
+def put_back(db: Session, pickup: Pickup, now: datetime) -> Pickup | None:
+    """Close a copy's put back task, then put it aside for its queue; the pickup filed, else None. Flushed.
+
+    **The copy meets the queue before it goes to the shelf** (843 design,
+    section 2): where a patron waits, `lending.capture` files their pickup on
+    it and the desk keeps it in hand for them. **Held before the task is
+    read**, as a lend holds its copy before it reads whether it is out, so a
+    loan racing the put back cannot also pass. `lending.PickupRefused` where
+    there is nothing to put back, having filed nothing.
+    """
+    hold_book_ceilings(db, pickup.book_id)
+    lending.put_back(db, pickup, now)
+    return lending.capture(db, pickup.book, now, library_today=library_today(db, now))
+
+
+def hold_days(db: Session, pickup: Pickup) -> int:
+    """How many days `pickup`'s copy waits on the counter once ready: its borrower's terms (owner, Q103).
+
+    `borrower_terms` for a patron or a member, read now and fixed into
+    `expires_at` by the caller; the default terms for a typed name, which
+    follows none.
+    """
+    terms = borrower_terms(
+        db, pickup.loaned_to_patron_id, pickup.loaned_to_user_id, collection_id=pickup.book.collection_id
+    )
+    return (terms or terms_for(db, None)).pickup_hold_days
+
+
+def ready_until(db: Session, ready_at: datetime, days: int) -> datetime:
+    """When a copy made ready at `ready_at` lapses: closing time on the last day, moved off closed days.
+
+    **The last day is `days` on, where the library is, or the first open day
+    after it** (Q103), so a hold never lapses over a closed weekend; it runs
+    to that day's last closing time. Where no hours or no zone are stored, or
+    in a household, to the end of the plain day in the library's zone, else
+    UTC. Naive UTC in and out, as `Pickup.expires_at` holds it.
+    """
+    zone = fees.zone(db) or UTC
+    last = _local_date(ready_at, zone) + timedelta(days=days)
+    calendar = _calendar(db)
+    closes = None if calendar is None else _closing_time(calendar[0], last)
+    if closes is None:
+        local = datetime.combine(last + timedelta(days=1), time(), tzinfo=zone)
+    else:
+        local = datetime.combine(closes[0], closes[1], tzinfo=zone)
+    return local.astimezone(UTC).replace(tzinfo=None)
+
+
+def _closing_time(hours: OpeningHours, day: date) -> tuple[date, time] | None:
+    """The first open day from `day` on and when its last span closes, or None where none is near."""
+    open_day = first_open_day(day, hours.closed_on)
+    if open_day is None:
+        return None
+    return open_day, time.fromisoformat(hours.spans_on(open_day)[-1].closes)
+
+
+def fallback_terms(db: Session, collection_id: int | None) -> Rule:
+    """The terms a loan following none (`borrower_terms` None) renews and is
+    approved under: the copy's shelf with no category in library mode, the
+    default alone in a household, as a patron there reads."""
+    return terms_for(db, None, collection_id if settings_store.library_mode(db) else None)
+
+
+def _patron_category(db: Session, patron_id: int) -> int | None:
+    return db.scalar(select(Patron.category_id).where(Patron.id == patron_id))
+
+
+def member_category(db: Session) -> int | None:
+    """The category members and admins borrow under in library mode, or None
+    for the default terms. A stored value that is not an id reads as None."""
+    stored = settings_store.get_raw(db, SettingKey.MEMBER_LOAN_CATEGORY).strip()
+    return int(stored) if stored.isascii() and stored.isdecimal() else None
+
+
+def name_member_category(db: Session, category_id: int | None) -> None:
+    """Name the category members and admins borrow under, None for the default.
+    The caller has refused an unknown or a retired category. Commits."""
+    stored = None if category_id is None else str(category_id)
+    settings_store.set_value(db, SettingKey.MEMBER_LOAN_CATEGORY, stored)
+
+
+def set_rule(
+    db: Session, new: Rule, category_id: int | None = None, collection_id: int | None = None
+) -> None:
+    """Replace the terms for one key, None being the default on either side.
+    Writes the key's one row, creating it the first time. A key naming a
+    collection carries no limits (`ck_loan_rules_shelf_sets_no_limits`), so
+    the caller passes None for both. Does not commit."""
+    row = _row(db, category_id, collection_id)
+    if row is None:
+        row = LoanRule(category_id=category_id, collection_id=collection_id)
+        db.add(row)
+    row.loan_period_days = new.loan_period_days
+    row.renewals_allowed = new.renewals_allowed
+    row.max_concurrent_loans = new.max_concurrent_loans
+    row.max_open_requests = new.max_open_requests
+    row.pickup_hold_days = new.pickup_hold_days
+
+
+def remove_terms(db: Session, category_id: int | None, collection_id: int | None = None) -> None:
+    """Return one key to what it falls back to by deleting its row. Does not commit."""
+    row = _row(db, category_id, collection_id)
+    if row is not None:
+        db.delete(row)
+
+
+def category_gone(db: Session, category_id: int) -> None:
+    """Delete every row naming a category being retired, its cells included,
+    in the retirement's transaction. Does not commit."""
+    db.execute(delete(LoanRule).where(LoanRule.category_id == category_id))
+
+
+def collection_gone(db: Session, collection_id: int) -> None:
+    """Delete every row naming a collection being deleted, in the delete's
+    transaction: `loan_rules.collection_id` deletes nothing by itself, so
+    without this the collection's delete fails on the foreign key. Its copies
+    then read the category half. Does not commit."""
+    db.execute(delete(LoanRule).where(LoanRule.collection_id == collection_id))
+
+
+def _row(db: Session, category_id: int | None, collection_id: int | None) -> LoanRule | None:
+    # The session does not autoflush (`database.SessionLocal`), so a row set
+    # earlier in this transaction is flushed before it is looked for. Without
+    # it a second `set_rule` for one key adds a second row and `remove_terms`
+    # misses the first.
+    db.flush()
+    return _keyed(db, category_id, collection_id).get((category_id, collection_id))
+
+
+def due_at(db: Session, issued: datetime, current: Rule) -> datetime | None:
+    """When a loan issued at the desk at `issued` is due, or None for no due
+    date: the loan period on, then onto an open day (`on_an_open_day`)."""
+    if current.loan_period_days is None:
+        return None
+    return on_an_open_day(db, issued + timedelta(days=current.loan_period_days))
+
+
+#: When a reading room loan is due where the hours give no closing that is
+#: still ahead: the day's last minute, local (owner, Q196 of ticket 848).
+_LAST_MINUTE: Final = time(23, 59)
+
+
+def reading_room_due(db: Session, now: datetime) -> datetime:
+    """When a reading room loan issued at `now` is due: the library's last
+    closing that day in its zone, else 23:59 local (owner, Q196 of ticket 848).
+
+    **23:59 where the day is closed, where no hours are stored, in a household,
+    and where the last closing has already passed**: staff may lend on a
+    closed day or after hours. **And never before `now`**: a lend in the day's
+    last minute is due as it is issued, not before, so no loan is overdue at
+    the desk. **The hours are read only as `_calendar` reads them**, with the
+    zone the library profile saves beside them (owner, Q239); with no zone
+    stored, 23:59 UTC. **Never moved by `on_an_open_day`**: it is due today by definition.
+    Naive UTC in and out, as `Loan.due_at` holds it.
+    """
+    zone = fees.zone(db)
+    local = now.replace(tzinfo=UTC).astimezone(zone or UTC)
+    due = datetime.combine(local.date(), _closing_on(_calendar(db), local.date()), tzinfo=local.tzinfo)
+    if due <= local:
+        due = datetime.combine(local.date(), _LAST_MINUTE, tzinfo=local.tzinfo)
+    return max(due.astimezone(UTC).replace(tzinfo=None), now)
+
+
+def _closing_on(calendar: tuple[OpeningHours, tzinfo] | None, day: date) -> time:
+    """The calendar's last closing on `day`, or `_LAST_MINUTE` where it gives
+    none: no calendar (`_calendar`), or a closed day."""
+    closes = None if calendar is None else calendar[0].closing_on(day)
+    return _LAST_MINUTE if closes is None else time.fromisoformat(closes)
+
+
+def on_an_open_day(db: Session, due: datetime) -> datetime:
+    """`due`, or where its date is a closed day the same hour on the next open
+    one. Naive UTC in and out, as `Loan.due_at` holds it."""
+    calendar = _calendar(db)
+    if calendar is None:
+        return due
+    hours, zone = calendar
+    return _onto_open_day(due, hours.closed_on, zone)
+
+
+def move_off_closed_days(db: Session, admin: User, days: Collection[date], now: datetime) -> int:
+    """Move each open loan this admin sees, due from `now` on and on one of
+    `days` the library is closed, onto the next open day; how many moved.
+
+    **Only a closed day moves a loan**, read from the hours as stored, so the
+    closure form calls this after its save and a second call moves nothing.
+    A loan already overdue keeps its date: moving it would cancel the fee it
+    accrues. A date the lender typed moves like a computed one; a reading room
+    loan never moves (`_due_on`). **A loan of a
+    member's private copy keeps its date**, since the loans are read through
+    the Shelf and the admin does not see it; the count answered leaves it out.
+    Does not commit.
+    """
+    calendar = _calendar(db)
+    if calendar is None:
+        return 0
+    hours, zone = calendar
+    moved = 0
+    for loan, due in _due_on(db, admin, {day for day in days if hours.closed_on(day)}, now, zone):
+        later = _onto_open_day(due, hours.closed_on, zone)
+        if later != due:
+            lending.reschedule(loan, later)
+            moved += 1
+    return moved
+
+
+def closed_days_due(db: Session, admin: User, now: datetime) -> list[date]:
+    """The days from today on that the stored hours close by a dated exception
+    and on which a loan out this admin sees is still due, in date order: what
+    the hours form offers to move (`move_off_closed_days`).
+
+    **Empty wherever no due date moves** (`_calendar`): a household, no hours,
+    or no zone chosen, so the form never offers a move that could only answer
+    0. A day drops out once its loans have moved, so the offer ends with the
+    move. A day closed only by the week is not one: a due date computed since
+    the hours were entered never lands on it.
+    """
+    calendar = _calendar(db)
+    if calendar is None:
+        return []
+    hours, zone = calendar
+    today = _local_date(now, zone)
+    ahead = {each.on for each in hours.exceptions if each.on >= today and hours.closed_on(each.on)}
+    return sorted({_local_date(due, zone) for _, due in _due_on(db, admin, ahead, now, zone)})
+
+
+def _due_on(
+    db: Session, admin: User, shut: set[date], now: datetime, zone: tzinfo
+) -> list[tuple[Loan, datetime]]:
+    """Each open loan this admin sees, due from `now` on and on one of `shut`
+    as a date in `zone`, with its due date. **Through `lending.Loans.seen_by`**,
+    so a loan of a member's private copy is neither offered nor moved. **Never
+    a reading room loan** (`Loan.in_building`): it is due the day it was lent,
+    whether the library opened that day or not."""
+    if not shut:
+        return []
+    # A day wider each side, since a local date is at most a day off its UTC
+    # one; the local date is what decides, below.
+    start = max(now, datetime.combine(min(shut) - timedelta(days=1), time()))
+    end = datetime.combine(max(shut) + timedelta(days=2), time())
+    found = lending.Loans.seen_by(db, admin.id).open().due_within(start, end)
+    return [
+        (loan, loan.due_at)
+        for loan in found
+        if loan.due_at is not None and not loan.in_building and _local_date(loan.due_at, zone) in shut
+    ]
+
+
+def _calendar(db: Session) -> tuple[OpeningHours, tzinfo] | None:
+    """The stored hours and the zone their dates are read in, or None where no
+    due date moves: a household, no hours entered, or no zone chosen."""
+    if not settings_store.library_mode(db):
+        return None
+    hours, zone = fees.stored_hours(db), fees.zone(db)
+    if hours is None or zone is None:
+        return None
+    return hours, zone
+
+
+def first_open_day(day: date, closed: Callable[[date], bool]) -> date | None:
+    """`day` when the library is open on it, else the first open day after it,
+    within `OPEN_DAY_SEARCH_DAYS`; None when there is none that near."""
+    for ahead in range(OPEN_DAY_SEARCH_DAYS + 1):
+        candidate = day + timedelta(days=ahead)
+        if not closed(candidate):
+            return candidate
+    return None
+
+
+def _local_date(moment: datetime, zone: tzinfo) -> date:
+    return moment.replace(tzinfo=UTC).astimezone(zone).date()
+
+
+def _onto_open_day(due: datetime, closed: Callable[[date], bool], zone: tzinfo) -> datetime:
+    """`due` moved whole days onto the first open day, at the same wall clock
+    time. **The plain date where none is found within `OPEN_DAY_SEARCH_DAYS`**,
+    logged: a library closed every day has no open day to move to."""
+    local = due.replace(tzinfo=UTC).astimezone(zone)
+    found = first_open_day(local.date(), closed)
+    if found is None:
+        logger.warning(
+            "No open day within %d days of a due date on %s; the due date stands.",
+            OPEN_DAY_SEARCH_DAYS,
+            local.date().isoformat(),
+        )
+        return due
+    moved = local + timedelta(days=(found - local.date()).days)
+    return moved.astimezone(UTC).replace(tzinfo=None)
+
+
+@dataclass(frozen=True)
+class Retention:
+    """How long a returned loan is kept, and whether pruning may run.
+
+    `days` is None for "keep every loan". `chosen` is False while the mode's
+    default reads. `confirmed` says an admin has applied a period, which is
+    what lets `prune` delete anything: a mode's default never deletes.
+    """
+
+    days: int | None
+    chosen: bool
+    confirmed: bool
+
+
+def retention(db: Session) -> Retention:
+    """The retention in force.
+
+    A stored value this release cannot read degrades to the mode's default
+    rather than raising, as `settings_store.get_int` does: the ticker reads it,
+    and a raise there would stop it.
+    """
+    confirmed = settings_store.get_bool(db, SettingKey.LOAN_RETENTION_CONFIRMED)
+    raw = settings_store.get_raw(db, SettingKey.LOAN_RETENTION).strip()
+    if raw == FOREVER:
+        return Retention(days=None, chosen=True, confirmed=confirmed)
+    if raw.isascii() and raw.isdigit() and 1 <= int(raw) <= RETENTION_MAX_DAYS:
+        return Retention(days=int(raw), chosen=True, confirmed=confirmed)
+    default = LIBRARY_RETENTION_DAYS if settings_store.library_mode(db) else None
+    return Retention(days=default, chosen=False, confirmed=confirmed)
+
+
+def removable(db: Session, days: int | None, now: datetime) -> int:
+    """How many loans a retention of `days` would delete at `now`. None deletes none.
+
+    The desk's returned loans and the file loans that ended, since `prune` deletes both.
+    """
+    if days is None:
+        return 0
+    cutoff = now - timedelta(days=days)
+    return lending.count_closed_before(db, cutoff) + digital_loans.count_ended_before(db, cutoff)
+
+
+class RetentionUnconfirmed(ValueError):
+    """A period that deletes sooner, sent without the count it would delete."""
+
+    def __init__(self, count: int) -> None:
+        super().__init__(f"This retention period deletes {count} returned loans. Confirm the count.")
+        self.count = count
+
+
+def set_retention(db: Session, days: int | None, confirmed_count: int | None, now: datetime) -> None:
+    """Keep returned loans for `days`, or for ever when None. Does not commit.
+
+    **A period shorter than the one in force must carry the count it deletes**,
+    read by the admin from `removable`, whenever that count is not zero: each
+    such change is a moment history is lost (owner, 2026-11-23). A period that
+    deletes nothing applies without one, so a first period of ten years cannot
+    use up a confirmation the next one of a day needed. A count that no longer
+    matches, because a loan crossed the cutoff in between, is refused with the
+    new one.
+    """
+    if days is not None:
+        _refuse_an_unread_loss(db, days, confirmed_count, now)
+        settings_store.set_value(db, SettingKey.LOAN_RETENTION_CONFIRMED, "true")
+    settings_store.set_value(db, SettingKey.LOAN_RETENTION, FOREVER if days is None else str(days))
+
+
+def _refuse_an_unread_loss(db: Session, days: int, confirmed_count: int | None, now: datetime) -> None:
+    """Raise `RetentionUnconfirmed` unless `days` deletes nothing sooner than now, or its count was read.
+
+    **The period in force is the one pruning applies**, so an unconfirmed
+    default is no period at all: it has deleted nothing, and the first period
+    applied after it is the one that would.
+    """
+    current = retention(db)
+    if current.confirmed and current.days is not None and days >= current.days:
+        return
+    count = removable(db, days, now)
+    if count and confirmed_count != count:
+        raise RetentionUnconfirmed(count)
+
+
+def prune(db: Session, now: datetime) -> int:
+    """Delete the returned loans the retention in force no longer keeps. Does not commit.
+
+    The ledger goes with it: fees settled before the same cutoff, and their
+    receipts, stop naming the patron (`fees.anonymise_settled_before`), so one
+    period and one confirmation govern both. Returns the loans deleted, file
+    loans among them.
+
+    Nothing at all until an admin has applied a period, whatever the mode's
+    default says.
+    The ticker in `notifications.ticker` runs this on its schedule, and `POST
+    /api/loans/circulation/prune` runs it now, as the overdue digest is run:
+    one mechanism, not a second scheduler.
+
+    **The file loans that ended go by the same period**
+    (`digital_loans.prune_ended_before`): a member's history of borrowed files
+    is loan history like any other.
+    """
+    current = retention(db)
+    if current.days is None or not current.confirmed:
+        return 0
+    cutoff = now - timedelta(days=current.days)
+    fees.anonymise_settled_before(db, cutoff, now)
+    # Closed holds go by the same period and count nowhere: the figure is the
+    # loans the admin confirmed (`removable`).
+    lending.prune_closed_holds_before(db, cutoff)
+    return lending.prune_closed_before(db, cutoff) + digital_loans.prune_ended_before(db, cutoff)

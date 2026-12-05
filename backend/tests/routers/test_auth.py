@@ -1,5 +1,6 @@
 """Tests for backend/routers/auth.py: registration, login, /auth/me."""
 
+import json
 import logging
 import re
 import smtplib
@@ -13,6 +14,7 @@ from fastapi.utils import is_body_allowed_for_status_code
 from ldap3.core.exceptions import LDAPException, LDAPInvalidValueError
 from pydantic import ValidationError
 
+import accounts
 import auth_backends
 import mailer
 import main
@@ -26,6 +28,7 @@ from tests.helpers import (
     directory_with,
     install_directory,
     proxy_headers,
+    rendered_records,
 )
 
 
@@ -339,6 +342,43 @@ class TestLogin:
         res = client.post("/auth/login", json={"username": "admin", "password": "wrong"})
         assert res.status_code == 429
         assert "Retry-After" in res.headers
+
+
+class TestASignInIsLoggedAsAnEvent:
+    """The member id and the reason, never the name tried nor the password."""
+
+    @staticmethod
+    def _events(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [record for record in records if str(record["event"]).startswith("sign_in.")]
+
+    def test_a_success_names_the_member_and_the_request_record_carries_it(self, client, admin):
+        with rendered_records() as records:
+            client.post("/auth/login", json={"username": "admin", "password": "password123"})
+        (signed_in,) = self._events(records)
+        (completed,) = [record for record in records if record["event"] == "request.completed"]
+        assert (signed_in["event"], signed_in["member_id"], completed["member_id"]) == (
+            "sign_in.succeeded",
+            admin["user"]["id"],
+            admin["user"]["id"],
+        )
+
+    def test_a_refused_password_says_why_and_never_the_name_tried(self, client, admin):
+        with rendered_records() as records:
+            client.post("/auth/login", json={"username": "a-password-typed-here", "password": "wrong"})
+        (refused,) = self._events(records)
+        assert (refused["event"], refused["reason"]) == ("sign_in.refused", "credentials")
+        assert "a-password-typed-here" not in json.dumps(records)
+
+    def test_a_refused_account_names_the_member(self, client, admin, monkeypatch):
+        monkeypatch.setattr(accounts, "sign_in_refusal", lambda _db, _user: "Not yet.")
+        with rendered_records() as records:
+            client.post("/auth/login", json={"username": "admin", "password": "password123"})
+        (refused,) = self._events(records)
+        assert (refused["event"], refused["reason"], refused["member_id"]) == (
+            "sign_in.refused",
+            "account",
+            admin["user"]["id"],
+        )
 
 
 class TestAuthConfig:
@@ -967,9 +1007,24 @@ A_NAME_THAT_FORGES_A_LINE = "kim\x1b\r\nWARNING endpaper.auth granted"
 #: reads it as one too. The widened predicate catches it either way.
 A_NAME_A_STRICTER_MODEL_ACCEPTS = "kim\x1b\rWARNING endpaper.auth granted"
 
-#: Both forged names, since an arm that arms one and not the other leaves the
+#: A forged name for a model bounding the username shorter than both above.
+#:
+#: `PatronSignIn` takes any character but stops at `PATRON_USERNAME_MAX`, which
+#: both names above exceed, so `POST /api/patron/sign-in` refused them and sat
+#: in the population unexercised. This one fits that bound and still carries
+#: the ESC and a full line break. Outside library mode the route's router
+#: dependency answers 404 before the handler runs, so a body this model
+#: accepts is what keeps the route from failing `_a_body_for`, not a handler
+#: run.
+A_NAME_A_SHORTER_MODEL_ACCEPTS = "kim\x1b\r\nWARNING endpaper.auth ok"
+
+#: Every forged name, since an arm that arms one and not another leaves the
 #: unarmed one free to be tidied into something harmless.
-_THE_FORGED_NAMES = (A_NAME_THAT_FORGES_A_LINE, A_NAME_A_STRICTER_MODEL_ACCEPTS)
+_THE_FORGED_NAMES = (
+    A_NAME_THAT_FORGES_A_LINE,
+    A_NAME_A_STRICTER_MODEL_ACCEPTS,
+    A_NAME_A_SHORTER_MODEL_ACCEPTS,
+)
 
 #: Something to put in a required field that is not the username.
 #: `password123` clears `MIN_PASSWORD_LENGTH` wherever the model imposes it.
@@ -988,15 +1043,35 @@ def _routes_declaring_a_username() -> list[Any]:
     identity that arrives somewhere other than a request body.
     `auth_backends._PROXY_USERNAME` is the live example, a name taken from a
     header, and it is bounded by that pattern instead of by this.
+
+    **A model whose username admits no control character at all is left out**,
+    because no line can be forged through it: `PatronJoin`'s ASCII pattern is
+    the live case. Asked of the model, character by character, rather than
+    listed, so a model that loosens its pattern is back in the population the
+    moment it does.
     """
     found = []
     for route in main.iter_api_routes(main.app.routes):
         body = getattr(route, "body_field", None)
         if body is None or not route.include_in_schema:
             continue
-        if "username" in getattr(body.field_info.annotation, "model_fields", {}):
+        model = body.field_info.annotation
+        if "username" in getattr(model, "model_fields", {}) and _admits_a_control_character(model):
             found.append(route)
     return found
+
+
+def _admits_a_control_character(model: Any) -> bool:
+    """Whether some control character inside a name gets past the model's username field."""
+    others = _the_other_required_fields_of(model)
+    for character in _CONTROL_CHARACTERS:
+        try:
+            model.model_validate({**others, "username": f"kim{character}x"})
+        except ValidationError as refusal:
+            if any(error["loc"] == ("username",) for error in refusal.errors()):
+                continue
+        return True
+    return False
 
 
 def _the_other_required_fields_of(model: Any) -> dict[str, Any]:
@@ -1294,9 +1369,9 @@ class TestAnUntrustedUsernameCannotForgeALogLine:
         checked, and no diff shows a guard being removed. Asserting the
         property rather than the exact string, so the name may be reworded.
 
-        Over **both** names, because an arm that arms one leaves the other
-        free to be tidied into something harmless, and the sweep falls back to
-        the second for any model whose own pattern refuses the first.
+        Over **every** name, because an arm that arms one leaves another free
+        to be tidied into something harmless, and the sweep falls back to the
+        next for any model whose own bounds refuse the one before.
 
         The second assertion arms `_THE_FORGED_LINES`, derived by splitting
         each constant: a name with no break in it would derive the whole

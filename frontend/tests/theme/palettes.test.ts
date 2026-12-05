@@ -18,13 +18,16 @@ import { ReadStatus } from "../../src/api/generated/model";
 import { STATUS_STYLES } from "../../src/pages/types";
 
 import {
+  DEFAULT_PALETTE,
   PALETTES,
   isConstructed,
   paletteEntry,
+  paletteName,
   readPaletteColours,
   withPalette,
   type PaletteId,
 } from "../../src/theme/palettes";
+import { en } from "../../src/i18n/en";
 import { stylesheetText } from "../sourceModules";
 
 // Import order, which is also cascade order: `index.css` pulls the palettes in
@@ -118,9 +121,9 @@ const ENDPAPER_DARK = declarations(INDEX_CSS, ":root.dark");
  * Matching is by mode alone, which makes this **stricter than a browser about
  * specificity**: a matched rule is applied over everything, where an unscoped
  * `:root:root` at (0,2,0) really loses to a palette's own dark block at
- * (0,3,0), so only the default palette would break and this reports all ten.
+ * (0,3,0), so only the default palette would break and this reports them all.
  * The error runs one way and it is the safe one: over-applying can invent a
- * failure but never hide one, because the state those nine would really be in
+ * failure but never hide one, because the state the others would really be in
  * is the base state, which the block above measures in full. Do not read this
  * as "what a browser does" for a selector below (0,3,0): there it would claim
  * a preference is honoured on palettes that in fact ignore it.
@@ -219,10 +222,10 @@ function separation(a: string, b: string): number {
  *
  * Blended in sRGB, the space a compositor works in, and quantised to eight bits
  * because that is what reaches the screen. Measured against the same blend left
- * in floating point, the ten palettes move by 0.0011 (everforest) to 0.0112
- * (ayu) and their order does not change. So the quantising can decide the
- * second decimal and never the first, which is why no arm below reads a figure
- * and why a figure taken off this instrument is worth one decimal. It is here
+ * in floating point, the palettes move by 0.015 at most, which is enough to swap
+ * two of them and to round one to another first decimal. So the quantising can
+ * decide the second decimal and an order, which is why no arm below reads a
+ * figure or a ranking. It is here
  * because the only pairing in this app drawn at less than full opacity is the
  * one pairing that sits below the floor, so an instrument that cannot composite
  * measures the pill it is least entitled to assume about.
@@ -554,7 +557,7 @@ describe("the About card's badge cells read apart", () => {
   // `border-paper-100 dark:border-paper-800`, measures 4.11 L* at worst light
   // (endpaper) and 4.25 at worst dark (nord); the card border is 5.64 and 4.25.
   // A floor below that would admit a separator fainter than the faintest line
-  // the app treats as visible, which is exactly what an eleventh palette would
+  // the app treats as visible, which is exactly what a new palette would
   // present. Measured worst with the tokens as they ship: 4.85 in light
   // (kanagawa, the separator against the label cell) and 12.07 in dark
   // (kanagawa, against the value cell), so this moves no shipped value.
@@ -1346,7 +1349,7 @@ describe("more contrast is honoured on every palette, not only the default", () 
   it("outranks a palette block, and the light half stays in the light", () => {
     // `:root:root` is doubled so it beats `:root[data-theme="x"]`, which is
     // (0,2,0). Written once it would apply on Endpaper and be silently ignored
-    // on the other nine. `:not(.dark)` is the other half: without it the light
+    // on every other. `:not(.dark)` is the other half: without it the light
     // rule also outranks `:root.dark`, which sits before it in the same layer,
     // and rewrites the dark card's muted ink from 3.00:1 to 1.91:1.
     const media = INDEX_CSS.slice(
@@ -1417,19 +1420,48 @@ describe("the catalogue", () => {
     expect(isConstructed("nord", "dark")).toBe(false);
   });
 
-  it("credits every palette that is not this project's own", () => {
-    // The licence notices on the picker are generated from this, so a palette
-    // added without one ships uncredited.
-    for (const palette of PALETTES) {
-      if (palette.id === "endpaper") continue;
-      expect(palette.attribution, palette.id).toMatch(/MIT$/);
-    }
+  it("credits every port and leaves only a house palette uncredited", () => {
+    // The licence notices on the picker are generated from this, so a port
+    // added without one ships uncredited. A palette may go uncredited only as
+    // one of this project's own: Endpaper, or a house palette, which is told
+    // apart by its translated name. A port keeps its proper name, so a port
+    // that forgot its credit has neither and fails here.
+    //
+    // Two evasions stay open on purpose, each needing a deliberate act: an
+    // uncredited port written with a `labelKey`, and any port once
+    // `DEFAULT_PALETTE` is pointed at it. Neither is an accident, so neither
+    // is guarded.
+    const refused = PALETTES.flatMap((palette) => {
+      const entry = paletteEntry(palette.id);
+      if (entry.attribution === null) {
+        const own =
+          palette.id === DEFAULT_PALETTE || entry.labelKey !== undefined;
+        const bare = entry.modes.light === null && entry.modes.dark === null;
+        return own && bare ? [] : [palette.id];
+      }
+      const mit = entry.attribution.endsWith("MIT");
+      return mit && entry.labelKey === undefined ? [] : [palette.id];
+    });
+    expect(refused).toEqual([]);
+  });
+
+  it("lists Endpaper first and every house palette before every port", () => {
+    // The picker shows the house's own together, straight after the default.
+    // Without this a house palette appended after the ports passes every
+    // other arm and lands at the bottom of the list.
+    expect(PALETTES[0]!.id).toBe(DEFAULT_PALETTE);
+    const named = PALETTES.map(
+      (palette) => paletteEntry(palette.id).labelKey !== undefined,
+    );
+    const firstPort = named.indexOf(false, 1);
+    expect(firstPort).toBeGreaterThan(0);
+    expect(named.slice(firstPort).includes(true)).toBe(false);
   });
 });
 
 describe("withPalette", () => {
   it("puts the palette back after reading", () => {
-    // The picker reads ten palettes on a page that can only have one.
+    // The picker reads every palette on a page that can only have one.
     // Leaving the last one on the document would repaint the whole app.
     document.documentElement.dataset.theme = "gruvbox";
 
@@ -1608,7 +1640,9 @@ describe("the correction tables in docs/theming.md", () => {
   };
 
   function palette(label: string): PaletteId | undefined {
-    return PALETTES.find((entry) => entry.label === label)?.id;
+    return PALETTES.find(
+      (entry) => paletteName(entry.id, (key) => en[key]) === label,
+    )?.id;
   }
 
   function mode(id: PaletteId, member: string): "light" | "dark" | undefined {

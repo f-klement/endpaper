@@ -2,10 +2,11 @@ import { Link, useParams } from "react-router-dom";
 
 import {
   TagCategory,
-  type PublicBookOut,
+  type PublicAvailability,
+  type LibraryBookOut,
   type PublicClassificationOut,
 } from "../../api/generated/model";
-import { EmptyState, ErrorState, Spinner } from "../../components";
+import { Button, EmptyState, ErrorState, Spinner } from "../../components";
 import { KIND_LABEL, headingKind } from "../../lib/classificationLabels";
 import {
   tagName,
@@ -17,7 +18,15 @@ import { Page } from "../components";
 import CoverImage from "../components/CoverImage";
 import { FORMAT_LABELS, TAG_PILL_CLASSES, originLabel } from "../types";
 import PublicShell from "./components/PublicShell";
-import { usePublicBook, type UsePublicBookResult } from "./hooks";
+import {
+  useAskForIt,
+  usePublicAvailability,
+  usePublicBook,
+  type RequestRefusal,
+  type UseAskForItResult,
+  type UsePublicBookResult,
+  type Withdrew,
+} from "./hooks";
 
 /**
  * The bibliographic facts a record carries, as label and value pairs in the
@@ -29,7 +38,7 @@ import { usePublicBook, type UsePublicBookResult } from "./hooks";
  * Exported so its own test can state the rule without rendering a page.
  */
 export function publicFacts(
-  book: PublicBookOut,
+  book: LibraryBookOut,
   t: Translate,
 ): [string, string][] {
   const candidates: [MessageKey, string | null | undefined][] = [
@@ -40,6 +49,9 @@ export function publicFacts(
     ["public.fact.pages", pagesFact(book.page_count)],
     ["public.fact.format", book.format ? t(FORMAT_LABELS[book.format]) : null],
     ["public.fact.series", seriesFact(book)],
+    // Library mode only: a household response has no such key. Every place
+    // a held copy of the title stands, so one line however many copies.
+    ["public.fact.location", book.locations?.join(", ")],
     // Always present: a row older than the column reads as unknown, which is
     // a fact about the record rather than an absent one.
     ["origin.label", t(originLabel(book.record_origin))],
@@ -57,7 +69,7 @@ function pagesFact(count: number | null | undefined): string | null {
 }
 
 /** The series name, followed by its number when the record carries one. */
-function seriesFact(book: PublicBookOut): string | null {
+function seriesFact(book: LibraryBookOut): string | null {
   if (!book.series_name) return null;
   return book.series_index === null || book.series_index === undefined
     ? book.series_name
@@ -67,10 +79,14 @@ function seriesFact(book: PublicBookOut): string | null {
 /**
  * One published record, read by somebody with no account.
  *
- * **Every field on screen comes off `PublicBookOut` and nothing is fetched
- * beside it.** There is no loan, no reading status, no note and no member,
- * because the payload carries none of those: the column boundary is on the
- * server, and this page could not draw them if it tried.
+ * **Every field on screen comes off `LibraryBookOut`, and the one thing
+ * fetched beside it is whether the title is on the shelf or on loan**, which
+ * the server answers only when the library has switched it on. A signed in
+ * patron also gets a button asking for the title at the desk, whose
+ * answer carries only when it was asked. There is no
+ * due date, no borrower, no reading status, no note and no member, because no
+ * payload carries any of those: the column boundary is on the server, and
+ * this page could not draw them if it tried.
  *
  * A book that is not published, does not exist, or is in the trash is the same
  * "not found", which is what the server answers and what this must not
@@ -110,6 +126,8 @@ export default function PublicBookPage() {
           {t("public.backToCatalogue")}
         </Link>
         <RecordHeading book={book} />
+        <Availability bookId={bookId} />
+        <AskForIt key={bookId} bookId={bookId} />
         <FactList facts={publicFacts(book, t)} />
         <ClassificationList classifications={book.classifications} />
         <TagList tags={book.tags} />
@@ -153,7 +171,7 @@ function MissingRecord({
 }
 
 /** The cover, the title, the subtitle and the credit line. */
-function RecordHeading({ book }: { book: PublicBookOut }) {
+function RecordHeading({ book }: { book: LibraryBookOut }) {
   const { t } = useTranslation();
   // `?? []` here, as `BookCard` does for `book.tags`, and `?.length` on the
   // other collections, because the generated types make a field with a server
@@ -183,6 +201,139 @@ function RecordHeading({ book }: { book: PublicBookOut }) {
   );
 }
 
+const AVAILABILITY_LABEL: Record<PublicAvailability, MessageKey> = {
+  on_shelf: "public.availability.on_shelf",
+  on_loan: "public.availability.on_loan",
+  not_for_loan: "public.availability.not_for_loan",
+};
+
+/** On the shelf, on loan or not for loan, or nothing while the library does not show it. */
+function Availability({ bookId }: { bookId: number }) {
+  const { t } = useTranslation();
+  const status = usePublicAvailability(bookId);
+  if (!status) return null;
+  return (
+    <p className="mb-6 text-sm font-medium text-paper-900 dark:text-paper-100">
+      {t(AVAILABILITY_LABEL[status])}
+    </p>
+  );
+}
+
+const REFUSAL_LABEL: Record<RequestRefusal, MessageKey> = {
+  card_expired: "public.request.refused.card_expired",
+  fee_blocked: "public.request.refused.fee_blocked",
+  request_limit: "public.request.refused.request_limit",
+  already_requested: "public.request.refused.already_requested",
+  already_has_it: "public.request.refused.already_has_it",
+  not_holdable: "public.request.refused.not_holdable",
+  no_copy_in: "public.request.refused.no_copy_in",
+  other: "public.request.refused.other",
+};
+
+/**
+ * The signed in patron's button asking for this title to be put aside at the
+ * desk, or withdrawing that once asked, and what came of it. Nothing for
+ * anybody else: a stranger or a member has no patron token, and the route
+ * answers only to one. Keyed by the record, so an answer never carries over
+ * to the next one.
+ */
+function AskForIt({ bookId }: { bookId: number }) {
+  const { t } = useTranslation();
+  const request = useAskForIt(bookId);
+  const availability = usePublicAvailability(bookId);
+  if (!request.signedIn) return null;
+  const said = requestOutcome(request, t);
+  return (
+    <div className="mb-6 space-y-2">
+      {isSettled(request) ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={request.withdraw}
+          isLoading={request.isWithdrawing}
+        >
+          {t("public.request.withdraw")}
+        </Button>
+      ) : (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={request.ask}
+          isLoading={request.isAsking}
+        >
+          {t(askLabel(availability))}
+        </Button>
+      )}
+      {said && (
+        <p role="status" className="text-sm text-paper-700 dark:text-paper-300">
+          {said}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "Join the queue" where the library shows every copy out, since the ask then
+ * takes a place in line rather than a copy (ticket 843). Anywhere else, or
+ * while the library does not show availability, the plain ask, which the
+ * server answers with a place in line all the same when every copy is out.
+ */
+function askLabel(availability: PublicAvailability | undefined): MessageKey {
+  return availability === "on_loan"
+    ? "public.request.joinQueue"
+    : "public.request.ask";
+}
+
+/**
+ * Asked, here or before: a second press would only be refused again, so the
+ * button withdraws instead. A limit or no copy in stays askable, since a
+ * return or a reshelving can change it.
+ */
+function isSettled(request: UseAskForItResult): boolean {
+  return request.asked || request.refusal === "already_requested";
+}
+
+/** The words for what came of asking, or `null` before anything did. */
+function requestOutcome(
+  request: UseAskForItResult,
+  t: Translate,
+): string | null {
+  if (request.withdrawFailed) return t("public.request.refused.other");
+  if (request.withdrawn) return t(withdrawnText(request));
+  if (request.asked) return askedText(request, t);
+  return request.refusal ? t(REFUSAL_LABEL[request.refusal]) : null;
+}
+
+/**
+ * Withdrawn: a place in the queue left, a copy given back for others, or a
+ * request the page never learned the kind of, which claims neither.
+ */
+const WITHDRAWN_TEXT: Record<Withdrew, MessageKey> = {
+  place: "public.request.leftQueue",
+  copy: "public.request.withdrawn",
+};
+
+function withdrawnText(request: UseAskForItResult): MessageKey {
+  return request.withdrew === null
+    ? "public.request.withdrawnUnknown"
+    : WITHDRAWN_TEXT[request.withdrew];
+}
+
+/**
+ * Asked for: queued with the patron's own place where every copy was out, and
+ * to read in the reading room where the copy put aside is on its shelf.
+ */
+function askedText(request: UseAskForItResult, t: Translate): string {
+  if (request.position !== null)
+    return t("public.request.queued", { position: request.position });
+  return t(
+    request.readInTheRoom
+      ? "public.request.askedReadingRoom"
+      : "public.request.asked",
+  );
+}
+
 function FactList({ facts }: { facts: [string, string][] }) {
   if (facts.length === 0) return null;
   return (
@@ -204,7 +355,7 @@ function FactList({ facts }: { facts: [string, string][] }) {
 function ClassificationList({
   classifications,
 }: {
-  classifications: PublicBookOut["classifications"];
+  classifications: LibraryBookOut["classifications"];
 }) {
   const { t } = useTranslation();
   if (!classifications?.length) return null;
@@ -248,7 +399,7 @@ function ClassificationEntry({ entry }: { entry: PublicClassificationOut }) {
   );
 }
 
-function TagList({ tags }: { tags: PublicBookOut["tags"] }) {
+function TagList({ tags }: { tags: LibraryBookOut["tags"] }) {
   const { t, locale } = useTranslation();
   if (!tags?.length) return null;
   return (
@@ -273,7 +424,7 @@ function TagList({ tags }: { tags: PublicBookOut["tags"] }) {
 function Description({
   description,
 }: {
-  description: PublicBookOut["description"];
+  description: LibraryBookOut["description"];
 }) {
   const { t } = useTranslation();
   if (!description) return null;

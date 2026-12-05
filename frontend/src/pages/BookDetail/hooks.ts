@@ -11,7 +11,7 @@
  */
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useInvalidate } from "../../api/invalidate";
 import {
@@ -24,6 +24,7 @@ import {
 import {
   getGetCustomFieldsQueryKey,
   getListAccessRequestsQueryKey,
+  getListPendingHeadingsQueryKey,
   getListCustomFieldsQueryKey,
   getGetHighlightsQueryKey,
   getGetNotesQueryKey,
@@ -42,12 +43,23 @@ import {
   getForgetOnlineLinkMutationOptions,
   getForgetDigitalReferenceMutationOptions,
   getListDigitalReferencesQueryKey,
+  getListCoverImagesQueryKey,
+  getDeleteCoverImageMutationOptions,
+  getShelveCoverImageMutationOptions,
   getRemoveBookTagMutationOptions,
   useAddBookTag,
   useAddCopy,
+  useAddHeading,
+  useListSuggestingVocabularies,
+  useSuggestHeadings,
+  useConfirmPendingHeadings,
+  useDiscardPendingHeadings,
+  useListPendingHeadings,
   useDecideAccess,
   useListAccessRequests,
   useListDigitalReferences,
+  useListCoverImages,
+  useUploadCoverImage,
   useListCopies,
   useRequestAccess,
   useAddProgress,
@@ -78,6 +90,10 @@ import {
   useUpdateBookDetails,
   useUpdateStatus,
   useUploadCover,
+  getOfferOpenAccessQueryKey,
+  useAcceptOpenAccess,
+  useOfferOpenAccess,
+  useReadLibraryLink,
 } from "../../api/generated/endpoints/books/books";
 import {
   getListCollectionsQueryKey,
@@ -86,9 +102,14 @@ import {
 } from "../../api/generated/endpoints/collections/collections";
 import {
   useCreateLoan,
+  useListLoanRequests,
   useReturnLoan,
 } from "../../api/generated/endpoints/loans/loans";
 import { useListUsers } from "../../api/generated/endpoints/users/users";
+import {
+  useCancelHold,
+  useListQueue,
+} from "../../api/generated/endpoints/holds/holds";
 import {
   getListKosyncDocumentsQueryKey,
   getListKosyncInboxQueryKey,
@@ -97,23 +118,39 @@ import {
   useListKosyncInbox,
   useUnlinkKosyncDocument,
 } from "../../api/generated/endpoints/kosync/kosync";
-import { useGoogleBooksReady } from "../../app/hooks";
+import { useGoogleBooksReady, useLibraryMode } from "../../app/hooks";
 import { useToast } from "../../app/toast";
 import type { Borrower } from "./components/LoanPanel";
-import { useRowWrite } from "../hooks";
+import {
+  useLoanRequestDecisions,
+  useRowWrite,
+  type UseLoanRequestDecisionsResult,
+} from "../hooks";
 import { isRequestedNotLent } from "./types";
-import { tagName, useSortedByName, useTranslation } from "../../i18n";
+import {
+  tagName,
+  useSortedByName,
+  useTranslation,
+  type MessageKey,
+} from "../../i18n";
+import { ApiError } from "../../api/mutator";
+import { COPY_ON_LOAN, inReadersWords } from "../refusals";
 import type {
   AccessRequestOut,
+  LoanRequestOut,
   BookMatch,
   BookDetailsUpdate,
   BookIdentifierOut,
+  ClassificationOut,
   OnlineLinkOut,
+  OpenAccessOfferOut,
   CollectionOut,
+  CoverImageOut,
   DigitalReferenceOut,
   CustomFieldOut,
   CustomFieldValueOut,
   HighlightOut,
+  HoldQueueEntryOut,
   LocationOut,
   BookEnrichmentOut,
   BookOut,
@@ -127,8 +164,13 @@ import type {
   TagOut,
   UserOut,
   KosyncDocumentOut,
+  SuggestingVocabularyOut,
 } from "../../api/generated/model";
-import { BookFormat } from "../../api/generated/model";
+import {
+  BookFormat,
+  CollectionAccess,
+  HeadingUse,
+} from "../../api/generated/model";
 
 export interface UseBookResult {
   book: BookOut | undefined;
@@ -138,9 +180,37 @@ export interface UseBookResult {
   locations: LocationOut[];
   /** The library's collections, for the picker. */
   collections: CollectionOut[];
+  /**
+   * Whether the book is filed in a collection the library marked reserved,
+   * read off the list rather than the book payload, which names its
+   * collection and not how the library handles it.
+   */
+  isReserved: boolean;
+  /**
+   * Whether the book is filed in a collection lent only with an admin's
+   * approval, read off the list for the reason `isReserved` is.
+   */
+  needsApproval: boolean;
+  /**
+   * Whether the book is filed in a reading room collection, lent for the day
+   * with no due date to pick, read off the list for the reason `isReserved` is.
+   */
+  isReadingRoom: boolean;
   isLoading: boolean;
   error: unknown;
   refetch: () => void;
+}
+
+/** Whether the book is filed in a collection carrying `access`. */
+function isFiledUnder(
+  collections: readonly CollectionOut[],
+  book: BookOut | undefined,
+  access: CollectionAccess,
+): boolean {
+  return collections.some(
+    (collection) =>
+      collection.id === book?.collection_id && collection.access === access,
+  );
 }
 
 export function useBook(bookId: number): UseBookResult {
@@ -164,6 +234,13 @@ export function useBook(bookId: number): UseBookResult {
     users: users.data ?? [],
     locations: locations.data ?? [],
     collections: filed,
+    isReserved: isFiledUnder(filed, book.data, CollectionAccess.reserved),
+    needsApproval: isFiledUnder(filed, book.data, CollectionAccess.approval),
+    isReadingRoom: isFiledUnder(
+      filed,
+      book.data,
+      CollectionAccess.reading_room,
+    ),
     isLoading: book.isPending,
     error: book.error,
     refetch: () => void book.refetch(),
@@ -197,6 +274,7 @@ export interface UseBookActionsResult {
   setDiscuss: (wantsToDiscuss: boolean) => void;
   updateDetails: (fields: BookDetailsUpdate) => void;
   isSavingDetails: boolean;
+  isSavingOwnership: boolean;
   /** Move the book to the trash. Reversible from the toast this raises. */
   remove: () => void;
 
@@ -381,6 +459,7 @@ export function useBookActions(
       discuss.mutate({ bookId, data: { wants_to_discuss: wantsToDiscuss } }),
     updateDetails: (fields) => details.mutate({ bookId, data: fields }),
     isSavingDetails: details.isPending,
+    isSavingOwnership: ownership.isPending,
     setOwnership: (value) =>
       ownership.mutate({ bookId, data: { ownership: value } }),
     setCollection: (collectionId) =>
@@ -394,10 +473,10 @@ export function useBookActions(
     // Refresh reports separately: it is slow (two upstream lookups) and its
     // failure is shown next to its own button rather than at the page top.
     isRefreshing: refresh.isPending,
-    refreshError: refresh.error,
+    refreshError: inReadersWords(refresh.error, t, REFUSALS),
     error: firstError(
       status.error,
-      privacy.error,
+      inReadersWords(privacy.error, t, REFUSALS),
       addTag.error,
       // Surfaced where the create's was not: it used to be swallowed by the
       // chain that followed it, and the one refusal this door has is the tag
@@ -408,13 +487,13 @@ export function useBookActions(
       removeOnlineLink.error,
       deleteTag.error,
       cover.error,
-      ownership.error,
+      inReadersWords(ownership.error, t, REFUSALS),
       collection.error,
       createCollection.error,
       rating.error,
       discuss.error,
-      details.error,
-      remove.error,
+      inReadersWords(details.error, t, REFUSALS),
+      inReadersWords(remove.error, t, TRASH_REFUSALS),
     ),
   };
 }
@@ -426,6 +505,66 @@ export function useBookActions(
 function firstError(...errors: [unknown, ...unknown[]]): unknown {
   return errors.reduce((found, error) => found ?? error);
 }
+
+/**
+ * The `code` of the 409 refusing a private copy's edit of a description it
+ * shares with a copy somebody else can see; `DESCRIPTION_SHARED` in
+ * `backend/routers/books.py`. Four doors answer it: the edit, the refresh, a
+ * picked edition and a kept open access offer.
+ */
+const DESCRIPTION_SHARED = "description_shared";
+
+/**
+ * The `code` of the 409 refusing to lend a withdrawn copy; `WITHDRAWN` in
+ * `backend/routers/loans.py`.
+ */
+const WITHDRAWN = "withdrawn";
+
+/**
+ * The `code` of the 409 refusing to lend a copy marked never lent, or filed
+ * on a reserved shelf, without the acknowledgement; `NOT_LENDABLE` in
+ * `backend/routers/loans.py`.
+ */
+const NOT_LENDABLE = "not_lendable";
+
+/**
+ * The `code` of the 409 refusing an existing number another copy carries;
+ * `EXISTING_NUMBER_TAKEN` in `backend/routers/books.py`.
+ */
+const EXISTING_NUMBER_TAKEN = "existing_number_taken";
+
+/**
+ * The `code` of the 409 refusing a second lend of an approval copy while the
+ * member's first request waits; `LOAN_ALREADY_REQUESTED` in
+ * `backend/routers/loans.py`.
+ */
+const LOAN_ALREADY_REQUESTED = "loan_already_requested";
+
+/**
+ * The `code` of the 409 refusing a member making private a copy on an
+ * approval shelf; `APPROVAL_COPY_STAYS_PUBLIC` in `backend/routers/books.py`.
+ */
+const APPROVAL_COPY_STAYS_PUBLIC = "approval_copy_stays_public";
+
+/** The refusals this page words itself, by the `code` the server sent. */
+const REFUSALS: Record<string, MessageKey> = {
+  [DESCRIPTION_SHARED]: "book.descriptionShared",
+  [COPY_ON_LOAN]: "maintain.refused.onLoan",
+  [WITHDRAWN]: "maintain.refused.withdrawn",
+  [NOT_LENDABLE]: "lending.refusedNotForLoan",
+  [EXISTING_NUMBER_TAKEN]: "copy.existingNumberTaken",
+  [LOAN_ALREADY_REQUESTED]: "lending.refusedAlreadyRequested",
+  [APPROVAL_COPY_STAYS_PUBLIC]: "book.approvalCopyStaysPublic",
+};
+
+/**
+ * The delete's own: one code refuses a withdrawal and a trash, and the
+ * reader is told which of the two did not happen.
+ */
+const TRASH_REFUSALS: Record<string, MessageKey> = {
+  ...REFUSALS,
+  [COPY_ON_LOAN]: "book.refused.onLoanTrash",
+};
 
 export interface UseBookNotesResult {
   notes: NoteOut[];
@@ -656,16 +795,34 @@ export interface UseBookLoanResult {
 }
 
 export function useBookLoan(bookId: number): UseBookLoanResult {
+  const { t } = useTranslation();
   const invalidate = useInvalidate();
+  const queryClient = useQueryClient();
   const mutation = { onSuccess: () => invalidate.book(bookId) };
 
-  const create = useCreateLoan({ mutation });
+  const create = useCreateLoan({
+    mutation: {
+      ...mutation,
+      // The form asks for the acknowledgement only when the page knows the
+      // copy is not for loan, and it reads that off a book and a collections
+      // list cached from before an admin marked the shelf. Without the
+      // refetch the reader is refused with no checkbox to answer it until a
+      // reload.
+      onError: (error) => {
+        if (!(error instanceof ApiError) || error.code !== NOT_LENDABLE) return;
+        invalidate.book(bookId);
+        void queryClient.invalidateQueries({
+          queryKey: getListCollectionsQueryKey(),
+        });
+      },
+    },
+  });
   const complete = useReturnLoan({ mutation });
 
   return {
-    // Exactly one of the two borrower fields, which is what the API accepts
+    // Exactly one of the three borrower fields, which is what the API accepts
     // and what the CHECK constraint behind it enforces. The union is what
-    // stops the both-or-neither request being expressible at all.
+    // stops a request naming two, or none, being expressible at all.
     lend: (borrower, dueAt, acknowledgeNotLendable = false) =>
       create.mutate({
         data: {
@@ -673,6 +830,8 @@ export function useBookLoan(bookId: number): UseBookLoanResult {
           loaned_to_user_id:
             borrower.kind === "member" ? borrower.userId : null,
           loaned_to_name: borrower.kind === "external" ? borrower.name : null,
+          loaned_to_patron_id:
+            borrower.kind === "patron" ? borrower.patronId : null,
           due_at: dueAt ?? null,
           // A book marked "never lent" is a 409 without this. It says
           // something about one request and is not stored, so it is passed
@@ -682,7 +841,40 @@ export function useBookLoan(bookId: number): UseBookLoanResult {
       }),
     markReturned: (loanId) => complete.mutate({ loanId }),
     isBusy: create.isPending || complete.isPending,
-    error: create.error ?? complete.error,
+    error: inReadersWords(create.error, t, REFUSALS) ?? complete.error,
+  };
+}
+
+export interface UseBookLoanRequestsResult extends UseLoanRequestDecisionsResult {
+  /**
+   * The requests on this copy the viewer is party to, newest first: their
+   * own and, for an admin, everybody's. Empty for a copy not on an approval
+   * shelf, which is never asked for.
+   */
+  requests: LoanRequestOut[];
+}
+
+/**
+ * The requests to lend this copy, and their answers.
+ *
+ * **Read only for a copy on an approval shelf**, so every other book page
+ * makes no extra call. A pending request whose copy was refiled since, or
+ * one filed at the desk, is read and withdrawn from the loans page instead,
+ * which lists every viewer's own (`useLoanRequestQueue`).
+ */
+export function useBookLoanRequests(
+  bookId: number,
+  needsApproval: boolean,
+): UseBookLoanRequestsResult {
+  const listed = useListLoanRequests(
+    { book_id: bookId },
+    { query: { enabled: needsApproval } },
+  );
+  const decisions = useLoanRequestDecisions();
+  return {
+    ...decisions,
+    requests: needsApproval ? (listed.data ?? []) : [],
+    error: listed.error ?? decisions.error,
   };
 }
 
@@ -738,6 +930,201 @@ export function useBookAccess(
       answer.mutate({ bookId, requestId, data: { granted } }),
     isBusy: ask.isPending || answer.isPending,
     error: requests.error ?? ask.error ?? answer.error,
+  };
+}
+
+export interface UseBookPendingHeadingsResult {
+  /** The headings a harvest suggested and nobody has settled. Empty for a member. */
+  headings: ClassificationOut[];
+  /** Write the whole set as this book's headings. */
+  confirm: () => void;
+  /** Drop the whole set, after asking: the server remembers a discard. */
+  discard: () => void;
+  isBusy: boolean;
+  error: unknown;
+}
+
+/**
+ * A harvest's suggested headings on this book, which an admin settles.
+ *
+ * **Read only for an admin**, since the route answers anybody else 403 and a
+ * member is shown nothing. The whole set at once, as the server takes it.
+ *
+ * Confirming writes classifications, so it drops the catalogue: the book's own
+ * record and the classification facets both move. Discarding writes nothing a
+ * reader sees, so it drops this list alone.
+ */
+export function useBookPendingHeadings(
+  bookId: number,
+  isAdmin: boolean,
+): UseBookPendingHeadingsResult {
+  const { t } = useTranslation();
+  const invalidate = useInvalidate();
+  const queryClient = useQueryClient();
+  const pending = useListPendingHeadings(bookId, {
+    query: { enabled: isAdmin },
+  });
+  // **Emptied before it is read again**, because the server's list is empty
+  // once either write lands. Invalidating alone leaves the settled set on screen
+  // for the refetch's round trip, with both buttons live again over headings
+  // already written or discarded.
+  const dropPending = () => {
+    const queryKey = getListPendingHeadingsQueryKey(bookId);
+    queryClient.setQueryData(queryKey, []);
+    void queryClient.invalidateQueries({ queryKey });
+  };
+  const accept = useConfirmPendingHeadings({
+    mutation: {
+      onSuccess: () => {
+        dropPending();
+        invalidate.catalogue();
+      },
+    },
+  });
+  const reject = useDiscardPendingHeadings({
+    mutation: { onSuccess: dropPending },
+  });
+
+  const headings = pending.data ?? [];
+
+  return {
+    headings,
+    confirm: () => accept.mutate({ bookId }),
+    discard: () => {
+      const question =
+        headings.length === 1
+          ? t("pendingHeadings.discardConfirmOne")
+          : t("pendingHeadings.discardConfirm");
+      if (window.confirm(question)) reject.mutate({ bookId });
+    },
+    isBusy: accept.isPending || reject.isPending,
+    error: pending.error ?? accept.error ?? reject.error,
+  };
+}
+
+/**
+ * The fewest characters the heading field asks about: the server's
+ * `vocabulary_copy.SUGGEST_MIN`, which answers 422 below it.
+ */
+export const HEADING_QUERY_FLOOR = 2;
+
+/**
+ * How long typing must pause before the heading field asks. Shorter than the
+ * library search's `DEBOUNCE_MS`, because this reads a local copy rather than
+ * the catalogue and a dropdown that lags a word behind is not offering anything.
+ */
+export const HEADING_SUGGEST_DEBOUNCE_MS = 300;
+
+export interface UseBookHeadingFieldResult {
+  /** The vocabularies offered from. Empty draws no field: the setting is off,
+   * library mode is off, or no copy is loaded. */
+  vocabularies: SuggestingVocabularyOut[];
+  /** The vocabulary asked, the first offered until one is chosen. */
+  scheme: string;
+  chooseScheme: (scheme: string) => void;
+  typed: string;
+  type: (text: string) => void;
+  /** The headings offered for what was typed, after the pause. */
+  suggestions: ClassificationOut[];
+  /** Write the picked heading onto the book, and clear the field. */
+  pick: (heading: ClassificationOut) => void;
+  isPicking: boolean;
+  error: unknown;
+}
+
+/**
+ * The heading field: headings offered from a local vocabulary copy as the
+ * cataloguer types, and the one picked written onto the book.
+ *
+ * **Asks once typing pauses**, `HEADING_SUGGEST_DEBOUNCE_MS`, and not below
+ * `HEADING_QUERY_FLOOR` characters, so a word typed is one request rather than
+ * one per letter. Always for a subject, since that is what this field adds.
+ */
+export function useBookHeadingField(bookId: number): UseBookHeadingFieldResult {
+  const invalidate = useInvalidate();
+  // A household never has the field, so it never asks: the server would
+  // answer an empty list anyway.
+  const libraryMode = useLibraryMode();
+  const vocabularies = useListSuggestingVocabularies(bookId, {
+    query: { enabled: libraryMode },
+  });
+  const offered = vocabularies.data ?? [];
+  const [chosen, chooseScheme] = useState<string | undefined>(undefined);
+  const scheme = schemeAsked(chosen, offered);
+  const [typed, type] = useState("");
+  const [asked, setAsked] = useDebouncedText(typed);
+  const suggestions = useHeadingSuggestions(bookId, scheme, asked);
+  const add = useAddHeading({
+    mutation: {
+      onSuccess: () => {
+        type("");
+        setAsked("");
+        invalidate.catalogue();
+      },
+    },
+  });
+
+  return {
+    vocabularies: offered,
+    scheme,
+    chooseScheme,
+    typed,
+    type,
+    suggestions: suggestions.headings,
+    // The suggestion is already the row an import writes, so it is posted
+    // back as it came: the server, not this hook, owns that form.
+    pick: (heading) =>
+      add.mutate({
+        bookId,
+        data: {
+          scheme: heading.scheme,
+          number: heading.number,
+          label: heading.label,
+        },
+      }),
+    isPicking: add.isPending,
+    error: firstError(vocabularies.error, suggestions.error, add.error),
+  };
+}
+
+/** The vocabulary asked: the one chosen, else the first offered. */
+function schemeAsked(
+  chosen: string | undefined,
+  offered: SuggestingVocabularyOut[],
+): string {
+  return chosen ?? offered[0]?.scheme ?? "";
+}
+
+/** `typed` once it has stood for `HEADING_SUGGEST_DEBOUNCE_MS`, trimmed. */
+function useDebouncedText(typed: string): [string, (text: string) => void] {
+  const [settled, setSettled] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setSettled(typed.trim()),
+      HEADING_SUGGEST_DEBOUNCE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [typed]);
+  return [settled, setSettled];
+}
+
+/** The headings offered for `asked`, and nothing below the floor. */
+function useHeadingSuggestions(
+  bookId: number,
+  scheme: string,
+  asked: string,
+): { headings: ClassificationOut[]; error: unknown } {
+  const ready = scheme !== "" && asked.length >= HEADING_QUERY_FLOOR;
+  const suggestions = useSuggestHeadings(
+    bookId,
+    { scheme, q: asked, use: HeadingUse.subject },
+    { query: { enabled: ready } },
+  );
+  return {
+    // Only for what is asked now: a stale answer under a cleared field would
+    // offer headings for a word nobody is typing.
+    headings: ready ? (suggestions.data ?? []) : [],
+    error: suggestions.error,
   };
 }
 
@@ -845,6 +1232,72 @@ export function useBookFiles(bookId: number): UseBookFilesResult {
   };
 }
 
+export interface UseBookCoverImagesResult {
+  /** The further images kept of this book, oldest first. */
+  images: CoverImageOut[];
+  /** Keep one more image. */
+  upload: (file: File) => void;
+  isUploading: boolean;
+  /** Let one image go, after confirming. */
+  remove: (image: CoverImageOut) => void;
+  /** Make one image the shelf cover; the old cover takes its place. */
+  shelve: (image: CoverImageOut) => void;
+  /** The images being removed or shelved right now, by id. */
+  busy: ReadonlySet<number>;
+  /** Why the list could not be read, apart from why a write failed. */
+  listError: unknown;
+  error: unknown;
+}
+
+/**
+ * A back cover, a spine, a dust jacket: images kept beside the shelf cover.
+ *
+ * **Read only through the per book route**, as the file references are, so an
+ * image reaches this page exactly when its book does. Shelving one rewrites
+ * the book's `cover_url`, so it drops the book as well as this list; the other
+ * two writes touch nothing a listing shows.
+ */
+export function useBookCoverImages(bookId: number): UseBookCoverImagesResult {
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidate();
+  const { t } = useTranslation();
+  const images = useListCoverImages(bookId);
+  const dropList = () =>
+    void queryClient.invalidateQueries({
+      queryKey: getListCoverImagesQueryKey(bookId),
+    });
+
+  const upload = useUploadCoverImage({ mutation: { onSuccess: dropList } });
+  const remove = useRowWrite(
+    getDeleteCoverImageMutationOptions,
+    "imageId",
+    dropList,
+  );
+  const shelve = useRowWrite(
+    getShelveCoverImageMutationOptions,
+    "imageId",
+    () => {
+      dropList();
+      invalidate.book(bookId);
+    },
+  );
+
+  return {
+    images: images.data ?? [],
+    upload: (file) => upload.mutate({ bookId, data: { file } }),
+    isUploading: upload.isPending,
+    remove: (image) => {
+      // Asked, because nothing brings an uploaded image back.
+      if (confirm(t("coverImages.removeConfirm")))
+        remove.mutate({ bookId, imageId: image.id });
+    },
+    shelve: (image) => shelve.mutate({ bookId, imageId: image.id }),
+    busy: new Set([...remove.pendingRows, ...shelve.pendingRows]),
+    listError: images.error,
+    error: upload.error ?? remove.error ?? shelve.error,
+  };
+}
+
 export interface UseBookEnrichmentResult {
   /** Whether to render the button at all. Always: no API key is needed. */
   isEnabled: boolean;
@@ -888,6 +1341,7 @@ export function useBookEnrichment(bookId: number): UseBookEnrichmentResult {
   // move with it.
   const invalidate = useInvalidate();
   const isConfigured = useGoogleBooksReady();
+  const { t } = useTranslation();
   const [isPickerOpen, setIsPickerOpen] = useState(false);
 
   const candidates = useEnrichmentCandidates(bookId, {
@@ -932,7 +1386,7 @@ export function useBookEnrichment(bookId: number): UseBookEnrichmentResult {
     isWorking: apply.isPending,
 
     result: apply.data ?? null,
-    error: apply.error ?? candidates.error,
+    error: inReadersWords(apply.error, t, REFUSALS) ?? candidates.error,
     dismiss: () => apply.reset(),
   };
 }
@@ -1092,6 +1546,9 @@ export interface UseBookSectionsResult {
  * | writing | closed | See below. |
  * | about | open | It is drawn only when there is something in it. |
  *
+ * **A maintenance scan opens copies too** (`maintaining`, ticket 26): the
+ * scan named a copy to correct, and its condition is there.
+ *
  * **Writing is the one fixed default with data behind it, and it is fixed
  * because the data is not here.** `BookOut` carries no note or quote count:
  * the counts arrive from `/notes` and `/quotes`, which are separate requests,
@@ -1105,11 +1562,14 @@ export interface UseBookSectionsResult {
  * show. It still collapses, because a blurb is long and somebody who never
  * reads them should be able to fold it away once and for good.
  */
-export function sectionDefaults(book: BookOut): Record<BookSection, boolean> {
+export function sectionDefaults(
+  book: BookOut,
+  maintaining = false,
+): Record<BookSection, boolean> {
   return {
     reading: true,
     filing: true,
-    copies: (book.copy_count ?? 1) > 1,
+    copies: maintaining || (book.copy_count ?? 1) > 1,
     lending: book.active_loan != null,
     writing: false,
     about: true,
@@ -1142,10 +1602,15 @@ export function hasAbout(book: BookOut): boolean {
  * `null` means the book has not arrived. A `Record` over every section rather
  * than a partial, so adding a section without deciding its default is a
  * compile error rather than a silently closed panel.
+ *
+ * **`maintaining` sets the stored choices aside for the visit**, so a scan
+ * that came to correct a copy finds its sections open even where this reader
+ * once folded them. A tap during the visit is still stored, being a choice.
  */
 export function useBookSections(
   bookId: number,
   defaults: Record<BookSection, boolean> | null,
+  maintaining = false,
 ): UseBookSectionsResult {
   // Read once, on mount: storage is a starting point, and re-reading it on
   // every render would fight the state this component already holds.
@@ -1160,7 +1625,7 @@ export function useBookSections(
   // nothing at all in a private window, and unlike the view's three labelled
   // buttons a header that does not fold reads as broken rather than as refused.
   const [choices, setChoices] = useState<SectionChoices>(() =>
-    readSectionChoices(STORE),
+    maintaining ? {} : readSectionChoices(STORE),
   );
 
   // Frozen per book, because the defaults describe the book *on arrival*. Left
@@ -1209,4 +1674,115 @@ function arrivalDefaults(
   if (defaults !== null && arrival.current?.bookId !== bookId)
     arrival.current = { bookId, defaults };
   return arrival.current?.defaults;
+}
+
+export interface UseBookQueueResult {
+  /** The title's queue, first in line first; empty outside library mode. */
+  entries: HoldQueueEntryOut[];
+  cancel: (holdId: number) => void;
+  /** The hold a cancel is out for, so only its row says so. */
+  cancellingId: number | null;
+  /** The queue failed to load. */
+  error: unknown;
+  /** The last cancel was refused, as `not_waiting` where the hold no longer waits. */
+  cancelError: unknown;
+}
+
+/**
+ * The queue for this copy's title (ticket 843), read only in library mode,
+ * where alone it exists. The server names each patron by Q107: the card's
+ * tail for a member, the whole card for an admin. A cancel drops every loan
+ * read (`invalidate.loans`): the places behind it move up, and the To fill
+ * list may name another patron first.
+ */
+export function useBookQueue(
+  bookId: number,
+  libraryMode: boolean,
+): UseBookQueueResult {
+  const invalidate = useInvalidate();
+  const listed = useListQueue(
+    { book_id: bookId },
+    { query: { enabled: libraryMode } },
+  );
+  const cancelled = useCancelHold({
+    mutation: { onSettled: () => invalidate.loans() },
+  });
+  return {
+    entries: libraryMode ? (listed.data ?? []) : [],
+    cancel: (holdId) => cancelled.mutate({ holdId }),
+    cancellingId: cancelled.isPending
+      ? (cancelled.variables?.holdId ?? null)
+      : null,
+    error: listed.error,
+    cancelError: cancelled.error,
+  };
+}
+
+export interface UseBookOpenAccessResult {
+  /** What Crossref and Unpaywall answered, once asked; null before. */
+  offer: OpenAccessOfferOut | null;
+  /** Ask the services. Nothing is asked until a member presses for it. */
+  ask: () => void;
+  isAsking: boolean;
+  /** Keep the DOI, the link, or both. The server asks again and stores what it finds. */
+  accept: (halves: { doi: boolean; link: boolean }) => void;
+  isAccepting: boolean;
+  error: unknown;
+}
+
+/**
+ * A free legal online copy of this book, offered for a member to keep.
+ *
+ * **Asked only on request**: each ask sends the book's ISBN to Crossref and
+ * spends the member's lookup budget, so the query stays disabled until `ask`.
+ * A kept offer drops the book, which now carries the DOI or the link, and
+ * forgets the offer rather than asking again.
+ *
+ * **The ask names the book it was made for.** `/book/:id` keeps the page
+ * mounted across ids, so a plain flag would carry a press on one copy to the
+ * next copy followed from it, and ask the services there on load.
+ */
+export function useBookOpenAccess(bookId: number): UseBookOpenAccessResult {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidate();
+  const [askedFor, setAskedFor] = useState<number | null>(null);
+  const isAsked = askedFor === bookId;
+  const offer = useOfferOpenAccess(bookId, {
+    query: { enabled: isAsked, retry: false, staleTime: Infinity },
+  });
+  const accept = useAcceptOpenAccess({
+    mutation: {
+      onSuccess: () => {
+        setAskedFor(null);
+        queryClient.removeQueries({
+          queryKey: getOfferOpenAccessQueryKey(bookId),
+        });
+        invalidate.book(bookId);
+      },
+    },
+  });
+
+  return {
+    offer: isAsked ? (offer.data ?? null) : null,
+    // Again after a failure, which leaves the query enabled and in error.
+    ask: () => (isAsked ? void offer.refetch() : setAskedFor(bookId)),
+    isAsking: isAsked && offer.isFetching,
+    accept: (halves) => accept.mutate({ bookId, data: halves }),
+    isAccepting: accept.isPending,
+    error: offer.error ?? inReadersWords(accept.error, t, REFUSALS),
+  };
+}
+
+/**
+ * This book's "find it at my library" link, or null while no admin has set a
+ * link resolver.
+ *
+ * Built by the server from what this page already shows, so it reveals
+ * nothing new; a failure to load it reads as no link, since the page works
+ * without one.
+ */
+export function useLibraryLink(bookId: number): string | null {
+  const link = useReadLibraryLink(bookId, { query: { retry: false } });
+  return link.data?.url ?? null;
 }

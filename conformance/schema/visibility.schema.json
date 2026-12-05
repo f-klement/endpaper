@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Endpaper visibility conformance cases",
+  "description": "The shape of conformance/cases/visibility.json. Every runner validates the case file against this before running a single case, so a file that has drifted from the format fails rather than silently running fewer cases than it looks like it has.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["$schema", "domain", "cases"],
+  "properties": {
+    "$schema": {
+      "description": "Relative path to this file, so an editor can find it.",
+      "type": "string"
+    },
+    "domain": {
+      "description": "Which rule set these cases specify. One domain per file.",
+      "const": "visibility"
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "account": {
+      "description": "The three accounts every case's library holds: two members and an admin. A name, never a row id, so no case references a database.",
+      "enum": ["alice", "bob", "admin"]
+    },
+    "viewerKind": {
+      "description": "Who is looking. Every implementation maps these names onto its own way in, in an explicit table, so neither language's naming wins.",
+      "enum": ["member", "station", "public", "lectern"]
+    },
+    "view": {
+      "description": "Which set is asked about: the books on the shelf, or the books in the trash.",
+      "enum": ["shelf", "trash"]
+    },
+    "book": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added_by", "private", "trashed"],
+      "properties": {
+        "added_by": {
+          "description": "The account that added the book, or null for a row with no recorded adder.",
+          "oneOf": [{ "$ref": "#/$defs/account" }, { "type": "null" }]
+        },
+        "private": { "type": "boolean" },
+        "trashed": { "type": "boolean" },
+        "collection": {
+          "description": "The access mark of the collection the book is filed in. Absent means filed nowhere.",
+          "enum": ["open", "reserved"]
+        }
+      }
+    },
+    "viewer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/viewerKind" },
+        "account": {
+          "description": "The member looking, or the member a station is joined for. A public reader and a Lectern have none.",
+          "$ref": "#/$defs/account"
+        }
+      },
+      "allOf": [
+        {
+          "description": "A member and a station each name an account.",
+          "if": {
+            "properties": { "kind": { "enum": ["member", "station"] } },
+            "required": ["kind"]
+          },
+          "then": { "required": ["account"] },
+          "else": { "not": { "required": ["account"] } }
+        }
+      ]
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "mode", "viewer", "view", "book", "expect", "why"],
+      "properties": {
+        "id": {
+          "description": "Unique within the file. Uniqueness is asserted by the runners: JSON Schema cannot express it across array items.",
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "mode": {
+          "description": "Whether the deployment runs as a household or in library mode.",
+          "enum": ["household", "library"]
+        },
+        "viewer": { "$ref": "#/$defs/viewer" },
+        "view": { "$ref": "#/$defs/view" },
+        "book": { "$ref": "#/$defs/book" },
+        "expect": {
+          "description": "Whether the book is in the view for that viewer. Every implementation must answer this.",
+          "type": "boolean"
+        },
+        "why": {
+          "description": "Why this case is in the file. A measurement or a rule, never an opinion. The minimum length is there because an empty why passes a presence check and says nothing.",
+          "type": "string",
+          "minLength": 30
+        }
+      },
+      "allOf": [
+        {
+          "description": "A public reader and a Lectern have no trash, and are served only in library mode.",
+          "if": {
+            "properties": { "viewer": { "properties": { "kind": { "enum": ["public", "lectern"] } } } },
+            "required": ["viewer"]
+          },
+          "then": {
+            "properties": { "view": { "const": "shelf" }, "mode": { "const": "library" } }
+          }
+        }
+      ]
+    }
+  }
+}

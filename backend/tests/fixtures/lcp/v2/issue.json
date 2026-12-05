@@ -1,0 +1,69 @@
+{
+  "origin": "recorded 2026-11-30 against v2 server 27d193dcf5d5, test profile",
+  "request": {
+    "server": "license",
+    "method": "POST",
+    "path": "/licenses/",
+    "query": "",
+    "credentials": "yes",
+    "body": {
+      "publication_id": "6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10",
+      "user_id": "7d0b4c2e-member-opaque-id",
+      "text_hint": "The passphrase set in your profile",
+      "pass_hash": "6f9b09ff1606495ccc3522216726a77f345705ac00f363f6414184ed4f319063",
+      "end": "2026-12-21T14:09:58Z"
+    }
+  },
+  "response": {
+    "status": 201,
+    "content_type": "application/json",
+    "body": {
+      "provider": "https://library.example.org",
+      "id": "851073f4-69d9-4797-bfe6-bed7c38dce7b",
+      "issued": "2026-11-30T14:10:01.084810874Z",
+      "encryption": {
+        "profile": "http://readium.org/lcp/basic-profile",
+        "content_key": {
+          "algorithm": "http://www.w3.org/2001/04/xmlenc#aes256-cbc",
+          "encrypted_value": "CYhDC29H3Cf+ao1JeRarJaQ8xh0/ACZC+1u/Gzajb6CXnlRAD8qGirz7gQ3WFrGP4vZGZNWWcBaSBLiDBxH3ag=="
+        },
+        "user_key": {
+          "algorithm": "http://www.w3.org/2001/04/xmlenc#sha256",
+          "text_hint": "The passphrase set in your profile",
+          "key_check": "Y2SZdbdGa0DmxyesEQhVPiK7ElcSeQPFYMCy3zHdjCqv8jCda0RA4IeDoMszFTIH7k3ACf4t9rutI0FRZSiNdQ=="
+        }
+      },
+      "links": [
+        {
+          "rel": "publication",
+          "href": "http://127.0.0.1:8080/files/6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10.epub",
+          "type": "application/epub+zip",
+          "title": "Moby-Dick",
+          "length": 1646335,
+          "hash": "271d259f770926aa32b1a48a64a23ed64f963b149f5c907a0602a6546db75364"
+        },
+        {
+          "rel": "status",
+          "href": "http://127.0.0.1:8999/status/851073f4-69d9-4797-bfe6-bed7c38dce7b",
+          "type": "application/vnd.readium.license.status.v1.0+json"
+        },
+        {
+          "rel": "hint",
+          "href": "https://library.example.org/lcp-hint",
+          "type": "text/html"
+        }
+      ],
+      "user": {
+        "id": "7d0b4c2e-member-opaque-id"
+      },
+      "rights": {
+        "end": "2026-12-21T14:09:58Z"
+      },
+      "signature": {
+        "certificate": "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",
+        "value": "g3kGVJEa+gE7xqO58EzZbwdG6smY0rihcGTlxa9g4VRPgNEVVcN5LtV9RVt1rekQzpGNbP/zl+BGpqcbKG0b9EAordusD7pXcfJarJPeCwI6bY7KCJ9JAREX84tzQYcDOosv6Cc3/qL/1MJPvubzGF044A6uaYT+KPqQ2Cl2Zdkf2Yeu45csQMiHvsqChJvuayeokP28amqIBvuhncHlddXXni9P1Lj23bCC/qhPhVK8N7ebJeaoMxrIpLEp0LTBwiHmFXNK23z/uICdSclPouQwSEaa/m1DlLrYjnk8Q2w/1T5AviMnxtTUz7QiTXRak+IT+/rpmTEVaVUg3cFFnFkPxW1y6e/dMhPN5A39AswjxXr0YOzyDz/bzzxZaLBFDi72qpwE6y3LMOwIBtot703FDlDDdEzVicQr7NdAZ/Df1h8Im67HNHttgYiXqM0muapWPQUk4XQPrwncxGdzUpawkyRNQp+y45vpbQeOQYZ65T9fWQRhz0KGdx9KGxFhhaI5ftArN9fUrQbN9Aoek7m0QcgU6vL+KCDwm4NPB9NmaXomzgQj6z964BYMwmPUdLVl4D7PNNL8BYZAaTx6QU+dEKvfle3cT+QSThWGuzcME1iIkFTmbYYcU8LLCEDLudHCQXPzykiRmj8EbAk0XAp+L0HPsG3ZtlQIXEWMRgs=",
+        "algorithm": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
+      }
+    }
+  }
+}

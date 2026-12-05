@@ -1,21 +1,49 @@
+from typing import Any
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator
 
+import mailer
+import openurl
 from enums import (
     CatalogueSource,
+    ClassificationScheme,
+    CredentialKind,
     CredentialProvenance,
     Locale,
     OverdueNotifyReason,
     OverdueSender,
+    RosterAction,
+    Transport,
 )
+from models import HARVEST_BASE_URL_MAX
 from schemas.common import UtcDateTime
+from targets import TIMEOUT_CEILING_SECONDS
+
+#: The longest library web address an admin may store. A link carries it, the
+#: join path and a code, and still fits a mail line a client will not break.
+LIBRARY_WEB_ADDRESS_MAX = 200
 
 #: How far apart two reminders for the same loan may be, in days. The floor is
 #: 1 rather than 0: a zero would mean "resend on every tick", which is an hourly
 #: repeat of the same list into the library's channel.
 MIN_REMINDER_DAYS = 1
 MAX_REMINDER_DAYS = 365
+
+#: How many days ahead a patron is warned: a pickup about to lapse, a loan
+#: about to fall due. The floor is 1 because a lead of none is no warning; the
+#: ceiling is a month, past which a reminder reads as a second notice.
+MIN_NOTICE_LEAD_DAYS = 1
+MAX_NOTICE_LEAD_DAYS = 30
+
+#: How many days after today a hold's pause may end (owner, Q270). The floor is
+#: 1 because a cap of none refuses every pause; the ceiling is a year.
+MIN_HOLD_PAUSE_DAYS = 1
+MAX_HOLD_PAUSE_DAYS = 365
+
+#: The least timeout a library may give a seeded source, seconds. See
+#: `SourceForkIn` for why it is not `targets.Target`'s exclusive zero.
+TIMEOUT_FLOOR_SECONDS = 0.1
 
 #: Long enough for a signed webhook URL with a token in its query string.
 MAX_WEBHOOK_URL = 500
@@ -202,6 +230,69 @@ class CatalogueSourceOut(BaseModel):
     #: is then asked about every ISBN. `asked_first` is the field that answers
     #: "is this filtered", and it has to be read first.
     serves_groups: list[str]
+    #: How the catalogue is asked: SRU, Z39.50, or a JSON API of its own
+    #: (`bespoke`). With the three fields below it, what a policy about which
+    #: catalogues may receive readers' queries is written against; the address
+    #: is not served, because it changes without the policy changing.
+    protocol: Transport
+    #: The SRU version, and empty on every other protocol.
+    protocol_version: str
+    #: The record schema or Z39.50 record syntax asked for, empty where none is
+    #: named.
+    record_schema: str
+    #: Whether queries travel encrypted. False for plain HTTP and for Z39.50.
+    encrypted: bool
+    #: What the catalogue wants before it answers: nothing, this deployment's
+    #: API key at a commercial service, or the institution's login.
+    credential: CredentialKind
+    #: The classification schemes this catalogue can supply. The screen warns
+    #: before switching off the last enabled supplier of one.
+    classification_schemes: list[ClassificationScheme]
+    #: Whether this library runs the source on its own fork rather than as
+    #: shipped. Always false outside library mode, where no fork is read.
+    forked: bool = False
+    #: The bound this build ships for one request, seconds; null where none is named.
+    shipped_timeout: float | None = None
+    #: The bound in force: the fork's, or the shipped one.
+    timeout: float | None = None
+    #: What one lookup to this source was measured to take at the ninetieth
+    #: percentile, seconds; null where it was not measured.
+    measured_p90: float | None = None
+
+
+class SourceForkIn(BaseModel):
+    """A library's own bound on one seeded source.
+
+    **The timeout alone** (owner, Q214): `forks.EDITABLE` names the fields a fork
+    may change, and this model carries no other. Any other key is ignored, and
+    nothing it names can reach a request: the fork row has no column for it.
+
+    Bounded within what `targets.Target` admits, so a refused value is a 422
+    before anything is read. **The floor is a stated minimum rather than
+    `Target`'s exclusive zero**: the committed schema states inclusive bounds
+    only, which is what every reader of it in the frontend models, and a
+    timeout under a tenth of a second answers nothing.
+    """
+
+    timeout_seconds: float = Field(ge=TIMEOUT_FLOOR_SECONDS, le=TIMEOUT_CEILING_SECONDS, allow_inf_nan=False)
+
+
+class CatalogueRosterEventOut(BaseModel):
+    """One change to this library's catalogue configuration, as the history panel draws it.
+
+    `before` and `after` are the changed fields on each side, null where there
+    was none, and also null where a restored row holds something that is not a
+    JSON object. `action` is null for an action a newer build recorded.
+    """
+
+    id: int
+    changed_at: UtcDateTime
+    actor_name: str
+    action: RosterAction | None
+    #: A source key, a registry value or a typed key; null for a list action.
+    subject: str | None
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
 
 
 class LoginImageOut(BaseModel):
@@ -217,8 +308,8 @@ class FeatureFlagsOut(BaseModel):
     default language has to be known before a token exists. It carries no
     secrets and nothing about the catalogue.
 
-    **Two of these are read before a token exists and three are not.** The
-    other three are read behind a session and are here because the shell takes
+    **Two of these are read before a token exists and four are not.** The
+    other four are read behind a session and are here because the shell takes
     one query for every flag it renders, and because a member holds no admin
     token to read `SettingsOut` with. So the test a field passes is that
     something reads it, never that nothing else could serve it, and each says
@@ -282,7 +373,7 @@ class FeatureFlagsOut(BaseModel):
     #: is the route the client reading this field is deciding a menu item for.
     #:
     #: What it discloses to a caller with no token is one boolean of deployment
-    #: posture: this instance is run as a library. It says nothing about the
+    #: posture: this deployment is run as a library. It says nothing about the
     #: catalogue, and **it is not the same disclosure as the field below it**,
     #: which was the first justification written here and is measurably wrong:
     #: with library mode on and nothing published the response reads
@@ -307,6 +398,17 @@ class FeatureFlagsOut(BaseModel):
     #: a public catalogue to show. It discloses nothing a request to
     #: `/api/public/books` would not.
     public_catalogue_published: bool = False
+
+    # ── Patron accounts ──────────────────────────────────────────────────
+    #: Whether a patron may hold an account here: library mode, HTTPS and not
+    #: proxy auth, `patron_access.offered`, the answer every patron route gives.
+    #: Read behind a session by the desk, which draws no Account box and no
+    #: invite where the server would answer 404.
+    #:
+    #: It discloses nothing new to a caller with no token: library mode is
+    #: above, the auth mode is on `/auth/config`, the caller knows its own
+    #: scheme, and `POST /api/patron/join` answers 404 only when this is false.
+    patron_accounts_offered: bool = False
 
 
 class SettingsOut(BaseModel):
@@ -336,6 +438,10 @@ class SettingsOut(BaseModel):
     #: Empty only if `sources.DEFAULT_ORDER` is, which it is not. It is a list
     #: rather than a map because the order is the point.
     catalogue_sources: list[CatalogueSourceOut] = Field(default_factory=list)
+    #: False once the order or switches differ from the shipped list, or any
+    #: source is forked: the measured ordering rules then no longer describe
+    #: this list, and the screen says so. `sources.is_measured` decides it.
+    catalogue_sources_measured: bool = True
 
     # ── Overdue reminders ────────────────────────────────────────────────
     overdue_webhook_enabled: bool = False
@@ -387,12 +493,38 @@ class SettingsOut(BaseModel):
     telegram_chat_id: str = ""
     telegram_chat_id_from_env: bool = False
 
+    # ── Readium LCP ──────────────────────────────────────────────────────
+    #: Masked, so the walk over `SECRET_KEYS` holds it to what it holds every
+    #: secret to. The card itself is `GET /api/lcp/settings`.
+    lcp_password_preview: str = ""
+
     # ── In app ───────────────────────────────────────────────────────────
     #: One field, because the channel is the app: no destination, no
     #: credential, nothing to pin from the environment. **Defaults to true**,
     #: unlike the three above it, which start silent because they send
     #: catalogue content somewhere outside this app.
     overdue_in_app_enabled: bool = True
+
+    # ── The patron's own notice ──────────────────────────────────────────
+    #: One mail per patron about their own overdue loans, private Books
+    #: included, to the address on their record, over the mail server above.
+    #: Off by default, and turned on once by the first switch of library mode
+    #: on, with `overdue_mail_enabled` beside it.
+    overdue_patron_mail_enabled: bool = False
+    #: One mail to a patron when a copy put aside for them is ready at the
+    #: desk, naming it, private Books included, and the last day to collect it.
+    #: Off by default, and library mode leaves it off. The same switch sends
+    #: the lapsing mail, `pickup_lapsing_lead_days` before a ready copy lapses.
+    pickup_patron_mail_enabled: bool = False
+    pickup_lapsing_lead_days: int = Field(default=1, ge=MIN_NOTICE_LEAD_DAYS, le=MAX_NOTICE_LEAD_DAYS)
+    #: One mail to a patron `due_soon_days` before a loan falls due, naming it,
+    #: private Books included, never for a reading room loan. Off by default,
+    #: and library mode leaves it off.
+    due_soon_patron_mail_enabled: bool = False
+    due_soon_days: int = Field(default=3, ge=MIN_NOTICE_LEAD_DAYS, le=MAX_NOTICE_LEAD_DAYS)
+    #: The most days after today a hold's pause may end; a longer pause is
+    #: refused with 422 at the patron's door and the admin's (owner, Q270).
+    hold_pause_max_days: int = Field(default=90, ge=MIN_HOLD_PAUSE_DAYS, le=MAX_HOLD_PAUSE_DAYS)
 
     #: The secrets sealed under a key this deployment cannot open, by setting
     #: name: `google_books_api_key`, `overdue_webhook_secret`, `mail_password`
@@ -410,11 +542,48 @@ class SettingsOut(BaseModel):
     #: the conjunction, which is what actually decides whether anything is
     #: served, and is the value the confirmation and the banner read.
     library_mode: bool = False
+    #: True while nobody has chosen household or library: no `library_mode` row
+    #: is stored (`settings_store.unchosen`). The shell then draws the first run
+    #: screen for an admin, and the screen's Done writes `library_mode` either
+    #: way, which clears it. **Here and not on `FeatureFlagsOut`**, which
+    #: anybody may read: a caller with no session would be told "fresh install,
+    #: register now".
+    setup_pending: bool = False
     public_catalogue_enabled: bool = False
     public_catalogue_indexing_enabled: bool = False
     #: `library_mode and public_catalogue_enabled`, computed on the server so
     #: the browser cannot get the rule wrong. See `FeatureFlagsOut`.
     public_catalogue_published: bool = False
+    #: Whether the SRU server may answer, as stored. Like the two above it, the
+    #: route also needs the catalogue published, so with
+    #: `public_catalogue_published` false this is intent and nothing is served.
+    sru_server_enabled: bool = False
+    #: Whether the OAI-PMH provider may answer, as stored. Intent like the SRU
+    #: switch above: nothing is served while `public_catalogue_published` is false.
+    oai_provider_enabled: bool = False
+    #: The repository contact address OAI-PMH's `Identify` serves, as stored. The
+    #: switch above cannot be stored on while it is empty.
+    oai_admin_email: str = ""
+    #: The OAI-PMH harvester's switch and its repository address, as stored. The
+    #: switch cannot be stored on while the address is empty, and the harvester
+    #: runs only in library mode: `settings_store.harvest_repository`.
+    oai_harvest_enabled: bool = False
+    oai_harvest_base_url: str = ""
+    #: The library's own web address, as stored: what a patron's invite mail
+    #: builds its link from. Empty means the mail carries the code alone.
+    library_web_address: str = ""
+    #: The contact address open access lookups send Unpaywall and Crossref, as
+    #: stored. Empty means Unpaywall is not asked.
+    open_access_email: str = ""
+    #: The OpenURL link resolver a book page links out to, as stored. Empty
+    #: means a book page offers no library link.
+    link_resolver_url: str = ""
+    #: Whether a public record says if its book is on the shelf or on loan, as
+    #: stored. Like the SRU switch, it also needs the catalogue published.
+    public_availability_enabled: bool = False
+    #: Whether a library card prints the patron's registration end date, when
+    #: their record has one. Off until an admin turns it on (owner, Q57).
+    card_shows_valid_until: bool = False
 
     #: Whether accounts here belong to people outside the household.
     #:
@@ -429,6 +598,17 @@ class SettingsOut(BaseModel):
     #: `/auth/config` publishes the same fact to the login page, which needs it
     #: before anybody holds a token.
     accounts_open_to_outsiders: bool = False
+
+    #: Whether an admin has put away the library page's offer of a local
+    #: vocabulary copy, for the whole installation. The offer also ends once
+    #: any copy is loaded, which the vocabularies list says, not this.
+    vocabulary_offer_dismissed: bool = False
+
+    #: Whether a book's heading field offers headings from the local vocabulary
+    #: copies. **The stored row, not the one in force**, as `library_mode` is:
+    #: it is read with library mode (`settings_store.headings_from_vocabulary`),
+    #: and an admin has to see what they set.
+    headings_from_vocabulary: bool = True
 
 
 class SourceCredentialIn(BaseModel):
@@ -597,6 +777,19 @@ class SettingsUpdate(BaseModel):
 
     overdue_in_app_enabled: bool | None = None
 
+    #: The patron's own overdue notice. See `SettingsOut`.
+    overdue_patron_mail_enabled: bool | None = None
+    #: The patron's ready and lapsing notices. See `SettingsOut`.
+    pickup_patron_mail_enabled: bool | None = None
+    pickup_lapsing_lead_days: int | None = Field(
+        default=None, ge=MIN_NOTICE_LEAD_DAYS, le=MAX_NOTICE_LEAD_DAYS
+    )
+    #: The patron's due soon notice. See `SettingsOut`.
+    due_soon_patron_mail_enabled: bool | None = None
+    due_soon_days: int | None = Field(default=None, ge=MIN_NOTICE_LEAD_DAYS, le=MAX_NOTICE_LEAD_DAYS)
+    #: The cap on a hold's pause. See `SettingsOut`.
+    hold_pause_max_days: int | None = Field(default=None, ge=MIN_HOLD_PAUSE_DAYS, le=MAX_HOLD_PAUSE_DAYS)
+
     #: Library mode, the publish switch and whether a crawler is invited.
     #:
     #: Three separate fields, and none of them refuses the other: an admin may
@@ -609,12 +802,132 @@ class SettingsUpdate(BaseModel):
     library_mode: bool | None = None
     public_catalogue_enabled: bool | None = None
     public_catalogue_indexing_enabled: bool | None = None
+    #: The SRU server's own switch. Stored whatever the publish state, for the
+    #: reason the three above are: the route reads it with the publish state.
+    sru_server_enabled: bool | None = None
+    #: The OAI-PMH provider's own switch, stored whatever the publish state for
+    #: the reason the SRU switch is.
+    oai_provider_enabled: bool | None = None
+    #: The repository contact address `Identify` serves. Published to anyone who
+    #: can reach the provider, so a role address rather than a person's. An
+    #: empty string clears it, which is refused while the switch is on.
+    oai_admin_email: str | None = Field(default=None, max_length=MAX_MAIL_ADDRESS)
+    #: The OAI-PMH harvester's switch. Refused on while no repository address is
+    #: stored or sent beside it.
+    oai_harvest_enabled: bool | None = None
+    #: The repository the harvester reads: the one setting that makes this
+    #: server connect where a person typed. A household address is admitted,
+    #: over http or https. An empty string clears it, which is refused while the
+    #: switch is on.
+    oai_harvest_base_url: str | None = Field(default=None, max_length=HARVEST_BASE_URL_MAX)
+    #: The library's own web address, which a patron's invite link is built
+    #: from (owner, Q49): an https address with no query, fragment or
+    #: credentials, its trailing slash dropped. An empty string clears it.
+    library_web_address: str | None = Field(default=None, max_length=LIBRARY_WEB_ADDRESS_MAX)
+    #: The contact address an open access lookup sends Unpaywall, which refuses
+    #: a caller without one, and Crossref. It leaves this server with every
+    #: lookup, so a role address rather than a person's. An empty string clears it.
+    open_access_email: str | None = Field(default=None, max_length=MAX_MAIL_ADDRESS)
+    #: The OpenURL link resolver's base address, which a book page's "find it at
+    #: my library" link is built on: http or https, with a host and no fragment
+    #: or credentials. An empty string clears it.
+    link_resolver_url: str | None = Field(default=None, max_length=openurl.RESOLVER_BASE_MAX)
+    #: Whether a public record shows on the shelf or on loan. Stored whatever
+    #: the publish state, for the SRU switch's reason.
+    public_availability_enabled: bool | None = None
+    #: Whether a library card prints the patron's registration end date.
+    card_shows_valid_until: bool | None = None
 
     #: Whether accounts here belong to people outside the household. Turning it
     #: on gates accounts created afterwards and never strands a member already
     #: in the library: verification is stamped when an account is made. See
     #: `models.User.email_verified_at`.
     accounts_open_to_outsiders: bool | None = None
+
+    #: Puts the library page's vocabulary offer away for the installation, or
+    #: brings it back with false.
+    vocabulary_offer_dismissed: bool | None = None
+
+    #: Turns the vocabulary suggestions on a book's heading field on or off.
+    headings_from_vocabulary: bool | None = None
+
+    @field_validator("oai_admin_email")
+    @classmethod
+    def an_address_or_a_clear(cls, value: str | None) -> str | None:
+        """One address by `mailer.looks_like_address`, the rule every address in
+        this app passes, or "" to clear it."""
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if trimmed and not mailer.looks_like_address(trimmed):
+            raise ValueError("The repository contact address is not an address.")
+        return trimmed
+
+    @field_validator("open_access_email")
+    @classmethod
+    def a_contact_address_or_a_clear(cls, value: str | None) -> str | None:
+        """One address by `mailer.looks_like_address`, or "" to clear it, as the
+        repository contact address is."""
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if trimmed and not mailer.looks_like_address(trimmed):
+            raise ValueError("The open access contact address is not an address.")
+        return trimmed
+
+    @field_validator("link_resolver_url")
+    @classmethod
+    def a_resolver_or_a_clear(cls, value: str | None) -> str | None:
+        """A base address `openurl.is_resolver_base` admits, trimmed, or "" to clear it.
+
+        **Refused here rather than stored and ignored**: every member's book page
+        links to it, so a `javascript:` or `data:` address is a script an admin
+        typed into every page, and the admin hears the refusal at once.
+        """
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if trimmed and not openurl.is_resolver_base(trimmed):
+            raise ValueError("The link resolver is an http or https address with no fragment or credentials.")
+        return trimmed
+
+    @field_validator("library_web_address")
+    @classmethod
+    def an_https_address_or_a_clear(cls, value: str | None) -> str | None:
+        """An https address a link can be appended to, or "" to clear it.
+
+        **https only**: a patron's join page takes a password, and patron
+        accounts are off over plain HTTP anyway. No query and no fragment,
+        because the join path and the code are appended to it; no credentials,
+        because the link is mailed.
+        """
+        if value is None:
+            return None
+        trimmed = value.strip().rstrip("/")
+        if not trimmed:
+            return ""
+        parts = urlparse(trimmed)
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.query
+            or parts.fragment
+            or parts.username is not None
+            or any(character.isspace() for character in trimmed)
+        ):
+            raise ValueError("The library's web address is an https address with no query or fragment.")
+        return trimmed
+
+    @field_validator("oai_harvest_base_url")
+    @classmethod
+    def a_repository_or_a_clear(cls, value: str | None) -> str | None:
+        """The address trimmed, or "" to clear it.
+
+        **Not validated here**: `routers/settings.py` refuses one
+        `harvester.is_harvestable` does not admit, since that rule reaches
+        `fetch` and a schema sits below it.
+        """
+        return None if value is None else value.strip()
 
     @field_validator("overdue_webhook_url")
     @classmethod

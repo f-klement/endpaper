@@ -74,6 +74,23 @@ COLLECTION: Final = frozenset({"Collection"})
 #: A reason, not a restatement. "Admin only, and the name never leaves" is a
 #: reason; "reads a Collection" is not.
 COLLECTION_READERS: Final = {
+    "analytics.py": [
+        (
+            "_restricted_unless_admin: query = select(Collection.id).where(Collection.access == "
+            "CollectionAccess.RESTRICTED.value)",
+            "the ids of the restricted collections, for a member only, read by `_walks_read` to withhold "
+            "a walk of one (ticket 824 phase 4). The ids filter walks and never leave; a walk that "
+            "stays names its collection only through `Shelving`.",
+        ),
+        (
+            "_filed_under: return Book.collection_id.in_(select(Collection.id).where("
+            "Collection.access == access.value))",
+            "builds COL8's clause, whether a copy is filed under a shelf of one access mark, which "
+            "`_not_for_loan` reads only through `_stock`, the copies this reader may count. The marks "
+            "are a closed enum and the parts are named by mark; no collection's id or name leaves it, "
+            "so it tells nobody a collection exists. Per collection figures go through `Shelving`.",
+        ),
+    ],
     "backup.py": [
         (
             ARCHIVE_TABLES_DECLARATION,
@@ -84,19 +101,68 @@ COLLECTION_READERS: Final = {
             '_refuse_a_colliding_pair: for row in tables.get("collections") or []: name = row.get("name") '
             "if not isinstance(name, str): continue # `_parse_row` refuses it, with the table in the "
             "message. folded = fold_collection_name(name) seen = first_by_fold.get(folded) if seen is not "
-            "None: # Any second row folding the same, **including one spelled # identically**. An earlier "
-            "version compared `seen != name` and so # let two rows both named `Fiction` through, on the "
-            "assumption that # only a pre-revision archive reaches here and that such an archive # came "
-            "from a database whose old index caught the ASCII pair. That # is the trusted-archive "
-            "assumption `_parse_row` above explicitly # withholds: a hand edited file is not required to "
-            "be self # consistent. The index is on the fold rather than the name, so the # identical pair "
-            "collides too, and the 500 it caused named neither # collection. raise RestoreError( "
+            "None: # Any second row folding the same, **including one spelled # identically**. Comparing "
+            "`seen != name` would let two rows both # named `Fiction` through, on the assumption that "
+            "only a pre-revision # archive reaches here and that such an archive came from a database # "
+            "whose old index caught the ASCII pair. That is the trusted-archive # assumption `_parse_row` "
+            "above withholds: a hand edited file is # not required to be self consistent. The index is on "
+            "the fold rather # than the name, so the identical pair collides too, and the 500 it # caused "
+            "named neither collection. raise RestoreError( "
             '"This backup holds two collections whose names fold the same: " '
             'f"{seen[:120]!r} and {name[:120]!r}. Merge them in the library " '
             '"the backup came from, take a new backup, and restore that." ) first_by_fold[folded] = name',
             "reads the collection rows of the uploaded archive, a dict read off the file, to refuse two "
             "names that fold the same before anything is written. Not the database: the table's name is "
             "the dict's key. Admin only, as every restore is.",
+        ),
+        (
+            '_refuse_terms_on_a_shelf_it_cannot_hold: shelves = {row.get("id") for row in '
+            'tables.get("collections") or []}',
+            "the collection ids of the uploaded archive, a dict read off the file, to refuse loan terms "
+            "naming a collection the archive lacks before anything is written. Not the database, and the "
+            "only id it can name in a refusal is one the admin's own file carries. Admin only, as every "
+            "restore is.",
+        ),
+    ],
+    "harvest.py": [
+        (
+            "watched: return _Watched( # The Book's own: a collection the instance holds is not an "
+            "attribute # of the item, so its history is read on the child rows alone. "
+            "frozenset(sources & set(mapper.attrs.keys())), children, associations, frozenset(tables), "
+            "_public_attributes(Book), _public_attributes(CollectionRow), frozenset(described), "
+            "frozenset(cls for cls in children if _describes(_table_of(cls))), )",
+            "the mapper of `collections`, for the attribute names the restricted arm reads, so a remarked "
+            "shelf settles every Book filed on it (ticket 824). Schema, not rows: no statement is issued.",
+        ),
+        (
+            "_public_attributes: stray = {column.table for column in columns} - {Book.__table__, "
+            "CollectionRow.__table__}",
+            "the table objects the public columns may come from, a refusal of any other at import. "
+            "Schema, not rows.",
+        ),
+    ],
+    "lending.py": [
+        (
+            '_inbox_order: return (func.coalesce(ShelfCollection.name, ""), '
+            'func.coalesce(Book.location, ""), Book.id, Pickup.id)',
+            "the shelf walk's order key, read only inside `inbox`, the next entry. It orders rows that "
+            "statement already chose and returns nothing.",
+        ),
+        (
+            "inbox: query = ( shelf.select( Pickup, Book.id, Book.title, Book.author, Book.accession, "
+            "Book.location, ShelfCollection.name, Patron, User.username, ) .join(Pickup, Pickup.book_id == "
+            "Book.id) .outerjoin(ShelfCollection, ShelfCollection.id == Book.collection_id) "
+            ".outerjoin(Patron, Patron.id == Pickup.loaned_to_patron_id) .outerjoin(User, User.id == "
+            "Pickup.loaned_to_user_id) .filter(_on_tab(tab, now)) .order_by(*_inbox_order(sort)) "
+            ".limit(INBOX_MAX) )",
+            "the fetch inbox's rows (ticket 825 phase 4), rooted at the Shelf `routers/loans.py` "
+            "`list_pickups` builds with `Shelf.seen_by` for the member or station asking, and outer "
+            "joined out from each row's Book, so a name leaves only for a collection a Book this viewer "
+            "sees is filed in: `Shelving`'s first arm, the `routers/stats.py` shape. A copy on a "
+            "restricted shelf is off a non admin's Shelf (`tests/test_shelf.py::"
+            "test_seen_by_carries_the_restricted_arm_with_its_admin_branch`), so a restricted name "
+            "reaches an admin alone, as `Shelving._may_name` allows. A private copy's pickup is absent "
+            "(`tests/routers/test_loans.py::TestTheFetchInbox`).",
         ),
     ],
     "models.py": [
@@ -105,6 +171,75 @@ COLLECTION_READERS: Final = {
             'ondelete="SET NULL"), nullable=True, index=True, )',
             "a foreign key declaration, run once at import. It reads no row; the string is the "
             "qualified column the raw SQL arm reads as naming the table.",
+        ),
+        (
+            'collection_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("collections.id"), '
+            "nullable=True)",
+            "`LoanRule`'s foreign key declaration (ticket 848), run once at import. It reads no row.",
+        ),
+        (
+            'collection_id: Mapped[int | None] = mapped_column( Integer, ForeignKey("collections.id", '
+            'ondelete="SET NULL", name="fk_stocktakes_collection_id"), nullable=True, )',
+            "`Stocktake`'s foreign key declaration (ticket 824 phase 4), run once at import. It reads "
+            "no row.",
+        ),
+        (
+            "outside_restricted: restricted = select(Collection.id).where(Collection.access == "
+            "CollectionAccess.RESTRICTED.value)",
+            "the ids of the restricted collections, as a subquery inside the visibility arm and the "
+            "public criteria (ticket 824). It is compiled into a Book statement and returns no "
+            "collection to anybody.",
+        ),
+    ],
+    "reader_feed.py": [
+        (
+            "lendable_shelf: return Shelf.seen_by(db, member_id).where( "
+            "Book.digital_copy.has(DigitalCopy.rights_basis.is_not(None)), "
+            "Book.ownership != OwnershipStatus.WITHDRAWN, "
+            "~Book.collection.has(Shelving.access == CollectionAccess.RESTRICTED), )",
+            "the restricted mark, as an EXISTS narrowing a statement rooted at `Shelf.seen_by`, so it "
+            "only removes Books the member's own shelf already shows: a restricted copy is never lent "
+            "(`lending.is_restricted`), so the OPDS feed lists none, even to an admin "
+            "(`tests/test_reader_feed.py`). Books leave, never a collection or its name.",
+        ),
+    ],
+    "routers/books.py": [
+        (
+            "_refuse_filing_a_loan_restricted: shelf = db.get(Collection, collection_id)",
+            "the mark of a collection `_checked_collection` already resolved through `Shelving` for this "
+            "caller, read to refuse filing a lent copy onto a restricted shelf. No name leaves.",
+        ),
+        (
+            "_refuse_into_a_marked: if collection_id is not None and db.scalar( select(Collection.id).where( "
+            "Collection.id == collection_id, Collection.access != CollectionAccess.OPEN ) ): raise "
+            "HTTPException( status_code=status.HTTP_403_FORBIDDEN, detail=FILING_INTO_A_MARKED_COLLECTION, )",
+            "the mark of the shelf a write files into (owner, Q266 of ticket 824): resolved for this "
+            "caller by `_checked_collection`, a keeper the Shelf showed them, or a loser's, so a member "
+            "learns only that a shelf they may be told of is marked. No name and no id leaves.",
+        ),
+        (
+            "_refuse_out_of_approval: if left and db.scalar( select(Collection.id).where("
+            "Collection.id.in_(left), Collection.access == CollectionAccess.APPROVAL) ): "
+            'raise HTTPException( status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin takes a '
+            'copy out of an approval collection.", )',
+            "the mark of the shelves the copies a refile moves stand on (ticket 824 phase 3), copies the "
+            "Shelf showed this caller, so a member learns only that a shelf they may be told of is an "
+            "approval one. No name and no id leaves.",
+        ),
+        (
+            "list_locations: rows = ( Shelf.seen_by(db, current_user.id) .select(Book.location, "
+            "func.count(Book.id), *_marked_counts(current_user)) .outerjoin(Collection, Book.collection) "
+            '.filter(Book.location.isnot(None), Book.location != "") .group_by(Book.location) '
+            ".order_by(func.count(Book.id).desc(), Book.location) .all() )",
+            "joins each copy the caller's Shelf shows to its shelf, so `_marked_counts` can count the "
+            "marks (owner, Q264). Rows are grouped by location; no collection's id or name is selected.",
+        ),
+        (
+            "_marked_counts: return tuple( func.count(Book.id).filter(Collection.access == mark.value) "
+            "for mark in (CollectionAccess.RESERVED, CollectionAccess.RESTRICTED) )",
+            "how many of the copies the caller's Shelf shows at a location stand on a reserved or a "
+            "restricted shelf, for an admin only, read off the live `is_admin` (owner, Q264). A count "
+            "per mark; no collection's id or name leaves.",
         ),
     ],
     "routers/collections.py": [
@@ -137,6 +272,32 @@ COLLECTION_READERS: Final = {
             "index.",
         ),
     ],
+    "routers/loans.py": [
+        (
+            "CollectionById = Annotated[Collection, Depends(_told_collection)]",
+            "the terms paths' dependency alias, a declaration run once at import. The read is "
+            "`_told_collection`, which asks `Shelving.resolve` for the admin and answers 404 for a "
+            "collection they may not be told exists exactly as for an unused id.",
+        ),
+        (
+            "_collection_names: rows = db.execute(select(Collection.id, Collection.name)"
+            ".where(Collection.id.in_(collection_ids)))",
+            "the To fill list's shelf names (ticket 843 phase 3), read only inside `list_fillable` "
+            "for the ids its copies are filed in. The copies are `lending.fillable_holds`, which reads "
+            "them through `Shelf.seen_by_the_public` outside a restricted shelf "
+            "(`lending.holdable_copies`), so a name leaves only for a collection a public book is "
+            "filed in: `Shelving`'s first arm for every viewer at once, and the desk's viewers "
+            "cannot differ in what it shows them.",
+        ),
+    ],
+    "routers/public.py": [
+        (
+            "_every_copy_reserved: reserved = select(Collection.id).where(Collection.access == "
+            "CollectionAccess.RESERVED.value)",
+            "the ids of the reserved collections, as a subquery in a statement rooted at the public "
+            "shelf, for `not_for_loan` (owner, Q60 of ticket 824). A boolean leaves, never a name.",
+        ),
+    ],
     "routers/stats.py": [
         (
             "get_stats: by_collection = ( shelf.select(Collection.name, "
@@ -167,12 +328,12 @@ COLLECTION_READERS: Final = {
         (
             "listable: return [ row for row in "
             "self._db.query(Collection).order_by(func.lower(Collection.name)).all() "
-            "if self._rule.may_be_told(row.id) ]",
+            "if self._rule.may_be_told(row.id) and self._may_name(row) ]",
             "**the rule itself**, and the one read in the tree whose job is to "
             "decide this question. The comprehension is the filter: the table is "
             "read whole and each row is kept only when one of the three arms "
-            "admits it. The scoping is in the same statement as the read, which "
-            "is what an entry here can check and a reader can see.",
+            "admits it, and a restricted one only for an admin. The scoping is in the same statement as "
+            "the read, which is what an entry here can check and a reader can see.",
         ),
         (
             "_row: return self._db.get(Collection, collection_id)",
@@ -180,8 +341,27 @@ COLLECTION_READERS: Final = {
             "`Shelving.resolve` hands `disclosure.Disclosure.resolve`, which asks "
             "the gate first and answers None for a collection the caller may "
             "not be told about exactly as for an unused id. The book write "
-            "doors and the rename read the row here instead of beside their own "
-            "gate.",
+            "doors, the rename and an overdue rule's key read the row here "
+            "instead of beside their own gate.",
+        ),
+    ],
+    "snapshots.py": [
+        (
+            "_CELL_COLUMNS: Final = ( Collection.access, Book.collection_id, Collection.name, "
+            "Book.format, Book.location, Book.ownership, Book.condition, Book.purchase_currency, )",
+            "the stock cell's key columns, a declaration run once at import. The read is `_cells`, "
+            "the next entry.",
+        ),
+        (
+            "_cells: rows = ( shelf.select( *_CELL_COLUMNS, func.count(Book.id), "
+            "func.count(Book.purchase_price_minor), func.coalesce(func.sum(Book.purchase_price_minor), 0), ) "
+            ".outerjoin(Collection, Collection.id == Book.collection_id) .group_by(*_CELL_COLUMNS) .all() )",
+            "the month end stock counts per collection, rooted at `Shelf.of_the_library` and joined out "
+            "to `collections`, so a collection no copy is filed in gives no row. **Not `Shelving`**: the "
+            "ticker has no viewer, and the library's own record must count a restricted shelf too, "
+            "marked `restricted`. No member reads the rows: nothing outside `snapshots.py` reads "
+            "`stock_months` but the admin only backup, and the admin only snapshot routes answer the "
+            "ledger alone, naming no collection.",
         ),
     ],
 }

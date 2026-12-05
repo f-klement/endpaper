@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { Acquisition } from "./acquisition.ts";
 import type { BookCondition } from "./bookCondition.ts";
 import type { BookFormat } from "./bookFormat.ts";
 import type { BookIdentifierOut } from "./bookIdentifierOut.ts";
@@ -15,6 +16,7 @@ import type { OwnershipStatus } from "./ownershipStatus.ts";
 import type { RecordOrigin } from "./recordOrigin.ts";
 import type { TagOut } from "./tagOut.ts";
 import type { UserOut } from "./userOut.ts";
+import type { WithdrawalReason } from "./withdrawalReason.ts";
 
 /**
  * Everything on a Book payload that a Book row answers for itself.
@@ -23,9 +25,16 @@ import type { UserOut } from "./userOut.ts";
  * statement behind it. Validating this from an ORM object is complete: every
  * field here has a value the moment the row is loaded.
  *
+ * **One field reads past the row: `record_catalogue_label`**, across
+ * `Instance.typed_catalogue`. Every caller validating this joins that
+ * relationship (`serialisation.books_to_out`, `lending.RENDERED`); one that
+ * does not pays a SELECT per typed catalogue on its page.
+ *
  * **Split from the rest so that the rest cannot be forgotten.** See `BookOut`.
  */
 export interface BookColumns {
+  accession?: string | null;
+  acquisition?: Acquisition | null;
   added_at: string;
   added_by?: UserOut | null;
   author: string | null;
@@ -37,6 +46,7 @@ export interface BookColumns {
   cover_url: string | null;
   deleted_at?: string | null;
   description: string | null;
+  existing_number?: string | null;
   format?: BookFormat | null;
   google_books_id?: string | null;
   id: number;
@@ -54,6 +64,7 @@ export interface BookColumns {
   purchase_price_minor?: number | null;
   purchase_source?: string | null;
   purchased_at?: string | null;
+  record_catalogue_label?: string | null;
   record_modified_here?: boolean | null;
   record_origin?: RecordOrigin | null;
   series_index?: number | null;
@@ -61,5 +72,7 @@ export interface BookColumns {
   subtitle: string | null;
   tags?: TagOut[];
   title: string;
+  withdrawal_reason?: WithdrawalReason | null;
+  withdrawn_at?: string | null;
   year: number | null;
 }

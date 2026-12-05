@@ -46,6 +46,7 @@ and refuses past it. `docs/decisions.md` has the round this was settled in.
 
 import asyncio
 import logging
+import secrets
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -60,6 +61,7 @@ from sqlalchemy.orm import Session
 
 import cover_store
 import fetch
+import logs
 from config import ALLOWED_IMAGE_EXTENSIONS, MAX_UPLOAD_BYTES
 from deadline import in_, left
 from isbn import parse as parse_isbn
@@ -329,23 +331,97 @@ def is_local(url: str | None) -> bool:
 def stored_url(name: str) -> str:
     """The URL the store serves the file `name` at.
 
-    The store names its own files (`cover_store` decides that a book's cover is
+    The store names its own files (`cover_store` decides that an instance's cover is
     `<id>.<ext>` and the login background is `login_bg.<ext>`); this says where
     they are served from, which is the one fact `LOCAL_COVER_PREFIX` holds.
-    `local_url` is the same answer for the caller that has a book id rather
+    `local_url` is the same answer for the caller that has an instance id rather
     than a file name.
     """
     return f"{LOCAL_COVER_PREFIX}{name}"
 
 
-def local_url(book_id: int, extension: str) -> str:
-    return stored_url(f"{book_id}.{extension}")
+def local_url(instance_id: int, extension: str) -> str:
+    return stored_url(f"{instance_id}.{extension}")
 
 
-def local_url_for(book_id: int) -> str | None:
-    """The URL a book's stored cover is served at, if it has one on disk."""
-    path = cover_store.path_of(book_id)
-    return None if path is None else local_url(book_id, path.suffix.lstrip("."))
+def replaced_url(instance_id: int, extension: str) -> str:
+    """`local_url` with a version, for a cover written over its own name.
+
+    The cover route lets a browser keep an image for a week
+    (`routers/covers._CACHE_CONTROL`), and a same format replace writes the
+    same `<id>.<ext>`. Without a new URL the shelf shows the old image until
+    that week runs out. Random rather than the file's change time, so it costs
+    no `stat`.
+
+    **Only the writers that change what a URL a browser may hold shows use
+    this**: an upload, a swap and a merge, which versions the keeper's own
+    cover again when it takes an instance, since a copy it moves keeps its path
+    (Q225). Every other writer puts a file under a name no browser has fetched
+    with a 200, so its plain `local_url` cannot be held stale. A URL built
+    here is compared with a name only through `unversioned`.
+    """
+    return f"{local_url(instance_id, extension)}?v={secrets.token_hex(4)}"
+
+
+def unversioned(url: str | None) -> str | None:
+    """A stored cover's URL without the version `replaced_url` gives it.
+
+    **Every comparison of a `cover_url` with a URL built from a file name goes
+    through this.** Compared whole, a versioned URL equals none of them, and
+    each comparison fails silently: `settle` would neither sweep the other
+    format on the commit nor discard the new file on a rollback, and `held_by`
+    would not see that a merge's keeper names a losing instance's file, which
+    its sweep then removes.
+
+    **Only for that comparison**: a remote URL loses its query too, which no
+    caller can see, since a URL built from a name is never remote. Measured,
+    sparing a remote URL changed no test, so the branch is not kept.
+    """
+    return None if url is None else url.partition("?")[0]
+
+
+def held_by(url: str | None) -> int | None:
+    """The instance whose file a held cover's URL names, or None for any other URL.
+
+    A merge reads it to learn whether the description it chose names a losing
+    instance's file. A further image's URL has a second segment and is None.
+    """
+    if not is_local(url):
+        return None
+    stem, _dot, _extension = (unversioned(url) or "").removeprefix(LOCAL_COVER_PREFIX).partition(".")
+    return int(stem) if stem.isascii() and stem.isdigit() else None
+
+
+def for_item(url: str | None, book_id: int) -> str | None:
+    """The cover URL a copy shows: a held cover's URL renamed for the copy.
+
+    **A held cover is stored under its instance's id and shown under the copy's**
+    (owner, Q225): the file is the instance's, the route resolves the copy
+    (`routers/covers.get_cover`), and the URL a member sees names no instance.
+    The version is kept, so every copy of an instance changes URL when its
+    cover is replaced. Any other URL comes back as it is.
+
+    **Every response carrying a cover renders it through this.** The stored
+    form names the instance, so a response that carried it raw would show an
+    instance id, and the route would read it as a copy's and serve that copy's
+    cover instead.
+    """
+    if held_by(url) is None:
+        return url
+    _name, _dot, version = (url or "").partition("?")
+    extension = (unversioned(url) or "").rpartition(".")[2]
+    rendered = local_url(book_id, extension)
+    return f"{rendered}?{version}" if version else rendered
+
+
+def image_slot_url(book_id: int, image_id: int, extension: str) -> str:
+    """The URL one further image of a book is served at.
+
+    Under the book's id, so the route resolves the book through the read rule
+    before it looks at the image; the file itself is named by the image alone
+    (`cover_store.IMAGE_SLOT_PREFIX`).
+    """
+    return stored_url(f"{book_id}/images/{image_id}.{extension}")
 
 
 def is_renderable(url: str) -> bool:
@@ -571,9 +647,14 @@ class _Stopped:
     """A walk that ended without a response, where, and on what error."""
 
     reason: _Stop
-    #: The hop the walk stopped at, which is the URL a log line names.
+    #: The hop the walk stopped at, whose host a log line names.
     hop: str
     error: Exception | None = None
+
+
+def _stopped(event: str, url: str, reason: str, **fields: object) -> dict[str, object]:
+    """The `extra` of a walk that ended without the answer it went for."""
+    return logs.event(event, host=logs.host(url), reason=reason, **fields)
 
 
 async def _walk[T](
@@ -635,7 +716,11 @@ async def _walk[T](
             #
             # Logged here rather than by the caller because both callers word it
             # alike, which none of the other reasons are.
-            logger.warning("Refused a cover URL with an unusable host: %s", hop[:200])
+            logger.warning(
+                "Refused a cover URL with an unusable host: %s",
+                logs.host(hop),
+                extra=logs.event("cover_url.refused", host=logs.host(hop), reason="unusable_host"),
+            )
             return _Stopped(_Stop.UNUSABLE, hop)
     return _Stopped(_Stop.LOOPED, hop)
 
@@ -685,9 +770,18 @@ async def _check(client: httpx.AsyncClient, url: str, deadline: float | None = N
         return answer
     match answer.reason:
         case _Stop.UNLISTED:
-            logger.warning("Refused to check a cover on an unlisted host: %s", answer.hop[:200])
+            logger.warning(
+                "Refused to check a cover on an unlisted host: %s",
+                logs.host(answer.hop),
+                extra=_stopped("cover_check.failed", answer.hop, "unlisted"),
+            )
         case _Stop.LOOPED:
-            logger.info("Cover check gave up after %d redirects: %s", MAX_REDIRECTS, url[:200])
+            logger.info(
+                "Cover check gave up after %d redirects: %s",
+                MAX_REDIRECTS,
+                logs.host(url),
+                extra=_stopped("cover_check.failed", url, "redirects", redirects=MAX_REDIRECTS),
+            )
     # A host this server refuses is refused on every retry, so it is dropped
     # where a 5xx or a timeout keeps the URL.
     return False if answer.reason in (_Stop.UNLISTED, _Stop.UNUSABLE) else None
@@ -745,12 +839,21 @@ async def resolve(raw_isbn: str, supplied: str | None = None, deadline: float | 
                 # Out of budget. Whatever was remembered as unverified is
                 # returned below, which is the honest answer: a candidate that
                 # could not be checked, not a candidate that failed.
-                logger.info("Cover resolution ran out of budget for %s", isbn)
+                logger.info(
+                    "Cover resolution ran out of budget for %s",
+                    isbn,
+                    extra=logs.event("cover_resolution.stopped", isbn=isbn, reason="budget"),
+                )
                 break
             verdict = await _check(client, url, deadline)
             if verdict is True:
                 record(CoverOutcome.VERIFIED)
-                logger.info("Cover verified for %s: %s", isbn, url)
+                logger.info(
+                    "Cover verified for %s: %s",
+                    isbn,
+                    logs.host(url),
+                    extra=_resolved(isbn, CoverOutcome.VERIFIED, url),
+                )
                 return url
             if verdict is None and unverified is None:
                 # Remembered, not returned yet: a later candidate may verify
@@ -768,6 +871,15 @@ def _candidate_order(isbn: str, supplied: str | None) -> list[str]:
     return order
 
 
+def _resolved(isbn: str, outcome: CoverOutcome, url: str) -> dict[str, object]:
+    """The `extra` of a resolution that kept a cover, verified or not, with its host.
+
+    One that kept none is `cover_resolution.failed`, its own event, so a filter on the
+    name alone counts the books left without a cover.
+    """
+    return logs.event("cover_resolution.succeeded", isbn=isbn, outcome=outcome, host=logs.host(url))
+
+
 def _without_a_verified_cover(isbn: str, unverified: str | None) -> str | None:
     """How `resolve` ends when nothing verified: the unverified guess kept, or None.
 
@@ -775,11 +887,20 @@ def _without_a_verified_cover(isbn: str, unverified: str | None) -> str | None:
     """
     if unverified is not None:
         record(CoverOutcome.UNVERIFIED)
-        logger.info("Kept an unverified cover for %s: %s", isbn, unverified)
+        logger.info(
+            "Kept an unverified cover for %s: %s",
+            isbn,
+            logs.host(unverified),
+            extra=_resolved(isbn, CoverOutcome.UNVERIFIED, unverified),
+        )
         return unverified
 
     record(CoverOutcome.NO_CANDIDATE)
-    logger.info("No cover for %s at any image service", isbn)
+    logger.info(
+        "No cover for %s at any image service",
+        isbn,
+        extra=logs.event("cover_resolution.failed", isbn=isbn, reason="no_candidate"),
+    )
     return None
 
 
@@ -822,89 +943,6 @@ def _without_a_verified_cover(isbn: str, unverified: str | None) -> str | None:
 #   def store` would do it on the event loop, which is the thing being avoided
 #   rather than a cost of avoiding it.
 
-# The three below are re-exports of `cover_store`, under this module's older
-# names, and they carry no rule of their own. They exist because
-# `routers/books.py` calls them at six sites and folding those into
-# `cover_store` is a change to a file this one is not. Nothing in here calls
-# them: where a cover lives is asked of `cover_store` directly.
-
-
-def adoption_url(book_id: int, from_book_id: int) -> str | None:
-    """The URL `adopt` will produce, worked out before any bytes move.
-
-    Its whole reason for existing is that the two halves of an adoption belong
-    on opposite sides of a commit. The URL goes into the row, so it has to be
-    known first; moving the file is a filesystem write no transaction rolls
-    back, so it has to happen last. Splitting them is what lets a merge commit
-    the right `cover_url` and touch nothing on disk until that commit has
-    landed.
-
-    **The extension is read here and read again by `adopt`**, from the same
-    `cover_store.path_of`, so the filesystem stays the one source of truth and neither
-    half caches an answer the other could contradict. What that does not close
-    is the gap between the two reads: an upload that replaces the loser's cover
-    while the merge is committing leaves a row naming `.png` and a file written
-    as `.jpg`. It needs a concurrent `upload_cover` on a book being merged away,
-    and the outcome is a broken image with the keeper's bytes on disk under the
-    keeper's own id, so re-uploading or renaming restores it. The backfill only
-    helps if the cover came from a metadata provider; it has nothing to
-    re-fetch for a hand-uploaded one. Carrying the extension across instead
-    would trade that for a row naming a file that was never written.
-
-    None when there is no file to adopt, which the caller stores as "no cover"
-    rather than as a promise it cannot keep.
-    """
-    source = cover_store.path_of(from_book_id)
-    if source is None:
-        return None
-    return local_url(book_id, source.suffix.lstrip(".").lower())
-
-
-def adopt(book_id: int, from_book_id: int) -> str | None:
-    """Move a cover file from one book's id to another's. The new URL, or None.
-
-    A merge lets the keeper absorb the loser's `cover_url`, which is a
-    `/covers/<loser id>.<ext>` naming a file that is about to be deleted with
-    the loser. Renaming it is what keeps the keeper's cover working, and it is
-    the second thing files cost that a column would not: the pointer and the
-    bytes are two facts that have to be kept in step by hand.
-
-    **Called after the transaction commits**, with the URL already written by
-    `adoption_url`, and the return value is **load bearing rather than
-    informational**. It is the only signal that the move did not happen:
-    `cover_store.move` unlinks the source only once the write has succeeded, so
-    None means "these bytes are the only copy, do not sweep them". A caller that
-    discards this answer and then forgets the source id destroys a hand-uploaded
-    cover for good, since nothing remote exists for the backfill to re-fetch.
-    `merge_books` is the only caller, through `_MergeCovers.settle`, which does
-    exactly that check.
-    """
-    try:
-        moved = cover_store.move(book_id, from_book_id)
-    except OSError as error:
-        logger.warning("Could not move a cover from book %d: %s", from_book_id, error)
-        return None
-    return None if moved is None else local_url(book_id, moved.suffix.lstrip("."))
-
-
-def duplicate(book_id: int, from_book_id: int) -> str | None:
-    """Copy a cover file from one book's id to another's. The new URL, or None.
-
-    `adopt` without the delete, for adding a second copy of a title. The bytes
-    are copied rather than shared, and `cover_store.copy` says what sharing one
-    file between two rows would cost.
-
-    Only worth doing for a cover this app already holds. A remote URL is
-    inherited by assignment and a book with neither is resolved from its ISBN
-    like any other new row, both of which cost no bytes on disk.
-    """
-    try:
-        copied = cover_store.copy(book_id, from_book_id)
-    except OSError as error:
-        logger.warning("Could not copy a cover from book %d: %s", from_book_id, error)
-        return None
-    return None if copied is None else local_url(book_id, copied.suffix.lstrip("."))
-
 
 def download(url: str, deadline: float | None = None) -> bytes | None:
     """Fetch a cover's bytes. None if they are not an image this app serves.
@@ -938,13 +976,33 @@ async def _download(url: str, deadline: float | None = None) -> bytes | None:
         return answer
     match answer.reason:
         case _Stop.UNLISTED:
-            logger.warning("Refused to download a cover from an unlisted host: %s", answer.hop[:200])
+            logger.warning(
+                "Refused to download a cover from an unlisted host: %s",
+                logs.host(answer.hop),
+                extra=_stopped("cover_download.failed", answer.hop, "unlisted"),
+            )
         case _Stop.SPENT:
-            logger.info("Cover download ran out of budget: %s", answer.hop[:200])
+            logger.info(
+                "Cover download ran out of budget: %s",
+                logs.host(answer.hop),
+                extra=_stopped("cover_download.failed", answer.hop, "budget"),
+            )
         case _Stop.FAILED:
-            logger.info("Cover download failed for %s: %s", answer.hop, answer.error)
+            logger.info(
+                "Cover download failed for %s: %s",
+                logs.host(answer.hop),
+                type(answer.error).__name__,
+                extra=_stopped(
+                    "cover_download.failed", answer.hop, "error", error_type=type(answer.error).__name__
+                ),
+            )
         case _Stop.LOOPED:
-            logger.info("Cover download gave up after %d redirects: %s", MAX_REDIRECTS, url[:200])
+            logger.info(
+                "Cover download gave up after %d redirects: %s",
+                MAX_REDIRECTS,
+                logs.host(url),
+                extra=_stopped("cover_download.failed", url, "redirects", redirects=MAX_REDIRECTS),
+            )
     return None
 
 
@@ -958,7 +1016,12 @@ async def _image_bytes(hop: str, response: httpx.Response) -> bytes | None:
     `fetch._IDENTITY`.
     """
     if response.status_code >= 400:
-        logger.info("Cover download refused with %d: %s", response.status_code, hop)
+        logger.info(
+            "Cover download refused with %d: %s",
+            response.status_code,
+            logs.host(hop),
+            extra=_stopped("cover_download.failed", hop, "status", status=response.status_code),
+        )
         return None
     encoding = response.headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity"):
@@ -973,7 +1036,12 @@ async def _image_bytes(hop: str, response: httpx.Response) -> bytes | None:
         # bytes" and "the image" the same thing.
         # `fetch.UnrequestedEncoding` is the same check at
         # the same point.
-        logger.info("Cover came back %s when identity was asked for: %s", encoding, hop)
+        logger.info(
+            "Cover came back %s when identity was asked for: %s",
+            encoding,
+            logs.host(hop),
+            extra=_stopped("cover_download.failed", hop, "encoding", encoding=encoding),
+        )
         return None
     total = 0
     chunks: list[bytes] = []
@@ -987,7 +1055,12 @@ async def _image_bytes(hop: str, response: httpx.Response) -> bytes | None:
     async for chunk in response.aiter_raw():
         total += len(chunk)
         if total > MAX_COVER_BYTES:
-            logger.info("Cover over %d bytes, refused: %s", MAX_COVER_BYTES, hop)
+            logger.info(
+                "Cover over %d bytes, refused: %s",
+                MAX_COVER_BYTES,
+                logs.host(hop),
+                extra=_stopped("cover_download.failed", hop, "too_large", limit=MAX_COVER_BYTES),
+            )
             return None
         chunks.append(chunk)
 
@@ -997,16 +1070,20 @@ async def _image_bytes(hop: str, response: httpx.Response) -> bytes | None:
         # which is how both of these services report "no cover" on a bad day.
         # Counted as a failed download here rather than left to the store's
         # refusal, so the log says which of the two it was.
-        logger.info("Cover download was not an image: %s", hop)
+        logger.info(
+            "Cover download was not an image: %s",
+            logs.host(hop),
+            extra=_stopped("cover_download.failed", hop, "not_an_image"),
+        )
         return None
     return data
 
 
-def store(book_id: int, url: str, deadline: float | None = None) -> str | None:
+def store(instance_id: int, url: str, deadline: float | None = None) -> str | None:
     """Pull a remote cover in and write it. The local URL, or None on failure.
 
     Where the file goes and what it is called are `cover_store`'s: this function
-    knows a book id and some bytes.
+    knows an instance id and some bytes.
 
     **The other formats stay**, and so does the new file whatever happens to
     the row: this holds no session, so which of the two survives is the
@@ -1018,37 +1095,48 @@ def store(book_id: int, url: str, deadline: float | None = None) -> str | None:
         return None
 
     try:
-        destination = cover_store.write(book_id, data)
+        destination = cover_store.write(instance_id, data)
     except (OSError, cover_store.NotAnImage) as error:
         # A full or unwritable volume, or bytes `download` should already have
         # refused. Counted as a failed download rather than raised: the book is
         # already saved, and losing its cover must not turn a successful add
         # into a 500.
         record(CoverOutcome.DOWNLOAD_FAILED)
-        logger.warning("Could not write the cover for book %d: %s", book_id, error)
+        logger.warning(
+            "Could not write the cover for instance %d: %s",
+            instance_id,
+            error,
+            extra=logs.event("cover.write_failed", instance_id=instance_id, error_type=type(error).__name__),
+        )
         return None
 
     record(CoverOutcome.DOWNLOADED)
-    logger.info("Stored a %d byte cover for book %d from %s", len(data), book_id, url)
-    return local_url(book_id, destination.suffix.lstrip("."))
+    logger.info(
+        "Stored a %d byte cover for instance %d from %s",
+        len(data),
+        instance_id,
+        logs.host(url),
+        extra=logs.event("cover.stored", instance_id=instance_id, bytes=len(data), host=logs.host(url)),
+    )
+    return local_url(instance_id, destination.suffix.lstrip("."))
 
 
-def settle(db: Session, book_id: int, url: str | None, before: frozenset[Path]) -> None:
-    """Tie the file `url` names to `db`'s transaction, when it is this book's.
+def settle(db: Session, instance_id: int, url: str | None, before: frozenset[Path]) -> None:
+    """Tie the file `url` names to `db`'s transaction, when it is this instance's.
 
     `cover_store.settle` with the URL a caller is about to commit read back to
-    the file it names, by building each URL this book's cover can have rather
+    the file it names, by building each URL this instance's cover can have rather
     than parsing this one. Anything else, a remote URL or None, names no file
-    this app wrote for the book, so there is nothing to settle.
+    this app wrote for the instance, so there is nothing to settle.
     """
     for extension in ALLOWED_IMAGE_EXTENSIONS:
-        if url == local_url(book_id, extension):
-            cover_store.settle(db, book_id, extension, before)
+        if unversioned(url) == local_url(instance_id, extension):
+            cover_store.settle(db, instance_id, extension, before)
             return
 
 
 def resolve_and_store(
-    book_id: int,
+    instance_id: int,
     isbn: str | None,
     supplied: str | None,
     budget: float | None = None,
@@ -1100,9 +1188,13 @@ def resolve_and_store(
         if candidate is None:
             return None
 
-        return store(book_id, candidate, deadline) or candidate
+        return store(instance_id, candidate, deadline) or candidate
     except Exception:
-        logger.exception("Cover work failed for book %d", book_id)
+        logger.exception(
+            "Cover work failed for instance %d",
+            instance_id,
+            extra=logs.event("cover_work.failed", instance_id=instance_id),
+        )
         return None
 
 

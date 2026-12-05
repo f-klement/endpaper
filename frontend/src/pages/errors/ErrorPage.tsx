@@ -1,8 +1,9 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
-import { useTranslation } from "../../i18n";
+import { useTranslation, WithLocale } from "../../i18n";
 
 import ErrorLayout from "./components/ErrorLayout";
+import UnloadedPage from "./UnloadedPage";
 
 interface ErrorPageProps {
   /** Shown only in development; never rendered in a production build. */
@@ -49,10 +50,19 @@ export default function ErrorPage({ error, onReset }: ErrorPageProps) {
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  /** A new value clears a caught error, so a link elsewhere still leads somewhere. */
+  resetKey?: string;
+  /**
+   * Picks out an error from code that would not load. Such an error is drawn
+   * as `UnloadedPage` rather than the error page, and handed to `onUnloaded`.
+   */
+  unloaded?: (error: unknown) => boolean;
+  onUnloaded?: () => void;
 }
 
 interface ErrorBoundaryState {
   error: unknown;
+  resetKey: string | undefined;
 }
 
 /**
@@ -67,26 +77,42 @@ export class ErrorBoundary extends Component<
   ErrorBoundaryProps,
   ErrorBoundaryState
 > {
-  state: ErrorBoundaryState = { error: null };
+  state: ErrorBoundaryState = { error: null, resetKey: this.props.resetKey };
 
-  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+  static getDerivedStateFromError(error: unknown): Partial<ErrorBoundaryState> {
     return { error };
+  }
+
+  static getDerivedStateFromProps(
+    props: ErrorBoundaryProps,
+    state: ErrorBoundaryState,
+  ): Partial<ErrorBoundaryState> | null {
+    return props.resetKey === state.resetKey
+      ? null
+      : { error: null, resetKey: props.resetKey };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     // The detail has to go somewhere, or the failure is invisible.
     console.error("Unhandled render error:", error, info.componentStack);
+    if (this.props.unloaded?.(error)) this.props.onUnloaded?.();
   }
 
   render(): ReactNode {
-    if (this.state.error != null) {
-      return (
-        <ErrorPage
-          error={this.state.error}
-          onReset={() => this.setState({ error: null })}
-        />
-      );
-    }
-    return this.props.children;
+    const { error } = this.state;
+    if (error == null) return this.props.children;
+    // The app's own boundary sits above the locale provider: `WithLocale`.
+    return (
+      <WithLocale>
+        {this.props.unloaded?.(error) ? (
+          <UnloadedPage />
+        ) : (
+          <ErrorPage
+            error={error}
+            onReset={() => this.setState({ error: null })}
+          />
+        )}
+      </WithLocale>
+    );
   }
 }

@@ -1,4 +1,4 @@
-/* The nine palettes that are not this app's own.
+/* Every palette but Endpaper.
  *
  * A palette is a block of `--color-*` overrides, selected by `data-theme` on
  * the document. `applyPalette` in `palettes.ts` sets that attribute and nothing
@@ -8,7 +8,7 @@
  * Endpaper is not here. Its light values are the `@theme` block in `index.css`,
  * which is where Tailwind reads them to generate the utilities in the first
  * place, and its dark corrections sit in the `:root.dark` block beside them.
- * Repeating them here as a tenth palette would make the same eleven ramps
+ * Repeating them here as one more block would make the same eleven ramps
  * two facts that can disagree.
  *
  * ## Every block declares every token, including the ones that look redundant
@@ -29,6 +29,10 @@
  * wherever it clears the rung it lands on, and corrected in OKLab lightness
  * with its hue and chroma held wherever it does not. Every correction is
  * tabulated, with the contrast that forced it, in `docs/theming.md`.
+ * A house palette publishes nothing to keep: each rung is bisected in OKLab
+ * lightness to a fixed contrast against its own card (a semantic `500`
+ * against the page), with margin over the floors below, and only the hue and
+ * chroma come from the material.
  *
  * The rungs each mode has to clear, measured against the card:
  *
@@ -38,9 +42,355 @@
  * plus body ink at `200` inside an 8.5 to 16 band on the page, which is the
  * anti-glare range `index.css` already reasons about.
  *
- * The licences are MIT throughout and the attributions are per block below.
- * None of these projects endorses this one.
+ * Two kinds of block follow. A house palette comes first, as it does in the
+ * picker: this project's own, drawn from a historical material of the book,
+ * with no upstream and so nothing to credit. A port follows: an editor theme,
+ * MIT throughout, attributed per block. None of those projects endorses this
+ * one.
  */
+
+/* ── Morocco, light and dark ────────────────────────────────────────────────
+   A house palette: drawn here from a material, not ported, so there is no
+   upstream to credit and no member to name. Red goatskin, sumac tanned, with
+   gilt tooling, the binding leather of 18th and 19th century English and
+   French work: the outside of the book where Endpaper is the inside. Rose tan
+   paper and oxblood ink in light, an oxblood page and parchment ink in the
+   dark. The accent is the gilt and `bloom` the sumac red; `danger` sits at a
+   crimson further round, so a delete control never reads as the leather. */
+
+:root[data-theme="morocco"] {
+  --color-paper-0: #fff3ef;
+  --color-paper-50: #ffe4de;
+  --color-paper-100: #ffd9d0;
+  --color-paper-200: #f4cbc1;
+  --color-paper-300: #e5baaf;
+  --color-paper-400: #a3807c;
+  --color-paper-500: #866360;
+  --color-paper-600: #7b5a57;
+  --color-paper-700: #7b4641;
+  --color-paper-800: #65322e;
+  --color-paper-900: #51201e;
+  --color-paper-950: #421211;
+  --color-accent-50: #fdf7ea;
+  --color-accent-100: #fbebca;
+  --color-accent-200: #f4d79a;
+  --color-accent-300: #e6bc62;
+  --color-accent-400: #ce9e22;
+  --color-accent-500: #a87d00;
+  --color-accent-600: #876400;
+  --color-accent-700: #745500;
+  --color-accent-800: #5b4200;
+  --color-accent-900: #483300;
+  --color-accent-950: #362500;
+  --color-accent-fill: var(--color-accent-600);
+  --color-accent-fill-hover: var(--color-accent-700);
+  --color-on-accent: #ffffff;
+  --color-bloom-100: #fee7e2;
+  --color-bloom-300: #f5a797;
+  --color-bloom-500: #c63118;
+  --color-bloom-600: #ac240d;
+  --color-bloom-700: #901905;
+  --color-danger-100: #ffe6e8;
+  --color-danger-300: #f6a3af;
+  --color-danger-500: #c92356;
+  --color-danger-600: #ae1548;
+  --color-danger-700: #920a3a;
+}
+
+:root[data-theme="morocco"].dark {
+  --color-paper-0: #fff9f1;
+  --color-paper-50: #f8efe2;
+  --color-paper-100: #ede0ce;
+  --color-paper-200: #dbcebc;
+  --color-paper-300: #c1b4a2;
+  --color-paper-400: #b5a28a;
+  --color-paper-500: #9c8b73;
+  --color-paper-600: #7e6e57;
+  --color-paper-700: #5b3535;
+  --color-paper-800: #4b2727;
+  --color-paper-900: #381516;
+  --color-paper-950: #2a0c0d;
+  --color-accent-50: #f5f2e5;
+  --color-accent-100: #eee4c4;
+  --color-accent-200: #e3d096;
+  --color-accent-300: #d4b862;
+  --color-accent-400: #c2a233;
+  --color-accent-500: #ad8d10;
+  --color-accent-600: #8f7400;
+  --color-accent-700: #6f5900;
+  --color-accent-800: #483900;
+  --color-accent-900: #332700;
+  --color-accent-950: #1b1300;
+  --color-accent-fill: var(--color-accent-500);
+  --color-accent-fill-hover: var(--color-accent-400);
+  --color-on-accent: var(--color-paper-950);
+  --color-bloom-100: #fae6e1;
+  --color-bloom-300: #e5a192;
+  --color-bloom-500: #ed6850;
+  --color-bloom-600: #b8432e;
+  --color-bloom-700: #851f0e;
+  --color-danger-100: #fbe5e7;
+  --color-danger-300: #e79da8;
+  --color-danger-500: #f1607f;
+  --color-danger-600: #bb3a59;
+  --color-danger-700: #871537;
+}
+
+/* ── Emerald Green, light and dark ──────────────────────────────────────────
+   A house palette. Victorian publishers' bookcloth coloured with copper
+   acetoarsenite, the pigment the Poison Book Project has been finding on
+   library shelves since 2019: the cloth case Endpaper's endpapers sit inside.
+   Mint paper and bottle green ink in light, a green black page and pale
+   celadon ink in the dark, the emerald as the accent and a crimson lake as
+   `bloom`. */
+
+:root[data-theme="emerald"] {
+  --color-paper-0: #eafcf1;
+  --color-paper-50: #d6f6e3;
+  --color-paper-100: #cbefda;
+  --color-paper-200: #bce2cc;
+  --color-paper-300: #aad3bb;
+  --color-paper-400: #74907f;
+  --color-paper-500: #587363;
+  --color-paper-600: #4e6959;
+  --color-paper-700: #2e5f45;
+  --color-paper-800: #194b32;
+  --color-paper-900: #023921;
+  --color-paper-950: #002b17;
+  --color-accent-50: #eefcf1;
+  --color-accent-100: #d4f8dc;
+  --color-accent-200: #abeebc;
+  --color-accent-300: #79dc96;
+  --color-accent-400: #44c272;
+  --color-accent-500: #00994d;
+  --color-accent-600: #007b3d;
+  --color-accent-700: #006a34;
+  --color-accent-800: #005327;
+  --color-accent-900: #00411d;
+  --color-accent-950: #003114;
+  --color-accent-fill: var(--color-accent-600);
+  --color-accent-fill-hover: var(--color-accent-700);
+  --color-on-accent: #ffffff;
+  --color-bloom-100: #fde6eb;
+  --color-bloom-300: #f2a4b9;
+  --color-bloom-500: #c5306b;
+  --color-bloom-600: #aa2159;
+  --color-bloom-700: #8e1749;
+  --color-danger-100: #ffe6e3;
+  --color-danger-300: #f8a59a;
+  --color-danger-500: #cf2b26;
+  --color-danger-600: #b21c1a;
+  --color-danger-700: #951211;
+}
+
+:root[data-theme="emerald"].dark {
+  --color-paper-0: #fafbf3;
+  --color-paper-50: #eff2e5;
+  --color-paper-100: #e7ebd8;
+  --color-paper-200: #d5d9c6;
+  --color-paper-300: #babeac;
+  --color-paper-400: #a9ad95;
+  --color-paper-500: #90957c;
+  --color-paper-600: #747760;
+  --color-paper-700: #244d3c;
+  --color-paper-800: #113f2e;
+  --color-paper-900: #002c1d;
+  --color-paper-950: #002014;
+  --color-accent-50: #effdf2;
+  --color-accent-100: #d2f4d9;
+  --color-accent-200: #a7e6b7;
+  --color-accent-300: #78d493;
+  --color-accent-400: #4ec075;
+  --color-accent-500: #34aa60;
+  --color-accent-600: #1e8d4b;
+  --color-accent-700: #006f36;
+  --color-accent-800: #114926;
+  --color-accent-900: #09341a;
+  --color-accent-950: #001c09;
+  --color-accent-fill: var(--color-accent-500);
+  --color-accent-fill-hover: var(--color-accent-400);
+  --color-on-accent: var(--color-paper-950);
+  --color-bloom-100: #ffedf1;
+  --color-bloom-300: #e4a7b6;
+  --color-bloom-500: #e67196;
+  --color-bloom-600: #b34b6d;
+  --color-bloom-700: #812948;
+  --color-danger-100: #ffeeeb;
+  --color-danger-300: #eca69c;
+  --color-danger-500: #f56c5f;
+  --color-danger-600: #be473c;
+  --color-danger-700: #8a241e;
+}
+
+/* ── Mauveine, light and dark ───────────────────────────────────────────────
+   A house palette. Perkin's aniline purple of 1856, the first synthetic dye
+   and the start of the coloured cloth the other house palettes come from.
+   Lilac paper and aubergine ink in light, an aubergine page and lilac white
+   ink in the dark. `bloom` is the magenta that followed it, fuchsine, 1858. */
+
+:root[data-theme="mauveine"] {
+  --color-paper-0: #fdf5ff;
+  --color-paper-50: #f9e9fc;
+  --color-paper-100: #f2e0f6;
+  --color-paper-200: #e6d2ea;
+  --color-paper-300: #d7c2db;
+  --color-paper-400: #96839c;
+  --color-paper-500: #79677e;
+  --color-paper-600: #6f5d75;
+  --color-paper-700: #694b72;
+  --color-paper-800: #54375c;
+  --color-paper-900: #42264a;
+  --color-paper-950: #34193c;
+  --color-accent-50: #fef4ff;
+  --color-accent-100: #fce4ff;
+  --color-accent-200: #f8c7ff;
+  --color-accent-300: #eea2fa;
+  --color-accent-400: #d77ee5;
+  --color-accent-500: #ba63c7;
+  --color-accent-600: #994ca5;
+  --color-accent-700: #853f91;
+  --color-accent-800: #6a3073;
+  --color-accent-900: #53255a;
+  --color-accent-950: #3e1c44;
+  --color-accent-fill: var(--color-accent-600);
+  --color-accent-fill-hover: var(--color-accent-700);
+  --color-on-accent: #ffffff;
+  --color-bloom-100: #fee6ed;
+  --color-bloom-300: #f3a3bd;
+  --color-bloom-500: #c72a74;
+  --color-bloom-600: #ab1b61;
+  --color-bloom-700: #8f1150;
+  --color-danger-100: #ffe6e4;
+  --color-danger-300: #f8a49d;
+  --color-danger-500: #cf2930;
+  --color-danger-600: #b21a24;
+  --color-danger-700: #95101b;
+}
+
+:root[data-theme="mauveine"].dark {
+  --color-paper-0: #fdf8ff;
+  --color-paper-50: #f5edf8;
+  --color-paper-100: #eadeed;
+  --color-paper-200: #d8ccdb;
+  --color-paper-300: #beb2c2;
+  --color-paper-400: #b0a0b5;
+  --color-paper-500: #98889c;
+  --color-paper-600: #7a6c7f;
+  --color-paper-700: #4c3855;
+  --color-paper-800: #3d2a46;
+  --color-paper-900: #2b1934;
+  --color-paper-950: #200f27;
+  --color-accent-50: #f9effb;
+  --color-accent-100: #f6dcfa;
+  --color-accent-200: #f0c1f8;
+  --color-accent-300: #e6a3f0;
+  --color-accent-400: #d689e2;
+  --color-accent-500: #c074cc;
+  --color-accent-600: #a15dab;
+  --color-accent-700: #80448a;
+  --color-accent-800: #4e2a54;
+  --color-accent-900: #381c3c;
+  --color-accent-950: #1e0a22;
+  --color-accent-fill: var(--color-accent-500);
+  --color-accent-fill-hover: var(--color-accent-400);
+  --color-on-accent: var(--color-paper-950);
+  --color-bloom-100: #f8e6eb;
+  --color-bloom-300: #dda1b4;
+  --color-bloom-500: #df6c97;
+  --color-bloom-600: #ac476f;
+  --color-bloom-700: #7b2549;
+  --color-danger-100: #fbe6e3;
+  --color-danger-300: #e6a099;
+  --color-danger-500: #ef6660;
+  --color-danger-600: #b9413e;
+  --color-danger-700: #861d1f;
+}
+
+/* ── Cyanotype, light and dark ──────────────────────────────────────────────
+   A house palette. Herschel's process of 1842, in which Anna Atkins printed
+   *Photographs of British Algae*, the first book illustrated with photographs.
+   Blue white paper and Prussian blue ink in light; in the dark a Prussian
+   blue page, the most saturated page here. The accent is Prussian blue in
+   light and a cyan in the dark, where the blue cannot be read on its own
+   ground, and `bloom` is the brown of a tea toned print. */
+
+:root[data-theme="cyanotype"] {
+  --color-paper-0: #f2f9ff;
+  --color-paper-50: #e2f1ff;
+  --color-paper-100: #d6eafc;
+  --color-paper-200: #c7ddf1;
+  --color-paper-300: #b5cde3;
+  --color-paper-400: #6f8cb2;
+  --color-paper-500: #536f94;
+  --color-paper-600: #4a6589;
+  --color-paper-700: #275792;
+  --color-paper-800: #11427c;
+  --color-paper-900: #003066;
+  --color-paper-950: #00234f;
+  --color-accent-50: #f0f9ff;
+  --color-accent-100: #daf1ff;
+  --color-accent-200: #b3e2ff;
+  --color-accent-300: #77ceff;
+  --color-accent-400: #41b2ec;
+  --color-accent-500: #008ec6;
+  --color-accent-600: #0072a0;
+  --color-accent-700: #00628b;
+  --color-accent-800: #004d6e;
+  --color-accent-900: #003c57;
+  --color-accent-950: #002d43;
+  --color-accent-fill: var(--color-accent-600);
+  --color-accent-fill-hover: var(--color-accent-700);
+  --color-on-accent: #ffffff;
+  --color-bloom-100: #fbe9e1;
+  --color-bloom-300: #eaae93;
+  --color-bloom-500: #b84b00;
+  --color-bloom-600: #9b3e00;
+  --color-bloom-700: #813100;
+  --color-danger-100: #ffe6e5;
+  --color-danger-300: #f8a4a3;
+  --color-danger-500: #cf2940;
+  --color-danger-600: #b21a33;
+  --color-danger-700: #950f27;
+}
+
+:root[data-theme="cyanotype"].dark {
+  --color-paper-0: #f5fbff;
+  --color-paper-50: #e8f2f9;
+  --color-paper-100: #d9e8f2;
+  --color-paper-200: #cbd9e4;
+  --color-paper-300: #b9c7d1;
+  --color-paper-400: #a2b6c4;
+  --color-paper-500: #899dab;
+  --color-paper-600: #6c7f8c;
+  --color-paper-700: #304f7c;
+  --color-paper-800: #1f3f6e;
+  --color-paper-900: #062b5f;
+  --color-paper-950: #00204f;
+  --color-accent-50: #ffffff;
+  --color-accent-100: #e1fbff;
+  --color-accent-200: #acedf6;
+  --color-accent-300: #77d8e7;
+  --color-accent-400: #47c3d4;
+  --color-accent-500: #27adbd;
+  --color-accent-600: #09909f;
+  --color-accent-700: #00717d;
+  --color-accent-800: #145058;
+  --color-accent-900: #0d3c42;
+  --color-accent-950: #032429;
+  --color-accent-fill: var(--color-accent-500);
+  --color-accent-fill-hover: var(--color-accent-400);
+  --color-on-accent: var(--color-paper-950);
+  --color-bloom-100: #fffcf9;
+  --color-bloom-300: #e1b89d;
+  --color-bloom-500: #db8d54;
+  --color-bloom-600: #a96531;
+  --color-bloom-700: #7a4110;
+  --color-danger-100: #fffcfb;
+  --color-danger-300: #f3afad;
+  --color-danger-500: #f9767a;
+  --color-danger-600: #c25055;
+  --color-danger-700: #8f2d34;
+}
 
 /* ── Catppuccin, Latte and Mocha ────────────────────────────────────────────
    Catppuccin (MIT). Latte names twelve neutrals and Mocha nine, so every rung
@@ -130,7 +480,7 @@
 }
 
 /* ── Rose Pine, Dawn and Moon ───────────────────────────────────────────────
-   Rose Pine (MIT). The palette with the least contrast of the ten: Dawn's
+   Rose Pine (MIT). The palette with the least contrast of the ports: Dawn's
    `highlight_high` is 1.56 on its own surface and its `muted` 2.87, so the ink
    half of the light ramp moves the furthest of any theme here. Moon's pine carries neither white (3.65) nor
    its own page ink (4.29) at 4.5, so the fill steps down to `accent-400`

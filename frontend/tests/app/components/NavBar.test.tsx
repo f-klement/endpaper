@@ -18,6 +18,10 @@ let api: MockApi;
 beforeEach(() => {
   resetIds();
   api = mockApi();
+  // Library mode polls the fetch inbox's counts for the Desk entry.
+  api.on("/api/pickups/counts", {
+    body: { to_fetch: 0, on_the_counter: 0, to_put_back: 0, to_fill: 0 },
+  });
   URL.createObjectURL = vi.fn<typeof URL.createObjectURL>(
     () => "blob:mock-url",
   );
@@ -159,6 +163,75 @@ describe("the menu", () => {
         href,
       );
     }
+  });
+
+  it("offers the patron register to an admin", async () => {
+    renderWithProviders(
+      <NavBar
+        user={makeUser({ username: "kim", is_admin: true })}
+        mode={AuthMode.local}
+        isSwitched={false}
+        onSignOut={vi.fn<Props["onSignOut"]>()}
+      />,
+    );
+    const { menu } = await openMenu();
+    expect(menu.getByRole("menuitem", { name: "Patrons" })).toHaveAttribute(
+      "href",
+      "/patrons",
+    );
+  });
+
+  it("offers no patron register to a member", async () => {
+    renderNav();
+    const { menu } = await openMenu();
+    expect(menu.queryByRole("menuitem", { name: "Patrons" })).toBeNull();
+  });
+
+  it("offers the patron search to a member in library mode", async () => {
+    api.on("/api/settings/features", {
+      body: {
+        google_books_ready: false,
+        goodreads_lookup_enabled: false,
+        default_locale: "en",
+        library_mode: true,
+      },
+    });
+    renderNav();
+    const { menu } = await openMenu();
+    expect(
+      await menu.findByRole("menuitem", { name: "Patrons" }),
+    ).toHaveAttribute("href", "/patrons");
+  });
+
+  it("offers an admin no library statistics outside library mode", async () => {
+    renderWithProviders(
+      <NavBar
+        user={makeUser({ username: "kim", is_admin: true })}
+        mode={AuthMode.local}
+        isSwitched={false}
+        onSignOut={vi.fn<Props["onSignOut"]>()}
+      />,
+    );
+    const { menu } = await openMenu();
+    expect(
+      menu.queryByRole("menuitem", { name: "Library Statistics" }),
+    ).toBeNull();
+  });
+
+  it("offers the library statistics to a member in library mode", async () => {
+    api.on("/api/settings/features", {
+      body: {
+        google_books_ready: false,
+        goodreads_lookup_enabled: false,
+        default_locale: "en",
+        library_mode: true,
+      },
+    });
+    renderNav();
+    const { menu } = await openMenu();
+    expect(
+      await menu.findByRole("menuitem", { name: "Library Statistics" }),
+    ).toHaveAttribute("href", "/statistics");
   });
 
   it("keeps the wishlist as a filtered library view", async () => {
@@ -527,5 +600,55 @@ describe("export", () => {
         "format=marcxml",
       ),
     );
+  });
+});
+
+function stubLibraryMode(libraryMode: boolean) {
+  api.on("/api/settings/features", {
+    body: {
+      google_books_ready: false,
+      goodreads_lookup_enabled: false,
+      default_locale: "en",
+      library_mode: libraryMode,
+    },
+  });
+}
+
+describe("the Desk entry's count", () => {
+  it("says how many copies wait to be fetched or put back, and titles to fill, in library mode", async () => {
+    stubLibraryMode(true);
+    api.on("/api/pickups/counts", {
+      body: { to_fetch: 2, on_the_counter: 4, to_put_back: 1, to_fill: 2 },
+    });
+    renderNav();
+    const { menu } = await openMenu();
+
+    expect(
+      await menu.findByRole("menuitem", { name: /Desk.*5 waiting/ }),
+    ).toHaveAttribute("href", "/desk");
+  });
+
+  it("says nothing beside the Desk entry when nothing waits", async () => {
+    stubLibraryMode(true);
+    renderNav();
+    const { menu } = await openMenu();
+    await waitFor(() =>
+      expect(
+        api.calls.some((call) => call.url.includes("/api/pickups/counts")),
+      ).toBe(true),
+    );
+
+    expect(menu.getByRole("menuitem", { name: "Desk" })).toBeInTheDocument();
+  });
+
+  it("asks a household for no count", async () => {
+    stubLibraryMode(false);
+    renderNav();
+    const { menu } = await openMenu();
+    await menu.findByRole("menuitem", { name: "Desk" });
+
+    expect(
+      api.calls.some((call) => call.url.includes("/api/pickups/counts")),
+    ).toBe(false);
   });
 });

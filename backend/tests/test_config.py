@@ -4,10 +4,12 @@ The point of this module is that settings are read per call, not frozen at
 import. These tests exist mainly to keep it that way.
 """
 
+import logging
+
 import pytest
 
 import config
-from enums import AppEnv
+from enums import AppEnv, LogFormat
 from tests.helpers import an_authority
 
 
@@ -124,6 +126,36 @@ class TestAppEnv:
         """Env values picked up from YAML often carry a trailing space."""
         monkeypatch.setenv("APP_ENV", "  dev  ")
         assert config.app_env() is AppEnv.DEV
+
+
+class TestLogFormat:
+    @pytest.mark.parametrize(("app_env", "expected"), [("dev", LogFormat.TEXT), ("", LogFormat.JSON)])
+    def test_unset_is_text_under_dev_and_json_otherwise(self, monkeypatch, app_env, expected):
+        monkeypatch.delenv("LOG_FORMAT", raising=False)
+        monkeypatch.setenv("APP_ENV", app_env)
+        assert config.log_format() is expected
+
+    def test_a_chosen_rendering_wins_over_the_posture(self, monkeypatch):
+        monkeypatch.setenv("APP_ENV", "dev")
+        monkeypatch.setenv("LOG_FORMAT", " JSON ")
+        assert config.log_format() is LogFormat.JSON
+
+    def test_an_unknown_value_falls_to_json(self, monkeypatch):
+        """Toward the rendering a collector can parse, so a typo loses no field."""
+        monkeypatch.setenv("APP_ENV", "dev")
+        monkeypatch.setenv("LOG_FORMAT", "pretty")
+        assert config.log_format() is LogFormat.JSON
+
+
+class TestLogLevel:
+    def test_a_standard_name_is_read_whatever_its_case(self, monkeypatch):
+        monkeypatch.setenv("LOG_LEVEL", "debug")
+        assert config.log_level() == logging.DEBUG
+
+    @pytest.mark.parametrize("value", ["", "loud"])
+    def test_an_unknown_name_is_info(self, monkeypatch, value):
+        monkeypatch.setenv("LOG_LEVEL", value)
+        assert config.log_level() == logging.INFO
 
 
 class TestValidateSecretKey:

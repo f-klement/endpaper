@@ -22,6 +22,7 @@ export interface BookLookup {
   page_count?: number | null;
   publisher?: string | null;
   record_origin?: RecordOrigin | null;
+  record_typed_catalogue?: string | null;
   series_index?: number | null;
   series_name?: string | null;
   subtitle?: string | null;

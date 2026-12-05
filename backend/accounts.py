@@ -49,6 +49,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 import kosync
+import mail_text
 import mailer
 import settings_store
 from auth import hash_password, verify_password
@@ -162,11 +163,12 @@ def verification_is_required(db: Session, user: User) -> bool:
 def verification_blocks(db: Session, user: User) -> bool:
     """Whether this account is refused right now for want of verification.
 
-    **The single rule, asked at both doors that can produce a session**: the
-    sign in route, where it becomes a 403 that says why, and `_user_from_token`,
-    where it becomes an ordinary 401. Two call sites and one rule, which is not
-    the third account state the owner refused: nothing downstream of a session
-    asks this question, because an account it refuses never holds one.
+    **The single rule, asked at every door that signs an account in**: the
+    sign in route, where it becomes a 403 that says why, `_user_from_token`,
+    where it becomes an ordinary 401, and `device_member`, where the sync
+    password signs in. Three call sites and one rule, which is not the third
+    account state the owner refused: nothing downstream of a sign in asks this
+    question, because an account it refuses never holds one.
 
     The setting is read only for an account that is actually unverified, so the
     ordinary request pays no extra row read.
@@ -174,6 +176,22 @@ def verification_blocks(db: Session, user: User) -> bool:
     if user.email_verified_at is not None:
         return False
     return verification_is_required(db, user)
+
+
+def device_member(db: Session, username: str | None, key: str | None) -> User | None:
+    """The member a reading device or app signs in as with the sync password, or None.
+
+    **Every door the sync password opens signs in here**, KOReader's sync and
+    the reader feed both: `kosync.authenticate` compares the digest alone, and
+    a door that called it directly would let in an account `verification_blocks`
+    refuses a session. The rule is asked only after the digest matched, so a
+    refusal costs what a wrong key costs and tells a caller nothing more.
+    `tests/test_accounts.py` pins that nothing else calls `kosync.authenticate`.
+    """
+    member = kosync.authenticate(db, username, key)
+    if member is None or verification_blocks(db, member):
+        return None
+    return member
 
 
 def record_verification(
@@ -257,7 +275,9 @@ def override_verification(db: Session, user: User, admin: User) -> None:
     logger.warning("Admin %r marked the account %r verified", admin.username, user.username)
 
 
-def verification_mail(db: Session, user: User, code: str) -> tuple[mailer.MailConfig, str, str] | None:
+def verification_mail(
+    db: Session, user: User, code: str
+) -> tuple[mailer.MailConfig, mail_text.Said, mail_text.Said] | None:
     """The message that carries a verification code, or None if it cannot be sent.
 
     None for both reasons it might not go: no address on the account, and no
@@ -284,15 +304,24 @@ def verification_mail(db: Session, user: User, code: str) -> tuple[mailer.MailCo
     except mailer.MailRefused as refusal:
         logger.info("No verification mail for %r: %s", user.username, refusal)
         return None
-    body = (
-        "Someone asked to confirm this address for the account "
-        f"{user.username}.\n\n"
-        f"Your confirmation code is: {code}\n\n"
-        "Enter it on the sign in screen. It stops working in "
-        f"{int(VERIFICATION_CODE_TTL.total_seconds() // 3600)} hours.\n\n"
-        "If this was not you, nothing has happened and you can ignore this."
+    subject, body = verification_mail_text(
+        mail_text.voice(db), mail_text.datum(user.username), mail_text.datum(code)
     )
-    return config, "Confirm your address", body
+    return config, subject, body
+
+
+def verification_mail_text(
+    voice: mail_text.Voice, username: mail_text.Datum, code: mail_text.Datum
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """The verification mail's subject and body in `voice`."""
+    body = mail_text.say(
+        voice,
+        "verify.body",
+        username=username,
+        code=code,
+        hours=int(VERIFICATION_CODE_TTL.total_seconds() // 3600),
+    )
+    return mail_text.say(voice, "verify.subject"), body
 
 
 # ── Password reset ────────────────────────────────────────────────────────────

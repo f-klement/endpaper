@@ -1,0 +1,65 @@
+{
+  "origin": "recorded 2026-11-30 against v1 server 32570b69d029, test profile",
+  "request": {
+    "server": "status",
+    "method": "GET",
+    "path": "/licenses/0f1c9e41-2327-427b-97f0-a6bf72967cfe/status",
+    "query": "",
+    "credentials": "no",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/vnd.readium.license.status.v1.0+json",
+    "body": {
+      "id": "0f1c9e41-2327-427b-97f0-a6bf72967cfe",
+      "status": "active",
+      "updated": {
+        "license": "2026-11-30T14:09:59Z",
+        "status": "2026-11-30T14:09:59Z"
+      },
+      "message": "The license is in active state",
+      "links": [
+        {
+          "rel": "self",
+          "href": "http://127.0.0.1:8990/licenses/0f1c9e41-2327-427b-97f0-a6bf72967cfe/status",
+          "type": "application/vnd.readium.license.status.v1.0+json"
+        },
+        {
+          "rel": "license",
+          "href": "http://127.0.0.1:8989/licenses/0f1c9e41-2327-427b-97f0-a6bf72967cfe",
+          "type": "application/vnd.readium.lcp.license.v1.0+json"
+        },
+        {
+          "rel": "register",
+          "href": "http://127.0.0.1:8990/licenses/0f1c9e41-2327-427b-97f0-a6bf72967cfe/register{?id,name}",
+          "type": "application/vnd.readium.license.status.v1.0+json",
+          "templated": true
+        },
+        {
+          "rel": "return",
+          "href": "http://127.0.0.1:8990/licenses/0f1c9e41-2327-427b-97f0-a6bf72967cfe/return{?id,name}",
+          "type": "application/vnd.readium.license.status.v1.0+json",
+          "templated": true
+        },
+        {
+          "rel": "renew",
+          "href": "http://127.0.0.1:8990/licenses/0f1c9e41-2327-427b-97f0-a6bf72967cfe/renew{?end,id,name}",
+          "type": "application/vnd.readium.license.status.v1.0+json",
+          "templated": true
+        }
+      ],
+      "potential_rights": {
+        "end": "2027-01-29T14:09:59Z"
+      },
+      "events": [
+        {
+          "name": "Thorium",
+          "timestamp": "2026-11-30T14:09:59Z",
+          "type": "register",
+          "id": "device-1"
+        }
+      ]
+    }
+  }
+}

@@ -82,9 +82,9 @@ export const DEFAULT_APPEARANCE: Appearance = {
  * slot machine rather than as a house. Randomness is a pleasure once you are
  * inside.
  *
- * Willow Bough because it is the sparsest of the ten and the login card is
- * mostly page. An admin-set login image, where there is one, covers this
- * anyway: see `LoginPage`.
+ * Willow Bough because its leaves trail over open ground rather than filling
+ * the tile, and the login card is mostly page. An admin-set login image, where
+ * there is one, covers this anyway: see `LoginPage`.
  */
 export const DOOR_APPEARANCE: Appearance = {
   palette: DEFAULT_PALETTE,

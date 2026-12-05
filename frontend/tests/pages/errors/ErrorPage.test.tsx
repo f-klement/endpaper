@@ -1,6 +1,6 @@
 /** Tests for src/pages/errors/ErrorPage.tsx and its boundary. */
 
-import { screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { renderLocalised } from "../../utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -44,6 +44,18 @@ describe("ErrorBoundary", () => {
     // React logs the caught error itself; silence it so the run stays readable.
     vi.spyOn(console, "error").mockImplementation(() => {});
     renderLocalised(
+      <ErrorBoundary>
+        <Boom />
+      </ErrorBoundary>,
+    );
+
+    expect(screen.getByText("Something broke")).toBeInTheDocument();
+  });
+
+  it("draws its screen with no locale provider above it", () => {
+    // As the app's own boundary does, which sits above the locale gate.
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    render(
       <ErrorBoundary>
         <Boom />
       </ErrorBoundary>,

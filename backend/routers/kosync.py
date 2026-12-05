@@ -34,7 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.responses import JSONResponse
 
 import kosync
-from accounts import end_every_session
+from accounts import device_member, end_every_session
 from auth import require_admin
 from dependencies import BookForRead, CurrentUser, DbSession, RowId
 from logvalues import clipped
@@ -110,7 +110,7 @@ def _signed_in(request: Request, db: DbSession) -> User:
     long to guess.
     """
     username = _header(request, "x-auth-user")
-    found = kosync.authenticate(db, username, _header(request, "x-auth-key"))
+    found = device_member(db, username, _header(request, "x-auth-key"))
     if found is None:
         logger.warning(
             "KOReader sync refused a sign in as %s from %s",

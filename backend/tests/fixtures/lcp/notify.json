@@ -1,0 +1,32 @@
+{
+  "origin": "recorded 2026-11-30 from lcpencrypt 32570b69d029, test profile",
+  "request": {
+    "method": "POST",
+    "path": "/api/lcp/copies/1/notify",
+    "query": "",
+    "content_type": "",
+    "credentials": "yes",
+    "body": {
+      "uuid": "6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10",
+      "title": "Moby-Dick",
+      "content_type": "application/epub+zip",
+      "date_published": "",
+      "description": "",
+      "language": [
+        {
+          "code": "en-US"
+        }
+      ],
+      "publisher": [
+        {
+          "name": "Harper & Brothers, Publishers"
+        }
+      ],
+      "author": [
+        {
+          "name": "Herman Melville"
+        }
+      ]
+    }
+  }
+}

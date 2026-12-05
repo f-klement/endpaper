@@ -169,7 +169,12 @@ CONCURRENCY_MODULES: Final = (
 #: resolves to and by the name written at the call site. Pinned by
 #: `test_the_primitive_set_is_every_one_this_backend_constructs` against a second
 #: derivation, so it cannot quietly fall short of the tree.
-PRIMITIVES: Final = frozenset({"Semaphore", "ThreadPoolExecutor"})
+#:
+#: **`BoundedSemaphore` is a semaphore that refuses an extra release**, so it hands
+#: out capacity exactly as `Semaphore` does and a per request one is the same
+#: defect. `uploads._ONE_DECODE_AT_A_TIME` builds one for the process, outside the
+#: route layer, which is the shape this file asks for.
+PRIMITIVES: Final = frozenset({"Semaphore", "BoundedSemaphore", "ThreadPoolExecutor"})
 
 #: Classes of a concurrency module this backend constructs that **ration
 #: nothing**, name to the reason it is not a bound. They satisfy the pin below
@@ -193,6 +198,36 @@ EXCLUDED: Final[dict[str, str]] = {
     "Lock": (
         "a lock has no capacity: it orders one holder's own tasks rather than "
         "rationing anything the pod owns, so a per request one is correct"
+    ),
+    "Thread": (
+        "a thread is work, not a ration of it: `vocabulary_copy.start` builds one "
+        "per request and refuses a second for a vocabulary while the first lives, "
+        "so there are never more than the declared vocabularies, and the bound on "
+        "what they do at once is its `_ONE_LOAD` lock"
+    ),
+    "Event": (
+        "an event is a flag with no capacity: `vocabulary_copy._A_RESTORE_HOLDS` "
+        "only says whether a restore or a load holds `_ONE_LOAD`, so a refusal "
+        "names the right one"
+    ),
+    "Task": (
+        "a task is work, not a ration of it: `sip2_listener.Listener._accept` "
+        "builds one per connection only after `_admits` grants a slot under "
+        "`Limits.connections` and `Limits.per_source`, so the bound is those "
+        "counts, freed by the task's done callback"
+    ),
+    "StreamReader": (
+        "a stream reader is one connection's input buffer with no capacity to "
+        "hand out: `sip2_listener` builds one per admitted connection, and its "
+        "`limit` caps the bytes it buffers, not how many run at once"
+    ),
+    "StreamReaderProtocol": (
+        "a protocol adapts one transport to its reader and rations nothing: "
+        "`sip2_listener` builds one per admitted connection beside its reader"
+    ),
+    "StreamWriter": (
+        "a stream writer wraps one transport's write side and rations nothing: "
+        "`sip2_listener` builds one per admitted connection beside its reader"
     ),
 }
 
@@ -688,11 +723,11 @@ class TestEveryConcurrencyBoundIsBuiltOnceForThePodAndNotPerRequest:
         `test_books_identifier_backfill.py` holds it, which is where six raised to
         six hundred goes red; all four arms in this file are green on that.
 
-        **This arm admits that swap and the module does not.** `built` then carries
-        `BoundedSemaphore` where `PRIMITIVES` does not, so
-        `test_the_primitive_set_is_every_one_this_backend_constructs` is red until
-        the set gains a row. That is the right place to decide a new class is a
-        bound, and it is one line rather than a fight with a text comparison.
+        **This arm admits that swap, and so does the module.** `PRIMITIVES` carries
+        `BoundedSemaphore`, so arm one refuses one built inside a route function as
+        it refuses a `Semaphore`. A class the set has no row for is still red in
+        `test_the_primitive_set_is_every_one_this_backend_constructs` until it
+        gains one, which is the right place to decide a new class is a bound.
         """
         source = Path(books.__file__)
         tree = ast.parse(source.read_text())

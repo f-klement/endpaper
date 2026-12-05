@@ -24,6 +24,7 @@ from typing import Any, Final
 
 import covers
 import fetch
+import logs
 import targets
 from authors import join_authors
 from categories import kept_categories
@@ -379,7 +380,7 @@ async def _get(url: str, params: dict[str, str], api_key: str) -> fetch.Fetched:
     query = dict(params)
     if api_key:
         query["key"] = api_key
-    return await fetch.get_once(url, params=query)
+    return await fetch.get_once(url, params=query, door=fetch.Door.SHIPPED)
 
 
 def _refuse(status_code: int) -> None:
@@ -402,7 +403,11 @@ def _refuse(status_code: int) -> None:
     if status_code == 429:
         raise GoogleBooksError("Google Books is rate limiting this key. Try again later.")
     if status_code != 200:
-        logger.error("Google Books returned %s", status_code)
+        logger.error(
+            "Google Books returned %s",
+            status_code,
+            extra=logs.event("catalogue.request_refused", source="google_books", status=status_code),
+        )
         raise GoogleBooksError("Google Books is not responding. Try again later.")
 
 
@@ -524,7 +529,16 @@ async def lookup_by_volume_id(volume_id: str, api_key: str) -> dict[str, Any] | 
     does, so a rejected key and a rate limit stay distinguishable from a miss.
     """
     if not is_a_volume_id(volume_id):
-        logger.info("Not a Google volume id, so not asked: %r", volume_id[:64])
+        logger.info(
+            "Not a Google volume id of %d characters, so not asked",
+            len(volume_id),
+            extra=logs.event(
+                "catalogue.lookup_skipped",
+                source="google_books",
+                reason="not_a_volume_id",
+                length=len(volume_id),
+            ),
+        )
         return None
 
     response = await _get(f"{_VOLUMES_URL}/{volume_id}", {}, api_key)
@@ -564,7 +578,13 @@ async def lookup_by_volume_id(volume_id: str, api_key: str) -> dict[str, Any] | 
     if not isinstance(payload.get("volumeInfo"), dict) or not (
         isinstance(identifier, str) and is_a_volume_id(identifier)
     ):
-        logger.info("Google Books answered for %s with no volume", volume_id)
+        logger.info(
+            "Google Books answered for %s with no volume",
+            volume_id,
+            extra=logs.event(
+                "catalogue.lookup_refused", source="google_books", volume_id=volume_id, reason="no_volume"
+            ),
+        )
         return None
     return _volume_to_fields(payload)
 

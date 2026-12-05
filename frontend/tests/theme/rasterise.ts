@@ -301,8 +301,8 @@ function polylineLength(points: Point[]): number {
  * lengths and areas, so ink laid twice on one pixel is counted twice; and it
  * takes a stroke as length times width, so the round cap at each end is not
  * counted at all. The two errors run in opposite directions and which one wins
- * depends on the pattern. Measured across the sixteen, weighted identically and
- * compared against the same tiles rasterised:
+ * depends on the pattern. Measured across the first sixteen patterns, weighted
+ * identically and compared against the same tiles rasterised:
  *
  * ```
  * lily +17.7%   acanthus +10.1%  trellis +8.8%   marigold +7.2%
@@ -314,7 +314,7 @@ function polylineLength(points: Point[]): number {
  * A dense foliage tile overlaps constantly and reads heavy; a tile of sixteen
  * long thin strokes is nearly all cap and edge and reads light, which is why
  * Nonpareil and Curl, the same comb worked twice, are the two at that end. All
- * sixteen sit inside the ink budget under either measure, so nothing is
+ * sixteen sit inside the ink budget under either measure, so nothing was
  * mis-admitted. The **spread** across the set is not measure independent:
  * 1.138x this way and 1.235x from the field. Budgeting from the field is the
  * better instrument and is a retune rather than an edit, so it is not this
@@ -343,7 +343,7 @@ export function coverage(pattern: Pattern, layer: Layer): number {
  *
  * Four puts the peak coverage on a sixteenth, which is finer than the 0.9 floor
  * needs, and it is deliberately not finer than that because this runs over
- * every mark of every layer of sixteen tiles.
+ * every mark of every layer of every tile.
  *
  * Its limit, said out loud: a sample grid cannot resolve a mark thinner than
  * its own spacing, so a stroke between about 0.75px and 1px reports as fully
@@ -398,8 +398,8 @@ const FIELDS = new WeakMap<Layer, Float32Array>();
 
 export function inkField(pattern: Pattern, layer: Layer): Float32Array {
   // Memoised on the layer, which is built once at module load and never
-  // mutated. Several assertions want the same fields and rasterising sixteen
-  // tiles more than once is the difference between a fast test and one that
+  // mutated. Several assertions want the same fields and rasterising every
+  // tile more than once is the difference between a fast test and one that
   // times out under the coverage provider's instrumentation.
   const cached = FIELDS.get(layer);
   if (cached) return cached;
@@ -489,10 +489,10 @@ export function tileField(pattern: Pattern): Float32Array {
  * region of the repeat with no design in it at all. Marigold shipped a round
  * with 68 empty columns of a 300px tile, one contiguous run on the torus,
  * because it was built with one mirror axis where a turnover has two. **The tint
- * measure scored it the highest of the sixteen**, being RMS contrast against the
- * tile's own mean, which a void raises; the blur is 3.46px against a 68px hole,
- * so the filter never resolved it. Peak coverage asks only that some mark
- * somewhere reaches full weight.
+ * measure scored it the highest of the sixteen then shipped**, being RMS
+ * contrast against the tile's own mean, which a void raises; the blur is 3.46px
+ * against a 68px hole, so the filter never resolved it. Peak coverage asks
+ * only that some mark somewhere reaches full weight.
  *
  * The run wraps, because the tile does: a gap at the left edge continues into
  * the one at the right.
@@ -508,12 +508,15 @@ export function tileField(pattern: Pattern): Float32Array {
  * rule was calibrated on. Anything larger is chosen rather than derived.
  *
  * What is derived is the scope. Every gap of this kind in the shipped set
- * belongs to a *paper*: Meander and Curl read 11, which is their 15px comb pitch
- * less a 3.2px stroke, and every other paper reads 0. **No Morris repeat has an
+ * belongs to a pattern set out on a lattice: Meander and Curl read 11, which is
+ * their 15px comb pitch less a 3.2px stroke, Sternblume reads 25 between its
+ * rows of hearts and Cintemani 2 between its spots. **No Morris repeat has an
  * empty row or column at all**, because a repeat grown along curves has no
  * grating structure to leave one. So `patterns.test.ts` asserts zero for the
- * `morris` family and nothing for `papers`, which needs no threshold, has no
- * counterexample in the grating family, and would have caught the 68.
+ * `morris` family, for Fleur de Lys, grown on the same stems, and for Cracked
+ * Ice, an irregular net that also reads zero, and nothing for the rest, which
+ * needs no threshold, has no counterexample in the grating family, and would
+ * have caught the 68.
  */
 export function widestEmptyRun(field: Float32Array, size: number): number {
   const lines = (down: boolean) =>

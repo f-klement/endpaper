@@ -11,6 +11,18 @@ import {
 } from "../../api/generated/endpoints/books/books";
 import type { DuplicateGroup } from "../../api/generated/model";
 import { useInvalidate } from "../../api/invalidate";
+import { ApiError } from "../../api/mutator";
+import { useTranslation, type MessageKey } from "../../i18n";
+import { COPY_ON_LOAN, inReadersWords } from "../refusals";
+
+/**
+ * The refusals this page words itself. A copy lent while the page was open is
+ * the one a merge can still meet: the report never offers a lent copy as a
+ * loser.
+ */
+const REFUSALS: Record<string, MessageKey> = {
+  [COPY_ON_LOAN]: "duplicates.refused.onLoan",
+};
 
 export interface UseDuplicatesResult {
   groups: DuplicateGroup[];
@@ -34,6 +46,7 @@ export interface UseDuplicatesResult {
 
 export function useDuplicates(): UseDuplicatesResult {
   const invalidate = useInvalidate();
+  const { t } = useTranslation();
   const query = useListDuplicates({ query: { retry: false } });
 
   const merge = useMergeBooks({
@@ -45,6 +58,12 @@ export function useDuplicates(): UseDuplicatesResult {
         // children moved, so there is nothing narrower to name. This page
         // holds one query, so the cost is the shell and no more.
         invalidate.everything();
+      },
+      // Read again, the report marks the copy that went out, which is how the
+      // refusal names it.
+      onError: (error) => {
+        if (error instanceof ApiError && error.code === COPY_ON_LOAN)
+          void query.refetch();
       },
     },
   });
@@ -59,7 +78,7 @@ export function useDuplicates(): UseDuplicatesResult {
     merge: (bookIds, keepId) =>
       merge.mutate({ data: { book_ids: bookIds, keep_id: keepId } }),
     isMerging: merge.isPending,
-    mergeError: merge.error,
+    mergeError: inReadersWords(merge.error, t, REFUSALS),
     hasMerged: merge.isSuccess,
   };
 }

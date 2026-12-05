@@ -1,0 +1,77 @@
+{
+  "origin": "recorded 2026-11-30 against v1 server 32570b69d029, test profile",
+  "request": {
+    "server": "license",
+    "method": "POST",
+    "path": "/contents/6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10/license",
+    "query": "",
+    "credentials": "yes",
+    "body": {
+      "provider": "https://library.example.org",
+      "user": {
+        "id": "7d0b4c2e-member-opaque-id"
+      },
+      "encryption": {
+        "user_key": {
+          "text_hint": "The passphrase set in your profile",
+          "hex_value": "6f9b09ff1606495ccc3522216726a77f345705ac00f363f6414184ed4f319063"
+        }
+      },
+      "rights": {
+        "end": "2026-12-21T14:09:58Z"
+      }
+    }
+  },
+  "response": {
+    "status": 201,
+    "content_type": "application/vnd.readium.lcp.license.v1.0+json",
+    "body": {
+      "provider": "https://library.example.org",
+      "id": "ed0318e0-68be-4bbb-ab5b-5cfb464c36a2",
+      "issued": "2026-11-30T14:10:00Z",
+      "encryption": {
+        "profile": "http://readium.org/lcp/basic-profile",
+        "content_key": {
+          "algorithm": "http://www.w3.org/2001/04/xmlenc#aes256-cbc",
+          "encrypted_value": "IGWeuuilVvaJ6eoOArTc3CwrEjhNgXcP5rvY/lb9mz4faeeNMBe1/AfqZh7YjPuyGqvLcC5rYux6uaMdEDZ7dA=="
+        },
+        "user_key": {
+          "algorithm": "http://www.w3.org/2001/04/xmlenc#sha256",
+          "text_hint": "The passphrase set in your profile",
+          "key_check": "Psp79vhMMobCJtGi5LXLX6cxtKQdQryBurPG3o07bud2tmeNIR2nsECPovzqcpQVvfS52Fa6SFkdIELFRZ3SwQ=="
+        }
+      },
+      "links": [
+        {
+          "rel": "status",
+          "href": "http://127.0.0.1:8990/licenses/ed0318e0-68be-4bbb-ab5b-5cfb464c36a2/status",
+          "type": "application/vnd.readium.license.status.v1.0+json"
+        },
+        {
+          "rel": "hint",
+          "href": "https://library.example.org/lcp-hint",
+          "type": "text/html"
+        },
+        {
+          "rel": "publication",
+          "href": "http://127.0.0.1:8080/files/6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10.epub",
+          "type": "application/epub+zip",
+          "title": "6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10",
+          "length": 1646335,
+          "hash": "5c4f6d967549ac8e954aeebd35843951cd9ef854a472fdc6984918787f2a6d57"
+        }
+      ],
+      "user": {
+        "id": "7d0b4c2e-member-opaque-id"
+      },
+      "rights": {
+        "end": "2026-12-21T14:09:58Z"
+      },
+      "signature": {
+        "certificate": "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",
+        "value": "RFNTgUvCrMlHuq3MlFuhDQDt+o6gTvvW2iVBYK+Wy3uecp0IV4upITP3QkCj+vkAUFTK9rUc7xdsBJE2/XLSlzgYXp0bdowXJMO/98mYkvuALNNya77eBDccNWvFPHWl/udYMpzhL3bEY5hHbPgflvWWhPA92gLSt6q6Ou1m2Ykh+rT7gqypGK9XP9nCNd9cz89yV+g/KQI3vC6ra2Bw113EAYPY/yJzplXofANeQukSRciB2ZLllnsnLENQO9qPbq5livRs6YwrZKcLe06Fls2KOQdFqrLQwpDoW/f74qvTIHvDD09Jsgl47pzxHczFsHH/VYzQhTD8UNEGWzzhd9jYynvUvzrf24K2NGqv1sg9JFkXh97ti0jylVSe7MBNhWNZ0vZdokw6snM02xCgqFEw9RVqU06NmiF2XXQFCZaa/4A8ucR/jyupc2RL9m1IfaUFLcEndFBBr76/XuwQwFWUikzKdozhZeYApMwMHxcoe/oChmdY541vRnjVTmnpfNLkRF7AZ6HxBKi0vKlXzXCCxTClZwlc6jhQdxZKwATAvjWrR07KmYHW24W4Sn4G8oQIZCsiElJF2f7VdC+Ol0qpTH72gvBp3MMwN4shjoZQqeEGxRqnHOAjsztZYW92n/rX+eWTdWJs/IG7y0cqO+gRiBGK1YXXY3YkXUn7Sxs=",
+        "algorithm": "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
+      }
+    }
+  }
+}

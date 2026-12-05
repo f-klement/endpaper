@@ -95,8 +95,8 @@ sharper of the two because an archive carries the ciphertext and never the key.
 
 ## What does not happen to a credential
 
-* **It never crosses a mirror between instances.** A mirror carries a library; a
-  credential is a login at a server the receiving instance was never given. A
+* **It never crosses a mirror between deployments.** A mirror carries a library; a
+  credential is a login at a server the receiving deployment was never given. A
   decision, stated here because the code that would have to honour it is not
   written yet.
 * **It never leaves the origin it was set for.** `Credential.header_for` is that
@@ -109,6 +109,7 @@ sharper of the two because an archive carries the ciphertext and never the key.
 """
 
 import hmac
+import ipaddress
 import logging
 import os
 import re
@@ -120,15 +121,16 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 import httpx
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from mnemonic import Mnemonic
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import config
+import fetch
 import targets
 from enums import CatalogueSource, CredentialProvenance, SettingKey
 from models import CatalogueCredential, Setting
@@ -168,21 +170,19 @@ class UnreadableCredential(CredentialError):
 
 
 class UnboundCredential(CredentialError):
-    """Sealed before the binding, for a source whose address is a row.
+    """Sealed before a credential carried the address it may be sent to.
 
-    **Raised for a household server and not for a roster catalogue**, and the
-    asymmetry is the whole of `_may_open_unbound`. Such an envelope opens at one
-    address, the one this build published for its own source, and nowhere else.
-    A roster envelope therefore carries forward, while a household server's is
-    refused at every address: its source is not one the roster names, so there is
-    no published address to match.
+    **Refused at every address, for every source.** Owner's decision,
+    2026-11-25: the scheme before the binding is recognised and no longer
+    opened, so a login stored before 2026-09-07 and not opened since must be
+    typed again. Opening one was safe only while every roster address was code,
+    and a catalogue row an admin can fork or add makes an address a row.
 
     **A refusal of its own rather than an unreadable row, because the remedy
     differs and nothing else could say so.** It was written correctly under a
-    scheme that bound less. Folded into `UnreadableCredential` it reads as
-    corruption, and folded into `WrongKeyGeneration` it sends somebody looking
-    for a recovery phrase that would not help: the key here is intact and the
-    only way out is entering the login again.
+    scheme that bound less. Folded into `WrongKeyGeneration` it sends somebody
+    looking for a recovery phrase that would not help: the key here is intact
+    and the only way out is entering the login again.
 
     **Readable without any key**, which is what lets `unreadable_sources`
     answer without an address: the version is in the clear.
@@ -615,14 +615,12 @@ def generate_key(db: Session) -> tuple[str, str]:
 def _stranded_refusal(stranded: list[str]) -> str:
     """Why a new key is refused, and it is one cause with one remedy again.
 
-    **It was two while a superseded envelope was opened by no key.** That
-    partition is gone: such an envelope is now opened at its own version and
-    re-sealed, so a login stored before the origin binding is stranded by a lost
-    key and by nothing else. Reporting it as a second kind would send somebody
-    to remove a login the recovery phrase is about to open.
-
-    The version stays in the clear regardless, because `unseal` reads it to
-    choose which associated data to rebuild.
+    **One cause, although an envelope from before the origin binding opens under
+    no key.** This refusal is reached only with no key configured, and such an
+    envelope is stranded then as well; once the phrase is entered, `view`
+    reports it as unreadable and it is typed again, which is the remedy the
+    owner chose for it on 2026-11-25. A second sentence for it here would name a
+    login nobody can see the version of on this screen.
     """
     return (
         f"Catalogue logins are stored for {', '.join(stranded)} and were sealed "
@@ -804,8 +802,7 @@ def generate_phrase() -> str:
     return _WORDS.generate(strength=KEY_BYTES * 8)
 
 
-#: The version this build writes. Not the only one it opens: see
-#: `_OPENABLE_VERSIONS`.
+#: The version this build writes, and the only one it opens.
 #:
 #: Written into the additional authenticated data as well as into the text, so
 #: it cannot be rewritten on a stored row. **`v2` is `v1` plus the origin in the
@@ -817,90 +814,19 @@ VERSION: Final = "v2"
 
 #: The scheme before an envelope carried the origin it may be sent to.
 #:
-#: **Still openable, and that is a decision rather than an oversight.** Owner's
-#: instruction, 2026-09-07: a household upgrading may not lose its stored
-#: logins. An envelope written under it is re-sealed to `VERSION` the first
-#: time it is successfully opened, so the scheme empties itself rather than
-#: being emptied by a migration.
-#:
-#: **Safe only at the address this build published for that very source.**
-#: `_may_open_unbound` is the rule and `unseal` enforces it;
-#: `_is_a_roster_source` is the same question asked without an address. This
-#: comment points at them rather than restating the condition, because a second
-#: statement of one rule is a second thing to go stale, and there were briefly
-#: two here each calling itself the whole of it.
+#: **Recognised and never opened.** Owner's decision, 2026-11-25: such a login
+#: is typed again. It stays recognised so an archive holding one restores, and
+#: so `unseal` can say `UnboundCredential` rather than calling the row damaged.
 _UNBOUND_VERSION: Final = "v1"
-
-
-def _may_open_unbound(source: str, base_url: str) -> bool:
-    """Whether a superseded envelope may open here: its own source, its own address.
-
-    **One predicate over both axes, and the two it replaced covered one each.**
-    The first asked only whether the source was a household server, so a roster
-    envelope opened at any address at all; the second asked only whether the
-    address was some roster origin, so a household server's envelope opened as
-    soon as an archive pointed its row at one. Measured by the security seat,
-    2026-09-07: between them they admitted every case `_hostile` lists, and this
-    admits none of them while opening every roster source at its published address.
-    `TestASupersededEnvelopeOpensAtOneAddressAndNoOther` recomputes that second
-    half from `targets.SEEDED` rather than stating a count, which is what stops
-    it going stale when the roster grows.
-
-    **It is the rule `shipped` already applies**, which is the argument for it
-    being this one rather than a third invention: a value that ships with the
-    build is bound to the origin it was published for, and an envelope written
-    before addresses were bound is in the same position.
-
-    **Both sides through `origin_of`, and not through `targets.SEEDED_ORIGINS`.**
-    That set is built with `urlsplit`, which drops a default port where `httpx`
-    keeps it, so the two disagree on every address carrying one: measured
-    2026-09-07, `https://openlibrary.org` against `https://openlibrary.org:443`
-    and so on across the roster. Comparing across them would refuse each of
-    those sources. `SEEDED_ORIGINS` states the rule for itself, both sides
-    through one normaliser, and this is where it gets applied.
-    """
-    try:
-        known = targets.SEEDED[CatalogueSource(source)]
-    except ValueError, KeyError:
-        # Not a roster source at all: a household server, an orphan an archive
-        # restored, or a kind that does not exist yet. None of those has an
-        # address this build chose, so none may open the superseded scheme.
-        return False
-    mine = origin_of(base_url)
-    return bool(mine) and mine == origin_of(known.base_url)
-
-
-def _is_a_roster_source(source: str) -> bool:
-    """`_may_open_unbound` asked at the one address that could answer yes.
-
-    **A projection by construction and not by restatement**, which is why it
-    calls the rule rather than repeating its first conjunct.
-
-    The version that repeated it agreed with the rule on every seeded row, and
-    agreed because of the data rather than by construction. Measured by the
-    design seat, 2026-09-07: make one seeded address unparseable and the two
-    split, this answering True where the rule refuses at every address and every
-    key. That is the invisible dead login fixed one commit earlier, coming back
-    through `targets.SEEDED` rather than through this module.
-
-    `_openable_by` is given no address deliberately, because it answers "could
-    any key open this at all". This is what that question reduces to.
-    """
-    try:
-        known = targets.SEEDED[CatalogueSource(source)]
-    except ValueError, KeyError:
-        return False
-    return _may_open_unbound(source, known.base_url)
 
 
 #: Every version this build recognises **as an envelope**, newest last.
 #:
-#: **Recognising is not opening, and the two are still different questions even
-#: though the sets happen to coincide today.** This is the shape question, asked
-#: by `generation_of` and therefore by `backup._parse_row`, which is what stands
-#: between a hand edited archive and a plaintext password in this column. A
-#: version could be added here to keep an archive restorable without this build
-#: ever decrypting one, and `_OPENABLE_VERSIONS` is what would then be narrower.
+#: **Recognising is not opening.** This is the shape question, asked by
+#: `generation_of` and therefore by `backup._parse_row`, which is what stands
+#: between a hand edited archive and a plaintext password in this column.
+#: `_UNBOUND_VERSION` is here so an archive from before the binding still
+#: restores; `_OPENABLE_VERSIONS` is what leaves it out.
 #:
 #: Built from the two constants rather than written out, so a bump cannot add a
 #: version here and forget it there. `ck_catalogue_credentials_envelope` carries
@@ -911,16 +837,11 @@ KNOWN_VERSIONS: Final[tuple[str, ...]] = (_UNBOUND_VERSION, VERSION)
 
 #: Every version `unseal` will decrypt, which is the narrower question.
 #:
-#: **Separate from `KNOWN_VERSIONS` because the day they differ is the day this
-#: matters**, and the diff that made them equal also pointed `unseal` at the
-#: wrong one. Found by the security seat, 2026-09-07: with the recognised set
-#: widened by a version and nothing else changed, `unseal` decrypted an envelope
-#: at that version with an origin bearing associated data invented on the spot.
-#:
-#: **The name is what `#130` narrows.** When a catalogue row becomes editable a
-#: roster address stops being code, and the fix is to drop `_UNBOUND_VERSION`
-#: from here rather than to find every place that reasoned about it.
-_OPENABLE_VERSIONS: Final[tuple[str, ...]] = (_UNBOUND_VERSION, VERSION)
+#: **Separate from `KNOWN_VERSIONS`, and `unseal` asks both in turn.** Found by
+#: the security seat, 2026-09-07: with the recognised set widened by a version
+#: and nothing else changed, `unseal` decrypted an envelope at that version with
+#: an origin bearing associated data invented on the spot.
+_OPENABLE_VERSIONS: Final[tuple[str, ...]] = (VERSION,)
 
 #: Info strings for the two derivations. **Different on purpose**: the tag is
 #: written where anyone holding the database can read it, and it must not be a
@@ -972,13 +893,11 @@ def _unb64(text: str) -> bytes:
 
 #: The associated data's purpose string, per version.
 #:
-#: **A mapping that refuses an unmapped version, rather than two arms with a
-#: silent default.** The branch this replaced gave anything that was not
-#: `_UNBOUND_VERSION` the current shape, so a third version would have been
-#: sealed over a string with its own number in it and nothing would have failed.
-#: Adding a version now means adding an entry, which is the point.
+#: **A mapping that refuses an unmapped version, rather than an arm with a
+#: silent default**, so a third version is not sealed over a string with its
+#: own number in it while nothing fails. Adding a version means adding an
+#: entry, which is the point. `_UNBOUND_VERSION` has none: it is never opened.
 _PURPOSE_SHAPES: Final[dict[str, Callable[[str, str], str]]] = {
-    "v1": lambda source, _origin: f"endpaper/v1/catalogue-credential/{source}",
     "v2": lambda source, origin: f"endpaper/v2/catalogue-credential/{source}/{origin}",
 }
 
@@ -1091,31 +1010,18 @@ def generation_of(envelope: str) -> str:
     return parts[1]
 
 
-def _openable_by(material: bytes, source: str, envelope: str) -> bool:
+def _openable_by(material: bytes, envelope: str) -> bool:
     """Whether this key could open this envelope at all, address aside.
 
     **Everything `unseal` decides before it needs an address**: the version is
-    one this build opens, which is `_OPENABLE_VERSIONS` rather than `VERSION`
-    because a superseded envelope is opened and re-sealed rather than refused,
-    and the generation tag is this key's. It deliberately
+    one this build opens, so an envelope from before the binding answers False
+    and is listed, and the generation tag is this key's. It deliberately
     does not answer whether the ciphertext is intact or whether the origin
     matches, both of which need the key applied to a particular address.
     `unreadable_sources` is the caller and says what that costs.
     """
     parts = envelope.split(".")
-    return (
-        len(parts) == 4
-        and parts[0] in _OPENABLE_VERSIONS
-        and parts[1] == generation_of_key(material)
-        # **`unseal` refuses the superseded scheme for a source whose address
-        # the roster does not name, and that is decided without an address**, so
-        # it belongs here or this answers True for an envelope no key and no
-        # address will ever open. It did: `unreadable_sources` then listed
-        # nothing, `generate_key` minted straight over it, and the one screen
-        # that would have shown it does not exist. Silently dead, and less
-        # visible than before the acceptance was added.
-        and (parts[0] != _UNBOUND_VERSION or _is_a_roster_source(source))
-    )
+    return len(parts) == 4 and parts[0] in _OPENABLE_VERSIONS and parts[1] == generation_of_key(material)
 
 
 def unseal(material: bytes, source: str, base_url: str, envelope: str) -> str:
@@ -1126,11 +1032,9 @@ def unseal(material: bytes, source: str, base_url: str, envelope: str) -> str:
     generation tag an admin cannot tell "the key changed, type it again" from
     "this row is damaged". It is checked before any decryption is attempted.
 
-    **A superseded envelope is opened, not refused.** Its associated data is
-    rebuilt at the version the envelope names, which is why `_purpose` takes one:
-    the scheme before the origin binding sealed over the source alone. The caller
-    re-seals it, so the old scheme empties itself. `_UNBOUND_VERSION` carries the
-    condition under which that is safe and the guard that ends it.
+    **A recognised version this build does not open is `UnboundCredential`,
+    not unreadable**, so the screen says to type the login again rather than
+    reporting a damaged row. `_UNBOUND_VERSION` says why it is not opened.
 
     **`base_url` is the address this credential is being asked for, and it is
     the one it must have been sealed for.** Not the address on some row looked
@@ -1139,15 +1043,13 @@ def unseal(material: bytes, source: str, base_url: str, envelope: str) -> str:
     second route to the same fact and could disagree with the request.
     """
     parts = envelope.split(".")
-    if len(parts) != 4 or parts[0] not in _OPENABLE_VERSIONS:
+    if len(parts) != 4 or parts[0] not in KNOWN_VERSIONS:
         raise UnreadableCredential("The stored credential is not in a known format.")
     version, generation, nonce, sealed = parts
-    if version == _UNBOUND_VERSION and not _may_open_unbound(source, base_url):
+    if version not in _OPENABLE_VERSIONS:
         raise UnboundCredential(
             "This login was stored before a credential carried the address it may "
-            "be sent to, so it opens only at the address this build publishes for "
-            "its own catalogue. This is not that pairing, so it cannot be opened. "
-            "Enter it again."
+            "be sent to, and this server no longer opens such a login. Enter it again."
         )
     if generation != generation_of_key(material):
         raise WrongKeyGeneration(
@@ -1299,6 +1201,55 @@ def _is_stranded(value: str | None, material: bytes | None) -> bool:
         return False
     parts = value.split(".")
     return material is None or parts[0] != VERSION or parts[1] != generation_of_key(material)
+
+
+def typed_address_host(url: str) -> str | None:
+    """The host of an address an admin typed for this server to fetch, or None
+    where its form is refused.
+
+    **The one rule for every door an admin points by typing.** `opds.is_fetchable`
+    is this rule alone, and `harvester.is_harvestable` adds its own clauses
+    to it. It lives here because both import this module, and neither door
+    owns the other.
+
+    Refused, in this order: an address that cannot be parsed at all, a scheme
+    that is not http or https, a port that is not a number or is out of range,
+    an address carrying credentials, and an address with no host.
+
+    **The parse is inside the `try`** for `covers.is_fetchable`'s measured
+    reason: `urlsplit` raises on an unterminated IPv6 literal, and `.port` is a
+    lazy property that raises on a port that is not a number or is out of range.
+    A stored `http://host:99999/opds` would otherwise 500 every read of that
+    row, for good, with nothing naming the cause.
+    """
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return None
+    if port is not None and not 0 < port < 65536:
+        # `urlsplit.port` raises for most of these rather than returning them,
+        # so this arm is the belt: a parser that starts answering instead of
+        # raising must not widen what is admitted.
+        return None
+    return parsed.hostname or None
+
+
+def household_admits(host: str) -> bool:
+    """Whether a host is a name, or an address literal `fetch.HOUSEHOLD_ADDRESSES`
+    admits.
+
+    **A name is not resolved here.** The pin at the connection is the guard; a
+    resolution at the write would be a second answer an attacker controls the
+    timing of. This refuses the literal, which guards the accident.
+    """
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return fetch.HOUSEHOLD_ADDRESSES.permits(host)
 
 
 def origin_of(url: str) -> str:
@@ -1625,11 +1576,6 @@ def forget(db: Session, source: str) -> bool:
 def stored(db: Session, source: str, base_url: str, state: KeyState | None = None) -> tuple[str, str]:
     """The stored username and password, opened. Raises rather than returning blanks.
 
-    **This may write.** An envelope from the superseded scheme is re-sealed to
-    the current one here, in a nested transaction of its own, so a caller cannot
-    treat this as a pure read even though it answers like one. See
-    `_reseal_if_superseded` for why the read path is where that happens.
-
     **`base_url` is the address the caller is about to use**, and an envelope
     sealed for another one does not open: see `unseal`. So this cannot answer
     with a login for a machine other than the one being asked about, which is
@@ -1642,55 +1588,8 @@ def stored(db: Session, source: str, base_url: str, state: KeyState | None = Non
     if not envelope:
         raise UnreadableCredential("No credential is stored for this source.")
     opened = unseal(material, source, base_url, envelope)
-    _reseal_if_superseded(db, source, base_url, envelope, opened, material)
     username, _, password = opened.partition(":")
     return username, password
-
-
-def _reseal_if_superseded(
-    db: Session,
-    source: str,
-    base_url: str,
-    envelope: str,
-    opened: str,
-    material: bytes,
-) -> None:
-    """Carry an envelope forward to the current scheme, once it has opened.
-
-    **Only after a successful open**, which is what makes this safe to do on a
-    read path: the secret is in hand, the key is right, and the address is the
-    one the caller is about to use, so re-sealing binds it to that and to nothing
-    a lookup might have disagreed about.
-
-    **Owner's instruction, 2026-09-07: a household upgrading may not lose its
-    stored logins.** The alternative was a migration that deleted them, which
-    was refused. Re-sealing inside a migration was refused too: it needs the key,
-    which may be in an environment variable, a keychain or a file, so a machine
-    upgrading without it would still have lost them. Here the key is already
-    proven, because the envelope just opened with it.
-
-    **A failure to write is not a failure to read.** The caller asked for a
-    login and has one; a re-seal that cannot be committed leaves the old envelope
-    in place and the next read tries again. So this never turns a working lookup
-    into an error.
-    """
-    if envelope.split(".")[0] == VERSION:
-        return
-    try:
-        row = db.get(CatalogueCredential, source)
-        if row is None:
-            return
-        # **Nested, so a failure here discards this write and nothing else.**
-        # The plain commit and rollback this replaced acted on a session this
-        # function does not own: measured by the design seat, 2026-09-07, an
-        # unrelated pending row on the same session was committed by it, and the
-        # except arm would have discarded a caller's uncommitted work to recover
-        # from an optional write of its own. No caller held pending changes, so
-        # it was a trap for the next one rather than a live defect.
-        with db.begin_nested():
-            row.envelope = seal(material, source, base_url, opened)
-    except CredentialError, SQLAlchemyError:
-        pass
 
 
 @dataclass(frozen=True)
@@ -1838,12 +1737,9 @@ class CredentialView:
     them at once. The remedy for every one of those lives on the key, so the key
     is where it is reported: `KeyState.problem` and `CredentialKeyOut`.
 
-    **A fifth cause was here and is gone, for a roster source.** An envelope
-    sealed before a credential carried its address is opened at its own version
-    and re-sealed, so the key is the whole diagnosis again. It survives for a
-    **household server**, whose address is a row and for which the superseded
-    scheme is refused: there the remedy is the row's, and entering the login
-    again is the only way out.
+    **A fifth cause is not the key's.** An envelope sealed before a credential
+    carried its address is refused for every source, and entering the login
+    again is the only way out: `UnboundCredential`.
 
     A shipped default is never `unreadable`: it is a constant in this build, so
     there is no key to lose and nothing to type again.
@@ -1962,7 +1858,7 @@ def unreadable_sources(db: Session, state: KeyState | None = None) -> list[str]:
         envelope = stored_envelope(db, source)
         if not envelope:
             continue
-        if resolved.material is None or not _openable_by(resolved.material, source, envelope):
+        if resolved.material is None or not _openable_by(resolved.material, envelope):
             stranded.append(source)
     return sorted(stranded)
 

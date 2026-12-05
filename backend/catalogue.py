@@ -37,6 +37,7 @@ from typing import Any, Final, get_origin
 from xml.sax.saxutils import escape
 
 import covers
+import logs
 from categories import join_categories
 from custom_fields import web_link
 from enums import AuthorityScheme, ClassificationScheme, HeadingKind, LinkRelationship, RecordOrigin
@@ -49,6 +50,8 @@ from models import (
     LANGUAGE_MAX,
     MAX_PAGE_NUMBER_IN_A_BOOK,
     MAX_SERIES_INDEX,
+    MAX_YEAR,
+    MIN_YEAR,
     ONLINE_LINK_LABEL_MAX,
     ONLINE_LINK_URL_MAX_BYTES,
     PUBLISHER_MAX,
@@ -56,7 +59,6 @@ from models import (
     SUBTITLE_MAX,
     TITLE_MAX,
 )
-from schemas.book import MAX_YEAR, MIN_YEAR
 from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK
 
 logger = logging.getLogger("endpaper.catalogue")
@@ -116,7 +118,8 @@ class Subject:
     `gatbeg`, `gnd`, `gnd-carrier`, `gnd-content`, `local`, `nlgaf`, `nlggf`,
     `VLK`), against a MARC source code list holding hundreds. Mapping one onto
     the other is a crosswalk, which #134 refuses outright, so the code is
-    carried as the record wrote it and nothing here reads it as a scheme.
+    carried as the record wrote it, by `$2`, or on a Library of Congress
+    record by the second indicator, and nothing here reads it as a scheme.
 
     **`vocabulary` is lower cased and `identifier` is not.** The folding is
     `marc_fields.Subfields.subject_vocabulary`'s, and the reason is in this repository
@@ -284,7 +287,7 @@ _FILLED: Final = (
 #: Every ceiling is imported from `models`, which is where the column declares
 #: it, so this table cannot drift from the schema and there is no second literal
 #: to keep in step. `tests/test_catalogue.py::TestARecordAgreesWithTheColumnsItFeeds`
-#: recomputes each one from `Book.__table__` rather than restating it.
+#: recomputes each one from `models.BOOK_COLUMNS` rather than restating it.
 #:
 #: `description` is the one whose column is `Text` and therefore declares
 #: nothing. `DESCRIPTION_MAX` is the ceiling `BookCreate`, `BookMatch` and
@@ -390,7 +393,7 @@ _UNBOUNDED: Final = frozenset({"source"})
 #: are dropped on the upload path too, which is the answer the network path
 #: gives for everything. **An ISBN is the same family and the sharpest case of
 #: it**: a cut identifier fails its own checksum, so it names no book at all,
-#: and `books.isbn` is the importer's primary match key. Deliberately no count
+#: and `instances.isbn` is the importer's primary match key. Deliberately no count
 #: of them here: the set is on the next line and a number would be a second
 #: thing to keep in step.
 #:
@@ -670,7 +673,7 @@ class Record:
         number here would be a second thing to keep in step.
 
         `tests/test_catalogue.py::TestARecordFromAnUploadedFile` pins the split,
-        including that no module but `marc.py` opens this door.
+        including that only the two upload readers open this door.
         """
         cut = {
             name: value[: _TEXT_CEILINGS[name]]
@@ -744,6 +747,9 @@ class Record:
                 "Dropped %s from a record from %r: the column cannot hold it",
                 ", ".join(dropped),
                 self.source,
+                extra=logs.event(
+                    "record_field.dropped", source=self.source, dropped=list(dropped), reason="unstorable"
+                ),
             )
 
         claimed = _drop_claimed_as_ours(self)
@@ -755,6 +761,12 @@ class Record:
                 "Dropped %s from a record from %r: an outside source cannot claim this app's own file",
                 ", ".join(claimed),
                 self.source,
+                extra=logs.event(
+                    "record_field.dropped",
+                    source=self.source,
+                    dropped=list(claimed),
+                    reason="claims_own_file",
+                ),
             )
 
         if self._folded:
@@ -977,16 +989,10 @@ class Record:
         in the adapters and in
         `tests/test_metadata.py::TestEverySourceSetsTheIsbnItWasAskedFor`.
 
-        **No number is put on "every", deliberately, and it is a rule rather
-        than a style.** `tests/test_roster_counts.py` admits a candidate only
-        when its value is a **live** cardinality, so the right number here
-        creates a candidate with no verdict and fails that census, while a wrong
-        one is invisible to it. **A count leaves the census's scope at the
-        moment it becomes stale enough**, which is worth knowing about a guard
-        whose whole subject is stale counts. This sentence read "All **five**
-        sources" while the roster was larger, and a seat quoted it when deciding
-        it was safe to bound this field. A sentence with no number needs no
-        verdict and cannot rot.
+        **No number is put on "every", deliberately.** This sentence read "All
+        **five** sources" while the roster was larger, and a seat quoted it when
+        deciding it was safe to bound this field. A sentence with no number
+        cannot rot.
 
         **The adapter that did not keep the guarantee now keeps it, and the
         field is bounded because of that.** `metadata._google_record` set
@@ -1030,7 +1036,18 @@ class Record:
             "language": self.language,
             "page_count": self.page_count,
             "record_origin": RecordOrigin.of_catalogue(self.leading),
+            "record_typed_catalogue": self.typed_catalogue,
         }
+
+    @property
+    def typed_catalogue(self) -> str | None:
+        """The key of the typed catalogue leading this record, None where none does.
+
+        `BookLookup.record_typed_catalogue`, which names which typed catalogue
+        beside the origin all of them share (owner, Q219).
+        """
+        typed = RecordOrigin.of_catalogue(self.leading) is RecordOrigin.TYPED_CATALOGUE
+        return self.leading if typed else None
 
     def as_match(self) -> dict[str, Any]:
         """The scalar facts, in the keys `schemas.book.BookMatch` names.
@@ -1076,6 +1093,10 @@ class Record:
             "isbn13": self.isbn,
             "series_name": self.series_name,
             "series_index": self.series_index,
+            # No typed key beside it: typed rows answer an ISBN lookup alone
+            # (`sources.Plan.added`), so no search row leads with one. A row
+            # that did would file as from a typed catalogue since removed, so
+            # the day one does, `BookMatch` carries the key `as_lookup` does.
             "record_origin": RecordOrigin.of_catalogue(self.leading),
         }
 
@@ -1182,8 +1203,9 @@ def _folded_subjects(subjects: Iterable[Subject]) -> tuple[Subject, ...]:
     `as_match` joins these labels into `categories`, `categories` is **stored on
     the Book**, and a person reads it, so "nothing reads the order" was false as
     written: a human reading the order is reading the order. K10plus reaches the
-    shape on its own (`650` declares nothing, `689` declares `gnd`) and a merge
-    of two catalogues reaches it without either doing so.
+    shape on its own (`650` declares nothing, carrying no `$2` on a record that
+    is not the Library of Congress's, so no indicator is read; `689` declares
+    `gnd`) and a merge of two catalogues reaches it without either doing so.
 
     Grouping by label rather than sorting keeps this linear: a dict preserves
     insertion order, and a label's first key is inserted at its first

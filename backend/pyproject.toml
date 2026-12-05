@@ -11,6 +11,13 @@ requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.115.8",
     "uvicorn[standard]>=0.34.0",
+    # The loop uvicorn serves on, which `uvicorn[standard]` already brings, and
+    # named here because `sip2_listener` is written for it and its tests run each
+    # bound under it: an extra dropping uvloop would leave the listener on a loop
+    # nothing tested. The marker is the extra's own. The floor is the first
+    # release whose `connect_accepted_socket` was read to take
+    # `ssl_shutdown_timeout`.
+    "uvloop>=0.23.0; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'",
     "sqlalchemy>=2.0.38",
     "pyjwt>=2.10.1",
     "bcrypt>=4.2.1",
@@ -72,7 +79,7 @@ dependencies = [
     # in it still holds under this driver rather than being a claim about a
     # different one.
     "pg8000>=1.31.5",
-    # Imported by `notifications._host`, to encode a host the way httpx's own
+    # Imported by `logs.host`, to encode a host the way httpx's own
     # `encode_host` does. It arrives through httpx anyway; declared because the
     # import is this project's, not only httpx's.
     "idna>=3.19",
@@ -82,6 +89,44 @@ dependencies = [
     "starlette>=1.9.0",
     "anyio>=4.15.1",
     "annotated-types>=0.8.0",
+    # `vocabularies.py` reads the subject vocabulary declaration, which is
+    # InvenioRDM's YAML format (ADR 0009). It arrives through
+    # uvicorn[standard] already; declared because the import is this project's.
+    "pyyaml>=6.0.3",
+    # `labels.py` lays out spine and item labels and draws them as a PDF, with
+    # its barcodes. Pillow is the cost: a C extension, which installs here
+    # because it ships a musllinux wheel, so the image's bar holds
+    # (decisions.md *Alpine, and the musl bar for new dependencies*). **This
+    # comment is the figure's one home**, as pg8000's above is for its own.
+    #
+    # The image's venv goes from 114,127,882 bytes over 43 distributions to
+    # 143,272,788 over 46: 29,144,906 bytes and 651 files, measured 2026-11-26
+    # by running the Dockerfile's `uv sync --frozen --no-dev
+    # --no-install-project` under UV_COMPILE_BYTECODE=1 on the pipeline's uv
+    # image, which then drew a Code 128 and a Code 39 into a PDF. Pillow is
+    # 19,341,135 of it (its bundled libraries 12,812,469), ReportLab 8,803,066
+    # and charset-normalizer, which the runtime venv lacked before, 1,001,664,
+    # each by `du -sb` over its new entries; the three sum 959 bytes past the
+    # whole, which is not reconciled. Uncompressed and bytecode included; for
+    # scale, the musllinux x86_64 Pillow wheel is 7,224,841 bytes and
+    # ReportLab's 2,018,647 in `uv.lock`.
+    "reportlab>=5.1.0",
+    # `uploads.normalise_image` decodes a welcome screen image and encodes it
+    # again as WebP, so no uploaded metadata is stored. It arrives through
+    # ReportLab already, and its cost is the figure above; declared because the
+    # import is this project's. The floor is the version locked when it was.
+    "pillow>=13.0.0",
+    # `marking.py` stamps the loan's mark into a lent PDF: a footer line and
+    # the document metadata (owner, Q176). ReportLab only writes new PDFs, so
+    # rewriting an existing one's pages needs this. Pure Python, BSD licensed,
+    # so the musl bar does not apply.
+    "pypdf>=7.2.0",
+    # The IANA time zone database, which `zoneinfo` reads when the system has
+    # none. Overdue fees count late days as calendar dates in the library's zone
+    # (`fees.charge`), and the Alpine image installs no system zone files, so
+    # without this `ZoneInfo("Europe/Vienna")` raises and fees cannot switch on.
+    # Pure Python data, no C extension.
+    "tzdata>=2025.2",
 ]
 
 [project.optional-dependencies]
@@ -103,12 +148,12 @@ desktop = ["keyring>=25.7.0"]
 dev = [
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "pytest-asyncio==1.4.1.post1",
+    "pytest-asyncio==1.5.0",
     "pytest-xdist==3.8.0",
     "pytest-timeout==2.4.0",
     "respx==0.23.1",
-    "schemathesis==4.33.1",
-    "ruff==0.17.3",
+    "schemathesis==4.33.4",
+    "ruff==0.17.5",
     "mypy==2.4.1",
     "pip-audit==2.10.1",
     "jsonschema==4.26.0",
@@ -263,6 +308,24 @@ markers = [
     "answers_500(raises=types): makes a route crash on purpose with these exception types and asserts on the 500, so the crash net in conftest.py excuses those and no other",
     "sqlite_only(reason): asserts SQLite's own behaviour on purpose, so on another engine it is skipped with this reason rather than failed. tests/sqlite_only.py says what it covers",
     "shipped_z3950_client: keeps the real z3950._default_client, which conftest.py otherwise replaces with one that refuses every open",
+]
+# **A statement that names a table it never joins is an error, not a warning.**
+# SQLAlchemy's linter sees the cartesian product and only warns, while the
+# database answers it: a count reads one row per pair and comes back with a 200.
+# Once the instance split moves columns, one reached as `Book.<name>` through
+# the instance join will make that a one word slip, so it fails the test that
+# runs it. Delete this line and such a count is green again, with the warning
+# buried in the summary.
+#
+# **That one message, not every `SAWarning`.** The suite's recorded runs carry
+# one other: reflection skipping the expression index on `collections`, raised
+# whenever the schema tests reflect a database. Every `SAWarning` as an error
+# would redden those for a known limit of reflection, and a filter people learn
+# to widen around stops being read. `error` here raises at execution, so the
+# test names the statement; the regex is matched from the start of the message,
+# ignoring case, and covers the SELECT, UPDATE and DELETE forms of it.
+filterwarnings = [
+    "error:(SELECT|UPDATE|DELETE) statement has a cartesian product:sqlalchemy.exc.SAWarning",
 ]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

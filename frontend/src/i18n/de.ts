@@ -61,6 +61,10 @@ export const de: Messages = {
   "nav.loans": "Ausleihen",
   "nav.stats": "Statistik",
   "nav.settings": "Einstellungen",
+  "nav.patrons": "Benutzer:innen",
+  "nav.desk": "Ausleihtheke",
+  "nav.deskWaiting": "Wartend: {count}",
+  "nav.libraryStats": "Bibliotheksstatistik",
   "nav.menu": "Menü",
   "nav.menuFor": "Menü für {name}",
   "nav.switchAccount": "Konto wechseln",
@@ -108,6 +112,8 @@ export const de: Messages = {
   "ownership.owned": "Im Regal",
   "ownership.not_owned": "Nicht im Besitz",
   "ownership.unknown": "Nicht bestätigt",
+  "ownership.withdrawn": "Ausgesondert",
+  "ownership.lost": "Verloren",
   "ownership.label": "Besitz",
   "ownership.filterAll": "Beliebig",
   "ownership.explain":
@@ -122,9 +128,15 @@ export const de: Messages = {
 
   "library.overdueBanner": "{count} Ausleihen sollten angemahnt werden.",
   "library.overdueBannerAction": "Ansehen",
-  "library.channelBroken":
-    "Erinnerungen an überfällige Bücher kommen über {channels} nicht an.",
+  "library.channelBroken": "Nachrichten kommen über {channels} nicht an.",
   "library.channelBrokenAction": "Einstellungen prüfen",
+  "library.vocabularyOffer":
+    "Noch ist kein Schlagwortvokabular hier kopiert, daher fragt jede Schlagwortsuche die Quelle. Eine Kopie lässt sich in den Einstellungen unter Schlagwortvokabulare herunterladen.",
+  "library.vocabularyOfferAction": "Einstellungen öffnen",
+  "library.vocabularyOfferDismiss": "Ausblenden",
+  "library.vocabularyLoading":
+    "Ein Schlagwortvokabular wird gerade hierher kopiert. Der Fortschritt steht in den Einstellungen unter Schlagwortvokabulare.",
+  "library.vocabularyLoadingAction": "Fortschritt anzeigen",
 
   // ── Bibliothek ──────────────────────────────────────────────────────────
   "library.title": "Bibliothek",
@@ -146,6 +158,11 @@ export const de: Messages = {
   "library.viewTable": "Tabelle",
   "library.viewList": "Liste",
   "library.loaned": "Verliehen",
+  "library.originLabel": "Woher die Bücher kommen",
+  "library.originAll": "Übernommen oder hinzugefügt",
+  "library.originHarvested": "Übernommen",
+  "library.originAdded": "Hier hinzugefügt",
+  "library.harvestRun": "Übernahmelauf",
 
   "sort.title_asc": "Titel A bis Z",
   "sort.title_desc": "Titel Z bis A",
@@ -168,6 +185,24 @@ export const de: Messages = {
   "classification.scheme.lcsh": "Schlagwort",
   "classification.kind.content": "Inhaltstyp",
   "classification.kind.carrier": "Datenträgertyp",
+  "pendingHeadings.section": "Von einer Übernahme vorgeschlagen",
+  "pendingHeadings.explain":
+    "Ein übernommener Datensatz schlägt diese vor. Keiner davon gehört zum Buch, bevor er bestätigt ist.",
+  "pendingHeadings.confirm": "Alle {count} bestätigen",
+  "pendingHeadings.confirmOne": "Bestätigen",
+  "pendingHeadings.discard": "Verwerfen",
+  "pendingHeadings.discardConfirm":
+    "Diese Vorschläge verwerfen? Eine spätere Übernahme desselben Datensatzes schlägt sie nicht noch einmal vor.",
+  "pendingHeadings.discardConfirmOne":
+    "Diesen Vorschlag verwerfen? Eine spätere Übernahme desselben Datensatzes schlägt ihn nicht noch einmal vor.",
+  "headingField.section": "Schlagwort hinzufügen",
+  "headingField.label": "Schlagwort suchen",
+  "headingField.placeholder": "Den Anfang eines Schlagworts eingeben",
+  "headingField.vocabulary": "Vokabular",
+  "headingField.settingTitle": "Schlagwortfeld",
+  "headingField.setting": "Schlagwörter aus den lokalen Vokabularen anbieten",
+  "headingField.settingHint":
+    "Bei einem Buch bietet ein Feld beim Tippen Schlagwörter aus einer geladenen Kopie eines Vokabulars an. Es liest nur die Kopie auf diesem Server.",
   "onlineLinks.section": "Verweise im Netz",
   "onlineLinks.relation.resource": "Die Ressource selbst",
   "onlineLinks.relation.version": "Eine Fassung davon",
@@ -175,21 +210,45 @@ export const de: Messages = {
   "onlineLinks.removeConfirm":
     "Den Verweis {link} entfernen? Ein erneuter Import des Datensatzes fügt ihn wieder hinzu.",
   "onlineLinks.relation.related": "Verwandt",
+  "openAccess.section": "Freie Ausgabe im Netz",
+  "openAccess.ask": "Nach einer freien Ausgabe im Netz suchen",
+  "openAccess.asking": "Suche läuft…",
+  "openAccess.askHint":
+    "Schickt die ISBN dieses Buchs an Crossref und seine DOI an Unpaywall. Gespeichert wird erst, was unten gewählt wird.",
+  "openAccess.noDoi": "Crossref verzeichnet keine DOI für dieses Buch.",
+  "openAccess.doi": "Gefundene DOI: {doi}",
+  "openAccess.doiKept": "DOI {doi}, schon an diesem Buch.",
+  "openAccess.notAsked":
+    "Unpaywall wurde nicht gefragt: Unter Einstellungen ist noch keine Kontaktadresse dafür gesetzt.",
+  "openAccess.noCopy": "Unpaywall kennt keine freie Ausgabe.",
+  "openAccess.linkKept": "schon ein Verweis an diesem Buch",
+  "openAccess.keepDoi": "DOI übernehmen",
+  "openAccess.keepLink": "Verweis übernehmen",
+  "openAccess.keepBoth": "Beides übernehmen",
+  "openAccess.failed":
+    "Die Suche nach einer freien Ausgabe ist fehlgeschlagen.",
 
   // ── Buchdetails ─────────────────────────────────────────────────────────
   "book.uploadCover": "Cover hochladen",
   "book.refreshMetadata": "Angaben aktualisieren",
+  "book.libraryLink": "In meiner Bibliothek finden",
   "book.refreshing": "Wird aktualisiert...",
   "book.by": "von {author}",
   "book.isbn": "ISBN: {isbn}",
   "book.pages": "{count} Seiten",
   "book.privateToggle": "Privat (nur für mich sichtbar)",
   "book.privateBadge": "Privat",
+  "book.approvalCopyStaysPublic":
+    "Ein Exemplar, das nur mit Freigabe durch Admins ausgeliehen wird, bleibt öffentlich. Admins können es vorher anders einordnen.",
   "book.description": "Beschreibung",
   "book.categories": "Kategorien",
   "book.notFound": "Buch nicht gefunden.",
   "book.remove": "In den Papierkorb",
   "book.movedToTrash": "In den Papierkorb verschoben.",
+  "book.refused.onLoanTrash":
+    "Dieses Exemplar ist verliehen und wurde nicht in den Papierkorb verschoben. Bitte erst zurückbuchen.",
+  "book.descriptionShared":
+    "Dieses Exemplar ist privat, aber seine Beschreibung (Titel, Autorin oder Autor und die übrigen Angaben) gilt auch für ein Exemplar, das andere sehen können. Sie lässt sich darum nur an einem öffentlichen Exemplar ändern, sofern es eines gibt; hier lassen sich nur die eigenen Angaben dieses Exemplars ändern.",
   "book.noTags": "Noch keine Schlagwörter",
   "book.addTag": "+ Hinzufügen",
   "book.removeTag": "{tag} entfernen",
@@ -198,6 +257,7 @@ export const de: Messages = {
   "identifier.asin": "Amazon-Referenz: {value}",
   "identifier.google_books": "Google-Books-Referenz: {value}",
   "identifier.calibre_uuid": "Calibre-Referenz: {value}",
+  "identifier.doi": "DOI: {value}",
   "identifier.other": "{scheme}-Referenz: {value}",
   "identifier.remove": "{identifier} entfernen",
   "identifier.removeConfirm":
@@ -280,8 +340,29 @@ export const de: Messages = {
     "Es wird nichts aufgezeichnet, die Kamera bleibt geschlossen, bis sie gestartet wird.",
   "scan.notABook":
     "{code} gelesen, das ist kein Buch-Barcode. Der gesuchte Code steht über der ISBN.",
+  "scan.printed.open":
+    "Barcode lässt sich nicht scannen? Die gedruckte Nummer lesen",
+  "scan.printed.close": "Stattdessen den Barcode scannen",
+  "scan.printed.aim":
+    "Die ISBN-Zeile oder die Ziffern unter dem Barcode in den Rahmen bringen",
+  "scan.printed.loading": "Texterkennung wird geladen...",
+  "scan.printed.read": "Nummer lesen",
+  "scan.printed.reading": "Wird gelesen...",
+  "scan.printed.confirm":
+    "Vor dem Nachschlagen mit der Nummer im Buch vergleichen.",
+  "scan.printed.found": "ISBN {isbn} gelesen",
+  "scan.printed.lookUp": "Nachschlagen",
+  "scan.printed.misread":
+    "{code} gelesen, aber die Prüfziffer stimmt nicht, also wurde eine Ziffer falsch gelesen. Das Buch ruhig und näher am Licht halten und erneut lesen.",
+  "scan.printed.nothing":
+    "Keine ISBN im Rahmen. Die Nummer im Rahmen ausrichten und erneut lesen.",
+  "scan.printed.again": "Erneut lesen",
+  "scan.printed.unavailable":
+    "Die Texterkennung startet in diesem Browser nicht. Die ISBN bitte unten eintippen.",
   "scan.tryAgain": "Erneut versuchen",
   "scan.cameraUnavailable": "Kamera nicht verfügbar",
+  "scan.cameraUnloaded":
+    "Der Scanner wurde nicht geladen. Ein Neuladen der Seite holt ihn zurück; eine eingetippte ISBN funktioniert weiterhin.",
   "scan.orEnterManually": "Oder ISBN von Hand eingeben:",
   "scan.isbnLabel": "ISBN",
   "scan.lookUp": "Nachschlagen",
@@ -332,6 +413,16 @@ export const de: Messages = {
     "Es läuft immer nur eine lange Suche gleichzeitig. Bitte gleich noch einmal versuchen.",
   "search.slow.nothingAsked":
     "Es wurde nichts durchsucht. Jeder Katalog, den diese Bibliothek eingeschaltet hat, ist ein langsamer.",
+  "search.source.from": "Quelle: {names}",
+  "search.narrow.title": "Nur einige Kataloge fragen",
+  "search.narrow.chosen": "Es werden nur {names} gefragt",
+  "search.narrow.lookupHint":
+    "Für die nächste gescannte oder eingegebene ISBN. Ist nichts angekreuzt, wird jeder Katalog gefragt.",
+  "search.narrow.searchHint":
+    "Nur für die nächste Suche. Ist nichts angekreuzt, wird jeder Katalog gefragt.",
+  "search.narrow.asked": "Es wurden nur {names} gefragt.",
+  "search.narrow.refused":
+    "Die Kataloge, die diese Bibliothek fragt, haben sich geändert, daher wurde nichts gefragt. Die angebotene Auswahl ist jetzt aktuell.",
 
   // ── Ausleihen ───────────────────────────────────────────────────────────
   "loans.title": "Ausleihen",
@@ -343,12 +434,14 @@ export const de: Messages = {
   "loans.loanedToBy": "Verliehen an {to} von {by}",
   "loans.loanedToExternalBy": "Verliehen an {name} (ohne Konto) von {by}",
   "loans.returnedOn": "Zurück am {date}",
+  "loans.lentPastLimit": "Von {by} über das Ausleihlimit hinaus verliehen",
   "loans.markReturned": "Als zurück markieren",
   "loans.updating": "Wird aktualisiert...",
   "loans.management": "Ausleihe verwalten",
   "loans.loanTo": "Verleihen an...",
   "loans.loanToLabel": "Ausleihen an",
   "loans.loanButton": "Verleihen",
+  "loans.askForApproval": "Freigabe anfragen",
   "loans.markAsReturned": "Als zurückgegeben markieren",
   "loans.badge": "Verliehen an {name}",
   "loans.badgeExternal": "Verliehen an {name}, ohne Konto hier",
@@ -358,6 +451,33 @@ export const de: Messages = {
   "loans.externalNameLabel": "Name der Person",
   "loans.externalNamePlaceholder": "Wer hat es",
   "loans.couldNotLoad": "Die Ausleihen konnten nicht geladen werden.",
+  "loanRequests.title": "Warten auf Freigabe",
+  "loanRequests.couldNotLoad": "Die Anfragen konnten nicht geladen werden.",
+  "loanRequests.pending": "Wartet auf die Freigabe durch Admins.",
+  "loanRequests.approved": "Freigegeben und ausgeliehen.",
+  "loanRequests.beingFetched": "Freigegeben, wird geholt.",
+  "loanRequests.readyForPickup": "Freigegeben und an der Ausleihe abholbereit.",
+  "loanRequests.pickupCancelled":
+    "Freigegeben, aber die Abholung wurde storniert.",
+  "loanRequests.pickupLapsed": "Freigegeben, aber nicht rechtzeitig abgeholt.",
+  "loanRequests.pickupNotFound":
+    "Freigegeben, aber das Exemplar war nicht im Regal.",
+  "loanRequests.declined": "Von Admins abgelehnt.",
+  "loanRequests.cancelled": "Zurückgezogen.",
+  "loanRequests.askedBy": "Angefragt von {name}",
+  "loanRequests.for": "Für {name}",
+  "loanRequests.forPatron": "Für eine angemeldete Person",
+  "loanRequests.closed":
+    "Diese Anfrage ist bereits beantwortet oder zurückgezogen.",
+  "loanRequests.copyTaken":
+    "Dieses Exemplar ist ausgeliehen oder für eine andere Abholung zurückgelegt und kann jetzt nicht freigegeben werden.",
+  "loanRequests.heldForAnother":
+    "Dieses Exemplar ist für eine andere Person zurückgelegt und kann jetzt nicht freigegeben werden.",
+  "loanRequests.approveNotForLoan":
+    "Dieses Exemplar ist nicht ausleihbar. Ein zweites Freigeben legt es trotzdem zur Abholung zurück.",
+  "loanRequests.approve": "Freigeben",
+  "loanRequests.decline": "Ablehnen",
+  "loanRequests.cancel": "Anfrage zurückziehen",
 
   // ── Notizen ─────────────────────────────────────────────────────────────
   "notes.title": "Notizen",
@@ -392,6 +512,52 @@ export const de: Messages = {
   "customFields.editButton": "Angaben bearbeiten",
   "customFields.valuePlaceholder": "Leer lassen, um zu löschen",
   "customFields.opensElsewhere": "Öffnet in einem neuen Tab",
+
+  // ── Klassifikationen ────────────────────────────────────────────────────
+  "schemes.title": "Klassifikationen",
+  "schemes.explain":
+    "Die Klassifikationen, aus denen die Einordnung eines Buches stammen kann. Eine eigene lässt sich hinzufügen, um nach einer Klassifikation zu katalogisieren, die Endpaper nicht kennt; wie deren Nummern sortiert werden, wird dabei einmal festgelegt.",
+  "schemes.codeLabel": "Kürzel",
+  "schemes.nameLabel": "Name",
+  "schemes.ruleLabel": "Sortiert wie",
+  "schemes.ruleGeneric": "Einfacher Text",
+  "schemes.ruleDewey": "Dewey",
+  "schemes.ruleLcc": "Library of Congress",
+  "schemes.addButton": "Klassifikation hinzufügen",
+  "schemes.renameLabel": "Neuer Name für {name}",
+  "schemes.deleteConfirm":
+    "{name} löschen? Das lässt sich nicht rückgängig machen.",
+  "schemes.inUse":
+    "{count} sichtbare Bücher verwenden diese Klassifikation noch, daher lässt sie sich nicht löschen.",
+  "schemes.inUseOne":
+    "1 sichtbares Buch verwendet diese Klassifikation noch, daher lässt sie sich nicht löschen.",
+  "schemes.inUseUnseen":
+    "Nicht sichtbare Bücher verwenden diese Klassifikation noch, daher lässt sie sich nicht löschen.",
+
+  // ── Schlagwortvokabulare ────────────────────────────────────────────────
+  "vocabularies.title": "Schlagwortvokabulare",
+  "vocabularies.explain":
+    "Eine lokale Kopie eines Vokabulars beantwortet Schlagwortsuchen, ohne jedes Mal die Quelle zu fragen. Bis eine Kopie heruntergeladen ist, und während des Herunterladens, fragen Suchen die Quelle direkt.",
+  "vocabularies.download": "Herunterladen",
+  "vocabularies.refresh": "Aktualisieren",
+  "vocabularies.licence": "Lizenz: {licence}",
+  "vocabularies.licenceNone": "Keine Lizenz angegeben",
+  "vocabularies.notCopyable":
+    "Die Lizenz erlaubt keine lokale Kopie, daher fragen Suchen immer die Quelle direkt.",
+  "vocabularies.notLoaded":
+    "Noch nicht heruntergeladen. Suchen fragen die Quelle direkt.",
+  "vocabularies.fetched": "Abgerufen am {date}, {count} Einträge.",
+  "vocabularies.released": "Von der Quelle veröffentlicht am {date}.",
+  "vocabularies.releasedUnknown":
+    "Die Quelle nennt kein Veröffentlichungsdatum.",
+  "vocabularies.phaseQueued": "Wartet auf den Start",
+  "vocabularies.phaseFetching": "Wird heruntergeladen",
+  "vocabularies.phaseConverting": "Wird umgewandelt",
+  "vocabularies.phaseLoading": "Wird geladen",
+  "vocabularies.phaseFailed": "Das letzte Herunterladen ist fehlgeschlagen.",
+  "vocabularies.phasePercent": "{phase}: {percent} %",
+  "vocabularies.failedBecause":
+    "Das letzte Herunterladen ist fehlgeschlagen: {error}",
 
   // ── Zitate ──────────────────────────────────────────────────────────────
   "quotes.title": "Zitate",
@@ -434,6 +600,283 @@ export const de: Messages = {
   "stats.overTime": "Hinzugefügt im Zeitverlauf",
   "stats.couldNotLoad": "Die Statistik konnte nicht geladen werden.",
   "stats.loading": "Statistik wird geladen",
+  "libraryStats.title": "Bibliotheksstatistik",
+  "libraryStats.cashUpLink": "Kassenabschluss eines Tages",
+  "cashUp.title": "Kassenabschluss",
+  "cashUp.back": "Zurück zur Statistik",
+  "cashUp.day": "Tag",
+  "cashUp.print": "Drucken",
+  "cashUp.loading": "Kassenabschluss wird geladen",
+  "cashUp.couldNotLoad": "Der Kassenabschluss konnte nicht geladen werden.",
+  "cashUp.noCurrency":
+    "Keine Währung gewählt, daher werden keine Gebühren eingenommen.",
+  "cashUp.taken": "Ausgestellte Quittungen",
+  "cashUp.voided": "Stornierte Quittungen",
+  "cashUp.totals": "Summen je Kasse",
+  "cashUp.none": "Keine.",
+  "cashUp.receipt": "Nr.",
+  "cashUp.time": "Ausgestellt",
+  "cashUp.method": "Bezahlt mit",
+  "cashUp.till": "Kasse",
+  "cashUp.total": "Betrag",
+  "cashUp.voidedAt": "Storniert",
+  "cashUp.takenTotal": "Eingenommen",
+  "cashUp.voidedTotal": "Storniert",
+  "cashUp.net": "Netto",
+  "cashUp.refunded": "Erstattungen",
+  "cashUp.refundsVoided": "Stornierte Erstattungen",
+  "cashUp.refundedTotal": "Erstattet",
+  "cashUp.givenAt": "Erstattet am",
+  "cashUp.givenAs": "Erstattet als",
+  "cashUp.till.desk": "Theke",
+  "cashUp.till.station": "Station",
+  "libraryStats.loading": "Statistik wird geladen",
+  "libraryStats.couldNotLoad": "Die Statistik konnte nicht geladen werden.",
+  "libraryStats.chooseDays": "Ersten und letzten Tag wählen.",
+  "libraryStats.periodLabel": "Zeitraum",
+  "libraryStats.period.day": "Tag",
+  "libraryStats.period.week": "Woche",
+  "libraryStats.period.month": "Monat",
+  "libraryStats.period.quarter": "Quartal",
+  "libraryStats.period.year": "Jahr",
+  "libraryStats.period.custom": "Frei gewählt",
+  "libraryStats.comparisonLabel": "Verglichen mit",
+  "libraryStats.comparison.previous": "dem Zeitraum davor",
+  "libraryStats.comparison.lastYear": "demselben Zeitraum im Vorjahr",
+  "libraryStats.comparison.none": "nichts",
+  "libraryStats.to": "bis",
+  "libraryStats.from": "Von",
+  "libraryStats.until": "Bis",
+  "libraryStats.earlier": "Früher",
+  "libraryStats.later": "Später",
+  "libraryStats.change": "{change} gegenüber dem Vergleich",
+  "libraryStats.changePoints": "{change} Prozentpunkte gegenüber dem Vergleich",
+  "libraryStats.partial":
+    "Kann zu niedrig sein: Ausleihen, die älter als die Aufbewahrungsfrist sind, werden nicht mehr gespeichert.",
+  "libraryStats.metric.copiesHeld": "Exemplare im Bestand",
+  "libraryStats.metric.titlesHeld": "Titel im Bestand",
+  "libraryStats.metric.issues": "Ausleihen",
+  "libraryStats.metric.overdueNow": "Jetzt überfällig",
+  "libraryStats.metric.validCards": "Gültige Ausweise",
+  "libraryStats.metric.processingBacklog":
+    "Noch nicht fertig bearbeitete Exemplare",
+  "libraryStats.part.late1to7": "Bis 7 Tage überfällig",
+  "libraryStats.part.late8to30": "8 bis 30 Tage überfällig",
+  "libraryStats.part.late31to90": "31 bis 90 Tage überfällig",
+  "libraryStats.part.lateOver90": "Über 90 Tage überfällig",
+  "libraryStats.part.unnumbered": "Ohne Nummer",
+  "libraryStats.part.unlabelled": "Ohne Rückenschild",
+  "libraryStats.part.unclassified": "Ohne Systematik",
+  "libraryStats.part.unshelved": "Ohne Standort",
+  "libraryStats.part.isbn": "Ohne ISBN",
+  "libraryStats.part.author": "Ohne Verfasser",
+  "libraryStats.part.year": "Ohne Jahr",
+  "libraryStats.part.language": "Ohne Sprache",
+  "libraryStats.part.cover": "Ohne Cover",
+  "libraryStats.part.subject": "Ohne Sachgebiet",
+  "libraryStats.part.description": "Ohne Beschreibung",
+  "libraryStats.part.hand": "Von Hand erfasst",
+  "libraryStats.part.import": "Importiert",
+  "libraryStats.part.harvest": "Per Harvesting übernommen",
+  "libraryStats.part.typedCatalogue": "Ein hier eingetragener Katalog",
+  "libraryStats.part.catalogue": "Ein Katalog",
+  "libraryStats.part.unknown": "Unbekannt",
+  "libraryStats.part.titles": "Titel",
+  "libraryStats.part.existingOnly": "Nur eine bisherige Nummer",
+  "libraryStats.part.nearDuplicates": "Wie ein anderer geschrieben",
+  "libraryStats.part.locations": "Standorte",
+  "libraryStats.part.expected": "Erwartet",
+  "libraryStats.part.sightings": "Sichtungen",
+  "libraryStats.part.station": "Stationen",
+  "libraryStats.part.visitor": "Besuchergeräte",
+  "libraryStats.part.expiring": "Läuft bald ab",
+  "libraryStats.part.pending": "Wartet auf Verbindung",
+  "libraryStats.part.revoked": "Widerrufen",
+  "libraryStats.part.printedSpine": "Gedruckte Rückenschilder",
+  "libraryStats.part.printedItem": "Gedruckte Exemplaretiketten",
+  "libraryStats.part.withoutSpine": "Ohne Rückenschild",
+  "libraryStats.part.withoutItem": "Ohne Exemplaretikett",
+  "libraryStats.part.database": "Datenbank",
+  "libraryStats.part.covers": "Cover",
+  "libraryStats.part.oldestReturned": "Älteste aufbewahrte Ausleihe",
+  "libraryStats.metric.missingFields": "Titel mit fehlenden Angaben",
+  "libraryStats.metric.recordOrigin": "Herkunft der Titelaufnahmen",
+  "libraryStats.metric.editedHere": "Hier bearbeitete Titelaufnahmen",
+  "libraryStats.metric.authorityWork": "Zu bestätigende Schlagwörter",
+  "libraryStats.metric.copyIdentity": "Exemplare ohne Zugangsnummer",
+  "libraryStats.metric.classificationCoverage": "Klassifizierte Titel",
+  "libraryStats.metric.locationHygiene": "Standorte",
+  "libraryStats.metric.stocktakes": "Abgeschlossene Inventuren",
+  "libraryStats.metric.missingAtStocktake": "Bei der Inventur vermisst",
+  "libraryStats.metric.misplaced": "Verstellte Exemplare",
+  "libraryStats.metric.foundBySearch": "Per Suche abgehakt",
+  "libraryStats.metric.unknownCodes": "Gelesene unbekannte Codes",
+  "libraryStats.metric.notCheckedLately":
+    "Seit einem Jahr nicht geprüfte Standorte",
+  "libraryStats.metric.devices": "Verbundene Geräte",
+  "libraryStats.metric.labels": "Gedruckte Etiketten",
+  "libraryStats.metric.storage": "Belegter Speicher",
+  "libraryStats.metric.retention": "Zum Löschen fällige Ausleihen",
+  "libraryStats.metric.copiesPerTitle": "Titel nach Exemplarzahl",
+  "libraryStats.metric.stockByFormat": "Exemplare nach Format",
+  "libraryStats.metric.stockAge": "Alter des Bestands",
+  "libraryStats.metric.condition": "Exemplare nach Zustand",
+  "libraryStats.metric.notForLoan": "Nicht frei ausleihbare Exemplare",
+  "libraryStats.metric.ownershipStates": "Exemplare nach Besitzstand",
+  "libraryStats.metric.turnover": "Umsatz",
+  "libraryStats.metric.loansPerCopy": "Exemplare nach Ausleihen im Zeitraum",
+  "libraryStats.metric.neverLent": "Nie ausgeliehene Exemplare",
+  "libraryStats.metric.deadStock": "Seit zwei Jahren nicht ausgeliehen",
+  "libraryStats.metric.onLoan": "Derzeit ausgeliehene Exemplare",
+  "libraryStats.metric.renewals": "Verlängerungen",
+  "libraryStats.metric.loansWithRenewals": "Ausleihen und Verlängerungen",
+  "libraryStats.metric.returns": "Rückgaben",
+  "libraryStats.metric.lateReturns": "Verspätete Rückgaben",
+  "libraryStats.metric.loanTime": "Mittlere Leihdauer",
+  "libraryStats.metric.renewalsRefused": "Abgelehnte Verlängerungen",
+  "libraryStats.metric.activeBorrowers": "Aktive Ausleihende",
+  "libraryStats.metric.newRegistrations": "Neuanmeldungen",
+  "libraryStats.metric.cardsLapsed": "Abgelaufene Ausweise",
+  "libraryStats.metric.erasures": "Gelöschte Benutzer:innen",
+  "libraryStats.metric.cardsByCategory": "Gültige Ausweise nach Kategorie",
+  "libraryStats.metric.catchment": "Gültige Ausweise nach Postleitzahlbereich",
+  "libraryStats.metric.selfService": "Gültige Ausweise mit Konto",
+  "libraryStats.metric.reachable": "Gültige Ausweise mit E-Mail-Adresse",
+  "libraryStats.metric.feeExempt": "Gebührenbefreite gültige Ausweise",
+  "libraryStats.metric.approvalRequests": "Gestellte Freigabeanfragen",
+  "libraryStats.metric.feesCharged": "Berechnete Gebühren",
+  "libraryStats.metric.feesSettled": "Beglichene Gebühren",
+  "libraryStats.metric.feesOutstanding": "Offene Gebühren",
+  "libraryStats.metric.feesAccruing": "Laufende Gebühren offener Ausleihen",
+  "libraryStats.metric.feeCollectionRate":
+    "In diesem Zeitraum eingenommen im Verhältnis zu berechnet",
+  "libraryStats.hidden": "verborgen",
+  "libraryStats.part.oneCopy": "Ein Exemplar",
+  "libraryStats.part.twoCopies": "Zwei Exemplare",
+  "libraryStats.part.threeOrFourCopies": "3 oder 4 Exemplare",
+  "libraryStats.part.fiveOrMoreCopies": "5 oder mehr Exemplare",
+  "libraryStats.part.noLoan": "Nicht ausgeliehen",
+  "libraryStats.part.oneLoan": "Einmal",
+  "libraryStats.part.twoToFourLoans": "2 bis 4 Mal",
+  "libraryStats.part.fiveToNineLoans": "5 bis 9 Mal",
+  "libraryStats.part.tenOrMoreLoans": "10 Mal oder öfter",
+  "libraryStats.part.published0to4": "In den letzten 5 Jahren erschienen",
+  "libraryStats.part.published5to9": "Vor 5 bis 9 Jahren erschienen",
+  "libraryStats.part.published10to19": "Vor 10 bis 19 Jahren erschienen",
+  "libraryStats.part.published20plus": "Vor 20 oder mehr Jahren erschienen",
+  "libraryStats.part.publishedUnknown": "Erscheinungsjahr unbekannt",
+  "libraryStats.part.addedUnder1": "Seit weniger als einem Jahr im Bestand",
+  "libraryStats.part.added1to4": "Seit 1 bis 4 Jahren im Bestand",
+  "libraryStats.part.added5to9": "Seit 5 bis 9 Jahren im Bestand",
+  "libraryStats.part.added10plus": "Seit 10 oder mehr Jahren im Bestand",
+  "libraryStats.part.neverLent": "Nie verliehen",
+  "libraryStats.part.inUse": "Vom Besitzer in Gebrauch",
+  "libraryStats.part.reserved": "In einer Präsenzsammlung",
+  "libraryStats.part.restricted": "In einer Sammlung nur für Admins",
+  "libraryStats.part.approval": "Ausleihe nach Freigabe",
+  "libraryStats.part.issues": "Ausleihen",
+  "libraryStats.part.copies": "Exemplare",
+  "libraryStats.part.idle12": "Seit einem Jahr nicht ausgeliehen",
+  "libraryStats.part.idle24": "Seit zwei Jahren nicht ausgeliehen",
+  "libraryStats.part.idle36": "Seit drei Jahren nicht ausgeliehen",
+  "libraryStats.part.lendable": "Ausleihbare Exemplare",
+  "libraryStats.part.renewals": "Verlängerungen",
+  "libraryStats.part.returned": "Zurückgegeben",
+  "libraryStats.part.renewalsExhausted": "Keine Verlängerung mehr frei",
+  "libraryStats.part.renewedJustNow": "Kurz zuvor verlängert",
+  "libraryStats.part.wanted": "Vorgemerkt",
+  "libraryStats.part.noLoanPeriod": "Keine Leihfrist",
+  "libraryStats.part.readingRoom": "Lesesaalausleihe",
+  "libraryStats.part.claimedReturned": "Als zurückgegeben gemeldet",
+  "libraryStats.part.noFormat": "Kein Format erfasst",
+  "libraryStats.part.noCategory": "In keiner Kategorie",
+  "libraryStats.part.noPostcode": "Keine Postleitzahl erfasst",
+  "libraryStats.part.hiddenGroups": "Weitere Gruppen",
+  "libraryStats.part.withAccount": "Mit Konto",
+  "libraryStats.part.withoutAccount": "Ohne Konto",
+  "libraryStats.part.withEmail": "Mit E-Mail-Adresse",
+  "libraryStats.part.withoutEmail": "Ohne E-Mail-Adresse",
+  "libraryStats.part.exempt": "Gebührenbefreit",
+  "libraryStats.part.liable": "Gebührenpflichtig",
+  "libraryStats.part.renewed": "Verlängerte Ausweise",
+  "libraryStats.part.approved": "Genehmigt",
+  "libraryStats.part.declined": "Abgelehnt",
+  "libraryStats.part.cancelled": "Zurückgezogen",
+  "libraryStats.part.decisionMinutes":
+    "Mittlere Wartezeit auf eine Entscheidung",
+  "libraryStats.part.feeOverdue": "Überziehung",
+  "libraryStats.part.feeManual": "Von Hand berechnet",
+  "libraryStats.part.feeCard": "Ausweisgebühr",
+  "libraryStats.part.feeReplacement": "Ersatz für ein verlorenes Exemplar",
+  "libraryStats.part.feeProcessing": "Bearbeitung eines verlorenen Exemplars",
+  "libraryStats.part.voided": "Storniert",
+  "libraryStats.part.refunded": "Erstattet",
+  "libraryStats.part.waived": "Erlassen",
+  "libraryStats.part.writtenOff": "Abgeschrieben",
+  "libraryStats.part.owed30": "Bis 30 Tage alt",
+  "libraryStats.part.owed90": "31 bis 90 Tage alt",
+  "libraryStats.part.owed365": "91 bis 365 Tage alt",
+  "libraryStats.part.owedOver365": "Älter als ein Jahr",
+  "libraryStats.collections.title": "Nutzung nach Sammlung",
+  "libraryStats.collections.none": "Es ist kein Exemplar im Bestand.",
+  "libraryStats.collections.collection": "Sammlung",
+  "libraryStats.collections.unfiled": "Keiner Sammlung zugeordnet",
+  "libraryStats.collections.copies": "Exemplare",
+  "libraryStats.collections.issues": "Ausleihen",
+  "libraryStats.collections.turnover": "Umsatz",
+  "libraryStats.collections.relativeUse": "Relative Nutzung",
+  "libraryStats.collections.idle": "Seit {months} Monaten nicht ausgeliehen",
+  "libraryStats.mostLent.title": "Im Zeitraum am häufigsten ausgeliehen",
+  "libraryStats.mostLent.none": "Im Zeitraum wurde nichts ausgeliehen.",
+  "libraryStats.mostLent.book": "Titel",
+  "libraryStats.mostLent.loans": "Ausleihen",
+  "libraryStats.weeding.title": "Aussonderungsliste",
+  "libraryStats.weeding.horizon": "Nicht ausgeliehen seit",
+  "libraryStats.weeding.months": "{count} Monaten",
+  "libraryStats.weeding.none":
+    "Jedes Exemplar wurde in dieser Zeit ausgeliehen.",
+  "libraryStats.weeding.shown": "{shown} von {total} Exemplaren angezeigt",
+  "libraryStats.weeding.download": "CSV herunterladen",
+  "libraryStats.weeding.fileName": "aussonderungsliste",
+  "libraryStats.weeding.book": "Titel",
+  "libraryStats.weeding.accession": "Zugangsnummer",
+  "libraryStats.weeding.location": "Standort",
+  "libraryStats.weeding.collection": "Sammlung",
+  "libraryStats.weeding.added": "Zugang",
+  "libraryStats.weeding.lastLent": "Zuletzt ausgeliehen",
+  "libraryStats.weeding.never": "Nie",
+  "libraryStats.weeding.loans": "Ausleihen insgesamt",
+  "libraryStats.weeding.condition": "Zustand",
+  "libraryStats.partialStocktake":
+    "Kann zu niedrig sein: Eine Inventur wurde abgeschlossen, bevor dies gezählt wurde.",
+  "libraryStats.tabsLabel": "Statistik",
+  "libraryStats.tab.overview": "Übersicht",
+  "libraryStats.tab.collection": "Bestand",
+  "libraryStats.tab.circulation": "Ausleihe",
+  "libraryStats.tab.patrons": "Benutzer:innen",
+  "libraryStats.tab.requests": "Anfragen",
+  "libraryStats.tab.money": "Geld",
+  "libraryStats.tab.catalogue": "Katalog",
+  "libraryStats.tab.stocktake": "Inventur",
+  "libraryStats.tab.devices": "Geräte",
+  "libraryStats.tab.system": "System",
+  "libraryStats.walks.title": "Im Zeitraum abgeschlossene Inventuren",
+  "libraryStats.walks.none": "Im Zeitraum wurde keine Inventur abgeschlossen.",
+  "libraryStats.walks.location": "Standort oder Sammlung",
+  "libraryStats.walks.started": "Begonnen",
+  "libraryStats.walks.closed": "Abgeschlossen",
+  "libraryStats.walks.expected": "Erwartet",
+  "libraryStats.walks.seen": "Gesehen",
+  "libraryStats.walks.missing": "Vermisst",
+  "libraryStats.walks.misplaced": "Verstellt",
+  "libraryStats.walks.unknown": "Unbekannte Codes",
+  "libraryStats.walks.sightings": "Sichtungen",
+  "libraryStats.walks.bySearch": "Per Suche",
+  "libraryStats.walks.notKept": "Nicht erfasst",
+  "libraryStats.unchecked.none":
+    "Jeder Standort wurde im letzten Jahr geprüft.",
+  "libraryStats.unchecked.never": "Nie geprüft",
+  "libraryStats.unchecked.last": "Zuletzt geprüft am {date}",
 
   "stats.purchaseTotal":
     "ausgegeben für die Bücher mit Preis in einer Währung ({count} von {total})",
@@ -571,12 +1014,39 @@ export const de: Messages = {
   "settings.public.confirmIndexing":
     "Suchmaschinen wird gesagt, dass sie fernbleiben sollen, bis sie eigens zugelassen werden.",
   "settings.public.confirmAction": "Veröffentlichen",
+  "settings.protocols.title": "Protokolle für andere Bibliotheken",
+  "settings.protocols.sruLabel": "Diesen Katalog über SRU anbieten",
+  "settings.protocols.sruHint":
+    "Die Software einer anderen Bibliothek kann den veröffentlichten Katalog unter /sru durchsuchen und seine Datensätze als MARCXML lesen. Die Software sieht genau das, was ein Besucher sieht.",
+  "settings.protocols.sruNeedsPublishing":
+    "Zuerst den Katalog veröffentlichen. SRU bietet nur einen veröffentlichten Katalog an.",
+  "settings.protocols.oaiLabel":
+    "Aggregatoren diesen Katalog über OAI-PMH einsammeln lassen",
+  "settings.protocols.oaiHint":
+    "Ein Verbundkatalog oder Aggregator kann die veröffentlichten Datensätze unter /oai einsammeln. Er sieht dieselben Datensätze wie ein Besucher, dazu den Tag, an dem sich jeder zuletzt geändert hat, und welche den Katalog verlassen haben.",
+  "settings.protocols.oaiNeedsPublishing":
+    "Zuerst den Katalog veröffentlichen. OAI-PMH bietet nur einen veröffentlichten Katalog an.",
+  "settings.protocols.oaiNeedsAddress":
+    "Zuerst unten eine Kontaktadresse eintragen. OAI-PMH zeigt sie jedem Aggregator.",
+  "settings.protocols.oaiAddressLabel": "Kontaktadresse des Katalogs",
+  "settings.protocols.oaiAddressHint":
+    "Jeder Aggregator sieht diese Adresse. Am besten eine Funktionsadresse, keine persönliche.",
+  "settings.protocols.oaiAddressSave": "Adresse speichern",
+  "settings.availability.label":
+    "Zeigen, ob ein Buch im Regal steht oder ausgeliehen ist",
+  "settings.availability.hint":
+    "Jede veröffentlichte Aufnahme sagt, ob das Buch im Regal steht oder ausgeliehen ist. Wer es hat und wann es zurückkommt, sieht ein Besucher nie.",
+  "settings.availability.confirmShown":
+    "Außerdem sichtbar: ob ein Buch im Regal steht oder ausgeliehen ist, nie wer es hat oder wann es zurückkommt.",
   "settings.lending.title": "Ausleihe",
   "settings.lending.summary":
     "Erinnerungen an überfällige Bücher, und wohin sie gehen.",
   "settings.data.title": "Daten und Konten",
   "settings.data.summary":
     "Die ganze Bibliothek sichern und zurückspielen, und Konten, um sie wie ein gewöhnliches Mitglied zu sehen.",
+  "settings.devices.title": "Geräte",
+  "settings.devices.summary":
+    "Die mit der Bibliothek verbundenen Telefone und Computer, wann jedes zuletzt gesehen wurde, und welche Drucker jedes hat.",
   "settings.about.summary":
     "Welche Version läuft, wo der Quelltext liegt und wie sich das Projekt unterstützen lässt.",
 
@@ -694,6 +1164,10 @@ export const de: Messages = {
     "Auf diesem Gerät sind gerade keine Bücher geladen, also gibt es nichts Echtes zum Ansehen. Kurz in die Bibliothek wechseln und zurückkommen.",
   "appearance.mode": "Hell und dunkel",
   "appearance.palette": "Farbwelt",
+  "appearance.paletteName.morocco": "Maroquin",
+  "appearance.paletteName.emerald": "Smaragdgrün",
+  "appearance.paletteName.mauveine": "Mauvein",
+  "appearance.paletteName.cyanotype": "Cyanotypie",
   "appearance.attribution": "Farben von {source}.",
   "appearance.attributionOwn": "Eigene Farben dieses Projekts.",
   "appearance.constructedLight":
@@ -707,11 +1181,16 @@ export const de: Messages = {
   "appearance.wallpaperSurpriseHint": "Bei jedem Besuch ein anderes.",
   "appearance.family.morris": "William Morris",
   "appearance.family.papers": "Buntpapiere",
+  "appearance.family.ornament": "Andere Traditionen",
   "appearance.licences": "Woher das alles stammt",
   "appearance.licencesPalettes":
     "Die Farbwelten unten stehen unter der MIT-Lizenz, ihre Werte stammen aus dem jeweils eigenen Repository. Keines dieser Projekte unterstützt dieses hier.",
   "appearance.licencesMorris":
     "Die Morris-Musternamen bezeichnen die historischen Entwürfe, denen die Zeichnungen folgen. Dieses Projekt steht in keiner Verbindung zu Morris & Co und wird von dort nicht unterstützt.",
+  "appearance.licencesSoftware":
+    "Endpaper baut auf quelloffener Software anderer auf und liefert deren Lizenzen mit:",
+  "appearance.licencesThirdParty": "Hinweise zu Software von Dritten",
+  "appearance.licencesEngine": "Die Texterkennung zum Lesen gedruckter ISBN",
   "settings.language": "Sprache",
   "settings.languageHint": "Gilt nur auf diesem Gerät.",
   "settings.defaultLanguage": "Standardsprache für neue Besucher",
@@ -836,6 +1315,158 @@ export const de: Messages = {
   "settings.resetRequestsCodeExpires": "Der Code gilt bis {time}.",
   "settings.resetRequestsCodeFor":
     "{name} diesen Code vorlesen. Er ist einmal sichtbar und gilt bis {time}.",
+  "settings.stations": "Scanstationen",
+  "settings.stationsHint":
+    "Ein Telefon oder einen zweiten Schreibtisch als Scanstation anbinden. Die Station handelt als das gewählte Mitglied, kann nur die Scanseite benutzen, und jedes Buch, das sie hinzufügt, ist öffentlich.",
+  "settings.stationsEmpty": "Noch keine Stationen.",
+  "settings.stationsFailed": "Diese Station konnte nicht geändert werden.",
+  "settings.stationsMember": "Handelt als",
+  "settings.stationsLabel": "Name der Station",
+  "settings.stationsLabelPlaceholder": "Regaltelefon",
+  "settings.stationsShow": "Code anzeigen",
+  "settings.stationsConfirm":
+    "Der Code bindet ein Gerät als {name} an, nur für die Scanseite, bis zum Widerruf, bis eine Wiederherstellung es beendet oder 30 Tage vergangen sind. Nur diesem Gerät zeigen, nie auf einem öffentlich sichtbaren Bildschirm.",
+  "settings.stationsConfirmShow": "Code anzeigen",
+  "settings.stationsCancel": "Abbrechen",
+  "settings.stationsQr": "Code, der {name} anbindet",
+  "settings.stationsScan":
+    "Mit der Kamera der Station scannen. Er bindet die Station als {name} an, gilt einmal und bis {time}.",
+  "settings.stationsPending": "Wartet darauf, dass der Code gescannt wird",
+  "settings.stationsEnrolled": "Angebunden am {date}, handelt als {name}",
+  "settings.stationsEnded":
+    "Durch eine Wiederherstellung oder durch Zeitablauf beendet. Für eine erneute Nutzung einen neuen Code zeigen.",
+  "settings.stationsRevoke": "Widerrufen",
+  "settings.stationsRevokeFor": "{name} widerrufen",
+  "settings.stationsKind": "Was der Code anbindet",
+  "settings.stationsKindStation": "Scanstation",
+  "settings.stationsKindLectern": "Lesepult für Besucher",
+  "settings.stationsLecternConfirm":
+    "Der Code bindet einen Computer als Lesepult an. Es zeigt allen, die davor stehen, den Katalog im Haus und sonst nichts, bis zum Widerruf, bis eine Wiederherstellung es beendet oder 90 Tage vergangen sind. Nur diesem Computer zeigen, nie auf einem öffentlich sichtbaren Bildschirm.",
+  "settings.stationsLecternScan":
+    "Diese Adresse am Lesepult öffnen oder den Code mit seiner Kamera scannen. Er gilt einmal und bis {time}.",
+  "settings.stationsLecternEnrolled":
+    "Lesepult, angebunden am {date}, Zugang bis {end}",
+  "settings.devicesUnderProxy":
+    "Solange ein Proxy die Anmeldung für diese Bibliothek übernimmt, lässt sich kein Gerät anbinden; hier steht daher nichts.",
+  "settings.devicesTitle": "Ein Gerät bittet um Anbindung",
+  "settings.devicesHint":
+    "Ein Gerät, das einen Admin gerufen hat, zeigt einen Code. Hier eingegeben zeigt er, als was sich das Gerät ausgibt, bevor es angebunden wird.",
+  "settings.devicesCode": "Der Code, den das Gerät zeigt",
+  "settings.devicesFind": "Gerät suchen",
+  "settings.devicesFailed": "Das Gerät konnte nicht angebunden werden.",
+  "settings.devicesApproved": "{name} ist angebunden.",
+  "settings.devicesAskedStation":
+    "Möchte eine Scanstation werden, angefragt von {address}, gültig bis {time}.",
+  "settings.devicesAskedLectern":
+    "Möchte ein Lesepult werden, angefragt von {address}, gültig bis {time}.",
+  "settings.devicesApprove": "Dieses Gerät anbinden",
+  "settings.devicesOnline": "Gerade online",
+  "settings.devicesLastSeen": "Zuletzt gesehen {ago}",
+  "settings.devicesNeverSeen": "Seit der Anbindung nicht gesehen",
+  "settings.devicesPrinterChip": "{name}, {load}",
+  "settings.devicesWriteFailed": "Das Gerät konnte nicht geändert werden.",
+  "settings.devicesName": "Name",
+  "settings.devicesRename": "Umbenennen",
+  "settings.devicesReported": "Was es meldet",
+  "settings.devicesReportedNever": "Es hat sich noch nicht gemeldet.",
+  "settings.devicesReportedAt": "Gemeldet {ago}",
+  "settings.devicesBrowser": "Browser: {browser}",
+  "settings.devicesBrowserUnknown": "Browser: nicht angegeben",
+  "settings.devicesCameras": "Kameras: {count}",
+  "settings.devicesCamerasUnknown": "Kameras: nicht angegeben",
+  "settings.devicesWedge": "Scannereingabe zuletzt {ago}",
+  "settings.devicesWedgeNever": "Keine Scannereingabe gesehen",
+  "settings.devicesPrinters": "Drucker",
+  "settings.devicesPrintersNone": "Kein Drucker angegeben.",
+  "settings.devicesPrinterName": "Name des Druckers",
+  "settings.devicesPrinterLoad": "Eingelegt",
+  "settings.devicesPaper": "Papier {size}",
+  "settings.devicesDeclare": "Drucker angeben",
+  "settings.devicesRemove": "Entfernen",
+  "settings.devicesRemoveFor": "{name} entfernen",
+  "landing.title": "Wie wird dieses Gerät genutzt?",
+  "landing.hint": "Anmelden oder dieses Gerät für die Bibliothek einrichten.",
+  "landing.staff": "Anmeldung für das Personal",
+  "landing.staffHint": "Mit einem Konto dieser Bibliothek anmelden.",
+  "landing.station": "Dies ist eine Scanstation",
+  "landing.stationHint":
+    "Ein Telefon oder Tablet an den Regalen oder am Tresen, zum Scannen von Büchern.",
+  "landing.lectern": "Dies ist ein Lesepult",
+  "landing.lecternHint":
+    "Ein Computer, an dem Besucher den Katalog durchsuchen.",
+  "landing.needsAdmin": "Ein Admin bindet es an",
+  "landing.stationSteps":
+    "Oder ein Admin vor Ort öffnet Einstellungen, Daten und Konten, und zeigt dort einen Code für eine Scanstation. Diesen Code mit der Kamera dieses Geräts scannen. Er gilt einmal und nur wenige Minuten.",
+  "landing.lecternSteps":
+    "Oder ein Admin vor Ort öffnet Einstellungen, Daten und Konten, und zeigt dort einen Code für ein Lesepult. Die Adresse, die er enthält, an diesem Computer öffnen. Er gilt einmal und nur wenige Minuten.",
+  "landing.askHint":
+    "Ein Admin kann dieses Gerät von überall anbinden: Es zeigt einen Code, den der Admin unter Einstellungen, Daten und Konten eingibt.",
+  "landing.askLabel": "Ein Name für dieses Gerät",
+  "landing.ask": "Einen Admin rufen",
+  "landing.asking": "Wird angefragt",
+  "landing.askWaiting":
+    "Diesen Code einem Admin geben. Die Seite geht von selbst weiter, sobald das Gerät angebunden ist.",
+  "landing.askCode": "Code {code}",
+  "landing.askAgain": "Erneut anfragen",
+  "landing.askLapsed":
+    "Kein Admin hat das Gerät rechtzeitig angebunden. Für einen neuen Code erneut anfragen.",
+  "landing.askBusy":
+    "Gerade fragen zu viele Geräte an. Später erneut versuchen.",
+  "landing.askNotHttps":
+    "Ein Gerät kann nur um Anbindung bitten, wenn die Bibliothek über HTTPS erreichbar ist.",
+  "landing.askUnderProxy":
+    "Geräte werden nicht angebunden, solange ein Proxy die Anmeldung für diese Bibliothek übernimmt.",
+  "landing.askFailed":
+    "Die Anfrage an einen Admin ist fehlgeschlagen. Erneut versuchen.",
+  "landing.back": "Zurück zur Auswahl",
+  "landing.otherWays": "Dieses Gerät anders nutzen",
+  "station.joining": "Dieses Gerät wird als Scanstation angebunden",
+  "station.noCode":
+    "Diese Adresse enthält keinen Code. Den Code scannen, den ein Admin zeigt.",
+  "station.notHttps":
+    "Eine Scanstation braucht eine Bibliothek, die über HTTPS erreichbar ist.",
+  "station.underProxy":
+    "Scanstationen gibt es nicht, solange ein Proxy die Anmeldung für diese Bibliothek übernimmt.",
+  "station.refused":
+    "Dieser Code bindet keine Station an. Ein Admin kann einen neuen zeigen.",
+  "station.banner": "Scanstation: {label}",
+  "station.leave": "Diese Station verlassen",
+  "station.leaveFailed": "Verlassen fehlgeschlagen. Bitte erneut versuchen.",
+  "station.ended":
+    "Diese Station funktioniert nicht mehr. Ein Admin kann sie erneut anbinden.",
+  "station.signInInstead": "Selbst anmelden",
+  "station.modes": "Was diese Station zeigt",
+  "station.scanning": "Scannen",
+  "station.catalogue": "Katalog",
+  "station.pickups": "Abholungen",
+  "lectern.joining": "Dieser Computer wird als Lesepult angebunden",
+  "lectern.noCode":
+    "Diese Adresse enthält keinen Code. Die Adresse öffnen, die ein Admin zeigt.",
+  "lectern.notHttps":
+    "Ein Lesepult braucht eine Bibliothek, die über HTTPS erreichbar ist.",
+  "lectern.underProxy":
+    "Lesepulte gibt es nicht, solange ein Proxy die Anmeldung für diese Bibliothek übernimmt.",
+  "lectern.refused":
+    "Dieser Code bindet kein Lesepult an. Ein Admin kann einen neuen zeigen.",
+  "lectern.notJoined":
+    "Dieser Computer ist kein Lesepult. Ein Admin bindet ihn in den Einstellungen an.",
+  "lectern.passEnded":
+    "Der Zugang dieses Lesepults ist abgelaufen. Das Personal kann ihn erneuern.",
+  "lectern.pass": "{label}, Zugang bis {date}",
+  "lectern.welcome": "Willkommensbildschirm",
+  "catalogueFilters.label": "Katalog eingrenzen",
+  "catalogueFilters.anyTag": "Alle Schlagwörter",
+  "catalogueFilters.anyFormat": "Alle Formate",
+  "catalogueFilters.anySeries": "Alle Reihen",
+  "visit.search": "Im Katalog suchen...",
+  "visit.searchLabel": "Im Katalog suchen",
+  "visit.copyIn": "Nur Titel, die gerade im Regal stehen",
+  "visit.copiesIn": "{in} von {copies} da",
+  "visit.noCopies": "Kein Exemplar im Regal",
+  "visit.places": "Standort: {places}",
+  "visit.closedTitle": "Hier ist kein Katalog",
+  "visit.closedHint":
+    "Der Katalog im Haus antwortet nur, solange der Bibliotheksmodus an ist.",
   "settings.verification": "Kontobestätigung",
   "settings.verificationHint":
     "Ein Konto zu bestätigen heißt, dass die hinterlegte Adresse dieser Person gehört. Das wird mit dem eigenen Namen festgehalten.",
@@ -912,6 +1543,46 @@ export const de: Messages = {
     "auf unerwartete Weise fehlgeschlagen. Das Serverprotokoll nennt die Ursache.",
   "settings.overdueRowNothingSent": "nichts gesendet.",
 
+  // ── Die eigene Mahnung an Benutzer:innen (#24) ──────────────────────────
+  "settings.overdueSenderPatronMail": "E-Mail an Benutzer:innen",
+  "settings.overdueSenderPickupReady": "E-Mail: liegt zur Abholung bereit",
+  "settings.overdueSenderPickupLapsing": "E-Mail: geht bald zurück ins Regal",
+  "settings.overdueSenderDueSoon": "E-Mail: bald fällig",
+  "settings.overdueNotSentNoAddress":
+    "Es wurde nichts gesendet: Für eine überfällige Ausleihe hat die Benutzerin oder der Benutzer keine brauchbare E-Mail-Adresse. Trag eine ein oder schalte die E-Mail an Benutzer:innen aus.",
+  "settings.overdueRowNoAddress":
+    "für eine Benachrichtigung fehlt eine brauchbare E-Mail-Adresse.",
+  "settings.patronMail": "E-Mail an Benutzer:innen",
+  "settings.patronMailEnable":
+    "Benutzer:innen per E-Mail an die eigenen überfälligen Ausleihen erinnern",
+  "settings.patronMailHint":
+    "Eine Nachricht an jede Benutzerin und jeden Benutzer, an die Adresse aus dem eigenen Eintrag, mit nur den Ausleihen dieser Person. Gesendet wird über den Mailserver oben, und jede Ausleihe wird höchstens einmal pro Erinnerungsabstand angemahnt. Der erste Lauf schreibt an alle mit einer überfälligen Ausleihe, gleich wie lange sie schon überfällig ist. Das Einschalten des Bibliotheksmodus schaltet diese und die E-Mail an den Haushalt einmalig ein, sofern keine von beiden schon eigens eingestellt wurde; das Ausschalten ändert keine von beiden.",
+  "settings.public.modeTurnsOnNotices":
+    "Beim ersten Einschalten werden auch die Mahn-E-Mails an jede Benutzerin und jeden Benutzer und an den Haushalt eingeschaltet, sofern sie nicht schon eigens eingestellt wurden. Beide stehen unter Ausleihe.",
+  "settings.pickupMailEnable":
+    "Benutzer:innen per E-Mail benachrichtigen, wenn ein zurückgelegtes Exemplar bereitliegt",
+  "settings.pickupMailHint":
+    "Eine Nachricht, einmalig, an die Adresse aus dem eigenen Eintrag, mit jedem Exemplar, das an der Ausleihe bereitliegt, und dem letzten Abholtag. Auch ein privates Buch wird genannt, da das Exemplar nur für diese Person zurückgelegt ist, aber nie das eines anderen Menschen. Gesendet wird über den Mailserver oben. Wer keine brauchbare Adresse hat, erfährt es nicht, und das wird hier gemeldet. Der Bibliotheksmodus schaltet dies nicht ein. Derselbe Schalter sendet eine Erinnerung, bevor ein Exemplar zurück ins Regal geht, an alle, die schon von der Bereitstellung wissen.",
+  "settings.pickupLapsingDays":
+    "Tage vor dem Rückstellen eines Exemplars, an denen erinnert wird",
+  "settings.pickupLapsingDaysHint":
+    "Ging die Bereitstellungs-E-Mail erst innerhalb dieser Tage vor dem letzten Abholtag hinaus, folgt keine Erinnerung mehr, da jene E-Mail den Tag schon nannte.",
+  "settings.dueSoonMailEnable":
+    "Benutzer:innen per E-Mail erinnern, bevor Ausleihen fällig werden",
+  "settings.dueSoonMailHint":
+    "Eine Nachricht an jede Person, an die Adresse aus dem eigenen Eintrag, mit jeder bald fälligen Ausleihe und deren Fälligkeitsdatum. Jede Ausleihe wird einmal genannt; nach einer Verlängerung erneut mit dem neuen Datum. Auch ein privates Buch wird genannt, da die Person es in Händen hat, aber nie das eines anderen Menschen. Nie für eine Lesesaal-Ausleihe. Gesendet wird über den Mailserver oben. Der Bibliotheksmodus schaltet dies nicht ein.",
+  "settings.dueSoonDays":
+    "Tage vor dem Fälligkeitsdatum, an denen erinnert wird",
+  "settings.dueSoonDaysHint":
+    "Eine schon überfällige Ausleihe bleibt der Mahn-E-Mail überlassen. Eine Ausleihe mit kürzerer Leihfrist wird binnen einer Stunde nach der Ausgabe gemeldet.",
+  "settings.daysSave": "Tage speichern",
+  "settings.holds.title": "Vormerkungen",
+  "settings.holds.pauseMaxDays": "Längste Pause einer Vormerkung, in Tagen",
+  "settings.holds.pauseMaxDaysHint":
+    "Eine Vormerkung lässt sich höchstens so viele Tage im Voraus pausieren, von der Person selbst oder für sie an der Ausleihe. Eine pausierte Vormerkung behält den Platz in der Warteschlange, eine lange Pause hält also alle dahinter auf.",
+  "settings.patronMailPrivacyNote":
+    "Diese geht an die Person, die das Buch hat, und nennt deshalb auch ein privates Buch, das sie ausgeliehen hat, aber nie die Ausleihe eines anderen Menschen. Fehlt einer Benutzerin oder einem Benutzer die E-Mail-Adresse, wird das hier gemeldet statt übergangen.",
+
   // ── Erinnerungen in der App, und ob ein Kanal funktioniert ──────────────
   "settings.inApp": "In der App",
   "settings.inAppEnable": "Überfällige Ausleihen in der App anzeigen",
@@ -920,7 +1591,7 @@ export const de: Messages = {
   "settings.inAppPrivacyNote":
     "Dieser Kanal hat eine Leserin oder einen Leser, deshalb gilt der Hinweis oben für ihn nicht: Jede Person sieht die überfälligen Ausleihen, die sie verliehen oder ausgeliehen hat, einschließlich ihrer eigenen privaten Bücher, und niemals die anderer. Im Bibliotheksmodus sieht jede Person stattdessen alle überfälligen Ausleihen der Bibliothek, und weiterhin nie ein privates Buch, das jemand anderes angelegt hat.",
   "settings.senderHealthNotYet":
-    "Noch nicht gelaufen. Erinnerungen gehen stündlich raus, und nur wenn etwas überfällig ist.",
+    "Noch nicht gelaufen. Diese gehen stündlich raus, und nur wenn es etwas zu senden gibt.",
   "settings.senderHealthWorking": "Funktioniert. Zuletzt gelaufen am {when}.",
   "settings.senderHealthFailedOnce":
     "Der letzte Versuch ist fehlgeschlagen: {detail} Es wird erneut versucht.",
@@ -995,6 +1666,41 @@ export const de: Messages = {
   "settings.goodreadsEnable": "Goodreads Links anzeigen",
   "settings.goodreadsHint":
     "Fügt neben jedem Titel einen Link hinzu, der bei Goodreads sucht.",
+  "settings.openAccess.title": "Open Access",
+  "settings.openAccess.addressLabel": "Kontaktadresse für Unpaywall",
+  "settings.openAccess.addressHint":
+    "Unpaywall verlangt sie von jedem Aufrufer, und sie verlässt diesen Server mit jeder Suche, ob ein Mitglied sie auf einer Buchseite startet oder ein Lauf über die Bibliothek. Besser eine Funktionsadresse als die einer Person. Leer heißt: Nur Crossref wird gefragt.",
+  "settings.openAccess.addressSave": "Adresse speichern",
+  "settings.linkResolver.title": "Linkresolver der Bibliothek",
+  "settings.linkResolver.addressLabel": "Adresse des Linkresolvers (OpenURL)",
+  "settings.linkResolver.addressHint":
+    'Jede Buchseite verlinkt dann darauf als "In meiner Bibliothek finden" und übergibt Titel, ISBN und DOI des Buchs. Eine Adresse mit http oder https. Leer bedeutet: kein solcher Link.',
+  "settings.linkResolver.addressSave": "Adresse speichern",
+  "settings.openAccessRun.title":
+    "Freie Onlineausgaben für die ganze Bibliothek",
+  "settings.openAccessRun.hint":
+    "Fragt Crossref und dann Unpaywall nach jedem sichtbaren Buch im Bestand mit ISBN und ohne DOI, ein Buch pro Sekunde. Der Lauf arbeitet auf dem Server weiter, während anderes erledigt wird. Ein Neustart des Servers beendet ihn und verwirft seine Angebote; danach wird er hier neu gestartet.",
+  "settings.openAccessRun.start": "Lauf starten",
+  "settings.openAccessRun.stop": "Lauf anhalten",
+  "settings.openAccessRun.state.running": "Läuft",
+  "settings.openAccessRun.state.stopping": "Wird angehalten",
+  "settings.openAccessRun.state.finished": "Abgeschlossen",
+  "settings.openAccessRun.state.stopped": "Angehalten",
+  "settings.openAccessRun.state.failed": "Vorzeitig beendet",
+  "settings.openAccessRun.progress":
+    "{done} von {total} Büchern abgefragt, {failed} von einem Dienst abgelehnt.",
+  "settings.openAccessRun.none": "Keine Angebote zu prüfen.",
+  "settings.openAccessRun.keepDoi": "DOIs übernehmen",
+  "settings.openAccessRun.keepLink": "Links übernehmen",
+  "settings.openAccessRun.keep": "Übernehmen",
+  "settings.openAccessRun.keepSelected": "Auswahl übernehmen",
+  "settings.openAccessRun.selectAll": "Alle Angebote auswählen",
+  "settings.openAccessRun.select": "{title} auswählen",
+  "settings.openAccessRun.noCopy": "Keine freie Ausgabe bekannt",
+  "settings.openAccessRun.accepted":
+    "{kept} übernommen, {notKept} nicht übernommen.",
+  "settings.openAccessRun.failed":
+    "Der Lauf konnte nicht gestartet oder geändert werden.",
 
   // ── Bewertung und Lesedaten ─────────────────────────────────────────────
   "rating.label": "Eigene Bewertung",
@@ -1080,9 +1786,480 @@ export const de: Messages = {
   "collections.delete": "Löschen",
   "collections.deleteConfirm":
     '"{name}" löschen? Die {count} Bücher darin bleiben in der Bibliothek, dann ohne Sammlung.',
+  "collections.deleteRestrictedConfirm":
+    '"{name}" löschen? Die {count} Bücher darin bleiben in der Bibliothek, dann ohne Sammlung, und alle Mitglieder sehen dann jene, die nicht privat sind.',
   "collections.browse": "Diese Bücher anzeigen",
+  "collections.reserved": "Nicht ausleihbar",
+  "collections.markReserved": "Als nicht ausleihbar markieren",
+  "collections.markOpen": "Wieder ausleihbar machen",
+  "collections.restricted": "Nur für Admins",
+  "collections.markRestricted": "Nur für Admins sichtbar machen",
+  "collections.markUnrestricted": "Für alle Mitglieder sichtbar machen",
+  "collections.approval": "Ausleihe nur mit Freigabe durch Admins",
+  "collections.readingRoom": "Lesesaal: Ausleihe nur für den Tag",
+  "collections.markApproval": "Ausleihe an Freigabe durch Admins binden",
+  "collections.markReadingRoom": "Nur im Lesesaal ausleihen",
+  "collections.unrestrictConfirm":
+    '"{name}" für alle Mitglieder sichtbar machen? Jedes Exemplar darin, das nicht privat ist, wird dann für alle sichtbar.',
   "collections.couldNotLoad": "Die Sammlungen konnten nicht geladen werden.",
   "collections.saving": "Wird einsortiert...",
+
+  // ── Benutzer:innen ──────────────────────────────────────────────────────
+  // Die Wörter einer Bibliothek: Benutzer:in, Anmeldung, Neuanmeldung,
+  // Benutzerkonto suchen. Nie "Kunde".
+  "patrons.title": "Benutzer:innen",
+  "patrons.explain":
+    "Die Menschen, die hier ausleihen, ohne ein Konto in dieser Bibliothek zu haben. Mitglieder finden sie hier am Schalter und legen sie dort an; ändern können sie nur Admins.",
+  "patrons.search": "Benutzerkonto suchen",
+  "patrons.searchPlaceholder": "Name, E-Mail oder Ausweisnummer",
+  "patrons.searchHint":
+    "Benutzer:innen lassen sich über Name, E-Mail oder Ausweisnummer finden.",
+  "patrons.noMatch": "Kein Benutzerkonto passt zu dieser Suche.",
+  "patrons.capped":
+    "Die ersten {count} Treffer. Eine genauere Suche findet den Rest.",
+  "patrons.couldNotLoad": "Die Suche nach Benutzer:innen ist fehlgeschlagen.",
+  "patrons.couldNotSave": "Das Benutzerkonto konnte nicht gespeichert werden.",
+  "patrons.couldNotDelete": "Das Benutzerkonto konnte nicht gelöscht werden.",
+  "patrons.new": "Neuanmeldung",
+  "patrons.newTitle": "Neuanmeldung",
+  "patrons.editTitle": "{name} bearbeiten",
+  "patrons.register": "Neu anmelden",
+  "patrons.registering": "Wird angemeldet...",
+  "patrons.surname": "Nachname",
+  "patrons.givenNames": "Vornamen",
+  "patrons.cardNumber": "Ausweisnummer",
+  "patrons.cardNumberHint":
+    "Buchstaben und Ziffern, verbunden höchstens durch Punkt, Schrägstrich oder Bindestrich. Buchstaben werden groß gespeichert.",
+  "patrons.cardNumberIssuedHint":
+    "Bleibt das Feld leer, wird eine Nummer vergeben. Ein Ausweis aus einem anderen System: Buchstaben und Ziffern, verbunden höchstens durch Punkt, Schrägstrich oder Bindestrich.",
+  "patrons.refused.cardCopyShaped":
+    "Diese Ausweisnummer sieht aus wie die Nummer eines Exemplars oder eine ISBN, ein Scanner hielte sie für ein Buch. Wähl eine andere.",
+  "patrons.contact": "Kontakt",
+  "patrons.email": "E-Mail",
+  "patrons.phone": "Telefon",
+  "patrons.address": "Adresse",
+  "patrons.street": "Straße",
+  "patrons.houseNumber": "Hausnummer",
+  "patrons.postcode": "Postleitzahl",
+  "patrons.city": "Ort",
+  "patrons.forgetsReturnedLoans": "Zurückgegebene Ausleihen vergessen",
+  "patrons.forgetsReturnedLoansHint":
+    "Jede Ausleihe verliert bei der Rückgabe den Namen; bereits zurückgegebene beim Speichern. Auf der eigenen Karte lässt sich das ebenso einstellen.",
+  "patrons.expiresOn": "Anmeldung gültig bis",
+  "patrons.fees": "Gebühren",
+  "patrons.category": "Kategorie",
+  "patrons.noCategory": "Keine Kategorie",
+  "patrons.feeExempt": "Keine Gebühren",
+  "patrons.feeExemptHint":
+    "Für diese Person fallen keine Mahngebühren an, was auch immer die Regeln sagen.",
+  "patrons.refused.categoryUnavailable":
+    "Diese Kategorie ist stillgelegt oder existiert nicht mehr. Bitte eine andere wählen.",
+  "patrons.card": "Ausweis {number}",
+  "patrons.expiredOn": "Anmeldung abgelaufen am {date}",
+  "patrons.validUntil": "Angemeldet bis {date}",
+  "patrons.noExpiry": "Ohne Ablaufdatum",
+  "patrons.desk.explain":
+    "Benutzer:innen am Schalter finden: über den Namen, die ganze Ausweisnummer oder deren letzte vier Zeichen.",
+  "patrons.desk.searchPlaceholder": "Name oder Ausweisnummer",
+  "patrons.desk.searchHint":
+    "Benutzer:innen lassen sich über den Namen, die ganze Ausweisnummer oder deren letzte vier Zeichen finden.",
+  "patrons.desk.more":
+    "Es passen mehr Benutzer:innen, als angezeigt werden. Eine genauere Suche findet sie.",
+  "patrons.desk.cardTail": "Ausweis endet auf {digits}",
+  "patrons.cardFeeDue": "Jahresgebühr fällig",
+  "patrons.deleteConfirm":
+    "{name} löschen? Der Eintrag wird gelöscht, und das lässt sich nicht rückgängig machen. Die Ausleihen behalten, wann jedes Buch ausgeliehen und zurückgegeben wurde, nennen die Person aber nicht mehr. Ein Buch, das diese Person noch ausgeliehen hat, bleibt als ausgeliehen verzeichnet, dann ohne Entleiher:in.",
+
+  // ── Bibliotheksausweise ─────────────────────────────────────────────────
+  "cards.title": "Bibliotheksausweise drucken",
+  "cards.print": "Ausweis drucken",
+  "cards.select": "{name} zum Ausweisdruck auswählen",
+  "cards.selected": "Für Ausweise ausgewählt: {count}",
+  "cards.printSelected": "Die Ausweise drucken",
+  "cards.clearSelection": "Auswahl aufheben",
+  "cards.planning": "Ausweise werden angeordnet...",
+  "cards.summary": "Zu druckende Ausweise: {count}. Bögen: {pages}.",
+  "cards.skipped": "Nicht mehr angemeldet: {count}.",
+  "cards.refusedTitle": "Kein Ausweis für diese ({count})",
+  "cards.refusal.doesNotFit": "Passt nicht auf einen Ausweis dieses Bogens",
+  "cards.refusal.cannotDraw":
+    "Name enthält Zeichen, die die Schrift des Ausweises nicht drucken kann",
+  "cards.planFailed": "Die Ausweise konnten nicht angeordnet werden.",
+  "cards.stock": "Ausweisbogen",
+  "cards.startAt": "Beginnen bei Ausweis",
+  "cards.startAtOutOfRange": "Dieser Bogen hat die Ausweise 1 bis {count}.",
+  "cards.sheetsFailed": "Die Ausweisbögen konnten nicht geladen werden.",
+  "cards.noLibraryName":
+    "Ein Ausweis trägt den Namen der Bibliothek, und es ist keiner eingetragen.",
+  "cards.setLibraryName": "Namen der Bibliothek eintragen",
+  "cards.validUntil": "Gültig bis",
+  "cards.replace": "Verlorenen Ausweis ersetzen",
+  "cards.replaceConfirm":
+    "Den Ausweis von {name} ersetzen? Ausweis {number} leiht sofort und endgültig nichts mehr aus, und eine neue Nummer wird vergeben. Ausleihen und Anfragen bleiben.",
+  "cards.couldNotReplace": "Der Ausweis konnte nicht ersetzt werden.",
+  "cards.registered": "{name} ist angemeldet, mit Ausweis {number}.",
+  "cards.replaced":
+    "{name} hat einen neuen Ausweis, {number}. Der alte leiht nichts mehr aus: Wird er abgegeben, bleibt er hier.",
+  "cards.printNow": "Ausweis drucken",
+  "cards.notNow": "Nicht jetzt",
+
+  // "Zugang" und nicht "Konto": "Benutzerkonto" heißt hier schon der Eintrag
+  // im Register, und der Zugang ist das, womit sich die Person selbst anmeldet.
+  "patronAccount.title": "Zugang",
+  "patronAccount.none": "Kein Zugang",
+  "patronAccount.invitedByMail": "Eingeladen bis {date}, per Mail",
+  "patronAccount.invitedBySlip": "Eingeladen bis {date}, per Zettel",
+  "patronAccount.holds": "Zugang {username}",
+  "patronAccount.lastSignIn": "zuletzt angemeldet am {date}",
+  "patronAccount.neverSignedIn": "noch nie angemeldet",
+  "patronAccount.inviteByMail": "Per Mail einladen",
+  "patronAccount.printSlip": "Einladungszettel drucken",
+  "patronAccount.close": "Zugang schließen",
+  "patronAccount.withdraw": "Einladung zurückziehen",
+  "patronAccount.closeConfirm":
+    "Den Zugang von {name} schließen? Die Person kann sich dann nicht mehr anmelden. Eintrag und Ausleihen bleiben, und eine neue Einladung ist jederzeit möglich.",
+  "patronAccount.withdrawConfirm":
+    "Die Einladung an {name} zurückziehen? Der Code, den die Person hat, gilt dann nicht mehr.",
+  "patronAccount.mailed":
+    "Die Einladung ist unterwegs. Den Code gibt es nur im Postfach der Person.",
+  "patronAccount.couldNotInvite": "Die Einladung ist fehlgeschlagen.",
+  "patronAccount.couldNotClose": "Der Zugang konnte nicht geschlossen werden.",
+  "patronAccount.resetByMail": "Zurücksetzen per Mail",
+  "patronAccount.printResetSlip": "Zettel zum Zurücksetzen drucken",
+  "patronAccount.resetMailed":
+    "Der Code zum Zurücksetzen ist unterwegs. Es gibt ihn nur im Postfach der Person.",
+  "patronAccount.couldNotReset": "Das Zurücksetzen ist fehlgeschlagen.",
+  "patronAccount.notOffered":
+    "Zugänge für Benutzer:innen brauchen den Bibliotheksmodus, eine sichere (https) Adresse und die eigene Anmeldung dieser App.",
+  "patronFees.title": "Gebühren",
+  "patronFees.show": "Gebühren zeigen",
+  "patronFees.hide": "Gebühren ausblenden",
+  "patronFees.couldNotLoad": "Die Gebühren konnten nicht geladen werden.",
+  "patronFees.notInUse": "Gebühren sind nicht in Gebrauch.",
+  "patronFees.owed": "Offen: {amount}",
+  "patronFees.nothingOwed": "Nichts offen",
+  "patronFees.overdue": "Verspätete Rückgabe von {title}",
+  "patronFees.overdueUntitled": "Verspätete Rückgabe",
+  "patronFees.withheldTitle": "einem nicht angezeigten Exemplar",
+  "patronFees.days": "Tage zu spät: {late}, berechnet: {charged}",
+  "patronFees.left": "{owed} von {amount} offen",
+  "patronFees.takePayment": "Zahlung annehmen",
+  "patronFees.waive": "Erlassen",
+  "patronFees.addCharge": "Gebühr hinzufügen",
+  "patronFees.receipts": "Quittungen",
+  "patronFees.receiptLine": "Nr. {id}, {date}: {total}, {method}",
+  "patronFees.voided": "storniert",
+  "patronFees.print": "Drucken",
+  "patronFees.void": "Stornieren",
+  "patronFees.method.cash": "Bar",
+  "patronFees.method.card": "Karte",
+  "patronFees.method.transfer": "Überweisung",
+  "patronFees.method.other": "Anders",
+  "patronFees.payTitle": "Zahlung von {name} annehmen",
+  "patronFees.amount": "Betrag ({currency})",
+  "patronFees.paidBy": "Bezahlt mit",
+  "patronFees.pay": "Bezahlen",
+  "patronFees.paying": "Wird bezahlt…",
+  "patronFees.badAmount":
+    "Nötig ist ein Betrag über null, mit nicht mehr Nachkommastellen, als die Währung hat.",
+  "patronFees.reason": "Grund",
+  "patronFees.waiveTitle": "Gebühr erlassen",
+  "patronFees.waiveAmount":
+    "Zu erlassender Betrag ({currency}); leer erlässt den ganzen Rest",
+  "patronFees.chargeTitle": "Gebühr für {name} hinzufügen",
+  "patronFees.voidTitle": "Quittung Nr. {id} stornieren",
+  "patronFees.voidExplain": "Was die Quittung bezahlt hat, ist wieder offen.",
+  "patronFees.saving": "Wird gespeichert…",
+  "patronFees.couldNotPay": "Die Zahlung konnte nicht angenommen werden.",
+  "patronFees.couldNotSave": "Konnte nicht gespeichert werden.",
+  "patronFees.dueBack": "{amount} zurückzuzahlen",
+  "patronFees.giveRefund": "Erstatten",
+  "patronFees.refunds": "Erstattungen",
+  "patronFees.refundLine": "{date}: {amount} erstattet, {method}",
+  "patronFees.refundTitle": "Erstattung an {name}",
+  "patronFees.refundedAs": "Erstattet als",
+  "patronFees.refunding": "Wird erstattet…",
+  "patronFees.couldNotRefund": "Die Erstattung ist nicht gelungen.",
+  "patronFees.voidRefundTitle": "Erstattung stornieren",
+  "patronFees.voidRefundExplain":
+    "Was die Erstattung zurückgezahlt hat, ist wieder zurückzuzahlen.",
+  "patronFees.refused.overpaid": "Das ist mehr, als offen ist.",
+  "patronFees.refused.overwaived":
+    "Das ist mehr, als von dieser Gebühr offen ist.",
+  "patronFees.refused.feeSettled": "Von dieser Gebühr ist nichts mehr offen.",
+  "patronFees.refused.feesNotInForce": "Gebühren sind nicht eingeschaltet.",
+  "patronFees.refused.receiptVoided": "Diese Quittung ist schon storniert.",
+  "patronFees.refused.anonymised": "Das nennt keine Person mehr.",
+  "patronFees.refused.mixedCurrencies":
+    "Diese Gebühren sind in mehr als einer Währung. Jede Währung einzeln annehmen.",
+  "patronFees.refused.feeNotOwed":
+    "Eine dieser Gebühren ist nicht mehr offen. Bitte schließen und die Rechnung erneut ansehen.",
+  "patronFees.refused.requestKeyTaken":
+    "Diese Zahlung ließ sich nicht zuordnen. Bitte schließen und die Zahlung erneut annehmen.",
+  "patronFees.refused.overRefund": "Das ist mehr, als zurückzuzahlen ist.",
+  "patronFees.refused.notRefundable":
+    "Diese Gebühr gehört nicht zu dieser Person.",
+  "patronFees.refused.refundVoided": "Diese Erstattung ist schon storniert.",
+  "patronFees.refused.refunded":
+    "Eine Erstattung hat zurückgezahlt, was diese Quittung bezahlt hat. Zuerst die Erstattung stornieren.",
+  "patronReceipt.dialogTitle": "Quittung",
+  "patronReceipt.number": "Quittung Nr. {id}",
+  "patronReceipt.taken": "{date}, angenommen von {user}",
+  "patronReceipt.patron": "{name}, Ausweis {card}",
+  "patronReceipt.due": "Fällig {date}",
+  "patronReceipt.returned": "zurück {date}",
+  "patronReceipt.withheldTitle": "einem hier nicht angezeigten Exemplar",
+  "patronFees.handCharge": "Gebühr: {reason}",
+  "patronFees.manual": "Gebühr von Hand",
+  "patronFees.cardFee": "Jahresgebühr für den Ausweis",
+  "patronFees.replacement": "Ersatz für ein verlorenes Exemplar",
+  "patronFees.processing": "Bearbeitung eines verlorenen Exemplars",
+  "patronFees.replacementOf": "Ersatz von {title}",
+  "patronFees.processingOf": "Bearbeitung von {title}",
+  "patronReceipt.total": "Summe",
+  "patronReceipt.method": "Bezahlt mit: {method}",
+  "patronReceipt.voided": "Storniert am {date}",
+  "patronReceipt.print": "Drucken",
+  "patronSlip.dialogTitle": "Einladungszettel",
+  "patronSlip.showsOnce":
+    "Dieser Code wird nur einmal gezeigt. Den Zettel deshalb jetzt drucken: Wird dieses Fenster geschlossen, ist er weg, und ein neuer Zettel macht diesen Code ungültig.",
+  "patronSlip.print": "Drucken",
+  "patronSlip.heading": "Ein eigener Zugang zur Bibliothek",
+  "patronSlip.explain":
+    "Mit diesem Code lassen sich ein eigener Benutzername und ein eigenes Passwort wählen.",
+  "patronSlip.code": "Persönlicher Code",
+  "patronSlip.validUntil": "Gültig bis {date}, einmal.",
+  "patronSlip.goTo": "Einzugeben unter dieser Adresse:",
+  "patronSlip.askTheDesk": "Wo er einzugeben ist, verrät die Theke.",
+  "patronSlip.resetDialogTitle": "Zettel zum Zurücksetzen",
+  "patronSlip.resetHeading": "Ein neues Passwort für den Bibliothekszugang",
+  "patronSlip.resetExplain":
+    "Mit diesem Code lässt sich ein neues Passwort wählen.",
+
+  "patronJoin.title": "Eigenen Zugang zur Bibliothek eröffnen",
+  "patronJoin.explain":
+    "Bitte den Code aus der Einladung eingeben und dann einen Benutzernamen und ein Passwort wählen.",
+  "patronJoin.code": "Einladungscode",
+  "patronJoin.username": "Benutzername",
+  "patronJoin.usernameHint":
+    "3 bis 32 Buchstaben oder Ziffern, dazwischen ein Punkt, ein Unterstrich oder ein Bindestrich. Er lässt sich später nicht ändern.",
+  "patronJoin.password": "Passwort",
+  "patronJoin.passwordHint":
+    "Mindestens {count} Zeichen. Kein gängiges Passwort, nicht der eigene Benutzername und nicht die eigene Ausweisnummer.",
+  "patronJoin.passwordAgain": "Passwort wiederholen",
+  "patronJoin.mismatch": "Die beiden Passwörter sind verschieden.",
+  "patronJoin.submit": "Zugang eröffnen",
+  "patronJoin.submitting": "Wird eröffnet...",
+  "patronJoin.done": "Der Zugang {username} ist eröffnet.",
+  "patronJoin.badCode":
+    "Dieser Code eröffnet keinen Zugang. Vielleicht ist er abgelaufen oder schon benutzt; an der Theke gibt es einen neuen.",
+  "patronJoin.taken":
+    "Dieser Benutzername ist vergeben. Bitte einen anderen wählen.",
+  "patronJoin.tooCommon":
+    "Dieses Passwort gehört zu den gängigsten. Bitte ein anderes wählen.",
+  "patronJoin.isUsername":
+    "Das Passwort darf nicht der eigene Benutzername sein.",
+  "patronJoin.isCardNumber":
+    "Das Passwort darf nicht die eigene Ausweisnummer sein.",
+  "patronJoin.notOffered": "Diese Bibliothek bietet keine Zugänge an.",
+  "patronJoin.couldNotJoin": "Der Zugang konnte nicht eröffnet werden.",
+
+  "patron.title": "Bibliothekszugang",
+  "patron.explain":
+    "Anmeldung mit dem Benutzernamen und dem Passwort, die beim Eröffnen des Zugangs gewählt wurden.",
+  "patron.username": "Benutzername",
+  "patron.password": "Passwort",
+  "patron.signIn": "Anmelden",
+  "patron.signingIn": "Wird angemeldet...",
+  "patron.forgot": "Passwort vergessen?",
+  "patron.notRecognised": "Benutzername oder Passwort nicht erkannt.",
+  "patron.tooMany":
+    "Zu viele Versuche. Später erneut versuchen oder an der Theke fragen.",
+  "patron.notOffered": "Diese Bibliothek bietet keine Zugänge an.",
+  "patron.couldNotSignIn": "Die Anmeldung ist fehlgeschlagen.",
+  "patron.hello": "Hallo, {name}",
+  "patron.helloNoName": "Hallo",
+  "patron.passwordSetInvite":
+    "Passwort beim Eröffnen des Zugangs gewählt, am {date}.",
+  "patron.passwordSetMail": "Passwort per Mail zurückgesetzt am {date}.",
+  "patron.passwordSetDesk": "Passwort an der Theke gesetzt am {date}.",
+  "patron.passwordSetSelf": "Passwort geändert am {date}.",
+  "patron.validUntil": "Ausweis gültig bis {date}.",
+  "patron.couldNotLoad": "Der Zugang konnte nicht geladen werden.",
+  "patron.idle": "Diese Seite meldet nach {count} Minuten ohne Nutzung ab.",
+  "patron.signOut": "Abmelden",
+  "patron.signingOut": "Wird abgemeldet...",
+
+  "patron.fees.couldNotLoad": "Die Gebühren konnten nicht geladen werden.",
+  "patron.fees.blocked":
+    "Auf dem Ausweis sind Gebühren offen. Bitte an der Theke fragen.",
+  "patron.fees.manual": "Eine Gebühr von der Theke",
+  "patron.fees.charged": "Berechnet am {date}: {amount}",
+  "patron.fees.paid": "{amount} bezahlt",
+  "patron.fees.waived": "{amount} erlassen",
+  "patron.fees.left": "{amount} offen",
+  "patron.fees.settled": "Beglichen",
+  "patron.fees.late": "Überfällig, noch ausgeliehen",
+  "patron.fees.soFar": "Bisher angefallen: {amount}",
+  "patron.fees.soFarExplain":
+    "Die Gebühr wird bei der Rückgabe oder Verlängerung berechnet und kann bis dahin wachsen.",
+
+  "patron.loans.title": "Ausgeliehen",
+  "patron.loans.none": "Nichts ausgeliehen.",
+  "patron.loans.couldNotLoad": "Die Ausleihen konnten nicht geladen werden.",
+  "patron.loans.removed": "Ein entferntes Medium",
+  "patron.loans.due": "Fällig am {date}",
+  "patron.loans.noDue": "Ohne Fälligkeitsdatum",
+  "patron.loans.overdue": "Überfällig",
+  "patron.loans.renewalsLeft": "Verbleibende Verlängerungen: {count}",
+  "patron.loans.renew": "Verlängern",
+  "patron.loans.renewing": "Wird verlängert...",
+  "patron.loans.renewTitle": "{title} verlängern",
+  "patron.loans.refused.renewalsExhausted":
+    "Diese Ausleihe wurde so oft verlängert, wie die Bibliothek es erlaubt.",
+  "patron.loans.refused.readingRoom":
+    "Dies wurde für den Tag im Lesesaal ausgeliehen und wird nicht verlängert.",
+  "patron.loans.refused.noLoanPeriod":
+    "Ausleihen haben hier kein Fälligkeitsdatum, eine Verlängerung entfällt also.",
+  "patron.loans.refused.renewedJustNow":
+    "Diese Ausleihe wurde gerade erst verlängert.",
+  "patron.loans.refused.claimedReturned":
+    "Diese Ausleihe ist als zurückgegeben gemeldet und kann deshalb nicht verlängert werden. Bitte an der Theke fragen.",
+  "patron.loans.refused.feeBlocked":
+    "Auf dem Ausweis sind Gebühren offen. Bitte an der Theke fragen.",
+  "patron.loans.refused.wanted":
+    "Jemand wartet auf diesen Titel, deshalb kann diese Ausleihe nicht verlängert werden. Bitte bis zum Rückgabedatum zurückbringen.",
+  "patron.loans.refused.gone":
+    "Diese Ausleihe steht nicht mehr auf der Karte. Vielleicht wurde sie schon zurückgegeben.",
+  "patron.loans.refused.other":
+    "Die Verlängerung ist nicht gelungen. Bitte an der Theke fragen.",
+  "patron.history.title": "Zurückgegeben",
+  "patron.history.none": "Noch nichts zurückgegeben.",
+  "patron.history.forgotten":
+    "Zurückgegebene Ausleihen werden bei der Rückgabe vergessen.",
+  "patron.history.dates":
+    "Ausgeliehen am {loaned}, zurückgegeben am {returned}",
+  "patron.history.kept":
+    "Die Bibliothek bewahrt zurückgegebene Ausleihen {count} Tage auf.",
+  "patron.history.more": "Die letzten {shown} von {total}.",
+  "patron.forget.label": "Zurückgegebene Ausleihen vergessen",
+  "patron.forget.explain":
+    "Jede Ausleihe verschwindet bei der Rückgabe von dieser Karte, bereits zurückgegebene sofort. Die Bibliothek zählt sie weiter, ohne Namen.",
+  "patron.forget.confirm":
+    "{count} zurückgegebene Ausleihen jetzt vergessen? Die Namen verschwinden endgültig von dieser Karte.",
+  "patron.forget.couldNotSave": "Die Einstellung konnte nicht geändert werden.",
+  "patron.waiting.title": "Vorgemerkt",
+  "patron.waiting.none": "Nichts vorgemerkt.",
+  "patron.waiting.couldNotLoad":
+    "Die Vormerkungen konnten nicht geladen werden.",
+  "patron.waiting.position": "Platz {position} in der Warteschlange",
+  "patron.waiting.since": "Vorgemerkt seit {date}",
+  "patron.waiting.notWantedAfter": "Nicht mehr gewünscht nach {date}",
+  "patron.waiting.suspendedUntil":
+    "Pausiert bis {date}. Der Platz bleibt erhalten.",
+  "patron.waiting.changeDates": "Pausieren oder Enddatum setzen",
+  "patron.waiting.changeDatesFor":
+    "Vormerkung für {title} pausieren oder Enddatum setzen",
+  "patron.waiting.datesFor": "Daten für {title}",
+  "patron.waiting.pauseUntil": "Pausiert bis",
+  "patron.waiting.wantedUntil": "Nicht mehr gewünscht nach",
+  "patron.waiting.datesHint":
+    "Ein leeres Datum gilt als keines. Während der Pause bleibt der Platz in der Warteschlange erhalten, und das Exemplar geht an die nächste Person.",
+  "patron.waiting.datePast":
+    "Das Datum darf nicht in der Vergangenheit liegen.",
+  "patron.waiting.pauseAfterEnd":
+    "Die Pause darf nicht über das Datum für nicht mehr gewünscht hinausgehen.",
+  "patron.waiting.pauseTooLong":
+    "Die Pause ist länger, als die Bibliothek erlaubt. Bitte einen früheren Tag wählen.",
+  "patron.waiting.couldNotSave":
+    "Die Daten konnten nicht gespeichert werden. Bitte erneut versuchen.",
+  "patron.waiting.leave": "Warteschlange verlassen",
+  "patron.waiting.leaveTitle": "Warteschlange für {title} verlassen",
+  "patron.waiting.leaveAgain": "Zum Verlassen erneut tippen",
+  "patron.waiting.leaveSure":
+    "Zum Verlassen der Warteschlange für {title} erneut tippen",
+  "patron.waiting.leaving": "Wird verlassen...",
+  "patron.waiting.couldNotLeave":
+    "Die Warteschlange konnte nicht verlassen werden. Bitte erneut versuchen.",
+
+  "patronReset.title": "Neues Passwort setzen",
+  "patronReset.requestExplain":
+    "Benutzername oder die im Register hinterlegte Mailadresse eingeben; ein Code für ein neues Passwort geht dann an diese Adresse.",
+  "patronReset.name": "Benutzername oder Mailadresse",
+  "patronReset.ask": "Code anfordern",
+  "patronReset.asking": "Wird gesendet...",
+  "patronReset.answer":
+    "Falls ein Zugang passt, ist ein Code an seine Mailadresse unterwegs. Keine Mailadresse hinterlegt? Die Theke hilft weiter.",
+  "patronReset.haveCode": "Ein Code ist schon da",
+  "patronReset.resetExplain":
+    "Bitte den Code aus der Mail oder vom Zettel der Theke eingeben und dann ein neues Passwort wählen.",
+  "patronReset.code": "Code zum Zurücksetzen",
+  "patronReset.password": "Neues Passwort",
+  "patronReset.set": "Passwort setzen",
+  "patronReset.setting": "Wird gesetzt...",
+  "patronReset.done":
+    "Das neue Passwort gilt. Jedes Gerät, das mit diesem Zugang angemeldet war, ist abgemeldet.",
+  "patronReset.toSignIn": "Anmelden",
+  "patronReset.askForCode": "Einen Code anfordern",
+  "patronReset.backToSignIn": "Zurück zur Anmeldung",
+  "patronReset.badCode":
+    "Dieser Code setzt kein Passwort. Vielleicht ist er abgelaufen oder schon benutzt; ein neuer lässt sich anfordern.",
+  "patronReset.tooMany":
+    "Zu viele Versuche. Später erneut versuchen oder an der Theke fragen.",
+  "patronReset.notOffered": "Diese Bibliothek bietet keine Zugänge an.",
+  "patronReset.couldNotAsk": "Die Anfrage ist fehlgeschlagen.",
+  "patronReset.couldNotSet": "Das Passwort konnte nicht gesetzt werden.",
+
+  // ── Ausleihe an angemeldete Personen ────────────────────────────────────
+  "loans.borrowerPatron": "Eine angemeldete Person",
+  "loans.patronExisting": "Bereits angemeldet",
+  "loans.patronNew": "Neuanmeldung",
+  "loans.patronFindTitle": "Angemeldete Person suchen",
+  "loans.patronChange": "Andere Person wählen",
+  "loans.badgePatron": "Verliehen an eine angemeldete Person",
+  "loans.loanedToPatronBy": "Verliehen an eine angemeldete Person von {by}",
+  "loans.badgeNamedPatron": "Verliehen an {name}, Ausweis {card}",
+  "loans.loanedToNamedPatronBy":
+    "Verliehen an {name}, Ausweis {card}, von {by}",
+  "patrons.openLoans": "Ausgeliehene Bücher",
+  "patrons.outSince": "Ausgeliehen seit {date}",
+
+  "patronRecord.open": "Mitarbeiterakte",
+  "patronRecord.openFor": "Mitarbeiterakte von {name} öffnen",
+  "patronRecord.title": "Mitarbeiterakte: {name}",
+  "patronRecord.couldNotLoad": "Die Akte konnte nicht geladen werden.",
+  "patronRecord.category": "Kategorie: {name}",
+  "patronRecord.feeExempt": "Von Gebühren befreit",
+  "patronRecord.hasAccount": "Hat ein eigenes Konto",
+  "patronRecord.noAccount": "Kein eigenes Konto",
+  "patronRecord.nothingOut": "Keine Bücher ausgeliehen",
+  "patronRecord.unseenCopy": "Ein nicht sichtbares Exemplar",
+  "patronRecord.due": "Fällig am {date}",
+  "patronRecord.overdue": "Überfällig",
+  "patronRecord.history": "Zurückgegeben",
+  "patronRecord.noHistory":
+    "Es sind keine zurückgegebenen Ausleihen gespeichert.",
+  "patronRecord.returned": "Ausgeliehen {out}, zurück {back}",
+  "patronRecord.historyMore":
+    "Nur die letzten {count} zurückgegebenen Ausleihen sind aufgeführt. Weitere sind gespeichert.",
+  "patronRecord.blocksLending":
+    "Der offene Betrag ist so hoch, dass bis zu einer Zahlung keine weitere Ausleihe möglich ist.",
+  "patronRecord.feeLine": "{what}: {owed}",
+  "patronRecord.export": "Für eine Auskunftsanfrage exportieren",
+  "patronRecord.exporting": "Wird exportiert...",
+  "patronRecord.exportExplain":
+    "Kontakt, Konto, Anmeldungen, Ausleihen, Gebühren, Zahlungen, Anfragen und Mitarbeiternotizen als eine JSON-Datei, die auch nennt, was sie auslässt und warum.",
+  "patronRecord.couldNotExport": "Die Akte konnte nicht exportiert werden.",
+  "patronNotes.title": "Mitarbeiternotizen",
+  "patronNotes.mayAsk": "Die Person kann verlangen, dies zu lesen.",
+  "patronNotes.add": "Notiz hinzufügen",
+  "patronNotes.edit": "Notiz bearbeiten",
+  "patronNotes.none": "Keine Notizen.",
+  "patronNotes.byline": "{writer}, {date}",
+  "patronNotes.edited": "Bearbeitet am {date}",
+  "patronNotes.deleteConfirm":
+    "Diese Notiz löschen? Das lässt sich nicht rückgängig machen.",
+  "patronNotes.couldNotSave": "Die Notiz konnte nicht gespeichert werden.",
 
   // ── Autorinnen und Autoren ──────────────────────────────────────────────
   "authors.title": "Autorinnen und Autoren",
@@ -1158,6 +2335,10 @@ export const de: Messages = {
   "duplicates.notYours":
     "Nicht selbst hinzugefügt. Dieser Eintrag kann behalten werden, aber mit einem anderen zusammenführen kann ihn nur das Mitglied, das ihn hinzugefügt hat, oder ein Admin.",
   "duplicates.couldNotLoad": "Die Prüfung auf Doppelte ist fehlgeschlagen.",
+  "duplicates.onLoan":
+    "Verliehen. Dieser Eintrag kann behalten werden, mit einem anderen zusammengeführt aber erst nach der Rückgabe.",
+  "duplicates.refused.onLoan":
+    "Ein Exemplar wurde verliehen, während diese Seite offen war, daher wurde nichts zusammengeführt. Es ist unten markiert: dieses behalten oder erst zurückbuchen.",
 
   // ── Sammelaktionen ──────────────────────────────────────────────────────
   "bulk.more": "Weitere Aktionen",
@@ -1169,7 +2350,9 @@ export const de: Messages = {
   "bulk.clearCollection": "Aus jeder Sammlung nehmen",
   "bulk.delete": "Löschen",
   "bulk.deleteConfirm":
-    "{count} Bücher löschen? Das lässt sich nicht rückgängig machen.",
+    "{count} Bücher in den Papierkorb verschieben? Ein verliehenes Exemplar bleibt, wo es ist.",
+  "bulk.deleteResult":
+    "{updated} in den Papierkorb verschoben, {unchanged} wegen Ausleihe geblieben, {skipped} übersprungen.",
   "bulk.chooseTag": "Schlagwort auswählen",
   "bulk.locationPrompt": "Wo stehen diese Bücher?",
   "bulk.apply": "Anwenden",
@@ -1181,6 +2364,7 @@ export const de: Messages = {
   "rapid.explain":
     "Einfach weiterscannen. Jedes Buch wird nachgeschlagen und gesammelt, bestätigt wird am Ende alles zusammen.",
   "rapid.queued": "{count} in der Liste",
+  "rapid.listed": "Wartet auf das Nachschlagen: {isbn}",
   "rapid.lookingUp": "Wird nachgeschlagen...",
   "rapid.reading": "{name} wird gelesen...",
   "rapid.notFound": "Nicht gefunden: {isbn}",
@@ -1212,6 +2396,26 @@ export const de: Messages = {
   "rapid.nothingScanned": "Noch nichts gescannt",
 
   // ── Bücher aus ihren Dateien hinzufügen ─────────────────────────────────
+  "isbnList.title": "Aus einer ISBN-Liste hinzufügen",
+  "isbnList.explain":
+    "ISBNs einfügen oder eine Textdatei mit ISBNs wählen, getrennt durch Zeilen, Leerzeichen oder Kommas; eine ISBN-Liste darf die Einträge, die in der Liste auf das Nachschlagen warten, auf bis zu {limit} bringen, gewählte und noch nicht nachgeschlagene Dateien eingeschlossen. Jede wird im selben Tempo wie gewählte Dateien in den Katalogen nachgeschlagen, und die Bücher warten in der Liste auf eine Prüfung, bevor etwas hinzugefügt wird.",
+  "isbnList.pasteLabel": "ISBNs",
+  "isbnList.submit": "Nachschlagen",
+  "isbnList.fileLabel": "Oder eine Text- oder CSV-Datei wählen",
+  "isbnList.queued": "Zum Nachschlagen eingereihte ISBNs: {count}",
+  "isbnList.invalid":
+    "Keine ISBNs, weil die Prüfziffer nicht stimmt, daher nicht nachgeschlagen: {count}",
+  "isbnList.repeated": "Mehrfach geschrieben, einmal eingereiht: {count}",
+  "isbnList.ignored":
+    "Wörter und Zahlen, die nicht wie eine ISBN aussehen, übergangen: {count}",
+  "isbnList.tooMany":
+    "Diese Liste enthält {count} ISBNs, eine Liste darf {limit} enthalten. Teile sie und gib sie in Teilen ein.",
+  "isbnList.invalidMore": "Und {count} weitere, nicht angezeigt.",
+  "isbnList.noRoom":
+    "Diese Liste enthält {count} ISBNs, und jetzt können noch {room} hinzukommen: was in der Liste auf das Nachschlagen wartet, gewählte Dateien eingeschlossen, darf bis zu {limit} erreichen. Gib weniger ein, oder den Rest, sobald die Liste nachgeschlagen ist.",
+  "isbnList.fileTooLarge": "Diese Datei ist zu groß für eine ISBN-Liste.",
+  "isbnList.fileUnreadable": "Diese Datei konnte nicht gelesen werden.",
+
   "file.title": "Aus einer Datei hinzufügen",
   "file.explain":
     "Buchdateien oder einen ganzen Ordner auswählen, dann liest Endpaper heraus, was in den Dateien steht. Was eine Datei nicht sagt, wird über den Dateinamen gesucht, und eine Datei, die eine ISBN nennt, lässt sich darüber nachschlagen wie ein gescannter Barcode. Die Dateien werden hier im Browser gelesen und niemals hochgeladen. Bei einem Ordner wird für ein Buch aus einer einzigen Datei auch deren Name samt der Ordner darüber und ein Fingerabdruck der Datei beim Buch gespeichert, damit die Datei wiederzufinden ist, und alle, die das Buch sehen, sehen auch das. Der Fingerabdruck wird hier aus bis zu 12 KiB der Datei berechnet. Auch die Schlagwörter aus der Datei werden beim Buch gespeichert: bei einem einzelnen Buch lassen sie sich vorher entfernen, bei einem ganzen Ordner geht das hinterher nur noch, indem das Buch entfernt wird. Ein Ordner, in dem oben die metadata.db einer Calibre-Bibliothek liegt, wird stattdessen über diesen Index gelesen: ein Buch für jedes Buch der Bibliothek, mit jeder seiner Dateien. Lässt sich der Index nicht lesen, wird der Ordner Datei für Datei gelesen, und diese Seite sagt das. Wird ein Ordner erneut gewählt, werden die aus jedem Ordner dieses Namens gespeicherten Dateien geprüft, gleich wer sie gespeichert hat: eine noch vorhandene gilt als gefunden, die nicht gefundenen werden aufgeführt, jeweils mit dem Buch verknüpft, und erst auf Knopfdruck als fehlend markiert. Ein Ordner, der keine davon enthält, gilt als anderer Ordner mit demselben Namen.",
@@ -1242,10 +2446,11 @@ export const de: Messages = {
     "{count} übersprungen, weil Endpaper kein Format davon liest.",
   "fallback.lookUp": "{count} in den Katalogen nachschlagen",
   "fallback.pace":
-    "Die Dateinamen, jede ISBN, die eine Datei nennt, Titel und Autor aus den Tags eines Hörbuchs (ohne Tags der Name seines Ordners) und die ISBN jedes gescannten Barcodes, der keinen Katalog erreicht hat, gehen an die Kataloge, in denen Endpaper sucht, die Dateien selbst nicht. Zeitlich gestreckt, damit ein einzelner Ordner nicht das ganze Budget einer Bibliothek auf einmal verbraucht. Ungefähr {minutes} min.",
+    "Die Dateinamen, jede ISBN, die eine Datei nennt, Titel und Autor aus den Tags eines Hörbuchs (ohne Tags der Name seines Ordners), die ISBN jedes gescannten Barcodes, der keinen Katalog erreicht hat, und jede ISBN aus einer Liste gehen an die Kataloge, in denen Endpaper sucht, die Dateien selbst nicht. Zeitlich gestreckt, damit ein einzelner Ordner nicht das ganze Budget einer Bibliothek auf einmal verbraucht. Ungefähr {minutes} min.",
   "fallback.paceAgain":
     "Dieselben Dateinamen, Hörbuchtags und Hörbuchordnernamen gehen ein zweites Mal an dieselben Kataloge, die Dateien selbst weiterhin nicht. Genauso zeitlich gestreckt. Ungefähr {minutes} min.",
   "fallback.stop": "Suche beenden",
+  "fallback.progress": "{done} von {total} gefragt",
   "fallback.searching": "Die Kataloge werden gefragt...",
   "fallback.fromTheName": "Aus dem Dateinamen",
   "fallback.notInCatalogues":
@@ -1289,6 +2494,11 @@ export const de: Messages = {
   // ── Rückgabefristen ─────────────────────────────────────────────────────
   "loans.dueDate": "Zurück bis",
   "loans.dueOn": "Fällig am {date}",
+  "loans.readingRoom": "Lesesaal",
+  "loans.readingRoomBackBy": "Lesesaal, zurück bis {time}",
+  "loans.backBy": "Zurück bis {time}",
+  "loans.readingRoomDue":
+    "Ausleihe für den Tag im Lesesaal: fällig zur Schließzeit.",
   "loans.noDueDate": "Kein Datum",
   "loans.overdue": "Überfällig",
   "loans.overdueSince": "Überfällig seit {date}",
@@ -1340,14 +2550,251 @@ export const de: Messages = {
   "copy.condition.fair": "Gebraucht",
   "copy.condition.poor": "Stark gebraucht",
   "copy.condition.ex_library": "Aus einer Bibliothek",
+  "copy.condition.damaged": "Beschädigt",
   "copy.price": "Bezahlter Preis",
   "copy.priceInvalid":
     "Einen Preis wie 12,99 eintragen, oder das Feld leer lassen.",
   "copy.currency": "Währung",
   "copy.purchasedAt": "Gekauft am",
   "copy.purchaseSource": "Gekauft bei",
+  "copy.acquisition": "Erworben durch",
+  "copy.acquisition.unset": "Nicht erfasst",
+  "copy.acquisition.bought": "Kauf",
+  "copy.acquisition.donated": "Schenkung",
+  "copy.acquisition.exchanged": "Tausch",
+  "copy.acquisition.deposit": "Depositum",
+  "copy.acquisition.other": "Sonstiges",
   "copy.save": "Angaben zum Exemplar speichern",
   "copy.purchaseSourcePlaceholder": "Der Buchladen um die Ecke",
+  "copy.existingNumber": "Bisherige Nummer",
+  "copy.existingNumberHint":
+    "Die Nummer, die schon in diesem Exemplar steht oder gestempelt ist. Ein Scan findet das Exemplar auch darüber.",
+  "copy.existingNumberShape":
+    "Nur Buchstaben und Ziffern, dazwischen ein Punkt, ein Schrägstrich oder ein Bindestrich.",
+  "copy.existingNumberMisread":
+    "Diese Nummer liest sich wie eine Zugangsnummer, eine Ausweisnummer oder eine ISBN, ein Scan würde sie falsch lesen.",
+  "copy.existingNumberTaken": "Ein anderes Exemplar trägt diese Nummer schon.",
+
+  // ── Zugangsnummern ──────────────────────────────────────────────────────
+  "accession.label": "Zugangsnummer",
+  "accession.pencil":
+    "Bis ein Etikett gedruckt ist, die Nummer mit Bleistift in den Einband schreiben.",
+  "accession.assign": "Zugangsnummern vergeben",
+
+  // ── Etiketten drucken ───────────────────────────────────────────────────
+  "labels.print": "Etiketten drucken",
+  "labels.printOne": "Etikett drucken",
+  "labels.title": "Etiketten drucken",
+  "labels.kind": "Etikett",
+  "labels.kind.spine": "Rückenschild",
+  "labels.kind.item": "Exemplaretikett mit Strichcode",
+  "labels.scheme": "Klassifikation",
+  "labels.stock": "Etikettenbogen",
+  "labels.stockOption": "{name}: {count} pro Bogen, {width} mal {height} mm",
+  "labels.startAt": "Beginnen bei Etikett",
+  "labels.startAtHint":
+    "Gezählt von links oben quer über den Bogen, so kann ein angebrochener Bogen noch einmal durchlaufen.",
+  "labels.startAtOutOfRange": "Dieser Bogen hat die Etiketten 1 bis {count}.",
+  "labels.authorMark": "Autorenkürzel unter der Signatur",
+  "labels.callNumber": "Signatur über dem Strichcode",
+  "labels.location": "Standort",
+  "labels.planning": "Der Bogen wird angeordnet...",
+  "labels.summary": "Zu druckende Etiketten: {count}. Bögen: {pages}.",
+  "labels.skipped": "Nicht gefunden: {count}.",
+  "labels.refusedTitle": "Kein Etikett für diese ({count})",
+  "labels.refusal.notOwned": "Nicht im Besitz",
+  "labels.refusal.withdrawn": "Ausgesondert",
+  "labels.refusal.lost": "Verloren",
+  "labels.refusal.noCallNumber": "Keine Nummer in dieser Klassifikation",
+  "labels.refusal.noAccession": "Noch keine Zugangsnummer",
+  "labels.refusal.doesNotFit": "Zu lang für dieses Etikett",
+  "labels.refusal.cannotDraw":
+    "Enthält Zeichen, die die Etikettenschrift nicht drucken kann",
+  "labels.assignFailed": "Die Zugangsnummern konnten nicht vergeben werden.",
+  "labels.download": "PDF herunterladen",
+  "labels.printFailed": "Das PDF konnte nicht erstellt werden.",
+  "labels.planFailed": "Der Bogen konnte nicht angeordnet werden.",
+  "labels.sheetsFailed": "Die Etikettenbögen konnten nicht geladen werden.",
+  "labels.tooMany":
+    "Zu viele Anfragen. Bitte in {seconds} Sekunden erneut versuchen.",
+  "labels.profile": "Drucker",
+  "labels.noProfile": "Kein Druckerprofil",
+  "labels.filterLabel": "Etiketten",
+  "labels.filterAll": "Etiketten: alle",
+  "labels.filterNoSpine": "Noch kein Rückenschild",
+  "labels.filterNoItem": "Noch kein Exemplaretikett",
+  "labels.confirmTitle": "Welche Etiketten sind aus dem Drucker gekommen?",
+  "labels.confirmHint":
+    "Nimm den Haken bei allen weg, die sich verklemmt haben oder nicht gedruckt wurden. Nur die angehakten Exemplare werden markiert.",
+  "labels.printedOne": "{title}, Bogen {page}, Etikett {slot}",
+  "labels.markPrinted": "{count} als gedruckt markieren",
+  "labels.markedPrinted": "Als gedruckt markiert: {count}.",
+  "labels.notMarked": "Nicht markiert: {count}.",
+  "labels.confirmFailed":
+    "Die Etiketten konnten nicht als gedruckt markiert werden.",
+  "labelSetup.title": "Etikettenbögen und Drucker",
+  "labelSetup.explain":
+    "Eigene Bögen neben den eingebauten, und wie weit jeder Drucker einen Bogen verfehlt. Beides wird jedem Mitglied angeboten, das Etiketten druckt.",
+  "labelSetup.stocksTitle": "Etikettenbögen",
+  "labelSetup.stockSummary":
+    "{count} pro Bogen, {width} mal {height} mm, {symbology}",
+  "labelSetup.builtIn": "Eingebaut",
+  "labelSetup.name": "Name",
+  "labelSetup.symbology": "Strichcode",
+  "labelSetup.pageWidth": "Seitenbreite (mm)",
+  "labelSetup.pageHeight": "Seitenhöhe (mm)",
+  "labelSetup.columns": "Etiketten nebeneinander",
+  "labelSetup.rows": "Etiketten untereinander",
+  "labelSetup.labelWidth": "Etikettenbreite (mm)",
+  "labelSetup.labelHeight": "Etikettenhöhe (mm)",
+  "labelSetup.left": "Linker Rand (mm)",
+  "labelSetup.top": "Oberer Rand (mm)",
+  "labelSetup.pitchAcross": "Abstand waagerecht (mm)",
+  "labelSetup.pitchDown": "Abstand senkrecht (mm)",
+  "labelSetup.cornerRadius": "Eckenradius (mm)",
+  "labelSetup.addStock": "Bogen hinzufügen",
+  "labelSetup.profilesTitle": "Druckerprofile",
+  "labelSetup.profilesExplain":
+    "Druck eine Kalibrierseite, miss, wie weit die Umrisse von den gestanzten Etiketten abweichen, und trag das hier ein. Bis zu 5 mm in jede Richtung.",
+  "labelSetup.noProfiles": "Noch kein Druckerprofil.",
+  "labelSetup.profileSummary": "{right} mm nach rechts, {down} mm nach unten",
+  "labelSetup.right": "Rechts (mm)",
+  "labelSetup.down": "Unten (mm)",
+  "labelSetup.addProfile": "Drucker hinzufügen",
+  "labelSetup.calibrationTitle": "Kalibrierseite",
+  "labelSetup.calibrationExplain":
+    "Ein Bogen mit dem Umriss jedes Etiketts und einem Kreuz an jeder Ecke. Druck ihn auf den Bogen selbst.",
+  "labelSetup.calibrate": "Kalibrierseite herunterladen",
+  "libraryProfile.title": "Name und Öffnungszeiten",
+  "libraryProfile.explain":
+    "Wer diese Adresse erreicht, kann Name und Öffnungszeiten lesen, solange der Bibliotheksmodus an ist: Das Lesepult zeigt sie, bevor sich jemand anmeldet.",
+  "libraryProfile.name": "Name der Bibliothek",
+  "libraryProfile.nameHint": "Steht oben auf jedem Bibliotheksausweis.",
+  "libraryProfile.timeZone": "Zeitzone der Bibliothek",
+  "libraryProfile.timeZoneHint":
+    "Öffnungszeiten, Fälligkeiten und Verzugstage gelten in dieser Zone. Vom Server übernommen; zu korrigieren, wenn die Bibliothek anderswo liegt.",
+  "libraryProfile.showHours": "Öffnungszeiten veröffentlichen",
+  "libraryProfile.showHoursHint":
+    "Ist das aus, werden nirgends Öffnungszeiten gezeigt und Speichern entfernt die Tabelle. Ist es an, nimmt jeder Tag bis zu zwei Zeiträume; ein Tag ohne ist geschlossen.",
+  "libraryProfile.addSpan": "Zeitraum hinzufügen",
+  "libraryProfile.removeSpan": "Diesen Zeitraum entfernen",
+  "libraryProfile.opens": "Öffnet",
+  "libraryProfile.closes": "Schließt",
+  "libraryProfile.closed": "Geschlossen",
+  "libraryProfile.exceptionsTitle": "Feiertage und Schließtage",
+  "libraryProfile.exceptionsExplain":
+    "Ein hier eingetragenes Datum ersetzt seinen Wochentag. Daten, die mehr als 400 Tage zurückliegen, werden beim Speichern entfernt.",
+  "libraryProfile.exceptionDate": "Datum",
+  "libraryProfile.addException": "Datum hinzufügen",
+  "libraryProfile.removeException": "Dieses Datum entfernen",
+  "libraryProfile.preview": "So zeigt es ein Lesepult: {line}",
+  "libraryProfile.faultClosesFirst":
+    "Ein Zeitraum hier schließt, bevor er öffnet.",
+  "libraryProfile.faultOverlap": "Zwei Zeiträume hier überschneiden sich.",
+  "libraryProfile.faultRepeatedDay": "Dieses Datum steht zweimal da.",
+  "libraryProfile.fixMarked":
+    "Korrigiere die markierten Tage, um zu speichern.",
+  "libraryProfile.refused":
+    "Der Server hat diese Öffnungszeiten oder diese Zeitzone abgelehnt. Bitte die Seite neu laden und beides prüfen.",
+  "libraryProfile.save": "Name und Öffnungszeiten speichern",
+  "libraryProfile.moveOffer":
+    "Die Bibliothek ist an {count} kommenden Tagen geschlossen. Ausleihen, die an diesen Tagen fällig sind, lassen sich auf den nächsten Öffnungstag verschieben.",
+  "libraryProfile.moveOfferOne":
+    "Die Bibliothek ist an einem kommenden Tag geschlossen. Ausleihen, die an diesem Tag fällig sind, lassen sich auf den nächsten Öffnungstag verschieben.",
+  "libraryProfile.move": "Diese Ausleihen verschieben",
+  "libraryProfile.moved":
+    "{count} Ausleihen auf den nächsten Öffnungstag verschoben.",
+  "libraryProfile.movedOne":
+    "Eine Ausleihe auf den nächsten Öffnungstag verschoben.",
+  "libraryProfile.movedNone": "An diesen Tagen war keine Ausleihe fällig.",
+  "legal.imprint": "Impressum",
+  "legal.privacy": "Datenschutzerklärung",
+  "legal.accessibility": "Erklärung zur Barrierefreiheit",
+  "legal.links": "Über diese Bibliothek",
+  "legal.address": "Anschrift",
+  "legal.unwritten": "Diese Seite ist noch nicht verfasst.",
+  "legal.elsewhere": "Diese Seite steht unter {link}.",
+  "legal.conformanceFull":
+    "Diese Website ist mit den Anforderungen an die Barrierefreiheit vollständig vereinbar.",
+  "legal.conformancePartial":
+    "Diese Website ist mit den Anforderungen an die Barrierefreiheit teilweise vereinbar.",
+  "legal.conformanceNone":
+    "Diese Website ist mit den Anforderungen an die Barrierefreiheit nicht vereinbar.",
+  "legalPages.title": "Rechtliche Seiten und Anschrift",
+  "legalPages.explain":
+    "Alle können sie lesen, solange der Bibliotheksmodus an ist: Der öffentliche Katalog, die Seiten zum Anmelden, Beitreten und Zurücksetzen des Passworts und das Lesepult verlinken sie. Eine Seite wird hier verfasst oder mit der Adresse angegeben, unter der die Bibliothek sie schon veröffentlicht. Eine Seite ohne beides wird nicht verlinkt.",
+  "legalPages.address": "Postanschrift",
+  "legalPages.addressHint": "Eine Zeile der Anschrift je Zeile.",
+  "legalPages.text": "Text",
+  "legalPages.textHint":
+    "Klartext oder Markdown: Eine Überschrift beginnt mit #, ein Listenpunkt mit einem Bindestrich; **fett** und [Worte](https://...) gehen auch.",
+  "legalPages.link": "Oder die Adresse, unter der sie veröffentlicht ist",
+  "legalPages.linkHint":
+    "Beginnt mit http:// oder https://. Ist sie angegeben, führt der Link dorthin statt zum Text.",
+  "legalPages.conformance": "Stand der Vereinbarkeit",
+  "legalPages.conformanceUnset": "Nicht angegeben",
+  "legalPages.conformanceFull": "Vollständig vereinbar",
+  "legalPages.conformancePartial": "Teilweise vereinbar",
+  "legalPages.conformanceNone": "Nicht vereinbar",
+  "legalPages.conformanceMissing":
+    "Eine veröffentlichte Erklärung zur Barrierefreiheit muss den Stand der Vereinbarkeit nennen. Er wird gewählt, sobald eine Prüfung oder eine Selbstbewertung ihn ergibt.",
+  "legalPages.refused":
+    "Der Server hat diese Seiten abgelehnt. Ein Link beginnt mit http:// oder https://.",
+  "legalPages.save": "Rechtliche Seiten speichern",
+  "openingHours.openToday": "Heute geöffnet {spans}",
+  "openingHours.closedToday": "Heute geschlossen",
+  "openingHours.span": "{opens} bis {closes}",
+
+  // ── Der Begrüßungsbildschirm des Lesepults ──────────────────────────────
+  "settings.welcome.title": "Begrüßungsbildschirm",
+  "settings.welcome.summary":
+    "Was ein Lesepult zeigt, solange niemand es benutzt: bis zu fünf Bilder oder ein Muster mit der Uhrzeit.",
+  "welcome.prompt": "Katalog durchsuchen",
+  "welcomeSettings.public":
+    "Wer diese Adresse erreicht, kann diese Bilder, den Namen der Bibliothek und die heutigen Öffnungszeiten sehen.",
+  "welcomeSettings.imagesTitle": "Bilder",
+  "welcomeSettings.imagesExplain":
+    "Bis zu fünf, in dieser Reihenfolge. Ein Bild lässt sich durch Ziehen verschieben.",
+  "welcomeSettings.add": "Bild hinzufügen",
+  "welcomeSettings.full":
+    "Mehr als fünf Bilder zeigt der Bildschirm nicht. Für ein weiteres muss eines gelöscht werden.",
+  "welcomeSettings.reading": "Das Bild wird vorbereitet...",
+  "welcomeSettings.unreadable":
+    "Dieser Browser kann das Bild nicht lesen. Als JPEG oder PNG gespeichert lässt es sich erneut auswählen.",
+  "welcomeSettings.tooLarge":
+    "Das Bild ist selbst verkleinert zu groß zum Senden. Bitte in kleinerer Größe speichern und erneut auswählen, oder ein anderes wählen.",
+  "welcomeSettings.picture": "Bild {number}",
+  "welcomeSettings.editFraming": "Ausschnitt von Bild {number}",
+  "welcomeSettings.moveUp": "Bild {number} nach oben",
+  "welcomeSettings.moveDown": "Bild {number} nach unten",
+  "welcomeSettings.delete": "Bild {number} löschen",
+  "welcomeSettings.deleteConfirm":
+    "Bild {number} löschen? Es verschwindet sofort vom Begrüßungsbildschirm und lässt sich nicht wiederherstellen.",
+  "welcomeSettings.fit.fill": "Füllen",
+  "welcomeSettings.fit.fit": "Einpassen",
+  "welcomeSettings.fit.stretch": "Strecken",
+  "welcomeSettings.fitLabel": "Wie das Bild den Bildschirm ausfüllt",
+  "welcomeSettings.fitHint.fill":
+    "Bedeckt den ganzen Bildschirm. Ein Tippen oder Ziehen auf einem der Rahmen wählt den Punkt, der sichtbar bleibt; die Pfeiltasten verschieben ihn ebenfalls.",
+  "welcomeSettings.fitHint.fit":
+    "Zeigt das ganze Bild, mit dem Muster daneben, wo die Formen abweichen.",
+  "welcomeSettings.fitHint.stretch":
+    "Zeigt das ganze Bild über den ganzen Bildschirm, verzerrt, wo die Formen abweichen.",
+  "welcomeSettings.zoom": "Vergrößerung",
+  "welcomeSettings.editorTitle": "Ausschnitt",
+  "welcomeSettings.wide": "Auf einem Breitbildschirm",
+  "welcomeSettings.tall": "Auf einem Hochformatbildschirm",
+  "welcomeSettings.screenTitle": "Auf dem Bildschirm",
+  "welcomeSettings.showName": "Der Name der Bibliothek",
+  "welcomeSettings.showHours": "Die heutigen Öffnungszeiten",
+  "welcomeSettings.showPrompt": "Die Einladung, den Katalog zu durchsuchen",
+  "welcomeSettings.profileHint":
+    "Name und Öffnungszeiten stehen unter Eigene Bibliothek.",
+  "welcomeSettings.interval": "Sekunden pro Bild",
+  "welcomeSettings.intervalHint":
+    "Zwischen 15 und 600. Ein einzelnes Bild bleibt stehen, bis jemand den Bildschirm berührt.",
+  "welcomeSettings.pattern": "Muster ohne Bild",
+  "welcomeSettings.preview": "Vorschau",
 
   // ── Mehrere Exemplare desselben Buchs ───────────────────────────────────
   "copies.title": "Exemplare",
@@ -1366,6 +2813,23 @@ export const de: Messages = {
   "copies.loadFailed":
     "Die anderen Exemplare dieses Buchs konnten nicht geladen werden.",
   "copies.badge": "{count} Exemplare",
+
+  // ── Weitere Bilder dieses Exemplars ─────────────────────────────────────
+  "coverImages.title": "Weitere Bilder",
+  "coverImages.hint":
+    "Die Rückseite, der Buchrücken, ein Schutzumschlag: Bilder dieses Exemplars neben dem Titelbild, das das Regal zeigt.",
+  "coverImages.alt": "Bild {number} von {title}",
+  "coverImages.add": "Bild hinzufügen",
+  "coverImages.adding": "Wird hinzugefügt...",
+  "coverImages.shelve": "Als Titelbild verwenden",
+  "coverImages.shelveFor": "Bild {number} als Titelbild verwenden",
+  "coverImages.remove": "Entfernen",
+  "coverImages.removeFor": "Bild {number} entfernen",
+  "coverImages.removeConfirm":
+    "Dieses Bild entfernen? Ein hochgeladenes Bild lässt sich nicht zurückholen.",
+  "coverImages.loadFailed":
+    "Die Bilder dieses Exemplars konnten nicht geladen werden.",
+  "coverImages.failed": "Die Bilder konnten nicht geändert werden.",
 
   // ── Where this copy's files are, and a file held in another format ──────
   // The Files panel on the book page and the copy offer on the scan queue.
@@ -1396,7 +2860,7 @@ export const de: Messages = {
   "rapid.heldInAnotherFormat":
     "Schon in einer anderen Ausgabe in der Bibliothek, die Datei wurde deshalb nicht dort eingetragen.",
   "rapid.heldUnnamed":
-    "Schon im Katalog, als mehr als ein Buch oder als eines, das hier nicht sichtbar ist, und deshalb nicht hinzugefügt.",
+    "Schon im Katalog, als mehr als ein Buch, und deshalb nicht hinzugefügt.",
   "rapid.recordDiffers":
     "Der Katalog führt diese ISBN unter einem anderen Titel, möglicherweise ein anderes Buch, es bleibt deshalb so, wie die Datei es beschreibt.",
   "rapid.keptTheFile": "Bleibt so, wie die Datei es beschreibt.",
@@ -1416,7 +2880,15 @@ export const de: Messages = {
   "lending.never": "Wird nicht hergeborgt",
   "lending.neverWarning":
     'Dieses Buch ist als "wird nicht hergeborgt" markiert.',
+  "lending.reservedWarning":
+    "Dieses Buch gehört zum Präsenzbestand und ist nicht ausleihbar.",
   "lending.lendAnyway": "Trotzdem herborgen",
+  "lending.approvalWarning":
+    "Dieses Exemplar wird nur mit Freigabe durch Admins ausgeliehen. Das Verleihen schickt eine Anfrage an die Admins; nach der Freigabe wird das Exemplar an der Ausleihe zur Abholung zurückgelegt.",
+  "lending.refusedNotForLoan":
+    'Dieses Buch ist nicht ausleihbar. Wer es trotzdem herborgen will, kreuzt "Trotzdem herborgen" an und borgt es noch einmal her.',
+  "lending.refusedAlreadyRequested":
+    "Für dieses Exemplar wartet bereits eine eigene Anfrage auf Freigabe durch Admins.",
   // Access requests: an ebook, or an audiobook carrying a digital reference, is
   // requested and granted rather than lent.
   "access.title": "Zugang zu diesem Exemplar",
@@ -1475,6 +2947,10 @@ export const de: Messages = {
     "{count} Zeilen sind in der Spalte {column} dieser Datei als gelöscht markiert und werden nicht importiert.",
   "import.excludedNoColumn":
     "Keine Spalte dieser Datei markiert Zeilen als gelöscht, es kommt also jede Zeile mit.",
+  "import.descriptionsWithheld":
+    "{count} Beschreibungen blieben unverändert. Jede gehört zu einem privaten Exemplar dieses Kontos und ist mit Exemplaren geteilt, die andere Mitglieder sehen können. Geändert werden sie an einem öffentlichen Exemplar, sofern es eines gibt.",
+  "import.descriptionsWithheldOne":
+    "1 Beschreibung blieb unverändert. Diese gehört zu einem privaten Exemplar dieses Kontos und ist mit Exemplaren geteilt, die andere Mitglieder sehen können. Geändert wird sie an einem öffentlichen Exemplar, sofern es eines gibt.",
   "import.excludedResult":
     "{count} Zeilen waren in dieser Datei als gelöscht markiert und wurden nicht importiert.",
   "import.readAs": "Als Export von {service} gelesen.",
@@ -1496,8 +2972,6 @@ export const de: Messages = {
     "{total} Datensätze in der Datei, {readable} davon kann diese App speichern.",
   "marc.alreadyHeld":
     "{count} davon stehen bereits in diesem Regal und werden ergänzt statt neu angelegt.",
-  "marc.blocked":
-    "{count} tragen eine ISBN, die zu einem für dieses Konto nicht sichtbaren Buch gehört, und bleiben unangetastet.",
   "marc.inTrash":
     "{count} tragen eine ISBN, die nur ein Buch im Papierkorb hat, und bleiben unangetastet, bis es zurückgelegt oder von dem Mitglied, das es hinzugefügt hat (oder von einem Admin, wenn es niemand hinzugefügt hat), endgültig gelöscht ist.",
   "marc.ambiguous":
@@ -1513,7 +2987,7 @@ export const de: Messages = {
   "marc.result":
     "{rowsRead} Datensätze gelesen, {matched} zugeordnet, {created} angelegt.",
   "marc.resultSkipped":
-    "{count} Datensätze blieben unberücksichtigt: kein Titel, oder eine ISBN, die zu einem für dieses Konto nicht sichtbaren Buch gehört.",
+    "{count} Datensätze blieben unberücksichtigt, weil sie keinen Titel haben.",
   "marc.resultInTrash":
     "{count} Datensätze tragen eine ISBN, die nur ein Buch im Papierkorb hat, und für sie wurde nichts geschrieben. Wird es zurückgelegt oder von dem Mitglied, das es hinzugefügt hat (oder von einem Admin, wenn es niemand hinzugefügt hat), endgültig gelöscht, lassen sie sich erneut importieren:",
   "marc.resultAmbiguous":
@@ -1561,8 +3035,7 @@ export const de: Messages = {
     "{count} waren schon in der Bibliothek und haben bereits so viele Dateiorte, wie ein Buch haben kann. Wo einige der Dateien liegen, wurde deshalb nicht gespeichert.",
   "calibre.filesLeft":
     "Dateien, deren Ort schon bei einem anderen Buch der Bibliothek gespeichert ist und die deshalb dort blieben: {count}.",
-  "calibre.heldUnnamed":
-    "bereits im Katalog, als mehr als ein Buch oder als eines, das hier nicht sichtbar ist",
+  "calibre.heldUnnamed": "bereits im Katalog, als mehr als ein Buch",
   "calibre.failureNotADatabase": "Diese Datei ist keine SQLite-Datenbank.",
   "calibre.failureDamaged":
     "Diese Kopie ist beschädigt. So sieht eine Kopie aus, die entstand, während in die Bibliothek geschrieben wurde: bitte eine neue anlegen.",
@@ -1808,6 +3281,10 @@ export const de: Messages = {
   "error.sessionEnded.message":
     "Das Anmeldeportal hat diese Sitzung beendet, und ein Neuladen hat sie nicht zurückgebracht. Bitte erneut anmelden.",
   "error.sessionEnded.action": "Erneut anmelden",
+  "error.unloaded.code": "Nicht geladen",
+  "error.unloaded.title": "Diese Ansicht wurde nicht geladen",
+  "error.unloaded.message":
+    "Die Verbindung ist abgebrochen, oder Endpaper wurde aktualisiert, nachdem dieser Tab geöffnet wurde. Neu laden holt die aktuelle Version.",
   "error.backToLibrary": "Zurück zur Bibliothek",
   "error.reload": "Seite neu laden",
 
@@ -1819,13 +3296,14 @@ export const de: Messages = {
   "public.title": "Katalog",
   "public.skipToContent": "Zum Katalog springen",
   "public.signIn": "Anmelden",
+  "public.setUpDevice": "Dieses Gerät einrichten",
   "public.search": "In diesem Katalog suchen...",
   "public.searchLabel": "In diesem Katalog suchen",
   "public.resultCount": "{count} Bücher",
   "public.resultCountOne": "1 Buch",
   "public.noResults": "Nichts gefunden",
   "public.noResultsHint":
-    "Weniger Wörter oder eine andere Schreibweise versuchen.",
+    "Weniger Wörter, eine andere Schreibweise oder weniger Filter versuchen.",
   "public.emptyHint": "In diesem Katalog steht noch nichts.",
   "public.loadMore": "Mehr anzeigen",
   "public.backToCatalogue": "Zurück zum Katalog",
@@ -1839,6 +3317,38 @@ export const de: Messages = {
   "public.fact.pages": "Seiten",
   "public.fact.format": "Ausgabeform",
   "public.fact.series": "Reihe",
+  "public.fact.location": "Standort",
+  "public.availability.on_shelf": "Im Regal",
+  "public.availability.on_loan": "Ausgeliehen",
+  "public.availability.not_for_loan": "Nicht ausleihbar",
+  "public.request.ask": "An der Theke zurücklegen lassen",
+  "public.request.joinQueue": "Vormerken",
+  "public.request.asked": "Angefragt. Das Buch wird an der Theke zurückgelegt.",
+  "public.request.askedReadingRoom":
+    "Angefragt. Ein Exemplar wird an der Theke zurückgelegt, zum Lesen im Lesesaal am Tag der Abholung.",
+  "public.request.queued":
+    "Alle Exemplare sind ausgeliehen. Platz {position} in der Warteschlange; sobald ein Exemplar zurückkommt, wird es an der Theke zurückgelegt.",
+  "public.request.leftQueue": "Aus der Warteschlange ausgetragen.",
+  "public.request.withdraw": "Anfrage zurückziehen",
+  "public.request.withdrawn":
+    "Zurückgezogen. Das Exemplar ist wieder für andere da.",
+  "public.request.withdrawnUnknown": "Anfrage zurückgezogen.",
+  "public.request.refused.card_expired":
+    "Der Bibliotheksausweis ist abgelaufen. Bitte an der Theke fragen.",
+  "public.request.refused.fee_blocked":
+    "Auf dem Ausweis sind Gebühren offen. Bitte an der Theke fragen.",
+  "public.request.refused.request_limit":
+    "Das Limit ist erreicht. Bitte an der Theke fragen.",
+  "public.request.refused.already_requested":
+    "Dieser Titel ist bereits angefragt.",
+  "public.request.refused.already_has_it":
+    "Dieser Titel ist auf diesem Ausweis bereits ausgeliehen.",
+  "public.request.refused.not_holdable":
+    "Dieser Titel wird nicht verliehen und lässt sich daher nicht anfragen.",
+  "public.request.refused.no_copy_in":
+    "Zurzeit lässt sich kein Exemplar dieses Titels zurücklegen.",
+  "public.request.refused.other":
+    "Die Anfrage ist nicht durchgegangen. Bitte erneut versuchen.",
   "origin.label": "Herkunft der Aufnahme",
   "origin.unknown": "Unbekannt",
   "origin.manual": "Von Hand erfasst",
@@ -1848,6 +3358,9 @@ export const de: Messages = {
   "origin.opds_import": "Import vom Bibliotheksserver",
   "origin.calibre_import": "Import einer Calibre-Bibliothek",
   "origin.store_import": "Import aus Shop oder Lesegerät",
+  "origin.typed_catalogue": "Ein von dieser Bibliothek hinzugefügter Katalog",
+  "origin.typed_catalogue_removed":
+    "Ein von dieser Bibliothek hinzugefügter und inzwischen entfernter Katalog",
   "origin.modified.label": "Hier geändert",
   "origin.modified.yes": "Ja, seit der Übernahme",
   "origin.modified.no": "Nein",
@@ -1861,6 +3374,121 @@ export const de: Messages = {
   "providers.moveUp": "{name} nach oben schieben",
   "providers.moveDown": "{name} nach unten schieben",
   "providers.moved": "{name} steht jetzt an Position {position} von {total}.",
+  "providers.test": "Testen",
+  "providers.testLabel": "{name} testen",
+  "providers.testing": "Wird getestet",
+  "providers.testFailed": "Der Test konnte nicht ausgeführt werden.",
+  "providers.disposition.answered":
+    "Geantwortet: Der Katalog führt die ISBN {isbn}.",
+  "providers.disposition.answered_nothing":
+    "Geantwortet, aber ohne Datensatz zur ISBN {isbn}.",
+  "providers.disposition.refused":
+    "Abgelehnt: Auf die Frage nach der ISBN {isbn} kam eine Fehlermeldung.",
+  "providers.disposition.unreachable":
+    "Nicht erreichbar: Auf die Frage nach der ISBN {isbn} kam keine Antwort in der Zeit.",
+  "providers.fork.bound":
+    "Jede Anfrage an diesen Katalog wartet höchstens {timeout} Sekunden.",
+  "providers.fork.edited": "Von dieser Bibliothek geändert.",
+  "providers.fork.shipped": "Ausgeliefert: {timeout} Sekunden.",
+  "providers.fork.noShipped": "Diese Version liefert für ihn keine Grenze aus.",
+  "providers.fork.measured":
+    "Gemessen: Neun von zehn Abfragen kamen innerhalb von {p90} Sekunden zurück.",
+  "providers.fork.notMeasured": "Seine Antwortzeit wurde nicht gemessen.",
+  "providers.fork.label":
+    "Zeitgrenze für {name} in Sekunden, höchstens {ceiling}",
+  "providers.fork.save": "Zeitgrenze setzen",
+  "providers.fork.saveLabel": "Zeitgrenze für {name} setzen",
+  "providers.fork.revert": "Zurück zur Auslieferung",
+  "providers.fork.revertLabel":
+    "{name} wieder mit der ausgelieferten Zeitgrenze abfragen",
+  "providers.fork.failed": "Die Zeitgrenze konnte nicht geändert werden.",
+  "providers.fork.notMeasuredList":
+    "Diese Liste ist nicht mehr die ausgelieferte, daher wurden die Hinweise oben zu Reihenfolge und Dauer für sie nicht gemessen.",
+  "providers.fork.reset": "Zurück zur gemessenen Voreinstellung",
+  "providers.fork.resetConfirm":
+    "Zur ausgelieferten Reihenfolge und Auswahl zurückkehren und jede Zeitgrenze verwerfen, die diese Bibliothek gesetzt hat? Ausgewählte Kataloge bleiben, wie sie sind.",
+  "providers.history.title": "Änderungen an dieser Konfiguration",
+  "providers.history.empty": "Bisher wurde nichts geändert.",
+  "providers.history.failed": "Der Verlauf konnte nicht geladen werden.",
+  "providers.history.forked":
+    "{actor} hat die Zeitgrenze für {name} auf {after} Sekunden gesetzt.",
+  "providers.history.fork_edited":
+    "{actor} hat die Zeitgrenze für {name} von {before} auf {after} Sekunden geändert.",
+  "providers.history.fork_reverted":
+    "{actor} hat {name} wieder auf die ausgelieferte Zeitgrenze gesetzt.",
+  "providers.history.list_reset":
+    "{actor} ist zur gemessenen Voreinstellung der Liste zurückgekehrt.",
+  "providers.history.plan_changed":
+    "{actor} hat die Reihenfolge oder die Auswahl der Liste geändert.",
+  "providers.history.picked": "{actor} hat {name} ausgewählt.",
+  "providers.history.dropped": "{actor} hat {name} abgewählt.",
+  "providers.history.added": "{actor} hat den Katalog {name} hinzugefügt.",
+  "providers.history.removed": "{actor} hat den Katalog {name} entfernt.",
+  "providers.history.enabled": "{actor} hat {name} eingeschaltet.",
+  "providers.history.disabled": "{actor} hat {name} ausgeschaltet.",
+  "providers.history.restored":
+    "{actor} hat die Katalogkonfiguration aus einer Sicherung wiederhergestellt.",
+  "providers.history.unknown":
+    "{actor} hat etwas geändert, das diese Version nicht beschreiben kann.",
+  "registry.title": "Weitere Kataloge",
+  "registry.hint":
+    "Nationalkataloge und Verbundkataloge, die diese Version mitliefert, jeder am angegebenen Datum als antwortend geprüft. Ein ausgewählter Katalog wird zuletzt gefragt: wenn ein Buch über seine ISBN gesucht wird und kein anderer Katalog geantwortet hat.",
+  "registry.aged":
+    "Diese Liste wurde am {date} geprüft und muss neu geprüft werden; ein Eintrag antwortet womöglich nicht mehr.",
+  "registry.evidence": "{country}, {host}. Geprüft am {date}: {answer}",
+  "catalogues.added.title": "Per Adresse hinzugefügte Kataloge",
+  "catalogues.added.hint":
+    "Ein Katalog, den dieses Release nicht mitliefert, über seine Adresse eingetragen. Gefragt wird er nur, wenn ein Buch über seine ISBN nachgeschlagen wird, und nur unter einer öffentlichen Internetadresse.",
+  "catalogues.added.empty": "Noch kein Katalog hinzugefügt.",
+  "catalogues.added.failed":
+    "Die hinzugefügten Kataloge konnten nicht geladen werden.",
+  "catalogues.added.summary":
+    "{protocol} unter {address}. Hinzugefügt am {date}.",
+  "catalogues.added.remove": "Entfernen",
+  "catalogues.added.removeLabel": "{name} entfernen",
+  "catalogues.added.removeConfirm":
+    "{name} entfernen? Der Katalog wird nicht mehr gefragt, seine Einstellungen bleiben im Änderungsverlauf.",
+  "catalogues.added.addTitle": "Katalog hinzufügen",
+  "catalogues.added.label": "Name",
+  "catalogues.added.address": "Adresse",
+  "catalogues.added.protocol": "Protokoll",
+  "catalogues.added.reader": "Datenformat",
+  "catalogues.added.reader.marc_plain": "MARC 21",
+  "catalogues.added.reader.marc_gnd": "MARC 21 mit GND-Normdatenverknüpfungen",
+  "catalogues.added.reader.dublin_core_bare": "Dublin Core",
+  "catalogues.added.reader.unimarc": "UNIMARC",
+  "catalogues.added.isbnIndex": "ISBN-Index",
+  "catalogues.added.timeout": "Zeitlimit in Sekunden",
+  "catalogues.added.lookupRecords": "Gelesene Datensätze aus einer Antwort",
+  "catalogues.added.retriesAsIsbn10":
+    "Mit der zehnstelligen ISBN erneut fragen, wenn die dreizehnstellige nichts findet",
+  "catalogues.added.sruVersion": "SRU-Version",
+  "catalogues.added.queryLanguage": "Abfragesprache",
+  "catalogues.added.recordSchema": "Datensatzschema",
+  "catalogues.added.recordCharset": "Zeichensatz",
+  "catalogues.added.add": "Katalog hinzufügen",
+  "catalogues.added.adding": "Adresse wird geprüft...",
+  "catalogues.added.addFailed": "Der Katalog konnte nicht hinzugefügt werden.",
+  "catalogues.added.refused.unparseable":
+    "Diese Adresse lässt sich nicht als ein einzelner Host lesen.",
+  "catalogues.added.refused.scheme":
+    "Eine Katalogadresse beginnt mit http:// oder https://.",
+  "catalogues.added.refused.credentials":
+    "Eine Katalogadresse enthält weder Benutzernamen noch Passwort.",
+  "catalogues.added.refused.query":
+    "Eine Katalogadresse enthält weder Abfrage noch Fragment; was gefragt wird, bestimmt der ISBN-Index.",
+  "catalogues.added.refused.port":
+    "Mit diesem Port verbindet sich der Server nicht. Erlaubt sind 80, 443, 210 sowie 1024 und höher.",
+  "catalogues.added.refused.z3950_unmeasured":
+    "Per Adresse hinzugefügte Z39.50-Kataloge bietet dieser Build noch nicht an.",
+  "catalogues.added.refused.not_public":
+    "Dieser Host antwortet unter einer Adresse, mit der sich der Server nicht verbindet. Jede Adresse, unter der er antwortet, muss eine öffentliche Internetadresse sein.",
+  "catalogues.added.refused.unresolvable":
+    "Für diesen Hostnamen antwortet niemand.",
+  "catalogues.added.refused.row":
+    "Mit diesen Einstellungen lässt sich kein Katalog fragen. ISBN-Index, SRU-Version und Datensatzschema prüfen.",
+  "catalogues.added.refused.other":
+    "Der Server hat diese Einstellungen abgelehnt.",
   "providers.name.open_library": "Open Library",
   "providers.name.google_books": "Google Books",
   "providers.name.dnb": "Deutsche Nationalbibliothek",
@@ -1879,6 +3507,10 @@ export const de: Messages = {
   "providers.name.sbn": "Italienischer Nationaler Bibliotheksdienst",
   "providers.name.porbase": "PORBASE",
   "providers.name.oszk": "Ungarische Nationalbibliothek",
+  "providers.name.snk": "Slowakische Nationalbibliothek",
+  "providers.name.nls": "Schottische Nationalbibliothek",
+  "providers.name.nli": "Israelische Nationalbibliothek",
+  "providers.name.csic": "Bibliotheksnetz des CSIC",
   "providers.name.bnf": "Französische Nationalbibliothek",
   "providers.name.loc": "Library of Congress",
   "providers.status.needsKey":
@@ -1902,6 +3534,24 @@ export const de: Messages = {
     "Zu langsam für eine schnelle Suche. Wird nur gefragt, wenn jemand gründlicher sucht.",
   "providers.slowLegend":
     "Ein als langsam markierter Katalog kann eine Titelsuche nicht innerhalb der Frist beantworten, die die schnelle Suche zulässt. Er bleibt deshalb bei dieser außen vor und wird nur gefragt, wenn jemand danach verlangt. Einen Scan beantwortet er genauso wie die anderen.",
+  "providers.how.sru": "SRU {version}",
+  "providers.how.z3950": "Z39.50",
+  "providers.how.bespoke": "Eigene JSON-Schnittstelle",
+  "providers.how.schema": "Datensatzschema: {schema}",
+  "providers.how.noSchema": "Kein Datensatzschema angegeben",
+  "providers.how.encrypted": "Verschlüsselt",
+  "providers.how.unencrypted": "Nicht verschlüsselt",
+  "providers.how.apiKey": "Braucht einen API-Schlüssel",
+  "providers.how.login": "Braucht eine Anmeldung",
+  "providers.how.supplies": "Liefert {schemes}",
+  "providers.scheme.ddc": "Dewey",
+  "providers.scheme.lcc": "Library of Congress Classification",
+  "providers.scheme.gnd": "GND",
+  "providers.scheme.lcsh": "Library of Congress Subject Headings",
+  "providers.confirm.lastSupplier":
+    "Von den Katalogen, die antworten können, liefert nur {name} {schemes}. Bücher, die ab jetzt nachgeschlagen werden, bekommen sie nicht mehr. Trotzdem ausschalten?",
+  "providers.confirm.allOff":
+    "Danach ist kein Katalog mehr eingeschaltet, der antworten kann. Das Nachschlagen eines Buchs findet dann nichts, und jedes Buch wird von Hand katalogisiert. Trotzdem ausschalten?",
   // ── Highlights: marked on a reading device, imported from KOReader ──────
   "highlights.title": "Markierungen",
   "highlights.private": "Nur für mich sichtbar",
@@ -1931,4 +3581,638 @@ export const de: Messages = {
     "Die Datei enthält keinen Fingerabdruck des Buchs und kann daher nicht zugeordnet werden.",
   "highlights.outcomeEmpty": "Die Datei enthält keine Markierungen.",
   "highlights.outcomeFailed": "Der Import dieser Datei ist fehlgeschlagen.",
+  "harvest.title": "Einen anderen Katalog übernehmen",
+  "harvest.explain":
+    "Liest die Datensätze eines anderen Bibliothekssystems über OAI-PMH in diesen Katalog. Ein übernommenes Buch gehört niemandem und ist immer öffentlich; seine Schlagwörter kommen unbestätigt an, als Vorschläge.",
+  "harvest.switchLabel": "Aus dem Repository unten übernehmen",
+  "harvest.switchHint":
+    "Ausschalten verhindert die nächste Übernahme. Bereits übernommene Bücher bleiben.",
+  "harvest.needsAddress": "Zuerst unten die Adresse des Repositorys eingeben.",
+  "harvest.addressLabel": "Adresse des Repositorys",
+  "harvest.addressHint":
+    "Dies ist die einzige Einstellung, mit der sich der Server mit einer eingetippten Adresse verbindet. Die Adresse darf im eigenen Netz liegen, über http oder https, ohne Benutzernamen, Passwort, Abfrage oder Fragment.",
+  "harvest.addressSave": "Adresse speichern",
+  "libraryCard.title": "Bibliotheksausweise",
+  "libraryCard.explain":
+    "Ein Ausweis trägt den Namen der Bibliothek, den Namen der Person und die Ausweisnummer als Strichcode, sonst nichts über die Person. Gedruckt wird er aus dem Register der Benutzer:innen.",
+  "libraryCard.validUntil": "Ende der Anmeldung drucken",
+  "libraryCard.validUntilHint":
+    "Nur auf Ausweisen von Personen, die bis zu einem Datum angemeldet sind. Ein Ausweis wird über eine Verlängerung hinaus behalten, und ein gedrucktes Datum wirkt dann abgelaufen.",
+  "libraryAddress.title": "Webadresse der Bibliothek",
+  "libraryAddress.explain":
+    "Die Adresse, unter der Benutzer:innen diese Bibliothek erreichen, etwa https://bibliothek.example.org. Einladungsmail und Einladungszettel tragen einen Link, der daraus gebaut wird. Bleibt sie leer, tragen sie nur den Code.",
+  "libraryAddress.label": "Webadresse",
+  "libraryAddress.hint":
+    "Eine https-Adresse ohne Benutzername, Passwort, Query oder Fragment.",
+  "libraryAddress.save": "Adresse speichern",
+  "lcp.title": "Readium LCP",
+  "lcp.experimental":
+    "Experimentell: nur gegen das Testprofil geprüft. Funktioniert mit einem Readium-LCP-Server; nicht zertifiziert.",
+  "lcp.explain":
+    "Der eigene License Server und Status Server der Bibliothek, die für jedes verliehene E-Book eine Lizenz ausstellen und verfolgen. LCP bleibt aus, bis jede Einstellung ausgefüllt ist.",
+  "lcp.version": "Serverversion",
+  "lcp.versionChoose": "Version wählen",
+  "lcp.versionV1": "v1: ein License Server neben einem Status Server",
+  "lcp.versionV2": "v2: ein Server für beides",
+  "lcp.licenseServer": "Adresse des License Servers",
+  "lcp.statusServer": "Adresse des Status Servers",
+  "lcp.statusServerV2":
+    "Ein v2-Server beantwortet Statusabfragen unter seiner eigenen Adresse.",
+  "lcp.addressHint":
+    "Eine http- oder https-Adresse ohne Benutzername, Query oder Fragment. Die Adresse darf im eigenen Netz liegen. Über http wird das Passwort unverschlüsselt übertragen, daher https verwenden, außer der Server läuft auf diesem Rechner oder in einem vertrauenswürdigen Netz.",
+  "lcp.username": "Benutzername",
+  "lcp.password": "Passwort",
+  "lcp.passwordStored":
+    "Ein Passwort ist gespeichert und wird nie angezeigt. Bleibt das Feld leer, wird es behalten.",
+  "lcp.passwordNone": "Kein Passwort gespeichert.",
+  "lcp.passwordPlaceholder": "Passwort eingeben",
+  "lcp.passwordShow": "LCP-Passwort anzeigen",
+  "lcp.passwordHide": "LCP-Passwort verbergen",
+  "lcp.passwordSave": "Passwort speichern",
+  "lcp.passwordRemove": "Gespeichertes Passwort entfernen",
+  "lcp.provider": "Provider-URI",
+  "lcp.providerHint":
+    "Eine absolute URI, die die Bibliothek als Provider nennt, etwa https://bibliothek.example.org.",
+  "lcp.save": "LCP-Einstellungen speichern",
+  "lcp.configured": "Eingerichtet: jede Einstellung ist ausgefüllt.",
+  "lcp.notConfigured":
+    "Nicht eingerichtet: LCP bleibt aus, bis jede Einstellung ausgefüllt ist.",
+  "lcp.test": "Server testen",
+  "lcp.outcome.answered": "Jeder Server hat geantwortet.",
+  "lcp.outcome.refused": "Ein Server hat Benutzername oder Passwort abgelehnt.",
+  "lcp.outcome.unreachable": "Ein Server war nicht erreichbar.",
+  "lcp.outcome.unexpected":
+    "Ein Server hat etwas geantwortet, das Endpaper nicht lesen kann.",
+  "origin.oai_harvest": "OAI-PMH-Abruf",
+  "harvestRun.title": "Jetzt übernehmen",
+  "harvestRun.explain":
+    "Liest das oben genannte Repository und zeigt, was eine Übernahme anlegen und ergänzen würde. Geschrieben wird erst nach der Bestätigung.",
+  "harvestRun.setLabel": "Teilmenge (optional)",
+  "harvestRun.setHint":
+    "Nur diese Teilmenge übernehmen, so geschrieben, wie das Repository sie nennt. Leer lassen für das ganze Repository.",
+  "harvestRun.read": "Repository lesen",
+  "harvestRun.reading": "Repository wird gelesen...",
+  "harvestRun.repository": "Repository: {name}",
+  "harvestRun.previewTitle":
+    "{seen} Datensätze gelesen, {readable} davon kann diese App speichern.",
+  "harvestRun.wouldAdd": "{count} davon sind hier neu und werden angelegt.",
+  "harvestRun.deleted":
+    "{count} Datensätze sind im Repository als gelöscht markiert. Für sie wird kein Buch entfernt.",
+  "harvestRun.headingsPreview":
+    "Die unten aufgeführten Datensätze enthalten {count} Schlagwörter und Notationen. Eine Übernahme schreibt keine davon. Vorgeschlagen werden sie an den Büchern, die diese Übernahme aus den Datensätzen anlegt, und an Büchern, die eine frühere Übernahme aus denselben Datensätzen angelegt hat; ein Admin bestätigt oder verwirft sie dort. Ein Buch, das über die ISBN oder über Autor und Titel erkannt wird, bekommt keine Vorschläge.",
+  "harvestRun.addedBooks":
+    "Die Bücher zeigen, die diese Übernahme angelegt hat",
+  "harvestRun.readDublinCore":
+    "Als Dublin Core gelesen, weil das Repository kein MARCXML anbietet, das diese App abfragen kann. Dublin Core enthält weniger: keine Schlagwörter oder Notationen, keine Reihe und keine Rollen der genannten Personen. Die angelegten Bücher enthalten also weniger Angaben.",
+  "harvestRun.truncatedPreview":
+    "Der Lauf hat vor dem Ende des Repositorys angehalten, an einer Grenze oder weil das Repository ausgelastet war, diese Zahlen umfassen also nur einen Teil davon. Ist dies übernommen, kann der nächste Lauf dort weitermachen, wo dieser angehalten hat.",
+  "harvestRun.confirm": "{count} Datensätze übernehmen",
+  "harvestRun.importing": "Wird übernommen...",
+  "harvestRun.resultHeadings":
+    "Vorgeschlagene Schlagwörter und Notationen, die an den Büchern darauf warten, dass ein Admin sie bestätigt oder verwirft: {count}.",
+  "harvestRun.truncatedResult":
+    "Die Übernahme hat vor dem Ende des Repositorys angehalten, an einer Grenze oder weil das Repository ausgelastet war. Was gelesen wurde, bleibt erhalten, und der nächste Lauf kann dort weitermachen, wo dieser angehalten hat.",
+  "harvestRun.off":
+    "Die Übernahme ist ausgeschaltet, oder es ist keine Adresse eines Repositorys gespeichert. Bitte oben einschalten und die Adresse speichern.",
+  "harvestRun.running":
+    "Es läuft bereits eine Übernahme. Bitte warten, bis sie abgeschlossen ist, und es dann erneut versuchen.",
+  "harvestRun.lostRace":
+    "Eine andere Änderung an denselben Büchern kam dieser Übernahme dazwischen, und es wurde nichts übernommen. Bitte erneut übernehmen.",
+  "harvestRun.resumable":
+    "Die Übernahme vom {date} hat vor dem Ende des Repositorys angehalten, nachdem sie in diesem Lauf {count} Datensätze gelesen hatte. Der nächste Lauf kann dort weitermachen, wo sie angehalten hat.",
+  "harvestRun.resumableSet":
+    "Die Teilmenge {set} wurde gelesen, und das Weitermachen liest dieselbe Teilmenge.",
+  "harvestRun.carryOn": "Dort weitermachen, wo sie angehalten hat",
+  "harvestRun.notResumable":
+    "Dieser Lauf kann nicht mehr fortgesetzt werden: Das Repository wurde seitdem erneut übernommen, oder der Lauf wurde nicht vorzeitig beendet. Es wurde nichts übernommen.",
+  "harvestRun.repositoryChanged":
+    "Das gespeicherte Repository ist nicht das, das diese Seite gelesen hat, und es wurde nichts übernommen. Bitte das Repository erneut lesen.",
+  // ── The circulation desk ────────────────────────────────────────────────
+  "desk.title": "Ausleihtheke",
+  "desk.mode.return": "Rückgabe",
+  "desk.mode.renew": "Verlängern",
+  "desk.mode.checkout": "Ausleihen",
+  "desk.code": "Zugangsnummer oder ISBN",
+  "desk.card": "Ausweisnummer",
+  "desk.cardHeld": "Ausweis mit Endung {last}",
+  "desk.cameraOn": "Kamera verwenden",
+  "desk.cameraOff": "Kamera schließen",
+  "desk.done": "Erledigt.",
+  "desk.found": "Gefunden. Das Exemplar steht wieder im Regal.",
+  "desk.held":
+    "Das Exemplar zur Abholung zurücklegen: vorgemerkt für {surname}, {initial}.",
+  "desk.heldOneName":
+    "Das Exemplar zur Abholung zurücklegen: vorgemerkt für {surname}.",
+  "desk.heldReadingRoom":
+    "Es ist im Lesesaal zu lesen: bei Abholung für den Tag ausgeliehen.",
+  "desk.requested":
+    "Zur Freigabe an die Admins geschickt. Nach der Freigabe wird das Exemplar zur Abholung zurückgelegt.",
+  "desk.choose":
+    "Dieser Code passt auf mehrere Exemplare. Bitte das vorliegende auswählen.",
+  "desk.pick": "Dieses",
+  "desk.in": "Im Regal",
+  "desk.out": "Ausgeliehen",
+  "desk.overdue": "Überfällig",
+  "desk.failed": "Das hat nicht geklappt. Bitte erneut versuchen.",
+  "desk.lendAnyway": "Trotzdem ausleihen",
+  "desk.askAnAdmin":
+    "Nur ein Admin kann über das Ausleihlimit hinaus ausleihen.",
+  "desk.refused.notOut": "Dieses Exemplar ist nicht ausgeliehen.",
+  "desk.refused.loanLimit":
+    "Auf diesen Ausweis sind bereits so viele Medien ausgeliehen, wie die Ausleihregel erlaubt.",
+  "desk.refused.cardWithdrawn":
+    "Dieser Ausweis wurde ersetzt: ihn bitte aufbewahren und nach dem aktuellen fragen.",
+  "desk.refused.renewalsExhausted":
+    "Diese Ausleihe wurde so oft verlängert, wie die Ausleihregel erlaubt.",
+  "desk.refused.readingRoom":
+    "Eine Lesesaalausleihe gilt für den Tag und wird nicht verlängert.",
+  "desk.refused.claimedReturned":
+    "Diese Ausleihe ist als zurückgegeben gemeldet: vor dem Verlängern die Meldung zurücknehmen.",
+  "desk.refused.wanted":
+    "Jemand wartet auf diesen Titel, deshalb kann diese Ausleihe nicht verlängert werden.",
+  "desk.refused.noLoanPeriod":
+    "Die Ausleihregel legt keine Leihfrist fest, also gibt es nichts zu verlängern.",
+  "desk.refused.notLendable":
+    "Dieses Exemplar ist als nicht ausleihbar markiert.",
+  "desk.refused.digitalCopy":
+    "Ein digitales Exemplar wird nicht am Tresen ausgeliehen.",
+  "desk.refused.reservedAtAStation":
+    "Dieses Exemplar gehört zum Präsenzbestand und wird an einer Station nicht ausgeliehen.",
+  "desk.refused.restricted":
+    "Dieses Exemplar steht in einer Sammlung nur für Admins und wird nicht ausgeliehen.",
+  "desk.refused.alreadyOut":
+    "Dieses Exemplar ist noch ausgeliehen. Vor einer neuen Ausleihe zuerst zurückbuchen.",
+  "desk.refused.heldForAnother":
+    "Dieses Exemplar ist für eine andere Person zurückgelegt.",
+  "desk.refused.alreadyRequested":
+    "Für dieses Exemplar wartet bereits eine Anfrage auf Freigabe durch Admins.",
+  "desk.refused.approvalAtAStation":
+    "Dieses Exemplar wird nur mit Freigabe durch Admins und nicht an einer Station ausgeliehen.",
+  "desk.refused.notFound":
+    "Kein Exemplar im Bestand trägt diesen Code, oder kein Ausweis hat diese Nummer.",
+  "desk.refused.unreadable":
+    "Dieser Code ist weder Zugangsnummer noch ISBN noch eine bisherige Nummer, die ein Exemplar tragen kann.",
+  "desk.refused.cardHere": "Das ist ein Bibliotheksausweis.",
+  "desk.refused.cardFirst": "Zuerst den Ausweis scannen.",
+  "desk.refused.notYours":
+    "Verlängert werden kann hier nur eine eigene Ausleihe.",
+  "desk.refused.renewedJustNow":
+    "Diese Ausleihe wurde gerade erst verlängert und daher nicht noch einmal.",
+  "desk.refused.feesDue":
+    "Auf dieser Karte sind Gebühren bis zur Grenze der Bibliothek offen. Trotzdem ausleihen erst nach Rückfrage.",
+  "desk.fees.due": "Gebühren offen",
+  "desk.fees.open": "Gebühren bezahlen",
+  "desk.fees.panel": "Zahlung",
+  "desk.fees.loading": "Die Rechnung wird geladen.",
+  "desk.fees.failed":
+    "Die Zahlung konnte nicht angenommen werden. Bitte erneut versuchen.",
+  "desk.fees.billFailed":
+    "Die Rechnung konnte nicht gelesen werden. Bitte erneut versuchen.",
+  "desk.fees.owed": "Offen: {amount}",
+  "desk.fees.amount": "Gezahlter Betrag",
+  "desk.fees.method": "Zahlungsart",
+  "desk.fees.method.cash": "Bar",
+  "desk.fees.method.card": "Karte",
+  "desk.fees.method.transfer": "Überweisung",
+  "desk.fees.method.other": "Sonstige",
+  "desk.fees.invalidAmount":
+    "Ein Betrag über null, mit nicht mehr Nachkommastellen als die Währung hat.",
+  "desk.fees.pay": "Zahlung annehmen",
+  "desk.fees.cancel": "Abbrechen",
+  "desk.pickups": "Abholungen",
+  "desk.pickupsWaiting": "Abholungen: {count} warten",
+  "pickups.title": "Abholungen",
+  "pickups.backToDesk": "Zurück zur Ausleihtheke",
+  "pickups.tab.toFetch": "Zu holen",
+  "pickups.tab.onTheCounter": "An der Theke",
+  "pickups.tab.toPutBack": "Zurückzustellen",
+  "pickups.tab.toFill": "Zu bedienen",
+  "pickups.tabCount": "{label} ({count})",
+  "pickups.sort.label": "Reihenfolge",
+  "pickups.sort.shelf": "Nach Regal",
+  "pickups.sort.surname": "Nach Nachname",
+  "pickups.empty.toFetch": "Nichts zu holen.",
+  "pickups.empty.onTheCounter": "An der Theke wartet nichts.",
+  "pickups.empty.toPutBack": "Nichts zurückzustellen.",
+  "pickups.empty.toFill": "Nichts zu bedienen.",
+  "pickups.fillLoadFailed":
+    "Die zu bedienenden Titel konnten nicht geladen werden.",
+  "pickups.inLineSince": "In der Warteschlange seit {date}",
+  "pickups.loadFailed": "Die Abholungen konnten nicht geladen werden.",
+  "pickups.actionFailed": "Das hat nicht geklappt. Bitte erneut versuchen.",
+  "pickups.beingFetched": "Wird geholt",
+  "pickups.noShelf": "Kein Regal erfasst",
+  "pickups.accession": "Nr. {accession}",
+  "pickups.card": "Ausweis {card}",
+  "pickups.cardEnding": "Ausweis endet auf {digits}",
+  "pickups.readyUntil": "Abholbereit bis {date}",
+  "pickups.requestedOn": "Angefragt am {date}",
+  "pickups.verb.fetch": "Holen",
+  "pickups.verb.ready": "Bereit",
+  "pickups.verb.notFound": "Nicht gefunden",
+  "pickups.verb.cancel": "Stornieren",
+  "pickups.verb.putBack": "Zurückstellen",
+  "pickups.verb.fill": "Bedienen",
+  "pickups.passedOn":
+    "Nicht gefunden. Ein anderes Exemplar ist da und steht jetzt zum Holen an.",
+  "pickups.nothingElseIn": "Nicht gefunden, und kein anderes Exemplar ist da.",
+  "pickups.refused.notToFetch":
+    "Dieses Exemplar wird schon geholt oder steht nicht mehr zum Holen an.",
+  "pickups.refused.notLive": "Diese Abholung ist schon abgeschlossen.",
+  "pickups.refused.nothingToPutBack":
+    "Für dieses Exemplar ist nichts zurückzustellen.",
+  "pickups.refused.nothingIn": "Von diesem Titel ist kein Exemplar mehr da.",
+  "scanModes.label": "Was ein Scan hier bewirkt",
+  "scanModes.acquire": "Erwerben",
+  "scanModes.circulate": "Ausleihtheke",
+  "scanModes.maintain": "Pflegen",
+  "scanModes.hint.acquire": "Ein Scan nimmt ein Buch in den Katalog auf.",
+  "scanModes.hint.circulate": "Ein Scan verleiht und nimmt zurück.",
+  "scanModes.hint.maintain": "Ein Scan öffnet den Datensatz.",
+  "scanModes.stocktake": "Inventur",
+  "scanModes.hint.stocktake": "Ein Scan prüft, was in einem Regal steht.",
+  "stocktake.title": "Inventur",
+  "stocktake.location": "Zu prüfendes Regal",
+  "stocktake.chooseLocation": "Regal wählen",
+  "stocktake.locations": "Standorte",
+  "stocktake.collections": "Sammlungen",
+  "stocktake.unnamedCollection": "Sammlung (nicht mehr angezeigt)",
+  "stocktake.collectionNamed": "{name} (Sammlung)",
+  "stocktake.markedReserved": "{name} (nicht ausleihbar)",
+  "stocktake.markedRestricted": "{name} (nur für Admins)",
+  "stocktake.markedBoth": "{name} (nicht ausleihbar, nur für Admins)",
+  "stocktake.noLocations":
+    "Noch kein Exemplar hat ein Regal oder eine Sammlung, also gibt es nichts zu prüfen.",
+  "stocktake.start": "Prüfung beginnen",
+  "stocktake.startFailed":
+    "Die Inventur konnte nicht begonnen werden. Bitte erneut versuchen.",
+  "stocktake.carryOn": "Prüfung fortsetzen",
+  "stocktake.openEntry": "{location}, begonnen am {date}",
+  "stocktake.checking": "Prüfung von {location}",
+  "stocktake.checked": "{location}, geprüft am {date}",
+  "stocktake.loadFailed": "Die Inventur konnte nicht geladen werden.",
+  "stocktake.scanned": "Gescannt: {count}",
+  "stocktake.waiting": "Noch nicht gesendet: {count}",
+  "stocktake.sendFailed":
+    "Die letzten Scans konnten nicht gesendet werden. Dieses Gerät behält sie, bis es gelingt.",
+  "stocktake.refused.closed":
+    "Diese Prüfung wurde auf einem anderen Gerät abgeschlossen. Nicht erfasste Scans: {count}.",
+  "stocktake.refused.full":
+    "Diese Prüfung fasst keine weiteren Scans. Nicht erfasste Scans: {count}. Bitte abschließen und den Rest des Regals in einer neuen Prüfung prüfen.",
+  "stocktake.refused.gone":
+    "Diese Prüfung gibt es nicht mehr. Nicht erfasste Scans: {count}.",
+  "stocktake.refused.refused":
+    "Der Server hat diese Scans abgelehnt. Nicht erfasste Scans: {count}.",
+  "stocktake.sendAgain": "Erneut senden",
+  "stocktake.close": "Abschließen und Ergebnis behalten",
+  "stocktake.closeFailed":
+    "Die Inventur konnte nicht abgeschlossen werden. Bitte erneut versuchen.",
+  "stocktake.another": "Ein anderes Regal prüfen",
+  "stocktake.list.missing": "Fehlt: hier erwartet und nicht gesehen",
+  "stocktake.list.onLoan": "Nicht gesehen und ausgeliehen",
+  "stocktake.list.unexpected": "Hier gesehen, aber anderswo eingestellt",
+  "stocktake.list.seenWhileOut":
+    "Hier gesehen, aber als ausgeliehen verzeichnet: eine nie erfasste Rückgabe",
+  "stocktake.list.unknown": "Codes, die kein Exemplar dieses Katalogs trägt",
+  "stocktake.none": "Keine.",
+  "stocktake.shelvedAt": "Eingestellt in {location}",
+  "stocktake.noShelf": "Kein Regal verzeichnet",
+  "stocktake.fileHere": "Hier einstellen",
+  "stocktake.fileWhich":
+    "Exemplare ankreuzen, die in {location} eingestellt werden",
+  "stocktake.fileWhichCollection":
+    "Exemplare ankreuzen, die in die Sammlung {name} eingestellt werden",
+  "stocktake.fileTicked": "Angekreuzte hier einstellen ({count})",
+  "stocktake.matchedByIsbn":
+    "Nur über die ISBN erkannt: Das kann ein anderes Exemplar dieses Titels sein.",
+  "stocktake.foundBySearch": "Über die Suche gefunden",
+  "stocktake.search.title": "Ein Exemplar ohne Code finden",
+  "stocktake.search.label": "Ein Exemplar ohne Code: Titel, Autor oder ISBN",
+  "stocktake.search.submit": "Suchen",
+  "stocktake.search.failed":
+    "Die Suche ist fehlgeschlagen. Bitte erneut versuchen.",
+  "stocktake.search.none": "Kein eigenes Exemplar passt.",
+  "stocktake.search.number": "Nummer {number}",
+  "stocktake.search.unnumbered": "Noch ohne Nummer: die Auswahl vergibt eine",
+  "stocktake.search.oldNumber": "Alte Nummer {number}",
+  "stocktake.search.choose": "Auswählen",
+  "stocktake.search.ticked": "Als hier gesehen abgehakt",
+  "stocktake.search.tickFailed":
+    "Dieses Exemplar konnte nicht abgehakt werden. Bitte erneut versuchen.",
+  "stocktake.fileFailed":
+    "Diese konnten hier nicht eingestellt werden. Bitte erneut versuchen.",
+  "scan.labelInAcquisition":
+    "Das ist ein Etikett: Dieses Exemplar ist schon im Katalog und wird nicht erneut nachgeschlagen.",
+  "scan.openInMaintenance": "In der Pflege öffnen",
+  "maintain.title": "Pflege",
+  "maintain.tab.correct": "Korrigieren",
+  "maintain.open": "Datensatz öffnen",
+  "maintain.notFound": "Nicht in diesem Katalog.",
+  "maintain.lookUpInstead": "Diese ISBN nachschlagen, um sie aufzunehmen",
+  "maintain.choose":
+    "Dieser Code passt auf mehrere Exemplare. Bitte das zu korrigierende auswählen.",
+  "maintain.failed":
+    "Der Datensatz konnte nicht geöffnet werden. Bitte erneut versuchen.",
+  "maintain.backToScanning": "Zurück zum Scannen",
+  "maintain.thisCopy": "Dieses Exemplar",
+  "maintain.markDamaged": "Als beschädigt markieren",
+  "maintain.markWithdrawn": "Aussondern",
+  "maintain.reinstate": "Wieder ins Regal stellen",
+  "maintain.returnFirst":
+    "Dieses Exemplar ist verliehen. Bitte erst zurückbuchen, dann aussondern.",
+  "maintain.refused.onLoan":
+    "Dieses Exemplar ist verliehen und wurde nicht ausgesondert. Bitte erst zurückbuchen.",
+  "maintain.refused.withdrawn":
+    "Dieses Exemplar ist ausgesondert und wird nicht verliehen. Bitte erst wieder ins Regal stellen.",
+  "settings.circulation.title": "Ausleihtheke",
+  "settings.circulation.period":
+    "Leihfrist in Tagen (leer für kein Fälligkeitsdatum)",
+  "settings.circulation.renewals": "Erlaubte Verlängerungen",
+  "settings.circulation.limit": "Ausleihen pro Person (leer für unbegrenzt)",
+  "settings.circulation.requestLimit":
+    "Offene Anfragen pro Person (leer für unbegrenzt)",
+  "settings.circulation.saveRule": "Ausleihregel speichern",
+  "settings.circulation.keptForever":
+    "Zurückgegebene Ausleihen werden unbegrenzt aufbewahrt.",
+  "settings.circulation.keptFor":
+    "Zurückgegebene Ausleihen werden {days} Tage aufbewahrt.",
+  "settings.circulation.keptForOne":
+    "Zurückgegebene Ausleihen werden 1 Tag aufbewahrt.",
+  "settings.circulation.byDefault": "Das ist die Voreinstellung dieses Modus.",
+  "settings.circulation.notYetConfirmed":
+    "Gelöscht wird erst, wenn hier ein Zeitraum übernommen wurde.",
+  "settings.circulation.notScheduled":
+    "Die stündliche Erinnerung an überfällige Bücher ist auf diesem Server aus, daher löscht nichts sie nach Zeitplan. Gelöscht werden können sie unten von Hand oder über einen geplanten Auftrag.",
+  "settings.circulation.keepForever": "Alle zurückgegebenen Ausleihen behalten",
+  "settings.circulation.days":
+    "Tage, die eine zurückgegebene Ausleihe aufbewahrt wird",
+  "settings.circulation.saveRetention": "Aufbewahrungsfrist speichern",
+  "settings.circulation.confirmCount":
+    "Zurückgegebene Ausleihen, die dieser Zeitraum löscht: {count}. Das lässt sich nicht rückgängig machen.",
+  "settings.circulation.confirm": "Diesen Zeitraum übernehmen",
+  "settings.circulation.failed":
+    "Die Einstellungen der Ausleihtheke konnten nicht gespeichert werden.",
+  "settings.circulation.pruneNow": "Abgelaufene Ausleihen jetzt löschen",
+  "settings.circulation.pruned": "Gelöschte zurückgegebene Ausleihen: {count}",
+  "settings.loanTerms.title": "Ausleihbedingungen je Kategorie",
+  "settings.loanTerms.explain":
+    "Eine Kategorie leiht nach der Ausleihregel der Ausleihtheke aus, solange sie keine eigenen Bedingungen hat. Eigene Bedingungen beginnen als Kopie dieser Regel; spätere Änderungen der Regel lassen sie unverändert.",
+  "settings.loanTerms.none":
+    "Noch keine Kategorien. Kategorien werden unter Bibliothek im Bereich Gebühren angelegt.",
+  "settings.loanTerms.members": "Kategorie für Mitglieder und Admins",
+  "settings.loanTerms.own": "Eigene Bedingungen",
+  "settings.loanTerms.default": "Standardbedingungen",
+  "settings.loanTerms.optIn": "Eigene Bedingungen festlegen",
+  "settings.loanTerms.edit": "Bedingungen ändern",
+  "settings.loanTerms.save": "Bedingungen speichern",
+  "settings.loanTerms.clear": "Auf Standardbedingungen zurücksetzen",
+  "settings.loanTerms.unreadable":
+    "Jedes Feld nimmt eine ganze Zahl, die Verlängerungen ab 0 und die übrigen ab 1.",
+  "settings.loanTerms.changedMeanwhile":
+    "Diese Bedingungen wurden inzwischen geändert und neu gelesen. Bitte prüfen und erneut speichern.",
+  "settings.shelfTerms.title": "Ausleihbedingungen je Sammlung",
+  "settings.shelfTerms.order":
+    "Eine Ausleihe folgt den ersten festgelegten Bedingungen in dieser Reihenfolge: Kategorie der ausleihenden Person in der Sammlung des Exemplars, Sammlung für alle Ausleihenden, Kategorie der ausleihenden Person, Standard. Eine Sammlung legt nur Leihfrist und Verlängerungen fest; die Grenzen bleiben bei der Kategorie.",
+  "settings.shelfTerms.none":
+    "Noch keine Sammlungen. Jedes Exemplar wird nach der Kategorie oder dem Standard verliehen.",
+  "settings.shelfTerms.key": "{collection}, {who}",
+  "settings.shelfTerms.days": "{days} Tage, Verlängerungen: {renewals}",
+  "settings.shelfTerms.oneDay": "1 Tag, Verlängerungen: {renewals}",
+  "settings.shelfTerms.noDueDate":
+    "Ohne Rückgabedatum, Verlängerungen: {renewals}",
+  "settings.shelfTerms.fallsBack": "Aus {source}: {terms}",
+  "settings.shelfTerms.collection": "Sammlung",
+  "settings.shelfTerms.everyBorrower": "Alle Ausleihenden",
+  "settings.shelfTerms.unreadable":
+    "Diese Bedingungen konnten nicht gelesen werden. Die Sammlung wurde vielleicht entfernt; bitte die Seite neu laden.",
+  "settings.shelfTerms.from.builtIn": "den eingebauten Bedingungen",
+  "settings.shelfTerms.from.default": "den Standardbedingungen",
+  "settings.shelfTerms.from.category": "den Bedingungen von {category}",
+  "settings.shelfTerms.from.collection": "den Bedingungen von {collection}",
+  "settings.shelfTerms.clear": "Eigene Bedingungen entfernen",
+  "settings.circulationStatistics.title": "Ausleihstatistik",
+  "settings.circulationStatistics.intro":
+    "Was Ausleihen hinterlassen, wenn die Aufbewahrungsfrist oder ein endgültiges Löschen sie entfernt: Zahlen je Monat und Exemplar, ohne Entleiher und ohne Tag. Eine Ausleihe wird erst gezählt, wenn sie gelöscht ist, daher sind die letzten Jahre unvollständig; Ausleihen privater Exemplare werden nicht gezählt.",
+  "settings.circulationStatistics.empty":
+    "Noch nichts gezählt. Eine Ausleihe wird gezählt, wenn die Aufbewahrungsfrist oder ein endgültiges Löschen sie entfernt.",
+  "settings.circulationStatistics.year": "Jahr",
+  "settings.circulationStatistics.byMonth": "Nach Monat",
+  "settings.circulationStatistics.byItem": "Meistgeliehene Exemplare",
+  "settings.circulationStatistics.month": "Monat",
+  "settings.circulationStatistics.item": "Exemplar",
+  "settings.circulationStatistics.issued": "Ausleihen",
+  "settings.circulationStatistics.renewed": "Verlängerungen",
+  "settings.circulationStatistics.returnedLate": "Verspätet zurück",
+  "settings.circulationStatistics.untitledItem":
+    "Ein unbenanntes Exemplar (#{id})",
+  "settings.circulationStatistics.failed":
+    "Die Ausleihstatistik konnte nicht geladen werden.",
+  // ── First run: household or library ─────────────────────────────────────
+  "firstRun.title": "Diese Installation einrichten",
+  "firstRun.intro":
+    "Einmal festlegen, wie diese Installation genutzt wird. Jede Wahl lässt sich später in den Einstellungen ändern.",
+  "firstRun.household": "Haushalt",
+  "firstRun.householdHint":
+    "Die Bücher eines Zuhauses, geteilt mit Familie und Freunden.",
+  "firstRun.library": "Bibliothek",
+  "firstRun.libraryHint":
+    "Eine Sammlung, für Lesende katalogisiert und an Ausweisinhaber verliehen.",
+  "firstRun.kindTitle": "Welche Art von Bibliothek?",
+  "firstRun.kind.public": "Öffentliche Bibliothek",
+  "firstRun.kind.publicHint": "Der Katalog ist für alle online.",
+  "firstRun.kind.school": "Schule oder Einrichtung",
+  "firstRun.kind.schoolHint":
+    "Verleiht an die eigenen Mitglieder, und der Katalog bleibt intern.",
+  "firstRun.kind.archive": "Archiv",
+  "firstRun.kind.archiveHint": "Ein Lesesaal: nichts wird verliehen.",
+  "firstRun.kind.private": "Privatsammlung",
+  "firstRun.kind.privateHint":
+    "Verleiht an wenige vertraute Personen, ohne Onlinekatalog.",
+  "firstRun.optionsTitle": "Optionen",
+  "firstRun.optionsHint":
+    "Von der Art der Bibliothek vorbelegt. Jede lässt sich vor dem Abschluss ändern, und später auf der eigenen Seite.",
+  "firstRun.option.public_catalogue_enabled": "Katalog online",
+  "firstRun.option.public_catalogue_enabledHint":
+    "Der Katalog ist ohne Konto durchsuchbar.",
+  "firstRun.option.public_availability_enabled":
+    "Im Regal oder verliehen anzeigen",
+  "firstRun.option.public_availability_enabledHint":
+    "Der Onlinekatalog zeigt, ob ein Exemplar da ist.",
+  "firstRun.option.public_catalogue_indexing_enabled": "Suchmaschinen erlauben",
+  "firstRun.option.public_catalogue_indexing_enabledHint":
+    "Eine einmal von einer Suchmaschine erfasste Seite lässt sich nicht zurückholen.",
+  "firstRun.option.overdue_patron_mail_enabled":
+    "Ausweisinhaber per Mail erinnern",
+  "firstRun.option.overdue_patron_mail_enabledHint":
+    "Wer eine überfällige Ausleihe hat, bekommt eine Erinnerung.",
+  "firstRun.publishTitle": "Katalog online stellen?",
+  "firstRun.publishBody":
+    "Dann lässt sich der Katalog dieser Bibliothek von überall im Internet durchsuchen.",
+  "firstRun.publishConfirm": "Online stellen",
+  "firstRun.householdTitle": "Als Haushalt betreiben?",
+  "firstRun.householdBody":
+    "Der Onlinekatalog geht vom Netz, und Ausweisinhaber können sich nicht mehr anmelden. Nichts wird gelöscht; ein Wechsel zurück stellt alles wieder her.",
+  "firstRun.householdConfirm": "Als Haushalt betreiben",
+  "firstRun.failed": "Die Auswahl konnte nicht gespeichert werden.",
+  "settings.runSetup": "Einrichtung erneut ausführen",
+  "patronValidation.title": "Prüfung von Ausweisen für EZproxy",
+  "patronValidation.explain":
+    "Ein Proxy wie EZproxy kann fragen, ob Ausweisnummer oder Benutzername und Passwort einer Person gültig sind, und erfährt nur Ja oder Nein. Ein abgelaufener Ausweis ergibt Nein. Jeder EZproxy-Server, der fragt, ist ein Aufrufer mit eigenem Geheimnis.",
+  "patronValidation.switch": "Prüfungen von EZproxy beantworten",
+  "patronValidation.switchHint":
+    "Antwortet nur über HTTPS und nur, solange Konten für Lesende angeboten werden. Ausgeschaltet antwortet die Prüfadresse, als gäbe es sie nicht.",
+  "patronValidation.none":
+    "Noch kein Aufrufer: Bis einer hinzugefügt ist, wird jede Prüfung abgelehnt.",
+  "patronValidation.added": "hinzugefügt am {date}",
+  "patronValidation.lastAsked": "zuletzt gefragt am {date}",
+  "patronValidation.neverAsked": "noch nie gefragt",
+  "patronValidation.remove": "Zugang entziehen",
+  "patronValidation.removeLabel": "{name} den Zugang entziehen",
+  "patronValidation.removeConfirm":
+    "{name} den Zugang entziehen? Das Geheimnis funktioniert sofort nicht mehr.",
+  "patronValidation.nameLabel": "Name des neuen Aufrufers",
+  "patronValidation.addButton": "Aufrufer hinzufügen",
+  "patronValidation.shownOnce":
+    "Das Geheimnis für {name} wird nur dieses eine Mal angezeigt und muss jetzt kopiert werden. Ein verlorenes Geheimnis lässt sich nicht wiederherstellen: Den Aufrufer entziehen und einen neuen hinzufügen.",
+  "patronValidation.secret": "Geheimnis",
+  "patronValidation.userTxt": "Zeile für user.txt",
+  "patronValidation.keepIp":
+    "ip=^i gehört in die Zeile: Ohne die Adresse der Person kann jemand, der sich auf der Anmeldeseite vertippt, die ganze Minute des Aufrufers aufbrauchen.",
+  "patronValidation.nameTaken":
+    "Ein anderer Aufrufer hat diesen Namen bereits.",
+  "patronValidation.tooMany":
+    "Es gibt bereits so viele Aufrufer wie erlaubt. Um einen hinzuzufügen, muss einer entzogen werden.",
+  "patronValidation.couldNotLoad":
+    "Die Einstellungen zur Prüfung von Ausweisen konnten nicht geladen werden.",
+  "patronValidation.couldNotSave":
+    "Die Einstellungen zur Prüfung von Ausweisen konnten nicht geändert werden.",
+  "fees.title": "Mahngebühren",
+  "fees.explain":
+    "Gebühren für verspätet zurückgegebene Bücher, nach den hier festgelegten Regeln. Eine Ausleihe behält die Regel, unter der sie ausgeliehen oder zuletzt verlängert wurde.",
+  "fees.inForce": "Mahngebühren werden berechnet.",
+  "fees.notInForce": "Es werden keine Mahngebühren berechnet.",
+  "fees.enabled": "Mahngebühren berechnen",
+  "fees.enabledHint":
+    "Dafür braucht es eine Währung und die Zeitzone der Bibliothek, die mit Name und Öffnungszeiten gespeichert wird. Eine Ausleihe, die beim Einschalten schon läuft, kostet nichts, bis sie verlängert wird.",
+  "fees.currency": "Währung",
+  "fees.currencyHint":
+    "Ein dreibuchstabiger Code nach ISO 4217, etwa EUR. Er lässt sich nicht ändern, solange eine Regel oder die Ausleihgrenze einen Betrag trägt.",
+  "fees.blockAt": "Ausleihgrenze in {currency}",
+  "fees.blockAtHint":
+    "Offene Gebühren ab diesem Betrag halten eine Ausleihe an der Theke an, bis jemand sie bestätigt. Leer für keine Grenze.",
+  "fees.blockAtNeedsCurrency":
+    "Zuerst eine Währung speichern: Die Ausleihgrenze ist ein Betrag in dieser Währung.",
+  "fees.unreadableAmount":
+    "Dieser Betrag ist nicht lesbar. Erlaubt sind Ziffern, {separator} vor den Nachkommastellen und nicht mehr Nachkommastellen, als die Währung hat.",
+  "fees.refused.settings":
+    "Diese Einstellungen wurden abgelehnt. Bitte Währungscode und Grenze prüfen; Gebühren lassen sich nur mit Währung einschalten, und erst wenn die Zeitzone der Bibliothek mit Name und Öffnungszeiten gespeichert ist.",
+  "fees.refused.currencyInUse":
+    "Regeln, die Ausleihgrenze oder die Gebühren für ein verlorenes Exemplar tragen Beträge in der jetzigen Währung. Vor dem Wechsel müssen sie entfernt werden; um die Grenze zu löschen, zuerst die gespeicherte Währung wieder eintragen.",
+  "fees.categories.title": "Kategorien für Benutzer:innen",
+  "fees.categories.explain":
+    "Eine Kategorie bestimmt, nach welchen Regeln jemand Gebühren zahlt, etwa Kinder oder Personal. Benutzer:innen sehen die Bedingungen, nie den Namen der Kategorie.",
+  "fees.categories.none":
+    "Noch keine Kategorien. Alle Benutzer:innen zahlen nach den Regeln für alle.",
+  "fees.categories.patronsNone": "keine Benutzer:innen",
+  "fees.categories.patronsOne": "1 Benutzer:in",
+  "fees.categories.patrons": "{count} Benutzer:innen",
+  "fees.categories.newLabel": "Neue Kategorie",
+  "fees.categories.add": "Hinzufügen",
+  "fees.categories.rename": "Umbenennen",
+  "fees.categories.renameLabel": "Neuer Name für {name}",
+  "fees.categories.retire": "Stilllegen",
+  "fees.categories.retireConfirm":
+    "{name} stilllegen? Die Regeln der Kategorie gelten dann nicht mehr, und sie kann niemandem mehr gegeben werden.",
+  "fees.categories.inUseOne":
+    "1 Benutzer:in ist in dieser Kategorie und muss zuerst in eine andere. Es wurde nichts geändert.",
+  "fees.categories.inUse":
+    "{count} Benutzer:innen sind in dieser Kategorie und müssen zuerst in eine andere. Es wurde nichts geändert.",
+  "fees.categories.nameTaken":
+    "Eine andere Kategorie trägt diesen Namen schon.",
+  "fees.categories.retired": "Diese Kategorie ist stillgelegt.",
+  "fees.categories.refused":
+    "Dieser Name wurde abgelehnt. Erlaubt sind 1 bis 40 Zeichen.",
+  "fees.categories.loanTerms":
+    "Ausleihbedingungen je Kategorie stehen unter Ausleihe.",
+  "fees.categories.forMembers":
+    "Mitglieder und Admins leihen unter dieser Kategorie aus. Zuerst unter Ausleihe eine andere für sie festlegen; nichts wurde geändert.",
+  "fees.rules.title": "Regeln",
+  "fees.rules.explain":
+    "Jede Zelle ist die Regel für eine Kategorie, die aus einer Sammlung leiht. Eine Zelle ohne eigene Regel wird wie die nächste berechnet: zuerst die der Kategorie, dann die der Sammlung, dann die Regel für alle Benutzer:innen.",
+  "fees.rules.needsCurrency": "Vor der ersten Regel eine Währung speichern.",
+  "fees.rules.everyPatron": "Alle Benutzer:innen",
+  "fees.rules.everyCollection": "Alle Sammlungen",
+  "fees.rules.key": "{patrons}, {collection}",
+  "fees.rules.free": "Gebührenfrei",
+  "fees.rules.nothing": "Keine Gebühr",
+  "fees.rules.fallsThrough": "Wie {key}",
+  "fees.rules.perDay": "{amount} pro Tag",
+  "fees.rules.perWeek": "{amount} pro Woche",
+  "fees.rules.graceOne": "erster Tag frei",
+  "fees.rules.grace": "erste {count} Tage frei",
+  "fees.rules.cap": "höchstens {amount}",
+  "fees.rules.skipClosed": "Schließtage zählen nicht",
+  "fees.rules.amount": "Betrag in {currency}",
+  "fees.rules.per": "Berechnet",
+  "fees.rules.day": "pro Verzugstag",
+  "fees.rules.week": "pro angefangener Verzugswoche",
+  "fees.rules.graceDays": "Freie Verzugstage",
+  "fees.rules.capLabel": "Höchstens pro Ausleihe, in {currency}",
+  "fees.rules.capNone": "Keine Obergrenze",
+  "fees.rules.skipClosedDays":
+    "Tage, an denen die Bibliothek geschlossen ist, nicht zählen",
+  "fees.rules.freeOrRemove":
+    "Gebührenfrei machen beendet die Suche bei dieser Zelle, sodass sie gebührenfrei ist, auch wo die nächste Regel etwas berechnet. Entfernen nimmt die Regel der Zelle weg, sodass sie wie die nächste berechnet wird.",
+  "fees.rules.save": "Regel speichern",
+  "fees.rules.makeFree": "Gebührenfrei machen",
+  "fees.rules.remove": "Entfernen",
+  "fees.rules.unreadable.amount":
+    "Der Betrag ist nicht lesbar. Erlaubt sind Ziffern, {separator} vor den Nachkommastellen und nicht mehr Nachkommastellen, als die Währung hat.",
+  "fees.rules.unreadable.grace":
+    "Freie Verzugstage sind eine ganze Zahl von 0 bis 30.",
+  "fees.rules.unreadable.cap":
+    "Die Obergrenze ist nicht lesbar. Erlaubt sind Ziffern, {separator} vor den Nachkommastellen und nicht mehr Nachkommastellen, als die Währung hat.",
+  "fees.rules.refused":
+    "Diese Regel wurde abgelehnt: Ein Betrag, die Obergrenze oder die freien Tage liegen außerhalb dessen, was eine Regel tragen kann.",
+  "fees.history.title": "Frühere Regeln",
+  "fees.history.none": "Noch keine Regel wurde ersetzt oder entfernt.",
+  "fees.history.row": "{key}: {terms}. Gültig vom {from} bis {to}.",
+  "fees.history.goneCategory": "Eine nicht mehr geführte Kategorie",
+  "fees.history.goneCollection": "Eine nicht mehr geführte Sammlung",
+
+  "holds.queue.title": "Warteschlange für diesen Titel",
+  "holds.queue.couldNotLoad": "Die Warteschlange konnte nicht geladen werden.",
+  "holds.queue.couldNotCancel":
+    "Die Vormerkung konnte nicht aufgehoben werden.",
+  "holds.queue.entry": "{position}. {name}, {card}",
+  "holds.queue.placed": "seit {date}",
+  "holds.queue.cancel": "Vormerkung aufheben",
+  "holds.queue.confirmCancel": "Vormerkung endgültig aufheben",
+  "holds.place.title": "Vormerken",
+  "holds.place.search": "Titel zum Vormerken suchen",
+  "holds.place.searchPlaceholder": "Titel, Autor oder ISBN",
+  "holds.place.couldNotFind": "Der Katalog konnte nicht durchsucht werden.",
+  "holds.place.noMatch": "Kein Exemplar passt.",
+  "holds.place.place": "Vormerken",
+  "holds.place.anyway": "Trotzdem vormerken",
+  "holds.place.couldNotPlace": "Die Vormerkung ist fehlgeschlagen.",
+  "holds.place.queued":
+    "In der Warteschlange für diesen Titel: Platz {position}.",
+  "holds.place.queuedNoPlace": "In der Warteschlange für diesen Titel.",
+  "holds.place.putAside":
+    "Ein Exemplar war da und wird stattdessen zur Abholung zurückgelegt.",
+  "holds.place.putAsideReadingRoom":
+    "Ein Exemplar war da und wird stattdessen zur Abholung zurückgelegt, zum Lesen im Lesesaal.",
+  "holds.refused.notHoldable":
+    "Kein Exemplar dieses Titels ist ausleihbar, deshalb kann er nicht vorgemerkt werden.",
+  "holds.refused.alreadyHasIt":
+    "Diese Person hat schon ein Exemplar dieses Titels ausgeliehen oder zurückgelegt.",
+  "holds.refused.alreadyWaiting":
+    "Diese Person steht schon in der Warteschlange dieses Titels.",
+  "holds.refused.requestLimit":
+    "Diese Person hat so viele offene Anfragen, wie die Ausleihregel erlaubt.",
+  "holds.refused.lostRace":
+    "Eine andere Anfrage hat diesen Titel inzwischen geändert. Bitte erneut versuchen.",
+  "holds.refused.notWaiting":
+    "Diese Vormerkung wartet nicht mehr: bedient, aufgehoben oder abgelaufen.",
 };

@@ -1,4 +1,5 @@
-"""Chasing overdue loans, by sending one digest on every channel that is on.
+"""Chasing overdue loans, by sending one digest on every channel that is on, and paging the
+admins on the same channels.
 
 **Private books are excluded from every sender that pushes.** A channel has no
 member identity behind it and lands where the whole household reads, so putting a
@@ -16,15 +17,20 @@ household build the receiver: most have none and no intention of writing one, so
 the feature was off for them in practice. SMTP is universal and Telegram is one
 fixed host, so neither costs a service.
 
-**A per borrower mail is the one audience that could carry a private book**,
-since being reminded of a book you borrowed is not a disclosure. It is not built.
-`User.email` exists, and nothing here reads it: `send_mail` takes its recipients
-from `mailer.checked_config`, so the column's arrival is invisible to this module
-**by construction rather than by discipline**.
+**The patron notice is the one pushing audience that carries a private book**,
+because being reminded of a book you hold is not a disclosure (owner, 2026-11-22).
+It goes to one patron's own address, about that patron's loans and nobody
+else's, from its own selection: `due_for_patrons`. A member's `User.email` is
+still read by nothing here; a member is chased in the app.
 
-`notified_at` is stamped when **at least one pushing sender** delivered, because
+`notified_at` is stamped when **at least one pushing channel** delivered, because
 the column records that a reminder went out and one did. Stamping only when every
-sender delivered turns one broken channel into silence on all of them.
+channel delivered turns one broken channel into silence on all of them.
+
+**The patron notice keeps its own stamp, `patron_notified_at`** (owner's decision
+on #24), for the same reason one level up: with one stamp for both audiences, a
+digest that delivered would silence a patron whose mail failed for the whole
+interval, and the other way round. Each selection reads its own column.
 """
 
 import asyncio
@@ -34,25 +40,32 @@ import json
 import logging
 import re
 import smtplib
+import threading
 import traceback
-from datetime import UTC, datetime, timedelta
-from typing import Any, Final, assert_never
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from typing import Any, Final, Literal, TypeIs, assert_never, get_args
 from urllib.parse import urlparse
 
 import httpx
-import idna
-from sqlalchemy import or_
-from sqlalchemy.orm import Query, Session, joinedload
+from sqlalchemy import case, or_, update
+from sqlalchemy.orm import InstrumentedAttribute, Query, Session, joinedload
 from sqlalchemy.sql.elements import ColumnElement
 
+import circulation
 import errors
+import fees
 import lending
+import logs
+import mail_text
 import mailer
 import settings_store
+import tallies
 from database import SessionLocal
-from enums import OverdueNotifyReason, OverdueSender, SettingKey
-from models import Book, Loan, User
-from schemas.settings import MAX_REMINDER_DAYS, MIN_REMINDER_DAYS
+from enums import OverdueNotifyReason, OverdueSender, SettingKey, Ticker
+from models import Book, Loan, Patron, Pickup, User, outside_restricted
+from schemas.settings import MAX_NOTICE_LEAD_DAYS, MAX_REMINDER_DAYS, MIN_NOTICE_LEAD_DAYS, MIN_REMINDER_DAYS
 
 logger = logging.getLogger("endpaper.notifications")
 
@@ -85,7 +98,10 @@ SIGNATURE_HEADER = "X-Endpaper-Signature"
 #: stated rather than hidden: `asyncio.to_thread` cannot be cancelled, so a
 #: server that stops answering costs one worker thread until its own socket
 #: timeout expires. What it buys is the thing that matters, which is that the
-#: hourly ticker and `POST /api/loans/overdue/notify` are never held by it.
+#: hourly ticker and `POST /api/loans/overdue/notify` are held by it once per
+#: mail sender at most: the patron notice stops at its first failure other than
+#: a refused recipient (`_mail_patrons`), so a server that is down costs one
+#: deadline rather than one per patron.
 MAIL_DEADLINE_SECONDS = 30.0
 
 #: Telegram's one host, as a constant and **deliberately not a setting**.
@@ -189,53 +205,6 @@ def checked_url(raw: str) -> str:
     return trimmed
 
 
-#: What a host may hold beside ASCII letters and digits: dots and hyphens, the
-#: underscore some internal names carry, and an IPv6 literal's colons and
-#: brackets.
-_HOST_PUNCTUATION: Final = frozenset(".-_:[]")
-
-
-def _host(url: str) -> str:
-    """The host, for a log line. **Never the URL**: it may carry a token.
-
-    Slack, Discord and every "post here" integration put the credential in the
-    path or the query string, so logging the destination on a failure is how a
-    secret ends up in a log aggregator.
-
-    **"unknown" unless every character is one a host has.** A malformed URL the
-    save check admits makes `urlparse` read the path as the host: after a
-    backslash, a `;`, a space or a `%40`, and after a tab, which it deletes
-    before parsing, so that one is refused on the text. The text is stripped
-    first, as `checked_url` strips it before sending: a stored row ending in a
-    newline delivers, and is named. None of the others ever delivers, which is
-    why the line that would name them is a failure line.
-
-    **An internationalised name is logged as the name httpx dials**, encoded
-    the way httpx encodes it, by the `idna` package. Python's own `idna` codec
-    is IDNA 2003 and maps `straße` to `strasse`, a different name that may
-    exist; this one keeps the sharp s, as the dial does.
-    """
-    trimmed = url.strip()
-    if any(character in trimmed for character in "\t\r\n"):
-        return "unknown"
-    try:
-        host = urlparse(trimmed).hostname or ""
-        if not host.isascii():
-            host = idna.encode(host).decode("ascii")
-    except ValueError:
-        # `idna.IDNAError`, which a name IDNA cannot encode raises, is a
-        # `UnicodeError` and so one of these.
-        return "unknown"
-    return host if _is_host_text(host) else "unknown"
-
-
-def _is_host_text(host: str) -> bool:
-    """Whether `host` is non empty and every character is one a host has, by `_HOST_PUNCTUATION`."""
-    return bool(host) and all(
-        (character.isascii() and character.isalnum()) or character in _HOST_PUNCTUATION for character in host
-    )
-
-
 def reminder_days(db: Session) -> int:
     return settings_store.get_int(
         db,
@@ -248,9 +217,9 @@ def reminder_days(db: Session) -> int:
 def overdue_clauses(now: datetime) -> list[ColumnElement[bool]]:
     """What makes a loan overdue and still worth looking at, in one place.
 
-    **Three callers** ask this question, counted 2026-09-17 by walking the
-    tree: `lending.Loans.overdue`, and the two counts below. Restating it in
-    any of them is how they drift, and they already had: the private count
+    **Four callers** ask this question: `lending.Loans.overdue`, the two
+    counts below, and the library's overdue figure in `analytics.py`.
+    Restating it in any of them is how they drift, and they already had: the private count
     carried a `notified_at` clause copied from the digest, where it does not
     belong, and under-reported because of it.
 
@@ -264,17 +233,43 @@ def overdue_clauses(now: datetime) -> list[ColumnElement[bool]]:
 
     **The Python form of the same rule is `lending.is_overdue`**, which is what
     the serialised `is_overdue` flag and `days_overdue` both read. This one
-    carries a fourth clause the Python form cannot: `Book.deleted_at`, because
+    carries a clause the Python form cannot: `Book.deleted_at`, because
     these queries join `books` and a per loan predicate has no book to test.
-    `tests/test_lending.py` asserts the two agree, and pins **three** of these
-    four clauses; the fourth is named there and cannot be pinned by that test.
+    `tests/test_lending.py` asserts the two agree, and pins **four** of these
+    five clauses; the fifth is named there and cannot be pinned by that test.
+    A loan claimed returned (ticket 844) is not chased: the claim clause takes
+    it off every list, count and digest here at once.
+    """
+    return [*_open_loan_clauses(), Loan.due_at.isnot(None), Loan.due_at < now]
+
+
+def _open_loan_clauses() -> list[ColumnElement[bool]]:
+    """A loan still out and still worth a mail: the part of `overdue_clauses` that does not read the date.
+
+    `due_soon_for_patrons` reads it too, so a claimed return or a trashed Book
+    leaves the due soon notice by the same clause that takes it off the overdue
+    lists. Restated there, either line could go with every test green.
     """
     return [
         Loan.returned_at.is_(None),
-        Loan.due_at.isnot(None),
-        Loan.due_at < now,
+        Loan.claimed_returned_at.is_(None),
         Book.deleted_at.is_(None),
     ]
+
+
+def _not_chased_since(
+    stamp: InstrumentedAttribute[datetime | None], now: datetime, days: int
+) -> ColumnElement[bool]:
+    """Never chased, or chased longer ago than the reminder interval, by one audience's stamp.
+
+    The cadence of every pushing sender: one notice per loan per interval at
+    most **per audience**. `stamp` is `Loan.notified_at` for the digest and
+    `Loan.patron_notified_at` for the patron notice, so a failure on one
+    audience never holds the other back (owner, 2026-11-22). Written once
+    for both selections below, so they cannot come to disagree about how often.
+    """
+    cutoff = now - timedelta(days=days)
+    return (stamp.is_(None)) | (stamp < cutoff)
 
 
 def due_for_reminder(db: Session, now: datetime, days: int) -> list[Loan]:
@@ -291,14 +286,53 @@ def due_for_reminder(db: Session, now: datetime, days: int) -> list[Loan]:
     interval. That is the whole state this feature keeps, which is why it is
     added here through `as_query` rather than owned by the door.
     """
-    cutoff = now - timedelta(days=days)
     return (
         lending.Loans.for_a_channel(db)
         .overdue(now)
         .as_query()
         .options(joinedload(Loan.book), joinedload(Loan.loaned_to))
-        .filter((Loan.notified_at.is_(None)) | (Loan.notified_at < cutoff))
+        .filter(_not_chased_since(Loan.notified_at, now, days))
         .order_by(Loan.due_at, Loan.id)
+        .all()
+    )
+
+
+def due_for_patrons(db: Session, now: datetime, days: int) -> list[Loan]:
+    """Overdue loans to a patron that the patron notice has not chased recently, **private Books included**.
+
+    **The patron notice's own selection, and the one place a pushing sender
+    reads a private Book.** Its audience is the patron the loan went to, and a
+    Book in that patron's hands is not disclosed to them by a reminder
+    (owner, 2026-11-22). So this is not `Loans.for_a_channel`: that shelf drops every
+    private Book, which here would be the borrower never being chased for the
+    one book the library most wants back.
+
+    **Safe only because of how it is consumed.** `_mail_patrons` groups these
+    by `loaned_to_patron_id` and sends each patron their group alone, to the
+    address on their record. Handing this list to a channel sender would post
+    private titles to the household; `_push` keeps the two selections apart.
+
+    A bare join rather than a Shelf, for the reason `JOIN_CALLERS` gives this
+    module: there is no member viewer, and the partition is on the borrower.
+    `overdue_clauses` carries `Book.deleted_at`, so a trashed Book is not
+    chased. Ordered by patron, so one patron's loans are adjacent.
+
+    **Never a reading room loan** (`Loan.in_building`, owner Q197 of ticket
+    848): a copy still out at closing is likelier a return the desk missed
+    than a patron who left with it, so staff see it on the overdue list and
+    the digest, and the patron is not mailed.
+    """
+    return (
+        db.query(Loan)
+        .join(Book, Loan.book_id == Book.id)
+        .options(joinedload(Loan.book), joinedload(Loan.loaned_to_patron))
+        .filter(
+            *overdue_clauses(now),
+            Loan.loaned_to_patron_id.isnot(None),
+            Loan.in_building.is_(False),
+            _not_chased_since(Loan.patron_notified_at, now, days),
+        )
+        .order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id)
         .all()
     )
 
@@ -307,10 +341,14 @@ def count_private_overdue(db: Session, now: datetime) -> int:
     """How many overdue loans the privacy exclusion held back.
 
     **The number for a sender whose audience is a channel**, so it says how much
-    the household is not being told rather than naming anything.
+    the household is not being told rather than naming anything. The patron
+    notice withholds none of these from the patron holding one, and reports 0.
 
-    **A per borrower mail would be the audience that could carry those books**,
-    and it does not exist. `User.email` exists and nothing here reads it.
+    **A copy on a restricted shelf is held back with the private ones**
+    (design section 4 of ticket 824): `Loans.for_a_channel` drops it through
+    the public criteria, so it is counted here or the count would undersay what
+    the channel is not told. Such a loan predates the mark, since marking a
+    lent shelf and lending a restricted copy are both refused.
 
     **No reminder interval here**, unlike the digest: this counts what is overdue
     rather than what is due to be chased again.
@@ -318,7 +356,7 @@ def count_private_overdue(db: Session, now: datetime) -> int:
     return (
         db.query(Loan)
         .join(Book, Loan.book_id == Book.id)
-        .filter(*overdue_clauses(now), Book.is_private.is_(True))
+        .filter(*overdue_clauses(now), or_(Book.is_private.is_(True), ~outside_restricted()))
         .count()
     )
 
@@ -420,9 +458,10 @@ def build_digest(loans: list[Loan], now: datetime) -> dict[str, Any]:
                 "loan_id": loan.id,
                 "book_id": loan.book_id,
                 "title": loan.book.title if loan.book else "",
-                # A member's username, or the free-text name of somebody with
-                # no account. Exactly one of the two is set; see
-                # `ck_loans_one_borrower`.
+                # A member's username, the free-text name of somebody with no
+                # account, or null for a patron or an erased borrower: a
+                # patron's record never leaves for a channel, which is a third
+                # party. See `ck_loans_one_borrower`.
                 "borrower": (loan.loaned_to.username if loan.loaned_to else loan.loaned_to_name),
                 "due_at": loan.due_at.isoformat() if loan.due_at else None,
                 # `lending.days_overdue`, not the subtraction that was inline
@@ -432,6 +471,10 @@ def build_digest(loans: list[Loan], now: datetime) -> dict[str, Any]:
                 # only, so neither of that function's two extra arms is
                 # reachable from here.
                 "days_overdue": lending.days_overdue(loan, now),
+                # A reading room loan, overdue to staff only and marked so
+                # (owner, Q197 of ticket 848): still out at closing is likelier
+                # a return the desk did not scan than a patron gone with it.
+                "in_building": loan.in_building,
             }
             for loan in loans
         ],
@@ -453,7 +496,9 @@ def _utf16_units(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def render_text(digest: dict[str, Any], *, limit: int | None = None) -> str:
+def render_text(
+    digest: dict[str, Any], *, voice: mail_text.Voice, limit: int | None = None
+) -> mail_text.Said:
     """The same digest as plain text, for the two senders a person reads.
 
     **`build_digest` stays the single source of what a reminder says.** This
@@ -462,53 +507,68 @@ def render_text(digest: dict[str, Any], *, limit: int | None = None) -> str:
     what a reminder mentions is how the webhook and the chat message drift into
     describing different libraries.
 
-    English, and only English. The app's message catalogues are the frontend's
-    (`frontend/src/i18n/`), and there is no server side one to translate a
-    sentence with; inventing a second catalogue for two lines of text is a
-    larger change than this feature. `default_locale` therefore does not reach
-    here, and pretending it did would be worse than saying so.
+    In `voice`, which the senders take from `mail_text.voice`: the library's
+    default language, since the household has many readers and no one of them
+    is asked.
 
     `limit` is in **UTF-16 code units**, and says how many entries were dropped,
     so a household with two hundred overdue books gets a message Telegram will
     accept rather than a 400 nobody sees. Only Telegram passes one; mail has no
     such ceiling. See `TELEGRAM_MAX_UNITS` for why the unit is not characters.
     """
-    count = digest["count"]
-    header = f"{count} overdue {'book' if count == 1 else 'books'}."
-    lines = [
-        f"{entry['title'] or 'Untitled'}: {entry['borrower']}, {entry['days_overdue']} days overdue"
-        for entry in digest["loans"]
-    ]
+    header = mail_text.stopped(_subject(voice, digest["count"]))
+    lines = [_entry(voice, entry) for entry in digest["loans"]]
 
     if limit is None:
-        return _assembled(header, lines, 0)
-    return _fitted(header, lines, limit)
+        return _assembled(voice, header, lines, 0)
+    return _fitted(voice, header, lines, limit)
 
 
-def _assembled(header: str, kept: list[str], dropped: int) -> str:
+def _entry(voice: mail_text.Voice, entry: dict[str, Any]) -> mail_text.Said:
+    """One loan's line, marked "Reading room" for a loan lent in the building
+    (owner, Q197 of ticket 848), so staff check the shelf first. A digest
+    built before the mark existed carries no `in_building` and reads as an
+    ordinary loan."""
+    key = "overdue.entryReadingRoom" if entry.get("in_building") else "overdue.entry"
+    return mail_text.say(
+        voice,
+        key,
+        title=entry["title"] or mail_text.say(voice, "overdue.untitled"),
+        borrower=entry["borrower"] or mail_text.say(voice, "overdue.noName"),
+        days=_days(voice, entry["days_overdue"]),
+    )
+
+
+def _assembled(
+    voice: mail_text.Voice, header: mail_text.Said, kept: list[mail_text.Said], dropped: int
+) -> mail_text.Said:
     """The message from its header, the entries kept, and how many were left out.
 
     The one place the message's layout is written, because `_fitted` builds it
     for every candidate as well as for the final text, and two spellings of the
     layout could measure one message and send another.
     """
-    tail = [] if dropped == 0 else ["", f"and {dropped} more."]
-    return "\n".join([header, "", *kept, *tail])
+    tail: list[mail_text.Line] = []
+    if dropped:
+        tail = ["", mail_text.say(voice, "overdue.more", count=dropped)]
+    return mail_text.lines([header, "", *kept, *tail])
 
 
-def _fitted(header: str, lines: list[str], limit: int) -> str:
+def _fitted(
+    voice: mail_text.Voice, header: mail_text.Said, lines: list[mail_text.Said], limit: int
+) -> mail_text.Said:
     """As many entries as fit in `limit` UTF-16 units, then a count of the rest."""
-    kept: list[str] = []
+    kept: list[mail_text.Said] = []
     # Rebuilt on every candidate rather than measured incrementally: the tail
     # grows as entries are dropped, so a running total is wrong by the width of
     # its own sentence exactly when the message is closest to the limit.
     for line in lines:
-        candidate = _assembled(header, [*kept, line], len(lines) - len(kept) - 1)
+        candidate = _assembled(voice, header, [*kept, line], len(lines) - len(kept) - 1)
         if _utf16_units(candidate) > limit:
             break
         kept.append(line)
 
-    rendered = _assembled(header, kept, len(lines) - len(kept))
+    rendered = _assembled(voice, header, kept, len(lines) - len(kept))
     if _utf16_units(rendered) <= limit:
         return rendered
 
@@ -519,7 +579,7 @@ def _fitted(header: str, lines: list[str], limit: int) -> str:
     # so this cannot overshoot. `rendered` here is the header and the tail,
     # because nothing longer than the limit was ever kept.
     while rendered and _utf16_units(rendered) > limit:
-        rendered = rendered[:-1]
+        rendered = mail_text.head(rendered, len(rendered) - 1)
     return rendered
 
 
@@ -575,14 +635,14 @@ def telegram_url(token: str) -> str:
     """The one endpoint this app calls, with the token where Telegram wants it.
 
     **The token is a path segment, so this string is a secret.** It must never
-    be logged, put in an exception message, or returned from the API. `_host`
+    be logged, put in an exception message, or returned from the API. `logs.host`
     exists for the log line and answers `api.telegram.org`, which is a constant
     and therefore discloses nothing.
     """
     return f"{TELEGRAM_API}/bot{token}/sendMessage"
 
 
-async def send_telegram(db: Session, text: str) -> None:
+async def send_telegram(db: Session, text: mail_text.Said) -> None:
     """Send the digest to the household chat, or raise.
 
     **No `parse_mode`.** With one set, Telegram parses the message as HTML or as
@@ -609,8 +669,14 @@ async def send_telegram(db: Session, text: str) -> None:
     await _post(telegram_url(token), body, {"Content-Type": "application/json"})
 
 
-async def send_mail(db: Session, subject: str, text: str) -> None:
-    """Send the digest to the household mailbox, or raise.
+async def send_mail(
+    db: Session, subject: mail_text.Said, text: mail_text.Said, *, to: str | None = None
+) -> None:
+    """Send the digest to the household mailbox, or to `to` alone, or raise.
+
+    `to` is one patron's own address, for the patron notice. Through
+    `checked_config`'s `recipients`, so it meets the same refusals the household
+    address does and the household address is never added beside it.
 
     **On a worker thread.** `smtplib` is blocking and every FastAPI handler that
     reaches here is `async def`, so calling it inline would stop the event loop
@@ -621,9 +687,60 @@ async def send_mail(db: Session, subject: str, text: str) -> None:
     The deadline bounds this coroutine, not the thread. See
     `MAIL_DEADLINE_SECONDS`.
     """
-    config = mailer.checked_config(db)
+    config = mailer.checked_config(db, recipients=None if to is None else (to,))
     async with asyncio.timeout(MAIL_DEADLINE_SECONDS):
         await asyncio.to_thread(mailer.send, config, subject, text)
+
+
+#: The webhook event a page to the admins carries, beside the digest's.
+PAGE_EVENT_NAME: Final = "admin_page"
+
+
+def page_admins_off_the_request(subject: mail_text.Said, text: mail_text.Said) -> None:
+    """Start `page_admins` on a thread of its own and return at once.
+
+    **Not a `BackgroundTasks` task**: a route pages on a refusal, and a route
+    that raises its refusal drops every task it added. Off the request path
+    either way, so the answer's timing says nothing about the page.
+    """
+    threading.Thread(
+        target=asyncio.run, args=(page_admins(subject, text),), name="admin-page", daemon=True
+    ).start()
+
+
+async def page_admins(subject: mail_text.Said, text: mail_text.Said) -> None:
+    """Tell the admins something urgent on every channel the digest pushes on. Never raises.
+
+    The digest's own switches and destinations, so an admin who set up one
+    channel is reached without a second; the patron notice is left out, being
+    a patron's own address. For a background task: it opens its own session,
+    and a failure is logged by type alone, for `_run_sender`'s reason that an
+    error's message can carry a webhook's URL or a bot token. `text` must carry
+    no private title, as the digest's pushing channels carry none.
+    """
+    with SessionLocal() as db:
+        for sender in _enabled(db):
+            if not pushes_outward(sender) or sender is OverdueSender.PATRON_MAIL:
+                continue
+            try:
+                await _page(sender, db, subject, text)
+            except Exception as error:  # noqa: BLE001  one channel's failure is not the others'
+                logger.warning("The %s page to the admins failed: %s", sender.value, _shape(error))
+
+
+async def _page(sender: OverdueSender, db: Session, subject: mail_text.Said, text: mail_text.Said) -> None:
+    if sender is OverdueSender.WEBHOOK:
+        url = checked_url(settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_URL))
+        body = json.dumps({"event": PAGE_EVENT_NAME, "subject": subject, "text": text}).encode("utf-8")
+        await post_digest(url, body, settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_SECRET))
+    elif sender is OverdueSender.EMAIL:
+        await send_mail(db, subject, text)
+    elif sender is OverdueSender.TELEGRAM:
+        await send_telegram(db, mail_text.lines([subject, "", text]))
+    else:
+        # A pushing sender added without a branch here would otherwise be
+        # skipped in silence; raised, `page_admins` logs it as a failed page.
+        raise ValueError(f"No page is written for the {sender.value} sender")
 
 
 #: Which setting switches each sender on. One table, so "is this on" is asked
@@ -633,7 +750,21 @@ _ENABLED_KEY: Final[dict[OverdueSender, SettingKey]] = {
     OverdueSender.WEBHOOK: SettingKey.OVERDUE_WEBHOOK_ENABLED,
     OverdueSender.EMAIL: SettingKey.OVERDUE_MAIL_ENABLED,
     OverdueSender.TELEGRAM: SettingKey.OVERDUE_TELEGRAM_ENABLED,
+    OverdueSender.PATRON_MAIL: SettingKey.OVERDUE_PATRON_MAIL_ENABLED,
+    # The ready and the lapsing notice share one switch (owner, Q250, Q251).
+    OverdueSender.PICKUP_READY: SettingKey.PICKUP_PATRON_MAIL_ENABLED,
+    OverdueSender.PICKUP_LAPSING: SettingKey.PICKUP_PATRON_MAIL_ENABLED,
+    OverdueSender.DUE_SOON: SettingKey.DUE_SOON_PATRON_MAIL_ENABLED,
 }
+
+#: The patron notices of ticket 845: senders for their health row and their
+#: tally (owner, Q253), and each its own pass on the tick. **Never a channel of
+#: the digest**, and `_enabled` is where that holds: handed to `run_digest`,
+#: one would be sent the household's overdue digest, and to `page_admins`, a
+#: page meant for the admins.
+_NOTICES: Final = frozenset(
+    {OverdueSender.PICKUP_READY, OverdueSender.PICKUP_LAPSING, OverdueSender.DUE_SOON}
+)
 
 
 #: Every settings row that configures one sender, keyed by sender.
@@ -681,11 +812,25 @@ _CONFIGURED_BY: Final[dict[OverdueSender, frozenset[SettingKey]]] = {
             SettingKey.TELEGRAM_CHAT_ID,
         }
     ),
+    # The same mail server as the digest, so a fix to it clears both records:
+    # which is why `senders_for` answers every sender a row configures.
+    OverdueSender.PATRON_MAIL: frozenset({SettingKey.OVERDUE_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}),
+    # The patron notices, over the same mail server. A lead in days is absent
+    # for `OVERDUE_REMINDER_DAYS`' reason: it says when, not whether it works.
+    OverdueSender.PICKUP_READY: frozenset({SettingKey.PICKUP_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}),
+    OverdueSender.PICKUP_LAPSING: frozenset(
+        {SettingKey.PICKUP_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}
+    ),
+    OverdueSender.DUE_SOON: frozenset({SettingKey.DUE_SOON_PATRON_MAIL_ENABLED, *settings_store.MAIL_KEYS}),
 }
 
 
-def sender_for(key: SettingKey) -> OverdueSender | None:
-    """Which sender this settings row configures, if it configures one.
+def senders_for(key: SettingKey) -> tuple[OverdueSender, ...]:
+    """Every sender this settings row configures, in sender order; empty for none.
+
+    **Plural since the patron notice**, which shares the mail server with the
+    digest: a fix to `mail_server` has to clear both channels' records, and a
+    singular answer cleared whichever came first in the table.
 
     **The door the settings router writes through**, so that "this write
     invalidates that channel's health record" is a fact about the sender rather
@@ -693,10 +838,7 @@ def sender_for(key: SettingKey) -> OverdueSender | None:
     payload field, and it covered the four switches only, which is the defect
     above.
     """
-    for sender, keys in _CONFIGURED_BY.items():
-        if key in keys:
-            return sender
-    return None
+    return tuple(sender for sender, keys in _CONFIGURED_BY.items() if key in keys)
 
 
 def pushes_outward(sender: OverdueSender) -> bool:
@@ -721,7 +863,15 @@ def pushes_outward(sender: OverdueSender) -> bool:
     `_destination` already use.
     """
     match sender:
-        case OverdueSender.WEBHOOK | OverdueSender.EMAIL | OverdueSender.TELEGRAM:
+        case (
+            OverdueSender.WEBHOOK
+            | OverdueSender.EMAIL
+            | OverdueSender.TELEGRAM
+            | OverdueSender.PATRON_MAIL
+            | OverdueSender.PICKUP_READY
+            | OverdueSender.PICKUP_LAPSING
+            | OverdueSender.DUE_SOON
+        ):
             return True
         case OverdueSender.IN_APP:
             return False
@@ -809,6 +959,25 @@ def _sender_entry(
     }
 
 
+_MailSender = Literal[
+    OverdueSender.EMAIL,
+    OverdueSender.PATRON_MAIL,
+    OverdueSender.PICKUP_READY,
+    OverdueSender.PICKUP_LAPSING,
+    OverdueSender.DUE_SOON,
+]
+
+
+def _sends_mail(sender: OverdueSender) -> TypeIs[_MailSender]:
+    """Whether a sender goes out through the mail server.
+
+    `TypeIs` rather than `bool` because it holds in both directions, and the
+    negative branch narrowing is what keeps `assert_never` in `_destination`
+    checking that its chain is exhaustive. Typed as `bool`, mypy fails that line.
+    """
+    return sender in get_args(_MailSender)
+
+
 def _destination(sender: OverdueSender, db: Session) -> str:
     """A host, for a log line. **Never a URL and never a credential.**
 
@@ -818,7 +987,7 @@ def _destination(sender: OverdueSender, db: Session) -> str:
     operator typed; neither is a secret and both are the thing somebody reading
     a failure actually wants.
 
-    `_host` swallows a URL it cannot parse, and an unset mail server reads
+    `logs.host` swallows a URL it cannot parse, and an unset mail server reads
     "unknown" rather than empty. The one thing it does that can raise is
     reading the settings row, which is why `_run_sender` calls it **before** the
     send rather than inside a handler: raised there, it would carry the send's
@@ -827,10 +996,12 @@ def _destination(sender: OverdueSender, db: Session) -> str:
     Telegram's bot token.
     """
     if sender is OverdueSender.WEBHOOK:
-        return _host(settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_URL))
+        return logs.host(settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_URL))
     if sender is OverdueSender.TELEGRAM:
-        return _host(TELEGRAM_API)
-    if sender is OverdueSender.EMAIL:
+        return logs.host(TELEGRAM_API)
+    if _sends_mail(sender):
+        # The server, never the patron's address: a log line is not a register
+        # of who borrowed what.
         return settings_store.in_force(db, SettingKey.MAIL_SERVER).strip() or "unknown"
     if sender is OverdueSender.IN_APP:
         # Reached by nothing today: `_run_sender` is the only caller and
@@ -844,17 +1015,36 @@ def _destination(sender: OverdueSender, db: Session) -> str:
     assert_never(sender)
 
 
-async def _deliver(sender: OverdueSender, db: Session, digest: dict[str, Any], subject: str) -> None:
-    """Hand one sender the digest. Raises a refusal or a transport error."""
+async def _deliver(
+    sender: OverdueSender,
+    db: Session,
+    digest: dict[str, Any],
+    subject: mail_text.Said,
+    to: str | None,
+    *,
+    voice: mail_text.Voice,
+) -> None:
+    """Hand one sender the digest. Raises a refusal or a transport error.
+
+    `to` is the patron's address for the patron notice and None for the rest.
+    """
     if sender is OverdueSender.WEBHOOK:
         url = checked_url(settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_URL))
         body = json.dumps(digest).encode("utf-8")
         secret = settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_SECRET)
         await post_digest(url, body, secret)
     elif sender is OverdueSender.EMAIL:
-        await send_mail(db, subject, render_text(digest))
+        await send_mail(db, subject, render_text(digest, voice=voice))
     elif sender is OverdueSender.TELEGRAM:
-        await send_telegram(db, render_text(digest, limit=TELEGRAM_MAX_UNITS))
+        await send_telegram(db, render_text(digest, voice=voice, limit=TELEGRAM_MAX_UNITS))
+    elif sender is OverdueSender.PATRON_MAIL:
+        await _send_to_patron(db, subject, digest, to, voice)
+    elif (
+        sender is OverdueSender.PICKUP_READY
+        or sender is OverdueSender.PICKUP_LAPSING
+        or sender is OverdueSender.DUE_SOON
+    ):
+        await _send_written(db, subject, digest, to)
     elif sender is OverdueSender.IN_APP:
         # There is nothing to hand off. The notice is the app: a member reads
         # it from `GET /api/loans/overdue/mine`, scoped to them, which is what
@@ -875,23 +1065,114 @@ async def _deliver(sender: OverdueSender, db: Session, digest: dict[str, Any], s
         assert_never(sender)
 
 
+async def _send_to_patron(
+    db: Session, subject: mail_text.Said, digest: dict[str, Any], to: str | None, voice: mail_text.Voice
+) -> None:
+    """The patron notice's send, refusing to fall back to the household mailbox.
+
+    **A raise rather than `send_mail(db, ..., to=None)`**, which would mail one
+    patron's loans, private Books included, to `overdue_mail_to`. Reaching it
+    means `_mail_patrons` stopped passing the address it checked.
+    """
+    if to is None:
+        raise AssertionError("The patron notice has no address. See notifications._mail_patrons.")
+    await send_mail(db, subject, _patron_text(digest, voice), to=to)
+
+
+async def _send_written(db: Session, subject: mail_text.Said, digest: dict[str, Any], to: str | None) -> None:
+    """A patron notice of ticket 845, written by `_mail_each_patron` before it is handed over.
+
+    Its "digest" is `{"text": ...}`: the rows are pickups or loans to come, which
+    `build_digest` does not describe. Refuses without an address for
+    `_send_to_patron`'s reason.
+    """
+    if to is None:
+        raise AssertionError("The patron notice has no address. See notifications._mail_each_patron.")
+    await send_mail(db, subject, digest["text"], to=to)
+
+
+def _patron_text(digest: dict[str, Any], voice: mail_text.Voice) -> mail_text.Said:
+    """The patron notice as plain text: addressed to the patron, saying what to do.
+
+    **Not `render_text`**, which is written for the household: one line per
+    loan naming the borrower, "no name sent" for every patron. The patron is
+    the borrower of every loan here, so the mail greets them by name instead,
+    gives each loan its due date, and asks for the books back. The loans are
+    still `build_digest`'s, so what is overdue is decided in one place.
+
+    In `voice`, the library's default language: a patron has no language
+    setting of their own. The library is named only in the closing paragraph
+    the library writes itself; otherwise the sender address the mail server is
+    configured with is what tells a patron who wrote.
+    """
+    lines = [
+        mail_text.say(
+            voice,
+            "patron.entry",
+            title=entry["title"] or mail_text.say(voice, "overdue.untitled"),
+            due=mail_text.long_date(voice, datetime.fromisoformat(entry["due_at"]).date()),
+            days=_days(voice, entry["days_overdue"]),
+        )
+        for entry in digest["loans"]
+    ]
+    name = digest["patron"]
+    greeting = (
+        mail_text.say(voice, "patron.greeting", name=name)
+        if name
+        else mail_text.say(voice, "patron.greetingUnnamed")
+    )
+    # A patron often holds one loan, often one day late, and reads the mail.
+    return mail_text.lines(
+        [
+            greeting,
+            "",
+            mail_text.counted(voice, "patron.intro", len(lines)),
+            "",
+            *lines,
+            "",
+            *_fee_lines(digest, voice),
+            mail_text.counted(voice, "patron.ask", len(lines)),
+            *mail_text.closing(voice, "patron"),
+        ]
+    )
+
+
+def _fee_lines(digest: dict[str, Any], voice: mail_text.Voice) -> list[mail_text.Line]:
+    """The fee so far and a blank line before the ask, or nothing when the digest carries none."""
+    fee = digest.get("fee")
+    if fee is None:
+        return []
+    so_far = mail_text.amount(voice, fee["minor"], fee["currency"])
+    return [mail_text.say(voice, "patron.fee", amount=so_far), ""]
+
+
+def _days(voice: mail_text.Voice, count: int) -> mail_text.Said:
+    """`count` days, in the singular for one."""
+    return mail_text.counted(voice, "overdue.days", count)
+
+
 async def _run_sender(
     sender: OverdueSender,
     db: Session,
     digest: dict[str, Any],
-    subject: str,
+    subject: mail_text.Said,
     *,
     loans: int,
     skipped_private: int,
-) -> dict[str, Any]:
-    """One sender's attempt, as the entry that will be reported for it.
+    voice: mail_text.Voice,
+    to: str | None = None,
+) -> tuple[dict[str, Any], Exception | None]:
+    """One sender's attempt, as the entry that will be reported for it, and what it raised.
 
-    **`skipped_private` is carried per sender, not once for the run.** All three
-    withhold the same rows today, because all three go to a channel rather than
-    to a person, so all three report the same number. The count is attached here
-    anyway: the moment one sender's audience differs, "3 private books withheld"
-    has to mean what it says on the channel it appears on, and a single figure
-    at the top would be a lie on the other two.
+    **The exception is returned beside the entry** because one caller decides on
+    its class: `_mail_patrons` goes on past a failure about one patron's
+    address and stops on anything else, and the entry's `UNREACHABLE` is the
+    same for both. It is never reported or stored, only read.
+
+    **`skipped_private` is carried per sender, not once for the run.** The three
+    channels withhold the same rows and report the same number; the patron
+    notice goes to a person, withholds none and reports 0. A single figure at
+    the top would be a lie on one of them.
 
     **Every `Exception` is caught.** One sender that fails must not stop the
     ones after it, must not 500 the endpoint, and must not skip the stamp for
@@ -907,7 +1188,7 @@ async def _run_sender(
     # Before the send, never inside a handler: see `_destination`.
     destination = _destination(sender, db)
     try:
-        await _deliver(sender, db, digest, subject)
+        await _deliver(sender, db, digest, subject, to, voice=voice)
     except _REFUSALS as refusal:
         # `NO_URL` for the webhook keeps the reason the client already renders
         # for an empty destination. The other two have no URL to be missing.
@@ -928,7 +1209,7 @@ async def _run_sender(
             skipped_private=skipped_private,
             reason=reason,
             detail=str(refusal),
-        )
+        ), refusal
     except _TRANSPORT as error:
         # The type, never the error's own message. `httpx.HTTPStatusError`
         # renders the request URL, and for Telegram the URL is the bot token.
@@ -945,7 +1226,7 @@ async def _run_sender(
             skipped_private=skipped_private,
             reason=OverdueNotifyReason.UNREACHABLE,
             detail="The destination could not be reached.",
-        )
+        ), error
     except Exception as error:  # noqa: BLE001  one channel's defect is not the run's
         # Neither a refusal nor a transport failure: a case the code does not
         # anticipate, so a defect to report rather than an outage to wait out.
@@ -970,7 +1251,7 @@ async def _run_sender(
             skipped_private=skipped_private,
             reason=OverdueNotifyReason.UNEXPECTED,
             detail="The send failed in a way the app did not expect. The server log names the cause.",
-        )
+        ), error
 
     logger.info(
         "The %s reminder to %s covered %d loans",
@@ -978,7 +1259,47 @@ async def _run_sender(
         destination,
         loans,
     )
-    return _sender_entry(sender, loans=loans, skipped_private=skipped_private)
+    return _sender_entry(sender, loans=loans, skipped_private=skipped_private), None
+
+
+#: Each notice a run attempted, by its sender, and whether it went: one per
+#: digest channel and one per patron's mail. Counted by `_count_notices`.
+_Tried = list[tuple[OverdueSender, bool]]
+
+
+async def _tried_send(
+    sender: OverdueSender,
+    db: Session,
+    digest: dict[str, Any],
+    subject: mail_text.Said,
+    tried: _Tried,
+    *,
+    loans: int,
+    skipped_private: int,
+    voice: mail_text.Voice,
+    to: str | None = None,
+) -> tuple[dict[str, Any], Exception | None]:
+    """`_run_sender`, noting the attempt in `tried` for `_count_notices`. Writes nothing."""
+    entry, error = await _run_sender(
+        sender, db, digest, subject, loans=loans, skipped_private=skipped_private, voice=voice, to=to
+    )
+    tried.append((sender, bool(entry["sent"])))
+    return entry, error
+
+
+def _count_notices(db: Session, now: datetime, tried: _Tried) -> None:
+    """Count each notice attempted, sent or failed under its sender, once the last send is over.
+
+    **Never between sends.** A count writes, and on SQLite a write holds the
+    one write lock until the run commits: counted after the first send, every
+    desk lend, return or payment during the later sends would wait
+    `busy_timeout` and fail "database is locked", and on Postgres the rows
+    would stay locked across each mail. Committed with the run's stamps or
+    its record (`record_run`).
+    """
+    for sender, sent in tried:
+        measure = tallies.Measure.NOTICE_SENT if sent else tallies.Measure.NOTICE_FAILED
+        tallies.count(db, measure, now, tallies.Dims(detail=sender.value))
 
 
 def _shape(error: BaseException) -> str:
@@ -1027,7 +1348,9 @@ MIN_FAILURES_TO_INTERRUPT: Final = 2
 #: until somebody changes a setting. Waiting a day to say so would tell the
 #: household nothing it could not have been told at once. `UNREACHABLE` is the
 #: opposite case and is the one the window is for.
-_CONFIGURATION_REASONS: Final = frozenset({OverdueNotifyReason.NO_URL, OverdueNotifyReason.MISCONFIGURED})
+_CONFIGURATION_REASONS: Final = frozenset(
+    {OverdueNotifyReason.NO_URL, OverdueNotifyReason.MISCONFIGURED, OverdueNotifyReason.NO_ADDRESS}
+)
 
 
 def _in_app_entry(db: Session, now: datetime) -> dict[str, Any]:
@@ -1300,9 +1623,11 @@ async def run_digest(db: Session) -> dict[str, Any]:
     three that do push for the length of the interval. `pushes_outward` carries
     the measurement.
 
-    **One selection for every pushing sender, not one each.** They carry the
+    **One selection for the three channels, not one each.** They carry the
     same content by construction, and re-running `due_for_reminder` between
     senders would let a loan returned mid run reach one channel and not another.
+    The patron notice has its own, `due_for_patrons`, taken in the same pass
+    before anything is sent: see `_Due`.
 
     **The result is recorded before it is returned**, which is #82. It used to
     be returned to `ticker()` and thrown away, so a channel that failed every
@@ -1318,10 +1643,12 @@ async def run_digest(db: Session) -> dict[str, Any]:
 
 
 async def _run_digest(db: Session, now: datetime) -> dict[str, Any]:
-    """The pass itself. `run_digest` is what records it; see there for why."""
-    days = reminder_days(db)
+    """The pass itself. `run_digest` is what records it; see there for why.
 
-    enabled = [sender for sender in OverdueSender if settings_store.get_bool(db, _ENABLED_KEY[sender])]
+    Kept to the decisions; each reading is a helper beside it: `_enabled`, the
+    in app only answer `_in_app_only`, and the two selections `_due`.
+    """
+    enabled = _enabled(db)
     if not enabled:
         return _outcome(OverdueNotifyReason.DISABLED, "Overdue reminders are switched off.")
 
@@ -1329,82 +1656,705 @@ async def _run_digest(db: Session, now: datetime) -> dict[str, Any]:
     # entry is built rather than attempted: it hands the digest to nothing.
     in_app = [_in_app_entry(db, now)] if OverdueSender.IN_APP in enabled else []
     pushing = [sender for sender in enabled if pushes_outward(sender)]
-
-    loans = due_for_reminder(db, now, days)
-    skipped = count_private_overdue(db, now)
-
     if not pushing:
-        # In app is on and nothing else is. Nothing was sent and nothing was
-        # meant to be, which is a different answer from "reminders are off" and
-        # reads differently on the screen.
-        return _outcome(
-            OverdueNotifyReason.IN_APP_ONLY,
-            "Nothing was sent: the in app notice is the only channel switched on.",
-            loans=len(loans),
-            skipped_private=skipped,
-            senders=in_app,
-        )
+        return _in_app_only(db, now, in_app)
 
-    if not loans:
+    channels: list[OverdueSender] = [sender for sender in pushing if sender is not OverdueSender.PATRON_MAIL]
+    due = _due(db, now, channels, patrons=OverdueSender.PATRON_MAIL in pushing)
+    if not due.loans and not due.held:
         return _outcome(
             OverdueNotifyReason.NOTHING_DUE,
             "Nothing is overdue.",
-            skipped_private=skipped,
+            skipped_private=due.skipped,
             senders=in_app,
         )
+    return await _push(db, now, due, channels, in_app)
 
-    return await _push(db, now, loans, skipped, pushing, in_app)
+
+def _enabled(db: Session) -> list[OverdueSender]:
+    """The digest's senders switched on, in sender order: never a patron notice of `_NOTICES`."""
+    return [
+        sender
+        for sender in OverdueSender
+        if sender not in _NOTICES and settings_store.get_bool(db, _ENABLED_KEY[sender])
+    ]
+
+
+def _in_app_only(db: Session, now: datetime, in_app: list[dict[str, Any]]) -> dict[str, Any]:
+    """In app is on and nothing else is.
+
+    Nothing was sent and nothing was meant to be, which is a different answer
+    from "reminders are off" and reads differently on the screen.
+    """
+    return _outcome(
+        OverdueNotifyReason.IN_APP_ONLY,
+        "Nothing was sent: the in app notice is the only channel switched on.",
+        loans=len(due_for_reminder(db, now, reminder_days(db))),
+        skipped_private=count_private_overdue(db, now),
+        senders=in_app,
+    )
+
+
+def _due(db: Session, now: datetime, channels: list[OverdueSender], *, patrons: bool) -> _Due:
+    """Both selections, taken in the same pass before anything is sent.
+
+    **The channels' loans and their withheld count only when a channel is on.**
+    With the patron notice alone, a loan to a member is nobody's to send, and a
+    private Book was mailed to its borrower rather than left out, so reporting
+    it as `skipped_private` would say the run withheld what it did not.
+    """
+    days = reminder_days(db)
+    return _Due(
+        loans=due_for_reminder(db, now, days) if channels else [],
+        held=due_for_patrons(db, now, days) if patrons else [],
+        skipped=count_private_overdue(db, now) if channels else 0,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Due:
+    """What one pass found to send: the channels' digest and the patrons' own loans.
+
+    **Two selections, never merged**, and that is the privacy rule rather than
+    a convenience. `loans` is `due_for_reminder`, which no private Book reaches;
+    `held` is `due_for_patrons`, which private Books do reach and which goes to
+    each patron alone. A single list would put the second into the first.
+    `skipped` is `count_private_overdue`, the channels' withheld count.
+    """
+
+    loans: list[Loan]
+    held: list[Loan]
+    skipped: int
+
+
+def _subject(voice: mail_text.Voice, count: int) -> mail_text.Said:
+    """A count and no title: a subject is stored in clear by every hop."""
+    return mail_text.counted(voice, "overdue.subject", count)
 
 
 async def _push(
     db: Session,
     now: datetime,
-    loans: list[Loan],
-    skipped: int,
-    pushing: list[OverdueSender],
+    due: _Due,
+    channels: list[OverdueSender],
     in_app: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Send one digest of `loans` on every pushing sender, and stamp them if any delivered."""
-    digest = build_digest(loans, now)
-    subject = f"{len(loans)} overdue {'book' if len(loans) == 1 else 'books'}"
-    pushed = [
-        await _run_sender(sender, db, digest, subject, loans=len(loans), skipped_private=skipped)
-        for sender in pushing
-    ]
+    """Send the digest on every channel and each patron their own loans; stamp what went out.
+
+    **Each audience stamps its own column** (owner, 2026-11-22): the
+    digest's loans on `notified_at` when any channel delivered, a patron's
+    loans on `patron_notified_at` when that patron's mail did. A loan in both
+    selections is chased once per interval by each, and a failure on one
+    audience leaves the other's stamp, and so its cadence, alone.
+    """
+    pushed: list[dict[str, Any]] = []
+    digested: list[Loan] = []
+    mailed: list[Loan] = []
+    tried: _Tried = []
+    # One read of the language for the whole run: a subject and its body are one voice.
+    voice = mail_text.voice(db)
+    if due.loans:
+        entries = await _send_digest(db, now, due, channels, tried, voice)
+        pushed += entries
+        digested = due.loans if any(entry["sent"] for entry in entries) else []
+    if due.held:
+        entry, mailed = await _mail_patrons(db, now, due.held, tried, voice)
+        pushed.append(entry)
+    _count_notices(db, now, tried)
     outcomes = in_app + pushed
+    covered = len({loan.id for loan in due.loans + due.held})
 
     # Asked of `pushed`, never of `outcomes`. The in app entry always reports
     # `sent`, so reading the whole list here would make every run look like a
     # delivery and stamp loans nothing chased.
-    if not any(entry["sent"] for entry in pushed):
+    if not digested and not mailed:
         # The first failure in sender order, so a single sender library reads
-        # exactly as it did before there were three.
-        first = pushed[0]
+        # exactly as it did before there were three. Nothing chased means no
+        # pushed entry delivered, so there is one.
+        first = next(entry for entry in pushed if not entry["sent"])
         return _outcome(
             first["reason"],
             first["detail"],
-            loans=len(loans),
-            skipped_private=skipped,
+            loans=covered,
+            skipped_private=due.skipped,
             senders=outcomes,
         )
 
-    for loan in loans:
-        loan.notified_at = now
-    db.commit()
+    _stamp(db, now, digested, mailed)
 
     # The one exit with no reason: `reason` is null exactly when `sent` is true.
     return {
         "sent": True,
-        "loans": len(loans),
-        "skipped_private": skipped,
+        "loans": covered,
+        "skipped_private": due.skipped,
         "reason": None,
         "detail": None,
         "senders": outcomes,
     }
 
 
-async def ticker() -> None:
-    """Run the digest once an hour, forever.
+def _stamp(db: Session, now: datetime, digested: list[Loan], mailed: list[Loan]) -> None:
+    """Stamp each audience's own column on the loans it delivered, and commit.
+
+    Two columns, never one: `due_for_reminder` reads `notified_at` and
+    `due_for_patrons` reads `patron_notified_at`. Writing a patron's delivery
+    into `notified_at` would drop that loan out of the household digest for the
+    interval although the household was never told.
+    """
+    for loan in digested:
+        loan.notified_at = now
+    for loan in mailed:
+        loan.patron_notified_at = now
+    db.commit()
+
+
+async def _send_digest(
+    db: Session,
+    now: datetime,
+    due: _Due,
+    channels: list[OverdueSender],
+    tried: _Tried,
+    voice: mail_text.Voice,
+) -> list[dict[str, Any]]:
+    """One digest of the channels' loans on every channel, one entry each."""
+    digest = build_digest(due.loans, now)
+    subject = _subject(voice, len(due.loans))
+    return [
+        (
+            await _tried_send(
+                sender,
+                db,
+                digest,
+                subject,
+                tried,
+                loans=len(due.loans),
+                skipped_private=due.skipped,
+                voice=voice,
+            )
+        )[0]
+        for sender in channels
+    ]
+
+
+def _by_patron(held: list[Loan]) -> list[list[Loan]]:
+    """`held` cut into one list per patron, in the order `due_for_patrons` gave."""
+    groups: dict[int | None, list[Loan]] = {}
+    for loan in held:
+        groups.setdefault(loan.loaned_to_patron_id, []).append(loan)
+    return list(groups.values())
+
+
+def _patron_digest(db: Session, loans: list[Loan], now: datetime) -> dict[str, Any]:
+    """`build_digest` of one patron's loans, with the name the mail greets and the fee so far.
+
+    The name and the fee go into this digest only: it is handed to the patron
+    notice alone, never to a channel, and `build_digest` keeps a patron's record
+    out of everything a channel receives. A fee is about a person, so the
+    channel digest never names one (ticket 831).
+    """
+    patron = loans[0].loaned_to_patron
+    return {
+        **build_digest(loans, now),
+        "patron": patron.full_name if patron else None,
+        "fee": _fee_so_far(db, loans, now),
+    }
+
+
+def _fee_so_far(db: Session, loans: list[Loan], now: datetime) -> dict[str, Any] | None:
+    """What these late loans would owe if they came back now, or None for nothing.
+
+    None where fees are not in force, since `fees.estimates` then weighs no
+    loan, and where the sum is 0: a loan in its grace or under a free rule
+    owes nothing yet, and a line saying so would read as a charge.
+    """
+    so_far = sum(estimate.so_far_minor for estimate in fees.estimates(db, loans, now))
+    currency = fees.currency(db)
+    if so_far == 0 or currency is None:
+        return None
+    return {"minor": so_far, "currency": currency}
+
+
+def _about_this_patron(error: Exception | None, address: str) -> bool:
+    """Did this send fail for a reason that belongs to this patron's address alone?
+
+    `SMTPRecipientsRefused` always does. **`SMTPNotSupportedError` does when
+    the address is not ASCII**: `smtplib` raises it for such an address on a
+    server that does not offer `SMTPUTF8`, and stopping there would hold every
+    later patron back behind one address, every run. The same error for an
+    ASCII address is a missing STARTTLS, which is the server's and must stop.
+    """
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        return True
+    return isinstance(error, smtplib.SMTPNotSupportedError) and not address.isascii()
+
+
+def _address(loans: list[Loan]) -> str | None:
+    """The address of the patron holding `loans`, by `_patron_address`; None is reported as `NO_ADDRESS`."""
+    return _patron_address(loans[0].loaned_to_patron)
+
+
+async def _mail_patrons(
+    db: Session, now: datetime, held: list[Loan], tried: _Tried, voice: mail_text.Voice
+) -> tuple[dict[str, Any], list[Loan]]:
+    """Mail each patron their own overdue loans: the sender's entry, and the loans delivered.
+
+    **One mail per patron, carrying that patron's loans and nobody else's**, to
+    that patron's address alone. `build_digest` still decides which loans it
+    names; `_patron_text` words it for the patron.
+
+    **A patron with no usable address is counted, not skipped silently**: the
+    entry reports `NO_ADDRESS`, which the health record treats as a
+    configuration fault and shows at once. Their loans stay unstamped, so the
+    next run reports them again.
+
+    **Only a failure about this patron's address lets the loop go on; every
+    other failure stops it.** `_about_this_patron` says which those are, and
+    stopping on one would hold every later patron back behind them on every
+    run. A server that refuses to relay refuses every recipient the same way,
+    so it costs one refused conversation per patron per run and reads
+    `UNREACHABLE`; nothing about it waits on a deadline or a login. Anything
+    else is the server or its configuration, the same for every patron: a
+    server that is down would cost one `MAIL_DEADLINE_SECONDS` and one
+    stranded thread per patron and hold "Send now" for minutes, and a wrong
+    password would make one failed login per patron an hour, which is how a
+    provider locks an account.
+    """
+    delivered: list[Loan] = []
+    failures: list[dict[str, Any]] = []
+    unaddressed = 0
+    for loans in _by_patron(held):
+        address = _address(loans)
+        if address is None:
+            unaddressed += len(loans)
+            continue
+        entry, error = await _tried_send(
+            OverdueSender.PATRON_MAIL,
+            db,
+            _patron_digest(db, loans, now),
+            _subject(voice, len(loans)),
+            tried,
+            loans=len(loans),
+            skipped_private=0,
+            voice=voice,
+            to=address,
+        )
+        if entry["sent"]:
+            delivered += loans
+            continue
+        failures.append(entry)
+        if not _about_this_patron(error, address):
+            break
+    return _patron_entry(OverdueSender.PATRON_MAIL, len(held), unaddressed, failures), delivered
+
+
+def _patron_entry(
+    sender: OverdueSender, rows: int, unaddressed: int, failures: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """A patron notice's one line in a run's report, from its per patron attempts.
+
+    The first failure when a send failed, since that is what somebody has to
+    fix; `NO_ADDRESS` when every send worked and some patron had no address;
+    sent otherwise. `skipped_private` is 0: this audience withholds nothing.
+    The overdue notice's and each of `_NOTICES`', so the health record reads
+    them alike.
+    """
+    if failures:
+        first = failures[0]
+        return _sender_entry(
+            sender,
+            loans=rows,
+            skipped_private=0,
+            reason=first["reason"],
+            detail=first["detail"],
+        )
+    if unaddressed:
+        logger.warning("The %s reminder left %d unsent: no usable address", sender.value, unaddressed)
+        return _sender_entry(
+            sender,
+            loans=rows,
+            skipped_private=0,
+            reason=OverdueNotifyReason.NO_ADDRESS,
+            detail=f"{unaddressed} of the {rows} books were for a patron with no usable email address.",
+        )
+    return _sender_entry(sender, loans=rows, skipped_private=0)
+
+
+# ── The patron notices about a pickup or a loan to come (ticket 845) ──────────
+#
+# **Each its own pass beside the digest, never a channel in it.** The digest is
+# about overdue loans and reports per channel; these go to one audience, so
+# folding them in would give every run report a row that counts no overdue
+# loan. The ready and lapsing notices share one switch,
+# `pickup_patron_mail_enabled` (owner, Q250, Q251); the due soon notice has its
+# own (Q252). Library mode turns neither on: only an admin does. Each is an
+# `OverdueSender` of `_NOTICES` all the same, for a health row and a tally
+# like the overdue notice's (Q253).
+#
+# **Private Books included, for `due_for_patrons`' reason**: the copy is put
+# aside for this patron or in their hands, so naming it to them discloses
+# nothing (owner, 2026-11-22). Safe only because `_mail_each_patron` sends each
+# patron their own group alone. Bare joins for the reason `JOIN_CALLERS` gives
+# this module: no member viewer, a partition on the borrower.
+
+
+def lapsing_lead_days(db: Session) -> int:
+    """How many days before a ready copy lapses its patron is reminded (owner, Q251)."""
+    return settings_store.get_int(
+        db, SettingKey.PICKUP_LAPSING_LEAD_DAYS, minimum=MIN_NOTICE_LEAD_DAYS, maximum=MAX_NOTICE_LEAD_DAYS
+    )
+
+
+def due_soon_days(db: Session) -> int:
+    """How many days before a loan falls due its patron is reminded (owner, Q252)."""
+    return settings_store.get_int(
+        db, SettingKey.DUE_SOON_DAYS, minimum=MIN_NOTICE_LEAD_DAYS, maximum=MAX_NOTICE_LEAD_DAYS
+    )
+
+
+def _put_aside_for_patrons(db: Session) -> Query[Pickup]:
+    """Every pickup for a patron, its Book loaded, a trashed Book left out: both pickup notices' root.
+
+    Which state and date a notice wants is `lending`'s to say
+    (`ready_on_the_counter`, `lapsing_on_the_counter`): no module but the
+    lending desk reads whether a pickup holds.
+    """
+    return (
+        db.query(Pickup)
+        .join(Book, Pickup.book_id == Book.id)
+        .options(joinedload(Pickup.book))
+        .filter(Pickup.loaned_to_patron_id.isnot(None), Book.deleted_at.is_(None))
+    )
+
+
+def ready_for_patrons(db: Session, now: datetime) -> list[Pickup]:
+    """Pickups on the counter for a patron that the ready notice has not told, **private Books included**.
+
+    A ready row past `expires_at` has lapsed whether or not a write has stored
+    it yet (`lending.unavailable_on`), so it is not mailed: telling a patron
+    to collect a copy already gone back would send them to an empty counter.
+    Ordered by patron, so one patron's pickups are adjacent.
+    """
+    untold = _put_aside_for_patrons(db).filter(Pickup.patron_notified_at.is_(None))
+    return lending.ready_on_the_counter(untold, now).all()
+
+
+def lapsing_for_patrons(db: Session, now: datetime, days: int) -> list[Pickup]:
+    """Pickups on the counter for a patron, lapsing within `days`, told ready and not yet reminded.
+
+    **Only a copy the ready notice already told**: a reminder about a copy the
+    patron never heard was ready reads as the first notice with the wrong
+    words. A ready mail sent inside the lead is stamped as the reminder too
+    (`run_ready_notices`), so no copy gets both within the hour.
+    """
+    told = _put_aside_for_patrons(db).filter(
+        Pickup.patron_notified_at.isnot(None), Pickup.lapsing_notified_at.is_(None)
+    )
+    return lending.lapsing_on_the_counter(told, now, timedelta(days=days)).all()
+
+
+def due_soon_for_patrons(db: Session, now: datetime, days: int) -> list[Loan]:
+    """Open loans to a patron falling due within `days`, not yet told, **private Books included**.
+
+    The overdue notice's selection turned forward: `due_for_patrons` takes a
+    loan once `due_at` has passed, this one up to then, so a loan is never in
+    both. **Never a reading room loan** (owner, Q252): it is for the day, and
+    the desk sees it at closing. A loan claimed returned is not chased, nor one
+    on a trashed Book: `_open_loan_clauses`, shared with the overdue notice.
+
+    **Told once, and again after a renewal**: a renewal moves the date, so the
+    loan is due soon again and told again. A closed day reschedule moves the
+    date later without a second mail, so the patron returns a day early at worst.
+    """
+    return (
+        db.query(Loan)
+        .join(Book, Loan.book_id == Book.id)
+        .options(joinedload(Loan.book))
+        .filter(
+            *_open_loan_clauses(),
+            Loan.due_at > now,
+            Loan.due_at <= now + timedelta(days=days),
+            Loan.loaned_to_patron_id.isnot(None),
+            Loan.in_building.is_(False),
+            Loan.due_soon_notified_at.is_(None) | (Loan.renewed_at > Loan.due_soon_notified_at),
+        )
+        .order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id)
+        .all()
+    )
+
+
+async def run_ready_notices(db: Session) -> int:
+    """Mail each patron the pickups now ready for them, stamp what was delivered, and say how many.
+
+    **Stamped after every send, never between**, for `_count_notices`' reason:
+    a write between mails would hold SQLite's one write lock across the next
+    SMTP conversation. A pickup whose mail failed stays unstamped and is tried
+    on the next run, until it is collected or lapses. The price: a crash or a
+    failed commit after the sends leaves the whole batch unstamped, so the next
+    run mails it again.
+
+    **The stamp is one statement over the ids, never the loaded objects.** A
+    pickup deleted while the mails go out (`patrons.erase`, a purged Book) would
+    make an ORM flush match no row and raise `StaleDataError`, losing every
+    stamp, so the next run would mail the whole batch again. The statement
+    stamps what is still there and passes over what is not.
+
+    **A copy already inside the lapsing lead is stamped as reminded too**: its
+    ready mail named the last day, and the lapsing notice would repeat it within
+    the hour.
+    """
+    if not settings_store.get_bool(db, SettingKey.PICKUP_PATRON_MAIL_ENABLED):
+        return 0
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ready = ready_for_patrons(db, now)
+    if not ready:
+        return _nothing_to_send(db, OverdueSender.PICKUP_READY)
+    delivered = await _mail_each_patron(db, now, OverdueSender.PICKUP_READY, ready, "ready", _pickup_entry)
+    within = lending.lapses_within(now, timedelta(days=lapsing_lead_days(db)))
+    db.execute(
+        update(Pickup)
+        .where(Pickup.id.in_(delivered))
+        .values(
+            patron_notified_at=now,
+            lapsing_notified_at=case((within, now), else_=Pickup.lapsing_notified_at),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    return len(delivered)
+
+
+async def run_lapsing_notices(db: Session) -> int:
+    """Remind each patron of the ready copies about to lapse, stamp what was delivered, and say how many.
+
+    Under the ready notice's switch (owner, Q251), and stamped as
+    `run_ready_notices` stamps, for its reasons.
+    """
+    if not settings_store.get_bool(db, SettingKey.PICKUP_PATRON_MAIL_ENABLED):
+        return 0
+    now = datetime.now(UTC).replace(tzinfo=None)
+    lapsing = lapsing_for_patrons(db, now, lapsing_lead_days(db))
+    if not lapsing:
+        return _nothing_to_send(db, OverdueSender.PICKUP_LAPSING)
+    delivered = await _mail_each_patron(
+        db, now, OverdueSender.PICKUP_LAPSING, lapsing, "lapsing", _pickup_entry
+    )
+    db.execute(
+        update(Pickup)
+        .where(Pickup.id.in_(delivered))
+        .values(lapsing_notified_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    return len(delivered)
+
+
+async def run_due_soon_notices(db: Session) -> int:
+    """Mail each patron the loans falling due soon, stamp what was delivered, and say how many.
+
+    Under its own switch, off by default (owner, Q252), and stamped as
+    `run_ready_notices` stamps, for its reasons.
+    """
+    if not settings_store.get_bool(db, SettingKey.DUE_SOON_PATRON_MAIL_ENABLED):
+        return 0
+    now = datetime.now(UTC).replace(tzinfo=None)
+    loans = due_soon_for_patrons(db, now, due_soon_days(db))
+    if not loans:
+        return _nothing_to_send(db, OverdueSender.DUE_SOON)
+    delivered = await _mail_each_patron(db, now, OverdueSender.DUE_SOON, loans, "dueSoon", _due_entry)
+    db.execute(
+        update(Loan)
+        .where(Loan.id.in_(delivered))
+        .values(due_soon_notified_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    return len(delivered)
+
+
+def _nothing_to_send(db: Session, sender: OverdueSender) -> int:
+    """A notice's run that selected nothing: drop a standing `NO_ADDRESS` for `sender`, and send none.
+
+    **Only that reason, and only for these three.** An unaddressed patron's rows
+    age out of a notice's selection (a pickup lapses, a loan leaves the due soon
+    window), and `record_run` records only attempted senders, so without this
+    the row stays broken on the Home banner after its cause has gone, until a
+    run mails everybody it selects. A server failure is about the mail server,
+    of which an empty selection says nothing, so it stays. The overdue notice
+    is left out: its rows do not age out.
+    """
+    entry = settings_store.get_json(db, SettingKey.SENDER_HEALTH).get(sender.value)
+    if isinstance(entry, dict) and entry.get("reason") == OverdueNotifyReason.NO_ADDRESS.value:
+        forget_health(db, sender)
+        db.commit()
+    return 0
+
+
+async def _mail_each_patron[Row: (Pickup, Loan)](
+    db: Session,
+    now: datetime,
+    sender: OverdueSender,
+    rows: list[Row],
+    keys: str,
+    entry: Callable[[mail_text.Voice, Row, tzinfo], mail_text.Said],
+) -> list[int]:
+    """Send each patron their own group of `rows`, written from `keys`; the ids of the rows delivered.
+
+    **Ids, taken as each send succeeds, never the rows.** The tally and the
+    record after the sends flush, and a row another session deleted meanwhile
+    (`patrons.erase`, a purged Book) then raises `ObjectDeletedError` when its
+    id is read, losing every stamp, so the next run mails the batch again.
+
+    **Recorded and counted as the overdue notice is** (owner, Q253): each send
+    through `_tried_send` under `sender`, then one `_patron_entry` into the
+    health record (`record_run`) and one tally per attempt (`_count_notices`),
+    both after the last send for `_count_notices`' reason, and committed with
+    the caller's stamps.
+
+    **A failure about one address goes on to the next patron; any other stops
+    the run**, by `_about_this_patron`, for `_mail_patrons`' reason: a server
+    that is down or refuses the login would fail the same way for every patron.
+    A patron with no usable address is skipped and reported as `NO_ADDRESS`,
+    as the overdue notice reports one.
+    """
+    voice = mail_text.voice(db)
+    zone = fees.zone(db) or UTC
+    patrons = {patron.id: patron for patron in db.query(Patron).filter(Patron.id.in_(_patron_ids(rows)))}
+    delivered: list[int] = []
+    failures: list[dict[str, Any]] = []
+    tried: _Tried = []
+    unaddressed = 0
+    for group in _each_patrons(rows):
+        patron = patrons.get(group[0].loaned_to_patron_id or 0)
+        address = _patron_address(patron)
+        if patron is None or address is None:
+            unaddressed += len(group)
+            continue
+        lines = [entry(voice, row, zone) for row in group]
+        outcome, error = await _tried_send(
+            sender,
+            db,
+            {"text": _notice_text(voice, patron, keys, lines)},
+            mail_text.counted(voice, f"{keys}.subject", len(lines)),
+            tried,
+            loans=len(group),
+            skipped_private=0,
+            voice=voice,
+            to=address,
+        )
+        if outcome["sent"]:
+            delivered += [row.id for row in group]
+            continue
+        failures.append(outcome)
+        if not _about_this_patron(error, address):
+            break
+    _count_notices(db, now, tried)
+    record_run(db, {"senders": [_patron_entry(sender, len(rows), unaddressed, failures)]}, now)
+    return delivered
+
+
+def _patron_ids(rows: list[Pickup] | list[Loan]) -> set[int]:
+    return {row.loaned_to_patron_id for row in rows if row.loaned_to_patron_id is not None}
+
+
+def _each_patrons[Row: (Pickup, Loan)](rows: list[Row]) -> list[list[Row]]:
+    """`rows` cut into one list per patron, in the order the selection gave."""
+    groups: dict[int | None, list[Row]] = {}
+    for row in rows:
+        groups.setdefault(row.loaned_to_patron_id, []).append(row)
+    return list(groups.values())
+
+
+def _patron_address(patron: Patron | None) -> str | None:
+    """The patron's own address when this app will put it in an envelope.
+
+    Checked here as well as when a patron is written, because a restore or a
+    hand edit can put anything in the column, and a malformed address is a
+    notice nobody can send: never mailed to a guess.
+    """
+    address = (patron.email or "").strip() if patron else ""
+    return address if mailer.looks_like_address(address) else None
+
+
+def _notice_text(
+    voice: mail_text.Voice, patron: Patron, keys: str, lines: list[mail_text.Said]
+) -> mail_text.Said:
+    """A patron notice as plain text: greeting, the intro from `keys`, one line per row, the ask, a closing.
+
+    No subject line carries a title, for `_subject`'s reason; the body goes to
+    the patron alone.
+    """
+    name = patron.full_name
+    greeting = (
+        mail_text.say(voice, "patron.greeting", name=mail_text.datum(name))
+        if name
+        else mail_text.say(voice, "patron.greetingUnnamed")
+    )
+    return mail_text.lines(
+        [
+            greeting,
+            "",
+            mail_text.counted(voice, f"{keys}.intro", len(lines)),
+            "",
+            *lines,
+            "",
+            mail_text.counted(voice, f"{keys}.ask", len(lines)),
+            *mail_text.closing(voice, keys),
+        ]
+    )
+
+
+def _pickup_entry(voice: mail_text.Voice, pickup: Pickup, zone: tzinfo) -> mail_text.Said:
+    """One copy put aside and the last day to collect it, for the ready and the lapsing notice."""
+    return mail_text.say(
+        voice,
+        "ready.entry",
+        title=_title(voice, pickup.book),
+        until=mail_text.long_date(voice, _last_day(pickup.expires_at, zone)),
+    )
+
+
+def _due_entry(voice: mail_text.Voice, loan: Loan, zone: tzinfo) -> mail_text.Said:
+    """One loan and the day it falls due, where the library is, for the due soon notice.
+
+    `due_at` is never None here: `due_soon_for_patrons` selects a date ahead.
+    """
+    due = (loan.due_at or datetime.now(UTC).replace(tzinfo=None)).replace(tzinfo=UTC).astimezone(zone)
+    return mail_text.say(
+        voice, "dueSoon.entry", title=_title(voice, loan.book), due=mail_text.long_date(voice, due.date())
+    )
+
+
+def _title(voice: mail_text.Voice, book: Book | None) -> mail_text.Datum | mail_text.Said:
+    return mail_text.datum(book.title) if book and book.title else mail_text.say(voice, "overdue.untitled")
+
+
+def _last_day(expires_at: datetime | None, zone: tzinfo) -> date:
+    """The last day a copy can be collected, where the library is.
+
+    **One second before `expires_at`, not `expires_at` itself.** Without opening
+    hours `circulation.ready_until` sets midnight at the start of the day after
+    the last one, whose date is a day too late; with hours it sets closing time
+    on the last day, which a second does not move. `ck_pickups_ready_until`
+    gives every ready row a date, so the None branch is never reached from
+    `ready_for_patrons`; it is there for the type.
+    """
+    moment = (expires_at or datetime.now(UTC).replace(tzinfo=None)) - timedelta(seconds=1)
+    return moment.replace(tzinfo=UTC).astimezone(zone).date()
+
+
+#: A purge the ticker runs on its beat: given a session and the naive UTC now,
+#: it flushes and the ticker commits.
+Purge = Callable[[Session, datetime], None]
+
+
+async def ticker(*purges: Purge) -> None:
+    """Run the digest and the patron notices once an hour, forever, and each of `purges` after them.
+
+    **The purges are handed in by `main.lifespan`, never imported here.**
+    `patron_access.purge` is one, and `patron_access` imports `accounts`,
+    which reaches this module through `fees` and `lending`; an import here
+    closes that ring, and the process dies at import with a partially
+    initialised `accounts`.
 
     **One process, one ticker.** The Dockerfile's CMD is a single uvicorn with
     no `--workers`, so there is exactly one of these and no double-send. That
@@ -1428,20 +2378,140 @@ async def ticker() -> None:
     container log. `run_digest` records every run itself, so this caller and
     `POST /api/loans/overdue/notify` both leave the same record rather than one
     of them racing the other to it.
+
+    **Each chore leaves a heartbeat** (`_beat`), success or failure, so the
+    statistics page can tell a ticker that stopped from one that fails (SYS3).
+    A purge beats under its module's name, a `Ticker` member.
     """
     while True:
         await asyncio.sleep(TICK_SECONDS)
-        try:
-            with SessionLocal() as db:
-                await run_digest(db)
-        except errors.DATABASE_ERRORS as error:
-            # The type, the constraint and the frames, never the driver's
-            # message, which on Postgres can quote the row: see
-            # `errors.database_error_summary`.
-            logger.error(
-                "The overdue ticker failed a run: %s\n%s",
-                errors.database_error_summary(error),
-                errors.frames(error),
-            )
-        except Exception:
-            logger.exception("The overdue ticker failed a run")
+        _beat(Ticker.OVERDUE.value, await _digest_once())
+        _beat(Ticker.PICKUP_READY.value, await _notice_once(run_ready_notices, "ready"))
+        _beat(Ticker.PICKUP_LAPSING.value, await _notice_once(run_lapsing_notices, "lapsing"))
+        _beat(Ticker.DUE_SOON.value, await _notice_once(run_due_soon_notices, "due soon"))
+        _beat(Ticker.PRUNE.value, _prune_loan_history())
+        for purge in purges:
+            _beat(purge.__module__, _run_purge(purge))
+
+
+async def _digest_once() -> bool:
+    """One digest run on the ticker's beat, and whether it succeeded.
+
+    Swallowed and logged for the reason `ticker` gives. A cancellation is not
+    an `Exception`, so stopping the task still stops it.
+    """
+    try:
+        with SessionLocal() as db:
+            await run_digest(db)
+    except errors.DATABASE_ERRORS as error:
+        # The type, the constraint and the frames, never the driver's
+        # message, which on Postgres can quote the row: see
+        # `errors.database_error_summary`.
+        logger.error(
+            "The overdue ticker failed a run: %s\n%s",
+            errors.database_error_summary(error),
+            errors.frames(error),
+        )
+        return False
+    except Exception:
+        logger.exception("The overdue ticker failed a run")
+        return False
+    return True
+
+
+async def _notice_once(run: Callable[[Session], Awaitable[int]], name: str) -> bool:
+    """One run of a patron notice on the ticker's beat, and whether it succeeded.
+
+    **Its own session and its own try**, after the digest's, for
+    `_prune_loan_history`'s reason: no chore may stop another. Swallowed and
+    logged for the reason `ticker` gives.
+    """
+    try:
+        with SessionLocal() as db:
+            await run(db)
+    except errors.DATABASE_ERRORS as error:
+        logger.error(
+            "The %s notice failed a run: %s\n%s",
+            name,
+            errors.database_error_summary(error),
+            errors.frames(error),
+        )
+        return False
+    except Exception:
+        logger.exception("The %s notice failed a run", name)
+        return False
+    return True
+
+
+def _beat(name: str, ok: bool) -> None:
+    """Record one chore's run (`settings_store.record_beat`) in its own session.
+
+    **Swallowed and logged**, the name lookup included: a heartbeat that raised
+    would end the ticker it reports on, and a purge from a module `Ticker` has
+    no member for is a missing beat, never a stopped ticker.
+    """
+    try:
+        with SessionLocal() as db:
+            settings_store.record_beat(db, Ticker(name), datetime.now(UTC).replace(tzinfo=None), ok=ok)
+            db.commit()
+    except errors.DATABASE_ERRORS as error:
+        logger.error(
+            "The heartbeat of %s was not recorded: %s\n%s",
+            name,
+            errors.database_error_summary(error),
+            errors.frames(error),
+        )
+    except Exception:
+        logger.exception("The heartbeat of %s was not recorded", name)
+
+
+def _prune_loan_history() -> bool:
+    """Delete the returned loans the retention no longer keeps, on the ticker's beat.
+
+    **Its own session and its own try**, after the digest's: a digest that
+    failed must not stop history being pruned, and a prune that failed must not
+    stop the next digest. Swallowed and logged for the reason `ticker` gives.
+    What may be deleted, and that nothing is until an admin applied a period,
+    is `circulation.prune`'s. Whether it succeeded is the heartbeat's.
+    """
+    try:
+        with SessionLocal() as db:
+            circulation.prune(db, datetime.now(UTC).replace(tzinfo=None))
+            db.commit()
+    except errors.DATABASE_ERRORS as error:
+        logger.error(
+            "The loan history prune failed a run: %s\n%s",
+            errors.database_error_summary(error),
+            errors.frames(error),
+        )
+        return False
+    except Exception:
+        logger.exception("The loan history prune failed a run")
+        return False
+    return True
+
+
+def _run_purge(purge: Purge) -> bool:
+    """Run one purge on the ticker's beat, and say whether it succeeded.
+
+    **Its own session and its own try**, for `_prune_loan_history`'s reason:
+    no purge may stop another, the prune or the next digest. What goes is the
+    purge's own.
+    """
+    name = f"{purge.__module__}.{purge.__qualname__}"
+    try:
+        with SessionLocal() as db:
+            purge(db, datetime.now(UTC).replace(tzinfo=None))
+            db.commit()
+    except errors.DATABASE_ERRORS as error:
+        logger.error(
+            "The purge %s failed a run: %s\n%s",
+            name,
+            errors.database_error_summary(error),
+            errors.frames(error),
+        )
+        return False
+    except Exception:
+        logger.exception("The purge %s failed a run", name)
+        return False
+    return True

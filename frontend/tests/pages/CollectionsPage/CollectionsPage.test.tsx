@@ -29,7 +29,7 @@ describe("CollectionsPage", () => {
     api.on("/api/collections", {
       body: [makeCollection({ name: "Ebooks", book_count: 12 })],
     });
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
 
     expect(await screen.findByText("Ebooks")).toBeInTheDocument();
     expect(screen.getByText("12 books")).toBeInTheDocument();
@@ -37,7 +37,7 @@ describe("CollectionsPage", () => {
 
   it("says when there are none", async () => {
     api.on("/api/collections", { body: [] });
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
 
     expect(await screen.findByText("No collections yet")).toBeInTheDocument();
   });
@@ -45,7 +45,7 @@ describe("CollectionsPage", () => {
   it("creates one from the name typed in", async () => {
     api.on("/api/collections", { body: [] });
     api.on("/api/collections", { body: makeCollection() }, "POST");
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("No collections yet");
 
     await userEvent.type(screen.getByLabelText("Name"), "Sold");
@@ -69,7 +69,7 @@ describe("CollectionsPage", () => {
         }),
       "POST",
     );
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("No collections yet");
 
     await userEvent.type(screen.getByLabelText("Name"), "Sold");
@@ -90,7 +90,7 @@ describe("CollectionsPage", () => {
 
   it("refuses to send a name of only spaces", async () => {
     api.on("/api/collections", { body: [] });
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("No collections yet");
 
     await userEvent.type(screen.getByLabelText("Name"), "   ");
@@ -104,7 +104,7 @@ describe("CollectionsPage", () => {
     // The button refuses it above; the form refuses it as well, for a submit
     // that does not go through the button.
     api.on("/api/collections", { body: [] });
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("No collections yet");
     const box = screen.getByLabelText("Name");
     fireEvent.change(box, { target: { value: "   " } });
@@ -137,7 +137,7 @@ describe("CollectionsPage", () => {
       },
       "POST",
     );
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("Ebooks");
 
     await userEvent.type(screen.getByLabelText("Name"), "ebooks");
@@ -156,7 +156,7 @@ describe("CollectionsPage", () => {
     });
     api.on(/\/api\/collections\/7$/, { body: makeCollection() }, "PATCH");
     vi.spyOn(window, "prompt").mockReturnValue("Digital");
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("Ebooks");
 
     await userEvent.click(screen.getByRole("button", { name: "Rename" }));
@@ -166,13 +166,45 @@ describe("CollectionsPage", () => {
     });
   });
 
+  it("lets an admin mark one not for loan", async () => {
+    api.on("/api/collections", {
+      body: [makeCollection({ id: 7, name: "Reference" })],
+    });
+    api.on(
+      /\/api\/collections\/7\/access$/,
+      { body: makeCollection({ id: 7, access: "reserved" }) },
+      "PUT",
+    );
+    renderWithProviders(<CollectionsPage isAdmin={true} />);
+    await screen.findByText("Reference");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Mark not for loan" }),
+    );
+
+    const sent = expectRequest(api, "/api/collections/7/access", "PUT");
+    expect(sent.body).toEqual({ access: "reserved" });
+  });
+
+  it("offers a member no mark to set", async () => {
+    api.on("/api/collections", {
+      body: [makeCollection({ id: 7, name: "Reference" })],
+    });
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
+    await screen.findByText("Reference");
+
+    expect(
+      screen.queryByRole("button", { name: "Mark not for loan" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("deletes one only after the confirmation names the count", async () => {
     api.on("/api/collections", {
       body: [makeCollection({ id: 7, name: "Ebooks", book_count: 214 })],
     });
     api.on(/\/api\/collections\/7$/, { status: 204 }, "DELETE");
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("Ebooks");
 
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -195,7 +227,7 @@ describe("CollectionsPage", () => {
       "DELETE",
     );
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("Ebooks");
 
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -218,7 +250,7 @@ describe("CollectionsPage", () => {
       "DELETE",
     );
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
     await screen.findByText("Ebooks");
 
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -228,7 +260,7 @@ describe("CollectionsPage", () => {
 
   it("surfaces a failure to load", async () => {
     api.on("/api/collections", { status: 500, body: { detail: "Nope" } });
-    renderWithProviders(<CollectionsPage />);
+    renderWithProviders(<CollectionsPage isAdmin={false} />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Nope");
   });
@@ -253,7 +285,10 @@ describe("CollectionsPage over any answer the schema permits", () => {
         fc.gen(),
         async (answers) => {
           try {
-            const rendered = await overSchema(<CollectionsPage />, answers);
+            const rendered = await overSchema(
+              <CollectionsPage isAdmin={true} />,
+              answers,
+            );
             expect(rendered.problems).toEqual([]);
             return rendered;
           } finally {

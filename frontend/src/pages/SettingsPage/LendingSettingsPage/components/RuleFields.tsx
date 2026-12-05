@@ -1,0 +1,246 @@
+import { useState } from "react";
+
+import type { LoanRuleIn, ShelfTermsIn } from "../../../../api/generated/model";
+import { ApiError } from "../../../../api/mutator";
+import { Button } from "../../../../components";
+import {
+  useTranslation,
+  type MessageKey,
+  type Translate,
+} from "../../../../i18n";
+
+/** A whole number field read as null when blank, which the rule reads as "none". */
+export function asCount(text: string): number | null {
+  const trimmed = text.trim();
+  return trimmed === "" ? null : Number(trimmed);
+}
+
+export function asText(value: number | null | undefined): string {
+  return value === null || value === undefined ? "" : String(value);
+}
+
+export function NumberField({
+  label,
+  value,
+  onChange,
+  min = 0,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  min?: number;
+}) {
+  return (
+    <label className="block">
+      <span className="text-sm">{label}</span>
+      <input
+        type="number"
+        min={min}
+        step={1}
+        className="w-full rounded-lg border border-paper-300 p-2"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
+  );
+}
+
+/** The `detail.code` of each terms refusal these cards word, from routers/loans.py. */
+const REFUSALS: Partial<Record<string, MessageKey>> = {
+  category_retired: "fees.categories.retired",
+  terms_changed_meanwhile: "settings.loanTerms.changedMeanwhile",
+};
+
+/**
+ * A terms write's refusal in the reader's language where its code is known,
+ * else as it came. One home for the terms per category and per collection, so
+ * a code worded for one is worded for both.
+ */
+export function termsRefusal(error: unknown, t: Translate): unknown {
+  if (!(error instanceof ApiError) || error.code === undefined) return error;
+  const known = REFUSALS[error.code];
+  return known === undefined ? error : new Error(t(known));
+}
+
+/** The boxes as typed. */
+interface Boxes {
+  period: string;
+  renewals: string;
+  limit: string;
+  requests: string;
+}
+
+/** The boxes as the server takes them: the item half, and the two borrower limits. */
+interface Read {
+  item: ShelfTermsIn;
+  limit: number | null;
+  requests: number | null;
+}
+
+/** A box as a whole number of at least `least`, null when blank, undefined when neither. */
+function readCount(text: string, least: number): number | null | undefined {
+  const value = asCount(text);
+  if (value === null) return null;
+  return Number.isInteger(value) && value >= least ? value : undefined;
+}
+
+/**
+ * The boxes read, or null where one holds what the server refuses: a period
+ * or a limit under 1, renewals under 0, or a fraction. Refused here so the
+ * reader gets a sentence in their language rather than pydantic's English 422.
+ * Blank renewals read as none.
+ */
+function readBoxes(boxes: Boxes): Read | null {
+  const period = readCount(boxes.period, 1);
+  const renewals = readCount(boxes.renewals, 0);
+  const limit = readCount(boxes.limit, 1);
+  const requests = readCount(boxes.requests, 1);
+  const counts = [period, renewals, limit, requests];
+  if (counts.includes(undefined)) return null;
+  return {
+    item: { loan_period_days: period ?? null, renewals_allowed: renewals ?? 0 },
+    limit: limit ?? null,
+    requests: requests ?? null,
+  };
+}
+
+/**
+ * The period and renewals boxes, and the two limit boxes where `withLimit`, started
+ * from `rule` and saved whole once every box reads. One home for how a box is
+ * read, so the terms per category and per collection cannot read one apart.
+ */
+function TermsBoxes({
+  rule,
+  withLimit,
+  isSaving,
+  saveLabel,
+  onSave,
+}: {
+  rule: ShelfTermsIn & {
+    max_concurrent_loans?: number | null;
+    max_open_requests?: number | null;
+  };
+  withLimit: boolean;
+  isSaving: boolean;
+  saveLabel: string;
+  onSave: (read: Read) => void;
+}) {
+  const { t } = useTranslation();
+  const [boxes, setBoxes] = useState<Boxes>({
+    period: asText(rule.loan_period_days),
+    renewals: asText(rule.renewals_allowed),
+    limit: asText(rule.max_concurrent_loans),
+    requests: asText(rule.max_open_requests),
+  });
+  const [unreadable, setUnreadable] = useState(false);
+  const box = (name: keyof Boxes) => (value: string) =>
+    setBoxes({ ...boxes, [name]: value });
+
+  function save() {
+    const read = readBoxes(boxes);
+    setUnreadable(read === null);
+    if (read !== null) onSave(read);
+  }
+
+  return (
+    <div className="space-y-2">
+      <NumberField
+        label={t("settings.circulation.period")}
+        value={boxes.period}
+        onChange={box("period")}
+        min={1}
+      />
+      <NumberField
+        label={t("settings.circulation.renewals")}
+        value={boxes.renewals}
+        onChange={box("renewals")}
+      />
+      {withLimit && (
+        <>
+          <NumberField
+            label={t("settings.circulation.limit")}
+            value={boxes.limit}
+            onChange={box("limit")}
+            min={1}
+          />
+          <NumberField
+            label={t("settings.circulation.requestLimit")}
+            value={boxes.requests}
+            onChange={box("requests")}
+            min={1}
+          />
+        </>
+      )}
+      <Button disabled={isSaving} onClick={save}>
+        {saveLabel}
+      </Button>
+      {unreadable && (
+        <p role="alert" className="text-sm text-danger-600">
+          {t("settings.loanTerms.unreadable")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One set of loan terms as boxes, started from `rule` and saved whole.
+ *
+ * Shared by the default terms and a category's own, so the two read and send
+ * a rule the same way. `pickup_hold_days` has no box yet and is sent back as
+ * read, so a save keeps it.
+ */
+export default function RuleFields({
+  rule,
+  isSaving,
+  saveLabel,
+  onSave,
+}: {
+  rule: LoanRuleIn;
+  isSaving: boolean;
+  saveLabel: string;
+  onSave: (rule: LoanRuleIn) => void;
+}) {
+  return (
+    <TermsBoxes
+      rule={rule}
+      withLimit
+      isSaving={isSaving}
+      saveLabel={saveLabel}
+      onSave={({ item, limit, requests }) =>
+        onSave({
+          ...item,
+          max_concurrent_loans: limit,
+          max_open_requests: requests,
+          pickup_hold_days: rule.pickup_hold_days,
+        })
+      }
+    />
+  );
+}
+
+/**
+ * A collection's or a cell's terms as boxes: the period and renewals only, as
+ * a row naming a collection carries no limit (Q194).
+ */
+export function ShelfRuleFields({
+  rule,
+  isSaving,
+  saveLabel,
+  onSave,
+}: {
+  rule: ShelfTermsIn;
+  isSaving: boolean;
+  saveLabel: string;
+  onSave: (rule: ShelfTermsIn) => void;
+}) {
+  return (
+    <TermsBoxes
+      rule={rule}
+      withLimit={false}
+      isSaving={isSaving}
+      saveLabel={saveLabel}
+      onSave={({ item }) => onSave(item)}
+    />
+  );
+}

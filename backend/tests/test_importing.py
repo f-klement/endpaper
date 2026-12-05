@@ -7,11 +7,10 @@ shapes and the Goodreads file quirks. **This file is the unit level home**,
 where a rule can be driven without a request, a file upload or a status code in
 the way. Three things it is the better place for:
 
-**The private Book oracle.** A row whose ISBN belongs to a Book this Member
-cannot see must be counted and never named. It is the one rule in this module
-that is about privacy rather than about correctness, and getting it wrong
-turns a 200 into a clean answer to "does a Book with this ISBN exist in this
-house".
+**The private Book oracle.** A row whose ISBN only a Book this Member cannot
+see holds is created as their own, and its result reads as a row nobody holds
+(owner, Q222). Getting it wrong turns a 200 into a clean answer to "does a
+Book with this ISBN exist in this house".
 
 **That an import writes only the importing Member's reading record.** Two
 Members importing their own exports of the same Book must not overwrite each
@@ -58,6 +57,7 @@ from importing import (
 )
 from models import (
     BLANK_IS_NULL,
+    BOOK_COLUMNS,
     MAX_ONLINE_LINKS_PER_BOOK,
     TITLE_MAX,
     Book,
@@ -132,9 +132,13 @@ def selects(fn) -> list[str]:
 
 
 class TestThePrivateBookOracle:
-    """A row whose ISBN belongs to a Book this Member cannot see."""
+    """A row whose ISBN only a Book this Member cannot see holds.
 
-    def test_it_is_counted_and_never_named(self, db, member, other):
+    Created as the Member's own Book, as a row nobody holds is (owner, Q222),
+    so neither a count nor a title says the hidden one exists.
+    """
+
+    def test_it_is_created_and_never_counted_or_named(self, db, member, other):
         db.add(
             Book(
                 title="Someone's Secret",
@@ -150,13 +154,9 @@ class TestThePrivateBookOracle:
             create_missing=True,
         )
 
-        assert result.created == 0
-        assert result.skipped == 1
-        assert result.unmatched_titles == []
+        assert (result.created, result.skipped, result.unmatched_titles) == (1, 0, [])
 
-    def test_nothing_is_written_for_it(self, db, member, other):
-        """Creating it would raise on the unique index, which aborts the whole
-        transaction: a 5000 row import would silently write nothing."""
+    def test_it_is_written_beside_the_hidden_book(self, db, member, other):
         db.add(
             Book(
                 title="Someone's Secret",
@@ -175,30 +175,16 @@ class TestThePrivateBookOracle:
             create_missing=True,
         )
 
-        titles = {book.title for book in db.query(Book).all()}
-        assert titles == {"Someone's Secret", "A Book That Is Fine"}
+        held = {(book.title, book.added_by_user_id) for book in db.query(Book).all()}
+        assert held == {
+            ("Someone's Secret", other.id),
+            ("Whatever They Called It", member.id),
+            ("A Book That Is Fine", member.id),
+        }
 
-    def test_the_rest_of_the_file_still_lands(self, db, member, other):
-        """One unusable row must not throw the other four thousand away."""
-        db.add(Book(title="Secret", isbn="9780441013593", added_by_user_id=other.id, is_private=True))
-        db.commit()
-
-        result = Import.for_member(db, member.id).apply(
-            parse(
-                row("Collides", isbn="9780441013593"),
-                row("Fine One", isbn="9780140449136"),
-                row("Fine Two", isbn="9780261102217"),
-            ),
-            create_missing=True,
-        )
-
-        assert result.created == 2
-        assert result.skipped == 1
-
-    def test_a_visible_book_with_the_same_isbn_is_matched_not_skipped(self, db, member):
-        """The mirror case: the same ISBN, but on a Book the Member can see, is
-        an ordinary match. Skipping it would make the privacy rule visible as a
-        difference in behaviour."""
+    def test_a_visible_book_with_the_same_isbn_is_matched_not_created(self, db, member):
+        """The mirror case: the same ISBN on a Book the Member can see is an
+        ordinary match, and the rule refuses a second Book of it."""
         db.add(Book(title="Dune", isbn="9780441013593", added_by_user_id=member.id, is_private=True))
         db.commit()
 
@@ -247,11 +233,9 @@ class TestWhichBookARowIs:
         assert (result.ambiguous, result.ambiguous_titles) == (1, ["Dune"])
         assert db.query(UserBook).count() == 0
 
-    def test_a_copy_group_takes_the_row_on_its_lowest_id(self, db, member):
-        copies = [
-            Book(title="Dune", isbn="9780441013593", copy_group="g", added_by_user_id=member.id)
-            for _ in range(2)
-        ]
+    def test_the_items_of_one_instance_take_the_row_on_the_lowest_id(self, db, member):
+        first = Book(title="Dune", isbn="9780441013593", added_by_user_id=member.id)
+        copies = [first, Book(instance=first.instance, added_by_user_id=member.id)]
         db.add_all(copies)
         db.commit()
 
@@ -328,24 +312,10 @@ class TestATitleCollisionNeverReachesAnotherMembersPrivateBook:
 
         assert recognise_stored(index, stored) == recognition.Unknown()
 
-    def test_a_work_key_hit_keeps_an_invisibly_taken_isbn_out_of_the_refusals(self, db, member, other):
-        """The conjunction that decides how much the upload preview discloses.
-
-        `recognition` asks the Shelf on both keys before it asks the whole table
-        for the ISBN. So a record whose ISBN an invisible Book holds is answered
-        `Hidden` only when the work key misses too, and every such answer is one
-        bit about a Book the member cannot see.
-
-        **That makes the count a function of the key**, which is why it is pinned
-        here: a future tightening of the fold moves records into this arm, and
-        the size of that disclosure is not a free parameter of a refactor.
-
-        **Its diagonal lives in another file**, which is worth saying because a
-        reader will not look for it there: the True branch is
-        `tests/routers/test_imports_marc.py::TestThePreviewCountsBothRefusals`,
-        over the complementary shape. Alone, this arm would pass for an index
-        that never answered `Hidden`; the pair pins the conjunction.
-        """
+    def test_a_work_key_hit_answers_whoever_else_holds_the_isbn(self, db, member, other):
+        """A record whose ISBN only an invisible Book holds is matched on its
+        work key as any record is: the hidden holder decides nothing (owner,
+        Q222)."""
         db.add(
             Book(
                 title="Someone's Secret",
@@ -504,6 +474,134 @@ class TestCreatingBooks:
         assert book.publisher == "Real Publisher"
         assert book.year == 2000
         assert book.page_count == 300
+
+
+class TestAPrivateMatchKeepsTheFileOutOfASharedDescription:
+    """Owner, Q207 and Q208: a private Book whose instance another member's
+    copy shares takes none of the file's description, and the report says so.
+    The importer's refusal is a skip, never a failed row."""
+
+    ISBN: Final = "9780441013593"
+
+    def _shared(self, db, member: User, other: User) -> Book:
+        book = Book(title="Dune", isbn=self.ISBN, is_private=True, added_by_user_id=member.id)
+        db.add(book)
+        db.flush()
+        db.add(Book(instance=book.instance, is_private=True, added_by_user_id=other.id))
+        db.commit()
+        return book
+
+    def test_the_shared_description_is_left_alone(self, db, member, other):
+        book = self._shared(db, member, other)
+
+        Import.for_member(db, member.id).apply(parse(row("Dune", isbn=self.ISBN)))
+        db.refresh(book)
+
+        assert (book.publisher, book.year, book.page_count) == (None, None, None)
+
+    def test_the_report_counts_it(self, db, member, other):
+        self._shared(db, member, other)
+
+        result = Import.for_member(db, member.id).apply(parse(row("Dune", isbn=self.ISBN)))
+
+        assert result.descriptions_withheld == 1
+
+    def test_a_private_book_its_adder_alone_describes_is_filled(self, db, member):
+        book = Book(title="Dune", isbn=self.ISBN, is_private=True, added_by_user_id=member.id)
+        db.add(book)
+        db.commit()
+
+        result = Import.for_member(db, member.id).apply(parse(row("Dune", isbn=self.ISBN)))
+        db.refresh(book)
+
+        assert (book.publisher, result.descriptions_withheld) == ("Pub", 0)
+
+    def test_a_reimport_finding_no_gap_left_counts_nothing(self, db, member, other):
+        """A member re-importing the same file weekly would otherwise hear each
+        week that a description was left as it was, its gaps long filled."""
+        book = self._shared(db, member, other)
+        book.publisher, book.year, book.page_count = "Ace", 1965, 412
+        db.commit()
+
+        result = Import.for_member(db, member.id).apply(parse(row("Dune", isbn=self.ISBN)))
+
+        assert result.descriptions_withheld == 0
+
+    def test_a_marc_match_leaves_the_shared_description_alone_and_counts_it(self, db, member, other):
+        """The door that carries the member's own file; its own `withheld`."""
+        book = self._shared(db, member, other)
+
+        result = MarcImport.for_member(db, member.id).apply(
+            one_marc_file(Record(source="marc", title="Dune", isbn=self.ISBN, publisher="Chilton"))
+        )
+        db.refresh(book)
+
+        assert (book.publisher, result.descriptions_withheld) == (None, 1)
+
+    def test_an_opds_match_leaves_the_shared_description_alone_and_counts_it(self, db, member, other):
+        book = self._shared(db, member, other)
+
+        result = OpdsImport.for_member(db, member.id).apply(
+            [held("Dune", author="Frank Herbert", isbn=self.ISBN)]
+        )
+        db.refresh(book)
+
+        assert (book.author, result.descriptions_withheld) == (None, 1)
+
+    def _import_a_heading_and_a_link(self, db, member: User) -> Book:
+        MarcImport.for_member(db, member.id).apply(
+            marc.ParsedMarc(
+                records=(
+                    Record(
+                        source="marc",
+                        title="Dune",
+                        isbn=self.ISBN,
+                        headings=(catalogue.Heading(ClassificationScheme.DDC, "813.54"),),
+                    ),
+                ),
+                skipped=0,
+                links=((catalogue.Link(url="https://a.example/dune"),),),
+            )
+        )
+        db.expire_all()
+        return db.query(Book).filter(Book.added_by_user_id == member.id).one()
+
+    def test_a_marc_match_writes_none_of_its_records_headings_or_links(self, db, member, other):
+        """Both hang off the instance, so written here they would reach the
+        other member's copy."""
+        self._shared(db, member, other)
+
+        book = self._import_a_heading_and_a_link(db, member)
+
+        assert (book.classifications, book.online_links) == ([], [])
+
+    def test_a_marc_match_its_adder_alone_describes_takes_its_headings_and_links(self, db, member):
+        db.add(Book(title="Dune", isbn=self.ISBN, is_private=True, added_by_user_id=member.id))
+        db.commit()
+
+        book = self._import_a_heading_and_a_link(db, member)
+
+        assert ([row.number for row in book.classifications], [row.url for row in book.online_links]) == (
+            ["813.54"],
+            ["https://a.example/dune"],
+        )
+
+    def test_a_public_match_never_asks_about_its_siblings(self, db, member, monkeypatch):
+        """The question is a SELECT, and a public Book's text is already as
+        wide as any sibling's: asking it per public row is a cost for nothing."""
+        asked: list[int] = []
+
+        def ask(_db, item: Book) -> bool:
+            asked.append(item.id)
+            return False
+
+        monkeypatch.setattr(importing, "describes_beyond_its_adder", ask)
+        db.add(Book(title="Dune", isbn=self.ISBN, added_by_user_id=member.id))
+        db.commit()
+
+        Import.for_member(db, member.id).apply(parse(row("Dune", isbn=self.ISBN)))
+
+        assert asked == []
 
 
 class TestEachImporterRecordsItselfAsTheOrigin:
@@ -741,7 +839,8 @@ class TestTheTagCaps:
 
         assert result.tags_dropped == 0
         carried = [
-            sorted(tag.name for tag in book.tags) for book in db.query(Book).order_by(Book.title).all()
+            sorted(tag.name for tag in book.tags)
+            for book in db.query(Book).join(Book.instance).order_by(Book.title).all()
         ]
         assert carried == [["bookclub"], ["bookclub"]]
 
@@ -802,22 +901,25 @@ class TestTheCatalogueIsReadOnce:
 
     def test_the_per_row_cost_is_one_select(self, db, member):
         db.add_all(
-            Book(title=f"Book {n}", isbn=f"978044101{n:04d}", added_by_user_id=member.id) for n in range(12)
+            Book(title=f"Book {n}", isbn=f"978044101{n:04d}", added_by_user_id=member.id) for n in range(21)
         )
         db.commit()
         member_id = member.id
 
-        def run(count):
+        def run(numbers):
             def work():
                 Import.for_member(db, member_id).apply(
-                    parse(*(row(f"Book {n}", isbn=f"978044101{n:04d}") for n in range(count)))
+                    parse(*(row(f"Book {n}", isbn=f"978044101{n:04d}") for n in numbers))
                 )
 
             return work
 
-        run(1)()  # warm up outside the measurement
-        for_one = len(selects(run(1)))
-        for_ten = len(selects(run(10)))
+        # Three disjoint sets, so every measured row is applied for the first
+        # time and writes, as a real import's rows do: the write path stays
+        # inside the slope, and whatever a flush costs once cancels.
+        run(range(10))()  # warm up outside the measurement
+        for_one = len(selects(run(range(10, 11))))
+        for_ten = len(selects(run(range(11, 21))))
 
         # **One SELECT per extra row.** The index does not make the cost flat
         # and does not claim to: `find` still issues a `db.get` for a row it
@@ -826,12 +928,12 @@ class TestTheCatalogueIsReadOnce:
         # and the status query, which were per row and are now per import.
         assert for_ten - for_one == 9, (for_one, for_ten)
 
-    def test_the_match_is_scoped_and_the_isbn_refusal_is_not(self, db, member, other):
-        """The module's most load-bearing property, and the two halves pull in
-        opposite directions on purpose.
+    def test_the_match_and_the_isbn_question_are_both_scoped(self, db, member, other):
+        """The module's most load-bearing property: another Member's Private
+        Book answers nothing, by its title or by its ISBN (owner, Q222).
 
         **Both Books need an ISBN or this test proves nothing.** Without one on
-        theirs, `Unknown` for their title is true for a reason unrelated to
+        theirs, `Unknown` for their ISBN is true for a reason unrelated to
         what it claims.
         """
         theirs = "9780441013593"
@@ -847,11 +949,7 @@ class TestTheCatalogueIsReadOnce:
         assert index.recognise(title="Theirs") == recognition.Unknown()
         assert isinstance(index.recognise(title="Elsewhere", isbn=mine), recognition.Seen)
 
-        # The refusal is deliberately wider, because it answers the uniqueness
-        # question rather than the visibility one. Without it, creating a row
-        # for their ISBN raises on the unique index and takes the whole import
-        # down.
-        assert index.recognise(title="Elsewhere", isbn=theirs) == recognition.Hidden()
+        assert index.recognise(title="Elsewhere", isbn=theirs) == recognition.Unknown()
 
 
 # ── OPDS ──────────────────────────────────────────────────────────────────────
@@ -905,6 +1003,29 @@ class TestAnOpdsSyncAssertsOwnership:
         OpdsImport.for_member(db, member.id).apply([held("Small Gods")])
 
         assert db.query(Book).one().ownership == OwnershipStatus.NOT_OWNED
+
+
+class TestAnOpdsSyncCountsWhatItAdds:
+    """Analytics A2: a copy the feed brings into stock counts as added, once."""
+
+    @staticmethod
+    def _added(db) -> int:
+        from models import TallyMonth
+
+        return sum(row.value for row in db.query(TallyMonth).filter(TallyMonth.measure == "added"))
+
+    def test_a_created_book_counts_one_addition(self, db, member):
+        OpdsImport.for_member(db, member.id).apply([held("Small Gods")])
+
+        assert self._added(db) == 1
+
+    def test_a_matched_book_confirmed_as_held_counts_one_addition(self, db, member):
+        db.add(Book(title="Small Gods", added_by_user_id=member.id, ownership=OwnershipStatus.UNKNOWN))
+        db.commit()
+
+        OpdsImport.for_member(db, member.id).apply([held("Small Gods")])
+
+        assert self._added(db) == 1
 
 
 class TestTheOpdsMatchingRuleIsTheOneImportUses:
@@ -962,8 +1083,8 @@ class TestFillingGapsAndNeverOverwriting:
         assert db.query(Book).one().author == "T. Pratchett"
 
     def test_an_isbn_is_never_written_onto_a_book_that_matched_on_its_title(self, db, member):
-        """`books.isbn` is unique across the whole table, so filling it can raise
-        on a row this Member cannot see and abort the entire sync. The record
+        """The add door refuses an ISBN any Book holds, so filling it would put
+        one past that refusal, beside a Book this Member cannot see. The record
         matched on the weaker key, which is also where it is least likely to be
         about the same book."""
         db.add(Book(title="Small Gods", added_by_user_id=member.id))
@@ -975,40 +1096,33 @@ class TestFillingGapsAndNeverOverwriting:
 
 
 class TestTheOpdsPrivateBookOracle:
-    """A record whose ISBN belongs to a Book this Member cannot see.
+    """A record whose ISBN only a Book this Member cannot see holds.
 
-    Counted with the unusable records and never named, for the reason the
-    module docstring gives: the difference between 200 and 500 would be a clean
-    answer to "does a Book with this ISBN exist in this house".
+    Created as the Member's own Book, as a record nobody holds is, so the
+    result says nothing about the hidden one (owner, Q222).
     """
 
-    def test_it_is_skipped_rather_than_raising_on_the_unique_index(self, db, member, other):
-        db.add(Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id))
+    def test_it_is_created_as_the_members_own_book(self, db, member, other):
+        hidden = Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id)
+        db.add(hidden)
         db.commit()
 
         result = OpdsImport.for_member(db, member.id).apply([held("Small Gods", isbn="9780552152976")])
 
-        assert (result.created, result.skipped) == (0, 1)
+        assert (result.created, result.skipped) == (1, 0)
+        created = db.query(Book).filter(Book.id != hidden.id).one()
+        assert (created.title, created.added_by_user_id) == ("Small Gods", member.id)
 
-    def test_its_title_is_never_reported(self, db, member, other):
+    def test_its_result_is_the_result_of_a_record_nobody_holds(self, db, member, other):
+        """Every count and list, against a run whose ISBN no Book holds, so no
+        field added later can tell the two apart either."""
         db.add(Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id))
         db.commit()
 
-        result = OpdsImport.for_member(db, member.id).apply([held("Small Gods", isbn="9780552152976")])
+        hidden = OpdsImport.for_member(db, member.id).apply([held("Small Gods", isbn="9780552152976")])
+        nobody = OpdsImport.for_member(db, member.id).apply([held("Good Omens", isbn="9780441013593")])
 
-        assert result.unmatched_titles == []
-
-    def test_the_rest_of_the_feed_still_arrives(self, db, member, other):
-        """One record that cannot be acted on is counted and skipped, never a
-        failed sync."""
-        db.add(Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id))
-        db.commit()
-
-        result = OpdsImport.for_member(db, member.id).apply(
-            [held("Small Gods", isbn="9780552152976"), held("Good Omens")]
-        )
-
-        assert (result.created, result.skipped) == (1, 1)
+        assert hidden == nobody
 
 
 class TestAnOpdsSyncWritesNothingPersonal:
@@ -1307,7 +1421,7 @@ def _belt_would_cut_to(name: str) -> int | None:
     widths = [
         width
         for width in (
-            getattr(Book.__table__.c[name].type, "length", None),
+            getattr(BOOK_COLUMNS[name].type, "length", None),
             *(
                 limit.max_length
                 for limit in _declared_limits(name)
@@ -1406,17 +1520,14 @@ def one_marc_file(*records: Record, skipped: int = 0) -> marc.ParsedMarc:
 
 
 class TestTheMarcPrivateBookOracle:
-    """A record whose ISBN belongs to a Book this Member cannot see.
+    """A record whose ISBN only a Book this Member cannot see holds.
 
-    **The arm this file was missing.** It was reachable only through a route,
-    where a status code and a file upload sit between the rule and the
-    assertion, while the other two importers were driven here directly. The
-    refusal is one function now, so the three arms are the same rule read three
-    ways rather than three implementations, and this one closes the hole rather
-    than replacing what is already in `tests/routers/test_imports_marc.py`.
+    Driven here directly, as the other two importers are, rather than only
+    through a route, where a status code and a file upload sit between the rule
+    and the assertion. Created as the Member's own Book (owner, Q222).
     """
 
-    def test_it_is_skipped_rather_than_raising_on_the_unique_index(self, db, member, other):
+    def test_it_is_created_and_not_counted_skipped(self, db, member, other):
         db.add(Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id))
         db.commit()
 
@@ -1424,36 +1535,23 @@ class TestTheMarcPrivateBookOracle:
             one_marc_file(catalogued("Small Gods", author="T Pratchett", isbn="9780552152976"))
         )
 
-        assert (result.created, result.skipped) == (0, 1)
+        assert (result.created, result.skipped) == (1, 0)
 
-    def test_its_title_is_never_reported(self, db, member, other):
-        db.add(Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id))
+    def test_the_hidden_book_is_left_as_it_was(self, db, member, other):
+        hidden = Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id)
+        db.add(hidden)
         db.commit()
 
-        result = MarcImport.for_member(db, member.id).apply(
+        MarcImport.for_member(db, member.id).apply(
             one_marc_file(catalogued("Small Gods", author="T Pratchett", isbn="9780552152976"))
         )
 
-        assert result.unmatched_titles == []
+        db.refresh(hidden)
+        assert (hidden.title, hidden.is_private, hidden.added_by_user_id) == ("Hidden", True, other.id)
 
-    def test_the_rest_of_the_file_still_lands(self, db, member, other):
-        """One record that cannot be acted on is counted and skipped, never a
-        failed transfer."""
-        db.add(Book(title="Hidden", isbn="9780552152976", is_private=True, added_by_user_id=other.id))
-        db.commit()
-
-        result = MarcImport.for_member(db, member.id).apply(
-            one_marc_file(
-                catalogued("Small Gods", author="T Pratchett", isbn="9780552152976"),
-                catalogued("Good Omens", author="T Pratchett"),
-            )
-        )
-
-        assert (result.created, result.skipped) == (1, 1)
-
-    def test_a_visible_book_with_the_same_isbn_is_matched_not_skipped(self, db, member):
-        """The refusal is about what the Member cannot see, never about the
-        ISBN being known."""
+    def test_a_visible_book_with_the_same_isbn_is_matched_not_created(self, db, member):
+        """The rule is about what the Member can see: a visible holder is the
+        record's Book."""
         db.add(Book(title="Small Gods", isbn="9780552152976", added_by_user_id=member.id))
         db.commit()
 
@@ -1547,35 +1645,8 @@ class TestTheSpine:
     say what the rule is, in the one place it is now written.
     """
 
-    def test_a_hidden_holder_is_counted_and_never_created(self):
-        tally = importing._Tally()
-
-        assert _settle(recognition.Hidden(), tally) is None
-        assert (tally.unmatched_private, tally.created) == (1, 0)
-
-    def test_a_hidden_holder_is_never_named(self):
-        """The whole of the privacy rule: naming it answers "does a Book with
-        this ISBN exist in this house"."""
-        tally = importing._Tally()
-
-        _settle(recognition.Hidden(), tally)
-
-        assert (tally.unmatched, tally.in_trash_titles) == ([], [])
-
-    def test_a_caller_that_asked_for_no_creations_still_reports_a_hidden_holder(self):
-        """**The refusal is about the create, not about the ISBN.** With
-        nothing to create, the title came off the caller's own file and telling
-        them about it discloses nothing they did not upload. Pinned because a
-        spine that hoisted the check out of the create arm would silently turn
-        this row into a refusal and cost the CSV path its unmatched report."""
-        tally = importing._Tally()
-
-        _settle(recognition.Hidden(), tally, create_missing=False)
-
-        assert (tally.unmatched, tally.unmatched_private) == (["Small Gods"], 0)
-
     def test_a_tie_is_listed_as_ambiguous_and_nothing_is_created(self):
-        """The owner's ruling of 2026-10-17: a tie the copy group rule does not
+        """The owner's ruling of 2026-10-17: a tie the one instance rule does not
         settle is no answer, even where the caller asked for creations. Listed
         apart from the unmatched rows, which the catalogue does not hold."""
         tally = importing._Tally()
@@ -1591,7 +1662,7 @@ class TestTheSpine:
         _settle(recognition.InTrash(frozenset({1})), tally)
 
         assert (tally.in_trash, tally.in_trash_titles) == (1, ["Small Gods"])
-        assert (tally.unmatched, tally.unmatched_private, tally.created) == ([], 0, 0)
+        assert (tally.unmatched, tally.created) == ([], 0)
 
     def test_the_unmatched_report_stops_at_the_cap(self):
         tally = importing._Tally()
@@ -1625,7 +1696,7 @@ class TestTheSpine:
 
         assert book is matched
         assert filled == [matched]
-        assert (tally.matched, tally.unmatched_private) == (1, 0)
+        assert (tally.matched, tally.created) == (1, 0)
 
 
 #: Each importer applying one record that names Small Gods, as a session and a
@@ -2206,7 +2277,7 @@ class TestEveryImporterCreatesThroughTheSpine:
     this class. A construction here that is not an importer's is still a Book
     on a path the spine does not hold.
 
-    Deleting `_settle_one`'s `Hidden` arm does not redden these: they are
+    Deleting `_settle_one`'s `InTrash` arm does not redden these: they are
     about the route, and `TestTheSpine` is about the rule. Both are needed
     and neither covers the other.
     """
@@ -3360,7 +3431,7 @@ class TestTheBeltDoesNotReadACountAsAWidth:
 #: One matched Book per importer, each with a column its file fills, stored as
 #: the empty string rather than as NULL. The column is the importer's own: CSV
 #: and MARC fill `publisher`, OPDS fills `author` and nothing else.
-_FILLS_A_GAP: Final[dict[str, tuple[str, Callable[[Book], None]]]] = {
+_FILLS_A_GAP: Final[dict[str, tuple[str, Callable[[Book], object]]]] = {
     "csv": (
         "publisher",
         lambda book: importing._fill_gaps(book, csv_import.ImportRow(title="Dune", publisher="Chilton")),
@@ -3381,7 +3452,7 @@ _FILLS_A_GAP: Final[dict[str, tuple[str, Callable[[Book], None]]]] = {
 
 
 #: The same three fills, each file carrying `""` for the importer's column.
-_SENDS_AN_EMPTY_STRING: Final[dict[str, Callable[[Book], None]]] = {
+_SENDS_AN_EMPTY_STRING: Final[dict[str, Callable[[Book], object]]] = {
     "csv": lambda book: importing._fill_gaps(book, csv_import.ImportRow(title="Dune", publisher="")),
     "marc": lambda book: importing._fill_marc_gaps(book, stored_record(Record(title="Dune", publisher=""))),
     "opds": lambda book: importing._fill_opds_gaps(book, stored_record(Record(title="Dune", author=""))),
@@ -3399,7 +3470,8 @@ class TestAStoredEmptyStringIsAGapToEveryImporter:
         book = Book(title="Dune", ownership=OwnershipStatus.OWNED)
         # Loaded rather than constructed: `Book`'s hook nulls a blank on
         # construction, and a row from before revision d3f8a1c6b250 still holds one.
-        set_committed_value(book, column, "")
+        # On the instance, because every column these importers fill describes it.
+        set_committed_value(book.instance, column, "")
 
         fill(book)
 
@@ -3459,6 +3531,16 @@ class TestTheLinkCapCountsWhatThisImportAlreadyAdded:
         importing._keep_links(book, [catalogue.Link(url=f"https://b.example/{n}") for n in range(5)], db)
         db.flush()
 
-        assert db.query(OnlineLink).filter(OnlineLink.book_id == book.id).count() == (
+        assert db.query(OnlineLink).filter(OnlineLink.instance_id == book.instance_id).count() == (
             MAX_ONLINE_LINKS_PER_BOOK
         )
+
+
+class TestHarvestKeysAnswer:
+    """What a key answers, from the identifiers it holds; reading them is
+    `tests/routers/test_imports_harvest.py`'s."""
+
+    def test_two_books_under_one_identifier_are_tied(self):
+        keys = importing.HarvestKeys({"oai:x:1": {3, 4}}, {})
+
+        assert keys.answer("oai:x:1") == recognition.Tied(frozenset({3, 4}))

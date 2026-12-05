@@ -40,6 +40,7 @@ deployment that filters egress has to allow it, or every pull ends
 import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -583,7 +584,7 @@ async def check(secret: str) -> ReadwiseOutcome | None:
     `/api/v2/auth/` answers 204 for a good token and 401 for a bad one.
     """
     try:
-        answer = await fetch.get_once(_AUTH, credential=Token(secret))
+        answer = await fetch.get_once(_AUTH, credential=Token(secret), door=fetch.Door.SHIPPED)
     except httpx.HTTPError as failure:
         logger.warning("Readwise could not be reached to check a token: %s", failure)
         return ReadwiseOutcome.UNAVAILABLE
@@ -690,12 +691,17 @@ def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def _shipped() -> fetch.Admitted:
+    """The shipped door's client, for `sync`'s seam: Readwise's host is a module constant."""
+    return fetch.admit(fetch.Door.SHIPPED)
+
+
 async def sync(
     db: Session,
     member_id: int,
     *,
     now: datetime | None = None,
-    client: Callable[[], httpx.AsyncClient] = fetch.catalogue_client,
+    client: Callable[[], AbstractAsyncContextManager[httpx.AsyncClient]] = _shipped,
 ) -> SyncResult:
     """Pull this member's changed highlights, record how it went, and commit.
 
@@ -705,7 +711,7 @@ async def sync(
     **The cursor moves only when every page was read and applied.** A pull
     that stops keeps what it wrote, which re-running writes again unchanged.
     `client` is a seam for the catalogue client, which is the right door for a
-    host that is a module constant (`fetch.catalogue_client`).
+    host that is a module constant (`fetch.Door.SHIPPED`).
     """
     if member_id in _running:
         raise AlreadyRunning
@@ -720,7 +726,7 @@ async def _sync(
     db: Session,
     member_id: int,
     started: datetime,
-    client: Callable[[], httpx.AsyncClient],
+    client: Callable[[], AbstractAsyncContextManager[httpx.AsyncClient]],
 ) -> SyncResult:
     login = login_of(db, member_id)
     if login is None:

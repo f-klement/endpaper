@@ -5,7 +5,7 @@
  * spends running: measured across the suite, `environment` was 168s of a 245s
  * run, paid once per file.
  */
-/** Tests for src/pages/types.ts: the shared tag grouping and constants. */
+/** Tests for src/pages/types.ts: the shared tag grouping, constants and the patron draft. */
 
 import { readFileSync } from "node:fs";
 
@@ -16,21 +16,33 @@ import {
   BookFormat,
   LendingWillingness,
   Locale,
+  OwnershipStatus,
   ReadStatus,
+  RecordOrigin,
   TagCategory,
+  type PatronOut,
 } from "../../src/api/generated/model";
+import { en, type MessageKey } from "../../src/i18n/en";
 import {
   CONDITION_ORDER,
   FORMAT_ORDER,
   LENDING_ORDER,
   MODE_ORDER,
+  OWNERSHIP_ORDER,
   STATUS_ORDER,
   TAG_CATEGORY_ORDER,
   TAG_CHIP_CLASSES,
   TAG_CHIP_SELECTED,
   TAG_PILL_CLASSES,
+  BLANK_DRAFT,
+  calendarToday,
+  draftOf,
   everyOneOf,
   groupTagsByCategory,
+  hasExpired,
+  memberOriginText,
+  patronFullName,
+  patronListName,
 } from "../../src/pages/types";
 import type { ThemePreference } from "../../src/theme";
 import { makeTag, makeTagSet, resetIds } from "../factories";
@@ -265,16 +277,27 @@ describe("the copy conditions", () => {
     expect(CONDITION_ORDER).toHaveLength(new Set(CONDITION_ORDER).size);
   });
 
-  it("runs best to worst, with the provenance category last", () => {
-    // `ex_library` is not a point on the scale, so sorting it into the middle
-    // would imply it is one.
+  it("runs best to worst, then the two that are not points on the scale", () => {
+    // `ex_library` and `damaged` are not points on the scale, so sorting
+    // either into the middle would imply it is one.
     expect([...CONDITION_ORDER]).toEqual([
       BookCondition.new,
       BookCondition.good,
       BookCondition.fair,
       BookCondition.poor,
       BookCondition.ex_library,
+      BookCondition.damaged,
     ]);
+  });
+});
+
+describe("the ownerships", () => {
+  it("keeps the order in a shape this check can still read", () => {
+    const stillExhaustive: StillExhaustive<
+      OwnershipStatus,
+      typeof OWNERSHIP_ORDER
+    > = true;
+    expect(stillExhaustive).toBe(true);
   });
 });
 
@@ -410,6 +433,119 @@ describe("the lending willingness", () => {
     expect(LENDING_ORDER[0]).toBe(LendingWillingness.happy);
     expect(LENDING_ORDER[LENDING_ORDER.length - 1]).toBe(
       LendingWillingness.never,
+    );
+  });
+});
+
+const withExpiry = (expires_on: string | null) => ({ expires_on }) as PatronOut;
+
+const recorded = {
+  surname: "Lovelace",
+  given_names: "Ada",
+  card_number: "0042",
+  email: "ada@example.org",
+  phone: "020 7946 0000",
+  street: "St James's Square",
+  house_number: "12",
+  postcode: "SW1Y 4JH",
+  city: "London",
+  expires_on: "2027-03-01",
+};
+
+describe("draftOf", () => {
+  it("opens the form on the patron's category and no fees mark", () => {
+    const patron = { ...recorded, category_id: 7, fee_exempt: true };
+    expect(draftOf(patron as PatronOut)).toMatchObject({
+      category_id: "7",
+      fee_exempt: true,
+    });
+  });
+
+  it("opens the form on every field the patron has recorded", () => {
+    expect(draftOf({ ...recorded } as PatronOut)).toEqual({
+      ...recorded,
+      category_id: "",
+      fee_exempt: false,
+    });
+  });
+
+  it("opens an empty box for every optional field recorded as nothing", () => {
+    const patron = {
+      ...recorded,
+      given_names: null,
+      email: null,
+      phone: null,
+      street: null,
+      house_number: null,
+      postcode: null,
+      city: null,
+      expires_on: null,
+    } as PatronOut;
+    expect(draftOf(patron)).toEqual({
+      ...BLANK_DRAFT,
+      surname: "Lovelace",
+      card_number: "0042",
+    });
+  });
+});
+
+describe("a patron's name", () => {
+  const ada = { surname: "Lovelace", given_names: "Ada" };
+  const ode = { surname: "Ode", given_names: null };
+
+  it("is said given names first in a sentence", () => {
+    expect(patronFullName(ada)).toBe("Ada Lovelace");
+  });
+
+  it("leads with the surname in a list sorted by it", () => {
+    expect(patronListName(ada)).toBe("Lovelace, Ada");
+  });
+
+  it("is the surname alone, with no stray comma or space, where no given names are recorded", () => {
+    expect([patronFullName(ode), patronListName(ode)]).toEqual(["Ode", "Ode"]);
+  });
+});
+
+describe("calendarToday", () => {
+  it("names the reader's own calendar day, not the UTC one", () => {
+    // Built from local fields, so this holds in any time zone the suite runs in.
+    const late = new Date(2026, 0, 31, 23, 59);
+    expect(calendarToday(late)).toBe("2026-01-31");
+  });
+});
+
+describe("hasExpired", () => {
+  it("still holds a registration on its expiry date", () => {
+    expect(hasExpired(withExpiry("2026-05-04"), "2026-05-04")).toBe(false);
+  });
+
+  it("lapses a registration the day after its expiry date", () => {
+    expect(hasExpired(withExpiry("2026-05-04"), "2026-05-05")).toBe(true);
+  });
+
+  it("never lapses a registration with no expiry date", () => {
+    expect(hasExpired(withExpiry(null), "2999-01-01")).toBe(false);
+  });
+});
+
+const t = (key: MessageKey) => en[key];
+
+describe("memberOriginText", () => {
+  it("names a typed catalogue by its own label", () => {
+    expect(
+      memberOriginText(RecordOrigin.typed_catalogue, "Regional catalogue", t),
+    ).toBe("Regional catalogue");
+  });
+
+  it("reads a typed catalogue with no label as one since removed", () => {
+    expect(memberOriginText(RecordOrigin.typed_catalogue, null, t)).toBe(
+      en["origin.typed_catalogue_removed"],
+    );
+  });
+
+  it("names every other origin as the public page does, whatever label rides beside it", () => {
+    expect(memberOriginText(RecordOrigin.manual, "Regional catalogue", t)).toBe(
+      en["origin.manual"],
     );
   });
 });

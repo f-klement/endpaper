@@ -91,8 +91,8 @@ class TestItAddsRatherThanReplaces:
     def test_the_database_refuses_the_second_copy_too(self, db, book):
         """The check above the flush answers a request; this is what holds when
         a writer forgets to make it."""
-        db.add(BookIdentifier(book=book, scheme="asin", value="B00J4YQKHY"))
-        db.add(BookIdentifier(book=book, scheme="asin", value="B00J4YQKHY"))
+        db.add(BookIdentifier(instance=book.instance, scheme="asin", value="B00J4YQKHY"))
+        db.add(BookIdentifier(instance=book.instance, scheme="asin", value="B00J4YQKHY"))
 
         with pytest.raises(IntegrityError):
             db.commit()

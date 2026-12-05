@@ -1,8 +1,9 @@
 # API reference
 
-Base URL is the app's own origin. Interactive docs (Swagger) at `/docs`, the OpenAPI schema
-at `/openapi.json`. Both are generated from the code, so they cannot drift from it, and
-that schema is the input to the frontend's generated client.
+Base URL is the app's own origin. The OpenAPI schema is at `/openapi.json`, generated from
+the code so it cannot drift from it, and it is the input to the frontend's generated client.
+It is at the `user` level below: the schema carries every route's description, and that is
+for members.
 
 This page covers what the schema does not express: who may call what, and why a given
 status code comes back.
@@ -82,7 +83,7 @@ is discarded, and only a token naming a test account does. See [security.md](sec
 
 | Method | Path | Access | Notes |
 |---|---|---|---|
-| GET | `/api/books` | user | Paginated. Filter with `q`, `status`, `ownership`, `format`, `lending`, `discuss`, `series`, `author`, `location`, `collection_id`, `unfiled`, `unrated`, `tags`, `sort` |
+| GET | `/api/books` | user | Paginated. Filter with `q`, `status`, `ownership`, `format`, `lending`, `no_label`, `discuss`, `series`, `author`, `location`, `collection_id`, `unfiled`, `unrated`, `tags`, `sort` |
 | POST | `/api/books` | user | **409** on an ISBN already in the catalogue, or on a Calibre record (`calibre_uuid` identifier) or a store record (`asin` or `google_books` identifier) a Book the caller can see already carries. **409** with `code: in_trash` where only Books in the caller's trash view hold the ISBN and one of them another member added |
 | POST | `/api/books/scan` | user | Same, named for the scan flow |
 | GET | `/api/books/tags` | user | The seeded vocabulary plus the invented tags the caller can already see |
@@ -105,21 +106,23 @@ is discarded, and only a token naming a test account does. See [security.md](sec
 | GET | `/api/books/duplicates` | user | Books that look like the same work |
 | GET | `/api/books/trash` | user | What the caller has deleted and could put back |
 | DELETE | `/api/books/trash` | user | Deletes for good every book in the trash the caller added, and an admin also every one with no recorded adder; leaves the rest. Returns `{purged}`, counting only those destroyed |
-| POST | `/api/books/merge` | user | Fold several entries into one. **409** when an entry other than `keep_id` was added by another member or by nobody and the caller is not an admin: nothing is merged. **409** also when Postgres aborted the merge to break a deadlock with another change to the same Books: nothing is merged, and the same request can be sent again |
+| POST | `/api/books/merge` | user | Fold several entries into one. **409** when an entry other than `keep_id` was added by another member or by nobody and the caller is not an admin: nothing is merged. **409** also when Postgres aborted the merge to break a deadlock with another change to the same Books: nothing is merged, and the same request can be sent again. **409** `code: held_twice` when two of the entries are each put aside for a live pickup, or one is put aside and another on loan: nothing is merged. **409** `code: copy_on_loan` when an entry other than `keep_id` is out on loan, or went out while the merge ran: keep that one, or return it first |
 | POST | `/api/books/bulk` | user | One verb applied to a selection of books |
 | POST | `/api/books/covers/backfill?after_id=` | user | Fetch and store the covers of books that have none. Bounded per run: send the reply's `next_after_id` back to carry on, and it returns 0 at the end. `after_id` is 0 to 2^63-1; outside that is a **422** |
 | GET | `/api/books/{id}` | read | **404** if absent *or* invisible |
-| DELETE | `/api/books/{id}` | write | 204. Moves it to the trash, reversibly |
-| POST | `/api/books/{id}/restore` | trashed | Puts it back, with everything on it |
+| DELETE | `/api/books/{id}` | write | 204. Moves it to the trash, reversibly. **409** `code: copy_on_loan` for a copy out on loan or put aside for a reader: return it, or close its pickup, first |
+| POST | `/api/books/{id}/restore` | trashed | Puts it back, with everything on it but a loan of its file, which the trash ended |
 | DELETE | `/api/books/{id}/permanent` | trashed | 204. Destroys it and its cover file. **409** for a book another member added, or for one with no recorded adder unless the caller is an admin; it stays in the trash |
-| PATCH | `/api/books/{id}/privacy` | **owner** | **403** for another member |
+| PATCH | `/api/books/{id}/privacy` | **owner** | **403** for another member; **409** `code: approval_copy_stays_public` for a member making private a copy in an approval collection |
 | PUT | `/api/books/{id}/status` | read | Sets *your* status only |
 | PUT | `/api/books/{id}/refresh` | write | **400** without an ISBN |
 | POST | `/api/books/{id}/cover` | write | multipart; **400** wrong format, **413** too large |
 | POST/DELETE | `/api/books/{id}/tags/{tag_id}` | write | Idempotent both ways |
-| PATCH | `/api/books/{id}` | write | Correct title, author, year, series or location |
+| PATCH | `/api/books/{id}` | write | Correct title, author, year, series or location, and the copy's details. `existing_number`, the number the copy carried before the app, is **422** in the shape of a label, a library card or an ISBN, whatever its check digit, and **409** with `code: existing_number_taken` where another copy, whoever can see it, carries it |
 | PATCH | `/api/books/{id}/rating` | read | Your own 1 to 5, or null to clear |
-| PATCH | `/api/books/{id}/ownership` | write | Whether a copy is physically here |
+| PATCH | `/api/books/{id}/ownership` | write | Whether a copy is physically here. **409** `code: lost_by_verb` for setting or clearing `lost`, save withdrawing a lost copy; **409** `code: ownership_moved` when the copy changed since it was read |
+| POST | `/api/books/{id}/lost` | admin; in a household the adder or an admin | Mark a copy on the shelf lost. **409** `code: copy_on_loan` while it is out (declare the loan lost instead), **409** `code: not_on_the_shelf` unless it is owned |
+| POST | `/api/books/{id}/found` | admin; in a household the adder or an admin | Put a lost copy back on the shelf as owned; its lost loan stays lost. **409** `code: not_lost` for any other copy |
 | PATCH | `/api/books/{id}/collection` | write | File this copy into a collection, or `null` for none. **400** for an unknown collection |
 | PATCH | `/api/books/{id}/discuss` | read | Offer to talk about this book, or withdraw the offer |
 | POST | `/api/books/{id}/enrich` | write | Fill gaps from Google Books |
@@ -155,6 +158,10 @@ flow is built around.
 `lending` accepts `happy`, `in_use` or `never`, and matches nothing on a book nobody has
 answered for: null is not one of the three.
 
+`no_label` accepts `spine` or `item` and keeps the owned copies nobody has yet confirmed a
+label of that kind printed for, the selection that ends a cataloguing session in one print
+job.
+
 `collection_id` and `unfiled` are **two parameters for two questions**, and sending both is
 a **400** rather than one silently winning. "Books in collection 3" and "books in no
 collection" are alternatives, and a caller that asked for both has made a mistake worth
@@ -174,7 +181,7 @@ against for the same reason `unrated` does.
 clears where the column allows one. That distinction is the whole point, and it is why the
 handler uses `exclude_unset` rather than dumping the model. A null for a column the
 database will not leave empty, which is `title` and nothing else today, is a **422** from
-the body schema: it used to reach the flush and answer 500.
+the body schema, rather than a 500 from the flush.
 
 `PATCH /{id}/rating` needs only **read** access, like status, because a rating is one
 person's opinion and changes nothing for anyone else. It deliberately does not touch the
@@ -294,7 +301,7 @@ with no known length has no meaningful missing past the end, and reporting one w
 a book nobody said exists.
 
 `GET /duplicates` matches on normalised title plus first author, **not** on ISBN. An
-accidental exact repeat is already refused by the partial unique index, so the case left to
+accidental exact repeat is already refused by the add door's 409, so the case left to
 catch is the one it cannot see: a hardback and a paperback are the same book and two
 legitimately different ISBNs. Matching is deliberately lossy, because this is a suggestion a
 person confirms.
@@ -304,16 +311,16 @@ Grouping needs the whole catalogue, because a pair split across two pages is two
 so every request reads one row per visible book. What the cap cuts is the finished grouping:
 `{groups, total_groups}`, where `total_groups` is every group the scan found that the caller
 can merge and `groups` carries at most 200 books in all. A group the caller can merge is one
-holding at least one entry they may fold away, and each entry says so in `may_merge_away`; a
-group with no entry the caller may fold away is left out, so it cannot fill the page. **It is
-a cap and not a page.** Nothing resumes, because the rows here are the ones the caller is
-there to delete, so an offset would name a different group on every request. A group is
-never split by the cap, and a group is shown with at most the 20 members `POST /merge`
-accepts, chosen from the entries the caller may fold away first, with `size` saying how many
-there really are: the card never sends more ids than it renders, so showing more would be a
-button that cannot work.
+holding at least one entry they may fold away, and each entry says so in `may_merge_away`, which
+is false for an entry out on loan, marked by `on_loan`; a group with no entry the caller may
+fold away is left out, so it cannot fill the page. **It is a cap and not a page.** Nothing
+resumes, because the rows here are the ones the caller is there to delete, so an offset would
+name a different group on every request. A group is never split by the cap, and a group is
+shown with at most the 20 members `POST /merge` accepts, chosen from the entries the caller
+may fold away first, with `size` saying how many there really are: the card never sends more
+ids than it renders, so showing more would be a button that cannot work.
 
-**Deliberate copies never appear here.** Each `copy_group` is collapsed to one row before
+**Deliberate copies never appear here.** Each instance is collapsed to one row before
 the matching runs, so two paperbacks of one title are not offered for merge. They would
 otherwise be the strongest match this endpoint can produce, and merging them destroys a
 book the library holds.
@@ -326,19 +333,18 @@ it is missing, and tags, notes, quotes, classifications, loans and statuses are 
 rather than dropped. A classification both rows carry is dropped rather than moved (the pair
 is unique per book, scheme and number), though the survivor takes its caption first if it had
 none. The survivor is capped at 8 like every other book, and a merge that would carry it past
-that drops the overflow, which is where those rows were going anyway before classifications
-were repointed at all. Where the same member holds a status on two of the merged rows, the
+that drops the overflow. Where the same member holds a status on two of the merged rows, the
 survivor's own row wins: deleting somebody's reading history to satisfy a unique index is not
 an acceptable resolution.
 
 Merging two rows that were copies of each other is a member saying they were never two
-objects, and it works: the survivor is left an ordinary book with no `copy_group`.
+objects, and it works: the survivor is left the one item of its instance.
 
 ### Multiple copies of one title
 
 A library that holds two paperbacks of one title owns two objects, and every per-object
 fact in the catalogue (location, condition, what was paid, who has it) is already recorded
-per book. So a copy is a **second book row**, joined to the first by a shared `copy_group`.
+per book. So a copy is a **second book row**, an item of the same instance as the first.
 
 `POST /api/books/{id}/copies` is the only way to make one. It takes the per-copy fields and
 nothing else:
@@ -373,12 +379,12 @@ not titles**, so a library with a spare paperback has a total one higher than it
 of distinct works.
 
 **A CSV round trip collapses them.** `/export` writes one row per copy, which is correct,
-but re-importing that file creates one book: the importer matches by ISBN and, where the
-ISBN belongs to a book it cannot see, refuses rather than inserting. Both halves are
+but re-importing that file creates one book: the importer matches by ISBN among the books
+the caller can see, and a book the caller cannot see holds no row back. Both halves are
 deliberate. A copy is something a person says they own, one press at a time, and an export
 listing a book three times is an artefact of the export rather than evidence of three
-paperbacks. Restore the whole library from `/api/backup` instead, which carries `copy_group`
-with the rows and reproduces the groups exactly.
+paperbacks. Restore the whole library from `/api/backup` instead, which carries each row's
+`instance_id` and reproduces the copies exactly.
 
 ### Collections
 
@@ -388,9 +394,10 @@ and another's. A book is in **one** or in none.
 | Method | Path | Access | Notes |
 |---|---|---|---|
 | GET | `/api/collections` | user | Every collection the caller may be told about, with their own `book_count` |
-| POST | `/api/collections` | user | **201**. A name that already exists returns that collection |
+| POST | `/api/collections` | user | **201**. A name that already exists returns that collection, except a restricted one named by a non admin, which is **409** |
 | PATCH | `/api/collections/{id}` | user | Rename. **404** for an id the caller may not be told about, **409** if another collection has that name |
 | DELETE | `/api/collections/{id}` | **admin** | 204. Its books are unfiled, never deleted |
+| PUT | `/api/collections/{id}/access` | **admin** | Body `{"access": "open" \| "reserved" \| "restricted" \| "approval"}`. **404** for an id the caller may not be told about. **409** `code: lent_from` for `restricted` while a copy on the shelf is out. Filing into an open or reserved one stays any member's; into or out of an approval one is an admin's; a restricted one is named to admins alone, save the create's 409 |
 
 Names are unique **case insensitively** and outside ASCII too, enforced by a unique index on
 a stored fold of the name rather than on `lower(name)`, which SQLite evaluates and which
@@ -415,16 +422,15 @@ may not be told about gets the answer an unused id gets. Deleting is the excepti
 open to any id: it is admin only, it returns no name, and refusing there would strand a
 collection holding only another member's private books with nobody able to remove it. A collection with nothing in it is listed
 to everybody, because it names no book and so discloses none, which is also what keeps the
-shelf you just made on the page you made it on. One consequence: a `book_count` of 0 now means
-empty or holding only books you can see in the trash, and no longer "or holding books you
-cannot see".
+shelf you just made on the page you made it on. One consequence: a `book_count` of 0 means
+empty or holding only books you can see in the trash, never holding books you cannot see.
 
 A collection is hidden while it holds one book you cannot see and listed again once that book
 is destroyed. That reads backwards and is correct: the rule tracks what there is to disclose.
 
 Two things this does not close. A name that is already taken is still answered by the create
 with the existing row and by the rename with a 409, so a guessed **name** still confirms a
-collection exists; what it no longer buys is filing anything into it. And `id` is published
+collection exists; what it does not buy is filing anything into it. And `id` is published
 and is a consecutive integer, so a filtered list reading 1, 2, 5, 9 still says rows exist
 between them or were deleted.
 
@@ -436,14 +442,14 @@ Two interactions worth knowing.
 
 **Per copy.** Two copies of one title are two objects, and each carries its own collection.
 `POST /api/books/{id}/copies` does not inherit it: a new copy is unfiled unless the payload
-names one. `copy_count` still counts the whole group across collections, so a library
+names one. `copy_count` still counts every item of the instance across collections, so a library
 filtered to one collection can show a book whose card reads 2: it answers "how many do we
 own", not "how many are on this screen".
 
-**Not a duplicate rule.** `/duplicates` ignores collections, and the unique ISBN index is
-table-wide rather than per collection. A **merge** fills the survivor's empty collection
+**Not a duplicate rule.** `/duplicates` ignores collections, and the add door's ISBN rule
+is library wide rather than per collection. A **merge** fills the survivor's empty collection
 from a loser's, like `location`, and never overrides one it already has. Adding "the same book" to a second collection is
-therefore a **copy**, made with the copies endpoint, not a second ungrouped row.
+therefore a **copy**, made with the copies endpoint, not a second Book of its own.
 
 ### Bulk actions
 
@@ -461,7 +467,7 @@ therefore a **copy**, made with the copies endpoint, not a second ungrouped row.
 | `set_ownership` | an ownership status |
 | `set_location` | free text; an empty string clears |
 | `set_collection` | a collection id; null or an empty string unfiles them |
-| `delete` | none |
+| `delete` | none; a copy out on loan or put aside for a reader stays, counted `unchanged` |
 
 One endpoint rather than six, because every verb shares the same three steps: resolve the
 ids the caller may actually touch, apply, and report. Six handlers would be six copies of
@@ -476,13 +482,42 @@ disclose which of the two it was.
 `PATCH /{id}/ownership` sets one book. A selection goes through `POST /bulk` with
 `set_ownership`, like every other bulk verb.
 
-A separate /bulk/ownership existed until v0.2.0 with an identical body, permission walk
-and result. It was removed before the first tag rather than after, because dropping an
-endpoint after a release is a breaking change rather than a tidy-up.
-
 `skipped` is **not an error**. A selection can include a book the caller may not modify,
 and reporting success for it would be a lie. `unchanged` separates "already set" from
 "changed", so the client can say what actually happened. `book_ids` is capped at 500.
+
+### Labels
+
+Routes under `/api/labels`: the sheets and printer profiles a job may name, two doors taking
+the same body, so the count a dialog shows is the sheet that prints, and a calibration page:
+
+| Method | Path | Answers |
+|---|---|---|
+| GET | `/api/labels/stocks` | Each sheet a job may name, the built in ones first: `name`, `built_in`, `per_sheet`, `symbology`, `columns`, `rows`, and its geometry in millimetres (`page_width_mm`, `page_height_mm`, `label_width_mm`, `label_height_mm`, `left_mm`, `top_mm`, `pitch_across_mm`, `pitch_down_mm`, `corner_radius_mm`). Needs a session; not rationed |
+| PUT | `/api/labels/stocks` | Admin only. Replaces the library's own sheets with the list sent, in the same shape less `built_in` and `per_sheet`, and answers every sheet |
+| GET | `/api/labels/profiles` | Each printer profile: `name`, `right_mm`, `down_mm`. Needs a session; not rationed |
+| PUT | `/api/labels/profiles` | Admin only. Replaces the printer profiles with the list sent, and answers them |
+| POST | `/api/labels/plan` | JSON: `pages`, `printable`, `skipped`, each placed label's `book_id`, `title`, `page`, `slot` and `barcode`, and each refusal's `book_id`, `title` and `reason` |
+| POST | `/api/labels/pdf` | `application/pdf`, saved as `endpaper-<kind>-labels-<date>.pdf`. **409** when no label is placed |
+| POST | `/api/labels/calibration` | `application/pdf`, saved as `endpaper-calibration-<date>.pdf`: one sheet with every label's outline and a crosshair on each corner. The body is `{stock, profile}` |
+| POST | `/api/labels/printed` | `{stamped, skipped}`. The body is `{book_ids, kind}`, sent once the member confirms which labels came out: it stamps that kind's printed time on each copy a label door would print for (seen, owned, and numbered for an item label) and counts every other id `skipped`. Not rationed, and refused to a station |
+
+The body is `{book_ids, kind, stock, scheme, profile, start_at, author_mark, call_number, location}`:
+`kind` is `spine` or `item`, `stock` a sheet's name, `scheme` a classification scheme code,
+`profile` a printer profile's name or null. An unknown stock, scheme or profile, or a
+`start_at` past the sheet's last slot, is **400**.
+`book_ids` is capped at 500 and `skipped` counts as `/bulk` does: an id naming nothing and
+one naming a copy the caller may not see are one bucket. A reason is `not_owned` (wanted or unconfirmed), `withdrawn`, `lost`,
+`no_call_number`, `no_accession`, `cannot_draw` or `does_not_fit`. An item label's `barcode`
+is its accession number, which `GET /api/books/accession/{code}` resolves. The plan door has a
+rate limit of its own; the PDF and calibration doors share another (`docs/security.md`).
+
+A sheet of the library's own is held to the check every built in sheet passes: its grid fits
+its page, it holds at most 1000 labels, its corner radius fits the label, and a label holds a
+nine digit code. A sheet that fails it, a name a built in sheet has, or a name given twice is
+**400**, and nothing is written. Each list holds at most 50 entries. A printer profile moves the print by
+at most 5 mm either way on each axis: positive `right_mm` moves it right and positive
+`down_mm` down. Past that is **422**, as is a sheet length past 5080 mm.
 
 ### Google Books
 
@@ -550,7 +585,7 @@ tags, and they are somebody's deliberate choice.
 catalogue, and both go through one builder for that reason: a record carrying more headings
 than a book may hold loses the ninth rather than the whole result, and a caption longer than
 the column loses that heading. The headings are ordered by scheme before the cut, so a Dewey
-number outranks a subject heading whichever catalogue supplied it. One record can now exceed
+number outranks a subject heading whichever catalogue supplied it. One record can exceed
 the ceiling by itself: a Library of Congress record carries up to 14 LCSH headings beside
 its two classifications, and the parser emits the classifications first for that reason.
 
@@ -573,7 +608,7 @@ one, or one printed before ISBNs existed gets added. **It needs no API key.**
 It answers with an object, not a bare list: `matches`, plus `asked` and `unasked` naming
 the catalogues this fan out did and did not reach. See *Searching harder* below.
 
-Eight catalogues, in three tiers, all asked concurrently:
+The search sources, in three tiers, all asked concurrently:
 
 | Tier | Sources | For |
 |---|---|---|
@@ -678,7 +713,7 @@ Books created by an import get `ownership=unknown`, never `owned`. See
 
 ### Metadata lookup
 
-`GET /api/books/lookup` asks eighteen catalogues in two phases and merges what comes back.
+`GET /api/books/lookup` asks the lookup sources in two phases, then any picked registry catalogue, and merges what comes back.
 
 **Phase one, asked together:** the **Deutsche Nationalbibliothek** and **K10plus**, the
 union catalogue of the German library networks. Both are free, need no key, and are the
@@ -691,7 +726,8 @@ the same book.
 **Phase two, asked in turn, only if neither knew the book:** the **National Library of
 Greece**, then the **Polish National Library**, then the **Royal Danish Library**, then
 the **SBN**, Italy's union catalogue, then **PORBASE**, Portugal's, then the **National
-Széchényi Library**, Hungary's, then **Open Library**, then the **Austrian
+Széchényi Library**, Hungary's, then the **Slovak National Library**, then **Open
+Library**, then the **Austrian
 National Library**, then the **Czech National Library**, then the **Spanish National
 Library**, then **LIBRIS**, the Swedish union catalogue, then **Melinda**, the
 Finnish one, then **BIBSYS**, the Norwegian one, then the **Biblioteca Nacional
@@ -705,16 +741,20 @@ no other `978` book in a named group: on its Greek books the NLG answers 34 to O
 ones the Polish library 30 to Open Library's 4, on its Danish ones the Royal Danish Library
 29 to Open Library's 1, on its Italian ones the SBN 26 to Open Library's 13, on its
 Portuguese ones PORBASE 25 to Open Library's 11, on its Hungarian ones the National
-Széchényi Library 17 to Open Library's 3, and on its `978-3` ones the ÖNB 1 to Open
-Library's 3 and the NKP's 0. The Polish, Danish and Hungarian frames are there because the
+Széchényi Library 17 to Open Library's 3, on its `978-80` ones the Slovak National Library
+4 to Open Library's 1, and on its `978-3` ones the ÖNB 1 to Open Library's 3 and the NKP's
+0. The Czech National Library answers 40 of those `978-80` books and carries no remit, so it
+is asked about them too, after Open Library. The Polish, Danish and Hungarian frames are there because the
 500 hold no Polish, Danish or Hungarian ISBN. A `979` ISBN, or one whose group cannot be
-named, reaches every such catalogue, so that lookup asks all six before Open Library: their
-measured p90s sum to about 3.3 seconds, and each Z39.50 catalogue that cannot be reached adds
+named, reaches every such catalogue, so that lookup asks all seven before Open Library: their
+measured p90s sum to about 3.4 seconds, and each Z39.50 catalogue that cannot be reached adds
 up to its ten second timeout, since a lookup has no overall deadline. Open Library is the broadest source and much the slowest, which is why it is here
-rather than in phase one.
+rather than in phase one. **After phase two come the catalogues an admin picked from the
+registry**, in the registry's order and on any ISBN, so a pick costs a request only on a book
+every other catalogue missed.
 
-**Three of the eighteen need a credential and only one of them costs money**, which is why the
-last three are where they are. Google Books has a key, a quota and a bill attached, so it is
+**Google Books and the Argentine and Uruguayan national libraries need a credential, and
+only Google Books costs money**, which is why those three are last. Google Books has a key, a quota and a bill attached, so it is
 last and an ordinary lookup spends no quota at all. The Argentine and Uruguayan national
 libraries each need a login and charge nothing: each library publishes a username and
 password on its own page for librarians and Endpaper carries those pairs, so every install
@@ -741,11 +781,12 @@ phase one judges a candidate by the books it would add rather than by everything
 **And in phase two it is asked only about the ISBNs it could hold.** An ISBN names its own
 registration group, `978-3` for German language publishing, `978-960` and `978-618` for
 Greek, `978-83` for Polish, `978-87` for Danish, `978-9974` for Uruguayan, `978-88` for
-Italian, `978-972` and `978-989` for Portuguese, `978-963` and `978-615` for Hungarian, and a
+Italian, `978-972` and `978-989` for Portuguese, `978-963` and `978-615` for Hungarian,
+`978-80` for Czech and Slovak, and a
 catalogue whose collecting remit is one of those is skipped for a book from another. So a
 German library stops paying a round trip to Athens on every scan the German pair misses.
-Measured over the same 500 ISBNs, for the chain that needs no credential: **2.366s per
-lookup becoming 1.268s**, and **2,151 phase two requests becoming 748**, for the same 429
+Measured over the same 500 ISBNs, for the chain that needs no credential: **2.376s per
+lookup becoming 1.263s**, and **2,325 phase two requests becoming 781**, for the same 429
 books.
 
 **The Spanish National Library declares no remit**, unlike the two above it, and that is a
@@ -768,10 +809,11 @@ The Danish catalogue is the same case again, with a twist: one Brazilian book of
 held by it and by BIBSYS, the Norwegian union catalogue, and nothing else, so one of the two
 may carry a remit and not both. The Danish national library carries `978-87` and BIBSYS,
 a union catalogue, carries none. Nor does Melinda, the
-Finnish union catalogue: it alone holds one Greek book of the 500. The SBN, PORBASE and the
-National Széchényi Library were put to all 500 and to the Polish, Danish and Hungarian
-frames, and every book each answers outside its own groups another catalogue still asked
-holds, so each is asked only about its own country's books.
+Finnish union catalogue: it alone holds one Greek book of the 500. The SBN, PORBASE, the
+National Széchényi Library and the Slovak National Library were put to all 500 and to the
+Polish, Danish and Hungarian frames, and every book each answers outside its own groups
+another catalogue still asked holds, so each is asked only about its own country's books;
+for the Slovak library that is `978-80`, which Czech publishers share.
 
 **No book is lost to it, and that is a measured bound rather than an intention.** A
 catalogue may carry a remit only if there is no book it alone answers outside that remit,
@@ -796,7 +838,7 @@ asymmetry in this table and is the server's rather than a preference: it returns
 filled in record per reply whatever page size is asked for, so ten search results would be
 ten requests. A lookup wants one record and gets one.
 
-**No order of the eighteen finds more books than another.** Every enabled source is asked
+**No order of the sources finds more books than another.** Every enabled source is asked
 until one answers, so the order decides latency and which records are merged, never
 coverage. Reordering is not the fix for a book the chain misses.
 
@@ -806,13 +848,13 @@ the registration groups it collects and no others. The bound on that is zero boo
 sentence above holds in practice as well as in principle.
 
 **What the chain covers on a stock install, which is one that has typed nothing.**
-Fifteen of the eighteen need no credential at all, two ship the one their library publishes,
-and only Google Books takes a key you supply. Measured over 500
-domestic ISBNs across ten countries, the seventeen sources a stock install asks answer **441 and
+Every source but those three needs no credential at all, the two libraries ship the one they
+publish, and only Google Books takes a key you supply. Measured over 500
+domestic ISBNs across ten countries, the sources a stock install asks answer **441 and
 miss 59**,
 and outside German language publishing they miss **55 of 400**.
 
-Twelve of those books are the two credentialled catalogues': the fifteen sources that need
+Twelve of those books are the two credentialled catalogues': the sources that need
 nothing answer **429 and miss 71**, the Argentine catalogue uniquely adds four and the
 Uruguayan one eight, each in its own country's frame. Of the 429, the SBN adds 15 to the
 twelve older free sources, all Italian, and PORBASE 16, all Portuguese: on the sample's fifty
@@ -825,16 +867,14 @@ sources holds; on fifty Swedish ones LIBRIS answers 45, 22 of them books none of
 holds; on fifty Danish ones the Royal Danish Library answers 38, 27 of them books none of
 the nine older free sources holds; on fifty Norwegian ones BIBSYS answers 48, 16 of them
 books none of those nine holds; on fifty Finnish ones Melinda answers all 50, 9 of them
-books none of those nine holds; and on fifty Hungarian ones the National Széchényi Library
-answers 40, 12 of them books none of the twelve older free sources holds.
+books none of those nine holds; on fifty Hungarian ones the National Széchényi Library
+answers 40, 12 of them books none of the twelve older free sources holds; and on fifty Slovak
+ones the Slovak National Library answers 27, 16 of them books none of the fifteen older free
+sources holds. Neither adds a book of the 500.
 
-The same books under an
-earlier release answered 300: the three national catalogues added since, the NLG, the NKP
-and the BNE, account for part of that and a fix to how a qualified `020` is read accounts
-for the rest, 51 records that three sources already held and this app was refusing. So a statement that this chain covers a given country is
-still a statement about a keyed install: an earlier survey put Italy at 36% missed keyless
-against 0% with a key, and Greece at 86% against 54%, and the Greek half of that has since
-moved on its own, from 7 of 50 keyless to 39 of 50. The per source figures are in
+A statement that this chain covers a given country is still a statement about a keyed
+install. One survey put Italy at 36% missed keyless against 0% with a key, and Greece at 86%
+against 54%; keyless, Greece now answers 39 of 50. The per source figures are in
 `backend/sources.py`, `MEASURED`.
 
 Open Library is read as three records rather than one: the **edition** for the printing,
@@ -863,7 +903,7 @@ authorised heading string itself, subdivisions included
 identifier for it in this record, so the string is the access point.
 
 **`lcsh` reaches only the search response**, not this one. The Library of Congress is not
-one of the eighteen sources a lookup asks, so a scan never sees an LCSH heading; a picked search
+one of the sources a lookup asks, so a scan never sees an LCSH heading; a picked search
 result carries it into `POST /{id}/enrich/apply`, which is how it reaches a book.
 
 **The suggestion has two routes and they fail on opposite records.** One compares the
@@ -903,10 +943,10 @@ exception: a cover the member uploaded (a `/covers/` URL) is never replaced by a
 
 ### Deleting, and taking it back
 
-`DELETE /api/books/{id}` no longer destroys anything. It stamps `deleted_at`
+`DELETE /api/books/{id}` destroys nothing and answers 204. It stamps `deleted_at`
 and the row stays, with its notes, quotes, classifications, loans, tags and every
 member's reading status still attached, which is what makes `POST /{id}/restore` an undo rather
-than a re-add. The status code is unchanged at 204.
+than a re-add.
 
 **`visible_to()` is what hides it.** The trashed check lives in the same
 predicate as the privacy check, so every listing, search, export, statistic,
@@ -943,8 +983,8 @@ Two vocabularies in one table, told apart by `tags.is_predefined`.
 The **curated** list (type, genre, age) is seeded at every boot by `seed_tags()`
 and is the same in every deployment. It is what makes the tag picker useful on
 the first day, before anybody has typed anything. Jelu and Openreads make every
-tag free-form instead; what was wrong here was not having the curated list, it
-was having no way past it.
+tag free-form instead. A curated list is useful only with a way past it, which is
+the custom group.
 
 The **custom** group is whatever a library invents. Creating one is open to
 any member rather than to admins: public books are a shared shelf anyone may
@@ -960,8 +1000,8 @@ next page load with a `book_count` of zero. The seeded group is exempt because
 its names are in the source. The same rule answers a tag whose every book is
 hidden from the caller exactly as it answers an unused id: **404** from `POST
 /api/books/{id}/tags/{tag_id}`, where the id is in the path, and **400** from
-the bulk tag verbs, where it is in the body. Attaching a guessed id to a book
-you own used to return the book with that tag's name on it.
+the bulk tag verbs, where it is in the body. Without that, attaching a guessed id
+to a book you own would return the book with that tag's name on it.
 
 **What it does not close.** The name space is globally unique and a create
 answers a collision with the existing row, so guessing a **name** still
@@ -1111,8 +1151,8 @@ the file. A correction is honoured by every reader there is.
 mapping's rule and not one reader's: the column is honoured wherever it appears,
 so nothing has to be right about which service wrote the file. Amazon's Kindle
 document listing is the attested spelling, `HasBeenDeleted`. Nothing on this
-path sets `is_private` and `Book.is_private` defaults to false, so such a row
-used to arrive visible to everyone on the instance, and naming a reader is not a
+path sets `is_private` and `Book.is_private` defaults to false, so an imported
+deleted row would be visible to everyone on the deployment, and naming a reader is not a
 way to bring one back.
 
 A file naming that column twice is a **400** rather than a guess: two columns of
@@ -1170,10 +1210,12 @@ in three places from a lookup's:
   sends: they are the Library of Congress call number and subject heading, and
   both have columns here.
 
-**Matching is ISBN, then author and title together, never title alone.** It uses
-`identity.work_key`, which is also what the duplicate finder computes. The worst
-case for a catalogue transfer is two different books folded into one record, and
-every library holds more than one *Selected poems*.
+**Matching is ISBN, then author and title together.** A record crediting
+somebody never matches on its title alone; a record crediting nobody matches a
+Book crediting nobody by its title. It uses `identity.work_key`, which is also
+what the duplicate finder computes. The worst case for a catalogue transfer is
+two different books folded into one record, and every library holds more than
+one *Selected poems*.
 
 The CSV importer uses `identity.reading_history_title`, and it differs in two
 ways rather than one: no credit in the key, **and** the title is matched as
@@ -1195,12 +1237,13 @@ no year at all, and a `245 $n` past the series ceiling is no volume number. See
 [security.md](security.md#the-two-catalogue-uploads-which-are-not-images) for
 what that cost before it existed.
 
-**The preview models both of the import's refusals.** `already_held` counts what
-will be matched and filled in; `blocked` counts what will be refused because its
-ISBN belongs to a book the caller cannot see. Without the second,
-`readable - already_held` overstated what an import would add by exactly the
-number another member holds privately. `blocked` is a count and never a title,
-for the reason the 404-not-403 rule exists.
+**The preview counts what the import will not create.** `already_held` counts
+what will be matched and filled in, `in_trash` what only the caller's trash holds,
+and `ambiguous` what two Books on the shelf answer; `readable` less the three is the
+most the import creates. Every count reads only Books the caller can see: a record
+whose ISBN only a Book they cannot see holds is created as their own Book, as
+`POST /api/books` does, and counts with the records nothing holds, for the reason
+the 404-not-403 rule exists.
 
 **More than 20,000 records aborts rather than truncating**, which is the
 opposite of the CSV reader and deliberate. A truncated reading history is a
@@ -1254,9 +1297,11 @@ other people's private books would restore to a library missing rows, which is
 the one thing a backup must never do.
 
 `confirm=true` is a query parameter rather than a body field so the destructive
-call cannot be made by anything replaying a plain upload. The archive is
-validated in full before the first row is deleted, because a restore that fails
-halfway leaves a library that is neither the backup nor what was there before.
+call cannot be made by anything replaying a plain upload. The manifest's shape
+is checked before the first row is deleted, and the rows are read as they are
+inserted; nothing commits until every table is in, because a restore that
+failed halfway would leave a library that is neither the backup nor what was
+there before.
 Cover entries are taken by filename only: a zip entry may name any path it
 likes, including one outside the covers directory.
 
@@ -1265,11 +1310,22 @@ likes, including one outside the covers directory.
 | Method | Path | Access | Notes |
 |---|---|---|---|
 | GET | `/api/loans?active_only=&overdue_only=` | user | Paginated; defaults to active only |
-| POST | `/api/loans` | user | Exactly one borrower. Optional `due_at`. **422** for both or neither borrower, **409** if already out, marked never lent, **or** a digital copy (`code: digital_copy`, see below), **404** for an unknown or invisible book |
+| POST | `/api/loans` | user | Exactly one borrower. Optional `due_at`. **422** for both or neither borrower, **409** if already out, marked never lent, withdrawn or lost (`code: withdrawn` or `code: lost`), **or** a digital copy (`code: digital_copy`, see below), or put aside for another borrower's pickup (`code: held_for_another`), **404** for an unknown or invisible book. **202** with the request for a member's lend of a copy on an approval shelf |
+| GET | `/api/loans/requests?book_id=&pending=` | user | Requests to lend an approval copy, newest first: a member's own, every one for an admin |
+| POST | `/api/loans/requests/{id}/approve` | **admin** | Puts the copy aside for the borrower asked for and lends nothing; optional body `acknowledge_not_lendable`. **409** `code: request_closed` once closed, also when another answer closed it meanwhile, `code: copy_taken_meanwhile` if the copy is out or put aside, or any refusal of `POST /api/loans` |
+| POST | `/api/loans/requests/{id}/decline` | **admin** | Closes it; nothing is lent |
+| POST | `/api/loans/requests/{id}/cancel` | user | Its requester alone: **404** for another member, **403** for an admin |
 | PUT | `/api/loans/{id}/return` | user | **400** if already returned |
+| GET | `/api/loans/{id}/replacement` | as the declare below | What declaring it lost would charge with no amount typed: `amount_minor`, its `source` (`price` or `default`) and `processing_minor`, each null where nothing would be charged. Writes nothing |
+| POST | `/api/loans/{id}/lost` | admin, or any joined station whoever enrolled it; in a household also the lender | Declare an open loan lost: it closes with `returned_at` and `lost_at` at one instant, the overdue fee is frozen, the patron is charged the replacement and the processing fee (`fees` in `data-model.md`), and the copy becomes `lost`. Optional body `amount_minor`: a number charges that replacement as typed, null charges none; only an admin in their own session sends it, **403** at a station or for a household lender, **422** past the fee cap, **409** `fees_not_in_force` where fees are off or the borrower is no patron. **409** `code: not_out` once closed |
+| POST | `/api/loans/{id}/claim` | **admin**, library mode | The borrower says it came back: the loan stays open and counts toward their limit, leaves the overdue lists and the digest, and its late days stop at the claim. A return, a declare lost or a stocktake that sees the copy ends it, charged to the claim. **409** `code: not_out` once closed, `code: claimed` when claimed already. **404** in a household |
+| DELETE | `/api/loans/{id}/claim` | **admin**, library mode | Withdraw the claim: the chase and the late days resume from the due date. **409** `code: not_out` once closed, `code: not_claimed` with no claim |
 | GET | `/api/loans/overdue` | user | The overdue loans themselves, paginated, most overdue first. **Narrower than `?overdue_only=true`**: see below |
 | GET | `/api/loans/overdue/mine` | user | The in app reminder: how many overdue loans this member is being chased about |
 | POST | `/api/loans/overdue/notify` | **admin** | Runs the overdue digest now and reports what it sent |
+| POST | `/api/loans/circulation/closed-days` | **admin** | Body `{days}`, 1 to 120 dates. Moves each open loan due on one of them that the stored hours close, from now on, to the next open day, and answers `{moved}`. **403** for a member, **401** for a station, **404** in a household |
+| GET, PUT, DELETE | `/api/loans/circulation/collections/{collection_id}` | **admin** | A collection's own loan period and renewals, `{loan_period_days, renewals_allowed}`, no limits. GET answers `own`, the `rule` in force and the `source` key it came from (null for the built in terms); DELETE answers 204 with or without a row. PUT **422** for a limit in the body, **409** `code: terms_changed_meanwhile` when another write of the same key, or the collection's delete, landed first (the default and category terms PUTs answer that 409 too). **404** for a collection the admin may not be told exists, **403** for a member, **404** in a household |
+| GET, PUT, DELETE | `/api/loans/circulation/categories/{category_id}/collections/{collection_id}` | **admin** | The same for one category on one collection, the first key a loan asks. PUT **409** `category_retired` for a retired category |
 
 **The borrower is either a member or a name.** `loaned_to_user_id` names a member;
 `loaned_to_name` is free text (120 characters) for somebody with no account here. Sending
@@ -1292,6 +1348,34 @@ so it is read together with `is_overdue` rather than on its own. Both are comput
 server so that a row on a screen and a line in an overdue reminder cannot come to disagree
 about the same loan: they are one function, and the digest calls it.
 
+**`accruing_minor` is what an open late loan would owe if it came back now**, in minor units
+of the library's currency, computed per request and never stored. It is filled for an admin
+alone, on an open loan to a patron charged under an overdue rule while fees are in force, and
+is `0` until the loan is late; it is null for every other reader and every other loan. A
+return, at the desk or by `PUT /api/loans/{loan_id}/return`, writes what is owed as a fee in
+the same transaction, and a desk renewal of a late loan writes it before moving the due date,
+so a refused renewal writes nothing. A copy that is out is refused the trash and a merge away
+with **409** `code: copy_on_loan`, so no loan ends unreturned. Declaring a loan lost writes it
+at the declare, and nothing after.
+A desk return scan of a lost copy the scanner sees finds it: the copy is owned again, the
+desk answers `outcome: found`, and the loan stays lost. Its replacement settles as found, and
+`refund_due` says whether anything paid on it is due back, with no figure, since the desk shows
+no money; the admin reads the amount in the patron's bill. A copy on loan the same scan names
+is returned instead, and a lost copy beside one on the shelf answers `outcome: choose`. At a
+station a private lost copy is the 404 an absent one is. [data-model.md](data-model.md) has the `fees` table.
+
+**In library mode a due date never lands on a day the library is closed**, by the opening
+hours read in the library's time zone, both on the library profile (`GET /api/library/profile`).
+A due date computed at a lend, a renewal or an approval moves to the same time on the next
+open day; a date the lender types is kept. **With no time zone chosen, no due date moves**,
+however the hours read, because a closed day is a local date and the server has none to read
+it in. Every save of the profile carries a zone, and the editor offers the server's own where
+none is stored, so only an install whose profile was never saved has none. An
+admin who closes the library on a date can move the loans already due on it with
+`POST /api/loans/circulation/closed-days`, a typed date included; the editor's read names the
+days that still have a loan due on them. A loan already overdue keeps its date, so the fee it
+accrues stands, and so does a loan of a member's private copy, which the admin does not see.
+
 A book has at most one open loan. Recording a return is a shelf action, not an ownership
 one, so any member may do it for any book they can see. The listing excludes loans of books
 the caller cannot see, which would otherwise disclose a private book's title and holder.
@@ -1304,6 +1388,69 @@ button, and the already-out 409 does not, so matching on the prose would break t
 it was reworded. The flag is **not stored**, and the book still says it is never lent
 afterwards: it answers one request rather than changing the library's mind. `in_use` and
 `happy` are not checked at all. The reasoning is in [decisions.md](decisions.md).
+
+**A copy filed in a reserved collection is refused the same way**, with the same
+`not_lendable`, so a client that confirms the one confirms the other. **A station's desk
+refuses it outright**: `POST /api/loans/desk/checkout` from a station answers **409** with
+`code: reserved_at_a_station`, and `acknowledge_not_lendable` does not pass it. The same
+desk in an admin's own session asks once, as `POST /api/loans` does.
+
+**A copy filed in a restricted collection is never lent**: every lending door answers
+**409** with `code: restricted`, to an admin too, and no acknowledgement passes it.
+
+**A copy filed in an approval collection is lent by an admin, or on one's approval.** An
+admin's own session lends it as any copy. A member's lend, at `POST /api/loans` or the
+desk, lends nothing and answers **202** with the request it filed (the desk's body says
+`outcome: requested`); **409** `code: loan_already_requested` while that member's request
+waits. An admin approves it, which refuses as a lend would and otherwise puts the copy
+aside for the borrower asked for: a pickup, and the request reads `pickup: requested`
+until the copy is fetched. The loan issues when the borrower collects it, through every
+refusal above again, with the period asked for or the borrower's terms counted from that
+day, unless the lender types a `due_at`, which stays theirs; at a member's own session or
+desk that lend asks no admin a second time. Or the admin declines it. A copy marked
+`lending = never` at approval asks the admin once with `not_lendable`, whatever the member acknowledged. Its requester
+may cancel it. A station's desk answers **409** `code: approval_at_a_station`, though a
+station acts for an admin. Filing a copy into an approval collection, or into a reserved or
+reading room one, is an admin's (**403**) at every door: the book page, the bulk verb, a merge,
+a create, a scan, an added copy and a stocktake's walk (Q266). Taking a copy out of an approval
+collection is an admin's too, and out of any other a member's. A member may
+not make a copy on one private (**409** `code: approval_copy_stays_public`). A copy
+already private when its collection was marked approval is lent as any copy, since no
+admin sees it to approve. A member names a patron on `POST /api/loans` in library mode
+alone (**403** in a household). A renewal follows the loan rule, as any loan's does: the loan
+was approved. The member, and the public, see the copy as on the shelf.
+
+**A copy filed in a reading room collection is lent for the day**, at `POST /api/loans`
+and the desk alike, a station included: the loan carries `in_building: true`, as does the
+desk's copy, and is due at the library's last closing that day, else 23:59 local, never
+before the lend itself. Its file is not lent: a digital loan of it is **409**
+`code: reading_room`. A typed
+`due_at` is **422** with an entry of `type: reading_room_due`. A renewal, at the desk or
+by the patron, is **409** `code: reading_room`, read off the loan, so a shelf marked open
+since does not lift it. Such a loan is overdue to staff after closing, on the overdue list
+and the channel digest, and is never mailed to its patron nor charged a fee.
+Every door that picks a copy for a patron, placing a hold, **Fill**, a patron's request and
+a return, **offers a reading room copy last**: only where no copy that may go home is in.
+A reading room copy returned while another copy is in goes back to its shelf, and the hold
+waits for **Fill**. Its answer
+then carries `in_building: true` (`HoldPlacedOut` on a pickup, `HeldForOut` on a return
+captured or a hold filled, and `PatronRequestOut` to the patron who asked), so the desk and
+the patron are told the copy is read in the room. The anonymous catalogue is told nothing.
+
+**A patron owing fees at the limit is refused once at the desk.** With fees in force and
+`block_at_minor` set, `POST /api/loans/desk/checkout` for a card whose unsettled fees reach it
+answers **409** `code: fees_due`, naming no amount; the same request with
+`acknowledge_fees_due: true` lends. `acknowledge_not_lendable` does not pass it, nor it that.
+The limit counts frozen fees of every kind and never an open loan's `accruing_minor`. A desk
+renewal is never refused for fees. A member's `POST /api/loans` naming such a patron by
+`loaned_to_patron_id` answers the same 409 with nothing to acknowledge: the desk asks, the
+book page does not. An admin's is not refused.
+
+**`POST /api/loans/desk/card`** reads a scanned card from its body, `{card_number}`, for an
+**admin**, any **member in library mode** and a **station**: `{patron_id, fees_due}`, where
+`fees_due` is whether anything is left unsettled. No name and no amount, since the counter screen faces the queue; the amount
+is the patron's bill, `GET /api/patrons/{patron_id}/fees`. **404** for an unknown card,
+**409** `code: card_withdrawn` for a replaced one.
 
 **Overdue reminders** go out as one digest on every channel switched on, hourly from a
 task started with the app. Three of them **push**: a **webhook** (the JSON below, POSTed to
@@ -1349,10 +1496,10 @@ The loans list is not affected: a list of the household's loans is not the remin
 channel.
 
 `reason` is `disabled`, `no_url`, `nothing_due`, `unreachable`, `misconfigured`,
-`in_app_only` or `unexpected`, and is **null exactly when `sent` is true**. It is a closed
+`in_app_only`, `unexpected` or `no_address`, and is **null exactly when `sent` is true**. It is a closed
 set because a client has to render the difference and cannot branch on prose; `detail` is the
 same outcome as a sentence, for a log or a caller with no message catalogue. A 200 with
-`sent: false` is the ordinary answer for all seven: none of them is an error in the request.
+`sent: false` is the ordinary answer for all eight: none of them is an error in the request.
 `in_app_only` is the run where the in app notice is the only channel on, so nothing was sent
 anywhere and nothing was meant to be. `unexpected` is a sender that failed in a way the code
 does not anticipate, neither refused nor unreachable: it is that channel's failure, the
@@ -1360,7 +1507,7 @@ others still run, and the server log names the exception's type and where it was
 Its `detail` is a fixed sentence, never the exception's message.
 
 `senders` holds one `{sender, sent, loans, skipped_private, reason, detail}` per channel this
-run had something to report, in the order in app, webhook, email, Telegram. A pushing sender
+run had something to report, in the order in app, webhook, email, Telegram, patron email. A pushing sender
 is reported when it was **tried**, and a run with nothing overdue tries none, so the list is
 empty in two cases: every channel off, and nothing overdue while the in app notice is off.
 The in app row appears even on a run that pushed nothing, including one with nothing overdue,
@@ -1379,14 +1526,55 @@ same private books, because each goes to a channel rather than to a person, so t
 numbers agree. The in app row reports **0**: its audience is a member, so nothing is
 withheld from it.
 
+**The patron email** (`overdue_patron_mail_enabled`) sends each patron one message about
+the overdue loans that patron holds, to the address on their record, over the mail server
+the email channel uses. It has its own selection: a private book a patron borrowed is
+named to that patron, since a reminder about a book in your own hands discloses nothing,
+and never to anybody else, so its row reports a withheld count of **0**. A patron with no
+usable address is not skipped silently: the row reports `no_address`, and those loans are
+not stamped by it. **Each audience keeps its own stamp**: the patron email stamps
+`patron_notified_at` on the loans it delivered and the channels stamp `notified_at`, so each
+chases a loan at most once per reminder interval, and a failure on one never holds the other
+back. The patron email stops at its first failure that is not about one address, since any
+other failure would repeat for every patron: a refused recipient, and a non ASCII address on
+a server without `SMTPUTF8`, go on to the next patron. The message greets the patron by name
+and lists each loan with its due date. **Switching library mode on turns this and the
+email channel on, once**, leaving alone either one an admin has already set; a later switch
+on does not turn them on again, and switching the mode off changes neither.
+
+**The ready notice** goes out on the same hourly tick as its own pass beside the digest, under
+its own switch, `pickup_patron_mail_enabled`, off by default; library mode leaves it off. A
+patron with a copy on the counter (`ready`, before `expires_at`, not trashed) is mailed once,
+at the address on their record, listing each such copy and the last day to collect it in the
+library's zone, private books included for the patron email's reason. A delivered mail stamps
+`pickups.patron_notified_at`; a failed one leaves it null and is tried on the next run. It is
+never a row of the digest's `senders`, but it has its own standing record, `pickup_ready`, as
+the patron email does: a patron with no usable address reports `no_address`, and each
+attempt counts as `notice_sent` or `notice_failed`.
+
+**The lapsing notice** is the same switch's second mail, its own pass on the tick: a copy
+already told ready, still on the counter, whose `expires_at` falls within
+`pickup_lapsing_lead_days` (default 1, from 1 to 30), is reminded once, stamped on
+`pickups.lapsing_notified_at`. A ready mail sent inside the lead stamps it too, since it named
+the last day already.
+
+**The due soon notice** has its own switch, `due_soon_patron_mail_enabled`, off by default and
+left off by library mode. An open loan to a patron falling due within `due_soon_days` (default
+3, from 1 to 30), not yet overdue, not claimed returned, never a reading room loan, is mailed
+once with its due date, stamped on `loans.due_soon_notified_at`; a renewal after the mail makes
+it due soon again. Both notices are written in the library's language and, like the ready
+notice, each keeps its own standing record, `pickup_lapsing` and `due_soon`, and counts its
+attempts the same way.
+
 **A channel's standing record** is `GET /api/settings/sender-health`, admin only, one
 `{sender, last_run_at, sent, reason, detail, failing_since, failures, broken}` per channel
-that is switched on. Every run writes it, the manual one included, so a failure survives the
+that is switched on, and one per patron notice (`patron_mail`, `pickup_ready`,
+`pickup_lapsing`, `due_soon`) whose switch is on. Every run writes it, the manual one included, so a failure survives the
 run that produced it rather than living only in the container log. `sent` is null until the
 channel has run at all, because "not yet" and "fine" are different answers.
 
 `broken` is a judgement rather than a fact, and it is three rules. A refusal the app made
-itself (`no_url`, `misconfigured`) counts at once, since all of those are raised before a
+itself (`no_url`, `misconfigured`, `no_address`) counts at once, since all of those are raised before a
 socket is opened and nothing will work until a setting changes. An `unexpected` failure
 counts at once too: it is a case the code does not anticipate, and nothing says it will pass.
 A destination that could not be reached counts only after **24 hours** and at least **two**
@@ -1400,7 +1588,8 @@ the write that repairs the channel, so it is the write that has to clear it;
 outside that rule, being about how often a loan is chased rather than about any channel.
 Nothing else clears a record: a run records only the senders it **attempted**, and a run with
 nothing overdue attempts none, so a household in its steady state produces no evidence either
-way. `last_run_at` is therefore worth reading beside `broken`, because it says how old the
+way. One exception: a ready, lapsing or due soon run that selects nothing clears its notice's
+`no_address` record, since the rows that caused it have aged out of the selection. `last_run_at` is therefore worth reading beside `broken`, because it says how old the
 verdict is.
 
 **It is per sender per run, and never per loan.** There is no loan id in the record, so no
@@ -1408,7 +1597,8 @@ screen built on it can say that a particular borrower was or was not told; the m
 supports is "this channel is not getting through". Two screens draw it and both say what
 they are describing: Lending settings, under the switch that repairs the channel, and the
 overdue page, beside the loans, where the note above the lines states in as many words that
-they are about the channel and not about any one loan. Anything stronger would need a per
+they are about the channel and not about any one loan. The overdue page leaves out the
+ready, lapsing and due soon notices, which are not about an overdue loan. Anything stronger would need a per
 loan per sender table, which [decisions.md](decisions.md) records as more than this feature
 warrants.
 
@@ -1419,14 +1609,15 @@ warrants.
   "count": 1,
   "loans": [
     { "loan_id": 7, "book_id": 12, "title": "Dune", "borrower": "kim",
-      "due_at": "2026-08-01T00:00:00", "days_overdue": 21 }
+      "due_at": "2026-08-01T00:00:00", "days_overdue": 21, "in_building": false }
   ]
 }
 ```
 
 Three properties of the request are load bearing. **Private books are excluded, on every
-channel that pushes**, in the query rather than afterwards: none of the three has a member
-identity behind it, and each lands where the whole household reads. The in app notice is
+channel that pushes to a channel**, in the query rather than afterwards: none of the three
+has a member identity behind it, and each lands where the whole household reads. The patron
+email is addressed to one person about their own loans, which is why it may name one. The in app notice is
 the exception and it is the rule rather than a hole in it: that query is rooted at the
 Shelf, so each reader gets what `visible_to()` already says they may see, their own private
 books included. `skipped_private` counts what
@@ -1451,6 +1642,175 @@ reminder. `notified_at` is stamped after a delivery that succeeded, so a failure
 on the next run. The in app notice ignores that column entirely, in both directions: it
 does not stamp it, and it does not read it, because a loan is on the member's screen for as
 long as it is overdue.
+
+### Holds
+
+A patron's place in the queue for a title whose copies are all out. **Library mode only**
+(404 in a household), and a member, an admin or a station may use each door. Each names a
+copy, which resolves through the caller's own shelf, so a copy the caller cannot see is a
+**404**; the hold names that copy's title. `docs/data-model.md` has the rules a hold is held to.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/holds` | Body `book_id`, `patron_id`, optional `not_wanted_after` (the patron's last day of wanting it) and `override_limit`. **201** with `outcome: hold` and the hold with its `position`, or `outcome: pickup` and `pickup_id` where a copy is in and is put aside at once. **409** `code: not_holdable` where no copy of the title can be lent, `already_has_it` where the patron has a copy out or put aside, `already_waiting`, `request_limit` at the patron's `max_open_requests`, which an admin passes with `override_limit`, or `lost_race` where another request's write beat this one and asking again reads the outcome. **403** for `override_limit` from a member. **404** for an unknown patron |
+| GET | `/api/holds?book_id=` | The title's queue, first in line first: `position`, `surname`, `given_names` and `card_last_four`, and `card_number` for an admin only. A hold past its `not_wanted_after` is left out |
+| POST | `/api/holds/{id}/cancel` | Ends a waiting hold. **409** `code: not_waiting` once it was filled, cancelled or expired |
+| PUT | `/api/holds/{id}/dates` | Admin only. Body `suspended_until` and `not_wanted_after`, each written as sent, null for none; the place in line is kept. **200** with the hold and its `position`. **409** `code: date_past` for a `not_wanted_after` before today, `pause_after_end` for a `suspended_until` after it, or `not_waiting`. **403** for a member |
+| POST | `/api/holds/{id}/fill` | Puts the lowest copy in of the hold's title aside for its queue, for a copy that came in by no return. **200** with `pickup_id`, `surname` and `initial`, naming whoever was first in line and no card digit. **409** `code: not_waiting` once the hold no longer waits, so a second Fill files nothing, or `nothing_in` where no copy is in for the queue |
+
+**A copy coming back meets the queue.** A return, at the desk or by
+`PUT /api/loans/{loan_id}/return`, and a lost copy found, at the desk or on the book page,
+put the copy aside for the first in its title's queue as a `requested` pickup. The desk
+answers `outcome: held` with `held`: the `pickup_id`, the patron's `surname` and the
+`initial` of their given names, and no card digit. The other two doors answer as before. A
+hold suspended until a later day, and one whose patron's card has expired, are passed over
+and keep their place. A loan to a patron waiting for the title, of a copy its queue could take,
+takes them out of it. A private, restricted, trashed, approval, reserved or never lent copy,
+or a file, is put aside for nobody. **A renewal is refused** `409` `code: wanted`, at the desk
+and on the patron's card, while a hold that capture would take waits for the title and the
+copy is one it could serve; the refusal names nobody.
+
+### The fetch inbox
+
+The copies put aside for a borrower, from the shelf to the counter and back. **Library mode
+only** (404 in a household); any member's and a station's. Every list, count and verb reads
+through the caller's own shelf, so a pickup on a copy the caller cannot see is a **404**.
+Each verb answers the pickup: `id`, `book_id`, `state`, `ready_at`, `expires_at`,
+`put_back_at` and `passed_on_to_book_id`. `docs/data-model.md` has the states.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/pickups?tab=&sort=` | One list, at most 500 rows: `to_fetch` (the default; requested or being fetched), `on_the_counter` (ready, its date not passed) or `to_put_back`. `sort` is `shelf` or `surname`; the counter opens by surname, the others by shelf. A row names the copy and its borrower; `card_number` is an admin's own session's, never a station's; anybody else reads `card_last_four` |
+| GET | `/api/pickups/counts` | How many wait on each list: `to_fetch`, `on_the_counter`, `to_put_back` |
+| POST | `/api/pickups/{id}/fetch` | A member walks to the shelf for it. **409** `code: not_to_fetch` where somebody already is, or it is no longer to fetch |
+| POST | `/api/pickups/{id}/ready` | On the counter until `expires_at`, fixed now: the borrower's terms' `pickup_hold_days` on, moved off closed days, to closing time. **409** `not_to_fetch` |
+| POST | `/api/pickups/{id}/not-found` | Closes it `not_found` and puts the next copy in aside for the same borrower; `passed_on_to_book_id` names it, null where none is in, and then a hold it filled waits again. An approval's pickup is never passed on. **409** `not_to_fetch` |
+| POST | `/api/pickups/{id}/cancel` | Closes a live pickup. **409** `code: not_live` once closed |
+| POST | `/api/pickups/{id}/put-back` | The copy is back on its shelf. **409** `code: nothing_to_put_back` where there is no such task or the copy is out again |
+
+### Patrons
+
+Every route is **admin** only, gated on the router before any lookup, so a member is a
+**403** for every id. `docs/data-model.md` has the rules a patron record is held to.
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/patrons` | Register a patron. `card_number` is optional: left out, an eleven digit number is issued; typed, it is kept upper cased. **409** `code: card_copy_shaped` for a number that reads as a copy's number or an ISBN, and a plain **409** for a number another patron carries or one withdrawn |
+| PATCH | `/api/patrons/{patron_id}` | Change the fields sent. A new card number is refused as at registration and withdraws the old one for good |
+| POST | `/api/patrons/{patron_id}/card` | Replace a lost card: a new number is issued and the old one withdrawn for good. Loans stay with the patron |
+| POST | `/api/patrons/cards/plan` | What the PDF below prints for the same body: `pages`, `printable`, `skipped` (ids naming nobody), each card's `patron_id`, `page`, `slot` and `barcode`, the card number exactly, and each refusal with the patron's `name` and `reason`. Takes `patron_ids` (1 to 500), a label `stock`, a printer `profile`, `start_at` and `valid_until_caption`. **409** `code: library_name_missing` while the library has no name (`PUT /api/library/profile`). Rationed on the label plan's counter |
+| POST | `/api/patrons/cards/pdf` | The same cards as a PDF, `endpaper-cards-<date>.pdf`. **409** when no card is placed. Rationed on the label PDF's counter |
+
+**The desk reads a card case blind**: `POST /api/loans/desk/checkout` upper cases
+`card_number` as it was stored, and answers a withdrawn number **409** `code: card_withdrawn`
+rather than 404, so the counter keeps a lost card.
+
+**A card prints the library's name, the patron's name and the card number** in bars and
+digits, never an address or any other contact detail. With `card_shows_valid_until` on
+(`PUT /api/settings`, off by default), a patron whose registration has an end date also
+gets the line `valid_until_caption` followed by the date in ISO 8601; the caption is the
+caller's, in the reader's language, since the sheet is drawn with no locale.
+
+In library mode a patron also carries `category_id` and `fee_exempt`, the fee terms below;
+**409** `code: category_unavailable` for a category that does not exist or is retired. A
+household's write drops both and its read answers null. A record read in library mode carries
+`card_fee_due`: fees in force, `expires_on` past or within 30 days, a rule that charges and no
+card fee unsettled; never for a registration with no end, and null in a household.
+
+### Digital copies
+
+The files library mode may lend. Every route is **admin** only, then **404** outside library
+mode, both on the router. A Book is resolved as the admin sees it, so another member's
+private Book is **404**.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/digital-copies/store` | `configured`: whether the operator mounted a lending store. Never the path |
+| GET | `/api/digital-copies` | One page of the files on Books the admin may see, by Book id |
+| GET | `/api/digital-copies/{book_id}` | The Book's file, its `rights`, `lendable` and `concurrent_loans` (null for no limit, 0 with no basis). **404** where it has none |
+| PUT | `/api/digital-copies/{book_id}` | Record the ebook's `store_path` and its `rights`: a `basis` of `public_domain`, `open_licence` with its `licence_id`, `own_work`, or `licensed` with its `copies_held`. A changed basis is attested by the caller. Null `rights` records the file and leaves it not lendable. **409**, writing nothing, with `code`: `no_lending_store`, `not_an_ebook`, `outside_the_store`, `not_epub_or_pdf` or `no_such_file_in_the_store` |
+| DELETE | `/api/digital-copies/{book_id}` | Stop lending the file; the store keeps it. **404** where there is none |
+
+### Readium LCP
+
+**Experimental: verified against the test profile only.** Every route answers **404** outside
+library mode, on the router, and every route but the settings answers **404** until LCP is
+configured. The settings and the test are **admin** only. A refusal carries `code` beside its
+message.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/lcp/settings` | The settings: `has_password` and `password_unreadable`, never the password |
+| PUT | `/api/lcp/settings` | Replace them, the password only when sent. **422** for a server address with a user name, a query or a fragment, or one changed while the stored password is kept. **409** with no key to seal the password |
+| POST | `/api/lcp/test` | Ask each server a question that needs the login: `outcome` of `answered`, `refused`, `unreachable` or `unexpected` |
+| PUT | `/api/lcp/copies/{book_id}` | **Admin.** Link the Book's file to `content_id`, asked of the License Server first. **404** for no file. **409** with `code`: `no_rights_basis`, `unknown_lcp_content` or `lcp_content_linked_to_another_file`. **502** with `code`: `lcp_credentials_refused`, `lcp_unreachable` or `lcp_unexpected` |
+| DELETE | `/api/lcp/copies/{book_id}` | **Admin.** Drop the link. **404** where there is no file or no link |
+| POST | `/api/lcp/copies/{book_id}/notify` | The `lcpencrypt -notify` post: its `uuid` is linked as the `PUT` links `content_id`, with its refusals. HTTP basic auth with the LCP user name and password, and nothing else, reaches a public Book, counted as a sign in is, by user name and address. **401** for any other credential or a session |
+
+### Digital loans
+
+Loans of a lendable file. Every route needs a session, then answers **404** outside library
+mode. A loan is `active`, `returned` or `expired`, read against the clock, and `ends_soon` says an
+active one ends within a day. Trashing the Book, `DELETE /api/digital-copies/{book_id}` and a
+`PUT` there with null `rights` end every active loan of the file.
+
+**The file goes out through one download link per loan**, given in `download_path` to the
+borrower alone: open from the borrow for 48 hours, never past the loan's end, and for three
+downloads (`downloads_left`, `link_ends_at`). It needs the borrower's own session. Each
+download is marked with the loan's opaque mark, never the borrower's name or address. An EPUB
+takes a colophon page at the end and a `<meta name="endpaper:loan">` in the package; a PDF, a
+footer line on every page, an `/EndpaperLoan` entry in its document information and
+an `endpaper:loan` property in its XMP packet. A file whose licence carries `ND` takes the
+metadata marks alone. A file that cannot be marked, such as an encrypted or malformed PDF, is not
+lent: the borrow is refused with `cannot_be_marked`. A PDF whose fault only the whole rewrite
+finds, such as an XFA form or an attached file, which would reach the reader unmarked, is refused
+at the download instead, with the same code, counting nothing. Where mail
+is configured, the library's web address is set and the account's address is verified, the
+borrow mails the borrower the Book's page, never the link.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/digital-loans/rule` | `loan_days`: how long a new loan runs |
+| PUT | `/api/digital-loans/rule` | **Admin.** Set `loan_days`, 1 to 3650. A running loan keeps its end |
+| GET | `/api/digital-loans/mine` | One page of the caller's own loans, newest first; `active_only` defaults to true |
+| GET | `/api/digital-loans` | **Admin.** One page of every member's loans on Books the admin may see |
+| POST | `/api/digital-loans/books/{book_id}` | Record the caller's loan of the Book's file for the loan period. **409**, writing nothing, with `code`: `not_lendable`, `withdrawn`, `lost`, `restricted`, `reading_room`, `already_borrowed`, `all_copies_out` or `cannot_be_marked` |
+| GET | `/api/digital-loans/download/{token}` | The marked file, counted as one download. **404** for another member's link; **410** with `code` `loan_ended` (also a forged signature), `link_expired` or `downloads_used`; **409** with `file_unavailable` or `cannot_be_marked`. Nothing is counted on a refusal |
+| PUT | `/api/digital-loans/{loan_id}/return` | End the loan now: the borrower's own, or any for an admin. **404** for a loan the caller may not read, **409** for one already ended |
+
+### Fees
+
+Every route is **admin** only, then **404** outside library mode, both on the router, but for
+a patron's bill and a payment, which any **member** in library mode reaches (marked
+**Member**). Every amount is an integer of minor units of the library's currency.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/fees/settings` | The switch, the currency with `currency_exponent`, `block_at_minor`, `lost_replacement_minor`, `lost_processing_minor` and `in_force` |
+| PUT | `/api/fees/settings` | Replaces them, but for `lost_replacement_minor` and `lost_processing_minor`, which a body leaving them out keeps and a null clears. **422** for fees switched on without a currency, a code that is not an ISO 4217 currency, or a limit out of bounds, and with an entry of `type: time_zone_missing` for fees switched on while the library profile stores no time zone. **409** `code: currency_in_use`, changing nothing, for a currency changed or cleared while a rule in force carries an amount, a block limit is set or a lost amount is, since every stored amount is in the current currency |
+| GET | `/api/fees/categories` | Every patron category, retired ones included, by name, each with `patron_count` |
+| POST | `/api/fees/categories` | Add one. **409** `code: category_name_taken` where one not retired carries the name in any case |
+| PATCH | `/api/fees/categories/{category_id}` | Rename one; its rules stay with it. **409** `category_name_taken`, and `category_retired` |
+| POST | `/api/fees/categories/{category_id}/retire` | Retire one and supersede its rules. **409** `code: category_in_use` with `count` while any patron carries it, which changes nothing |
+| GET | `/api/fees/rules` | Every overdue rule, those in force first, then the history, newest first |
+| PUT | `/api/fees/rules/{category}/{collection}` | Set the rule for one key, superseding the one in force; `default` on either side is the null key. A body with no `amount_minor` is a free rule and carries nothing else, where `grace_days: 0` and `skip_closed_days: false` read as absent; a charging one names `per`. **404** for a key naming nothing, **409** `category_retired` |
+| DELETE | `/api/fees/rules/{category}/{collection}` | Remove the rule for one key, so the lookup falls through. **204** whether or not one was in force |
+| GET | `/api/fees/card-rules` | Every yearly card fee rule, those in force first, then the history, newest first |
+| PUT | `/api/fees/card-rules/{category}` | Set the card fee for one category, `default` for the null key, superseding the one in force. No `amount_minor` is a free rule. **404** for a category naming nothing, **409** `category_retired` |
+| DELETE | `/api/fees/card-rules/{category}` | Remove it, so the lookup falls through to the default. **204** whether or not one was in force |
+| POST | `/api/fees/{fee_id}/waive` | Waive what is left of a fee, or `amount_minor` of it, with a `reason`. **422** without a reason, **400** `code: overwaived` past what is left; **409** `fee_settled`, `fee_anonymised` |
+| GET | `/api/fees/log` | Paged, newest first: each payment, void, waiver, write off, hand charge, card fee, lost charge, found copy, refund, refund's void and rule change of either kind, with when, and who for every line but a write off and a rule change. Read off the rows, never stored; a rule on a collection the admin may not be told exists is left out |
+| GET | `/api/patrons/{patron_id}/fees` | The patron's bill: `owed_minor`, every fee oldest first with what was paid and forgiven on it, a replacement's `replacement_source`, its `found_at` and the `refund_due_minor` paid on it once found and not yet given back, every receipt and every refund newest first. A member and a station read the fees still owed or with money due back, and no receipt or refund. A loan over a copy the reader may not see is `withheld`, with no title, id or date. **Member**, **Station** |
+| POST | `/api/patrons/{patron_id}/payments` | Take a payment: `total_minor`, `method`, `request_key` (a UUID) and optional `fee_ids`. Allocated oldest fee first unless fees are named. **201** with the receipt; **200** with the first receipt for a `request_key` sent before, writing nothing. **400** `overpaid` past what is owed, `fee_not_owed`, `mixed_currencies`; **409** `request_key_taken` for another patron's key. **Member**, **Station** |
+| POST | `/api/patrons/{patron_id}/charges` | Charge by hand: `amount_minor` and a `reason`. **422** without a reason; **409** `fees_not_in_force` |
+| POST | `/api/patrons/{patron_id}/card-fee` | Charge the yearly card fee at the amount of the patron's rule now: their category's, else the default's. Paid or waived in full, it moves `expires_on` a year on. **409** `fees_not_in_force`, `card_fee_open` while one is unsettled, `no_card_fee` for the no fees mark or a free or absent rule. **Member** (Q267), **Station** |
+| POST | `/api/patrons/{patron_id}/refunds` | Give back money paid on a found copy's replacement: `fee_id`, `amount_minor`, `method` and `request_key` (a UUID). Changes no balance. An admin or any joined station; a member's own session is **403**. **201** with the refund; **200** with the first refund for a `request_key` sent before, writing nothing. **422** `over_refund` on `amount_minor` above what is due back on the fee; **400** `fee_not_refundable` for a fee not this patron's; **409** `request_key_taken` for another patron's key. **Station** |
+| GET | `/api/receipts/{receipt_id}` | One receipt with a line per fee paid, for the print view. **Station** |
+| POST | `/api/receipts/{receipt_id}/void` | Void it with a `reason`, once; what it paid is owed again, and a card fee it settled moves `expires_on` back unless an admin has edited it since. **422** without a reason; **409** `receipt_voided`, `receipt_anonymised`, `card_fee_moved_since` while a later card fee of the patron moved `expires_on` on from one it settled: that receipt is voided first; `refunded` while a refund gives back what it paid: the refund is voided first |
+| POST | `/api/refunds/{refund_id}/void` | Void it with a `reason`, once; what it gave back is due back again. **422** without a reason; **409** `refund_voided`, `refund_anonymised` |
+
+A route marked **Station** takes a scanning station's token; the waiver, the hand charge and
+either void refuse one with a 401, since each is a judgement recorded against a person.
 
 ### Access to a digital copy
 
@@ -1756,6 +2116,12 @@ than the corner. A client should ask before removing one and should not promise 
 |---|---|---|---|
 | GET | `/api/settings/login-image` | **public** | **404** when none is set |
 | POST | `/api/settings/login-image` | **admin** | **403** for a non-admin |
+| GET | `/api/library/public` | **public** | The library's name and opening hours, for a Lectern before sign in, dated exceptions from 400 days ago on, kept so an overdue fee still skips a day the library was closed. **404** outside library mode; rationed by the public catalogue's limit |
+| GET | `/api/library/profile` | **admin** | The same, for the editor, in either mode, with `time_zone`, the zone stored or else the server's (`TZ`, else the zone `/etc/localtime` names, else UTC), and `closed_days_due`: the dates from today on that a dated exception closes and a loan out is still due on, which the hours form offers to move. Empty in a household and with no time zone chosen |
+| PUT | `/api/library/profile` | **admin** | Replaces the name, the hours and `time_zone`, which every save carries: the one write of the zone that fees, due dates and reading room closings read. **422** for a zone the server does not hold, a span closing before it opens, a third span in a day, overlapping spans or more than 120 dated exceptions; exceptions dated more than 400 days ago are dropped, and no read answers them. `opening_hours: null` removes the table. Answers as the editor's read does |
+| GET | `/api/library/legal/public` | **public** | The library's imprint, privacy notice, accessibility statement and postal address: each page a text, a link to where the library publishes it, or both, and the statement's conformance status. **404** outside library mode; rationed by the public catalogue's limit |
+| GET | `/api/library/legal` | **admin** | The same, for the editor, in either mode |
+| PUT | `/api/library/legal` | **admin** | Replaces them whole. **422** for a link that is not an absolute http(s) URL, or a text past its bound |
 | GET | `/api/settings/features` | **public** | Feature flags and the default language |
 | GET | `/api/settings` | **admin** | The full record, API key masked |
 | PUT | `/api/settings` | **admin** | Partial update; absent fields are left alone |
@@ -1853,12 +2219,18 @@ nothing about the others, and completing it from the defaults would read a reque
 disable one catalogue as an instruction to switch six on. A name this build does not know
 is refused with 422, and the list is bounded at the size of the roster.
 
-`PUT /api/settings` accepts `library_mode`, `public_catalogue_enabled` and
-`public_catalogue_indexing_enabled`, and **refuses no combination of them**: an admin may
+`PUT /api/settings` accepts `library_mode`, `public_catalogue_enabled`,
+`public_catalogue_indexing_enabled`, `sru_server_enabled` and `oai_provider_enabled`, and **refuses no combination
+of them**: an admin may
 store a publish row while library mode is off, and the catalogue stays unpublished because
 the routes ask `public_catalogue_is_published` rather than reading a row. Refusing the
 write instead would make the order two toggles are saved in matter, and would lose an
 admin's stated intent the moment they turned library mode off to look at something.
+
+**One pair is refused**: `oai_provider_enabled` true with `oai_admin_email`, the repository
+contact address OAI-PMH's `Identify` serves, empty. A write naming either field that would
+leave the switch on with no address is 409 and writes nothing, whichever of the two it
+changes. `oai_admin_email` is one address or an empty string, 422 otherwise.
 
 `GET /api/settings` never returns the Google Books API key, only a masked preview plus
 `has_google_books_api_key`. A masked string is not a truth value, so the UI keys off the
@@ -1899,9 +2271,7 @@ a sentence somebody can act on.
 rotated key, an absent key, a locked keychain and a pinned variable set to something that is
 not a credential all present here as one unreadable login, and for those the fix is on the key
 and recovers every login at once. A login sealed before the origin was bound is a fifth
-cause only for a household server: a catalogue login opens at the address this build published
-for it and is re-sealed on that read, while a household server's has no such address and is
-refused, with the key intact and the remedy on the row. `GET /api/settings/credential-key` carries the
+cause: it is refused at every address, with the key intact and the remedy on the row. `GET /api/settings/credential-key` carries the
 diagnosis: `configured`, `location` as a token, `problem`, and `unreadable_sources`.
 
 **`unreadable_sources` names them rather than counting them, and is read off the credentials
@@ -1940,12 +2310,18 @@ no longer in the roster, because `catalogue_credentials` carries no foreign key 
 and an orphan nothing can remove would need a database edit; deleting sends nothing anywhere,
 so the roster check buys nothing there.
 
+A source whose credential is not a login is **409** on the write, naming that it takes none:
+one that answers without a credential, and Google Books, whose key is a setting. A login is
+resolved for a request only where the source's credential is one, so a login stored for any
+other would be sealed and read by nothing. The delete still reaches such a row, which an
+archive written before this refusal can carry.
+
 A source whose login the deployment pinned through `CATALOGUE_CREDENTIAL_<SOURCE>` is **409**
 on the write, naming the variable, the same rule every other pinned setting follows. **On the
 delete it is 409 only when nothing is stored**, and that distinction is load bearing rather
 than a nicety: a stored login for a pinned source is still sealed ciphertext, so it blocks
-`POST /api/settings/credential-key` by name, and refusing to delete it made a dead end whose
-only exit was unsetting the variable and restarting. Deleting a sealed row does not touch the
+`POST /api/settings/credential-key` by name, and refusing to delete it would make a dead end
+whose only exit is unsetting the variable and restarting. Deleting a sealed row does not touch the
 pinned value: the environment still supplies the credential and the next request still
 carries it.
 
@@ -2046,7 +2422,9 @@ evaluated on the server, so a publish row left on while library mode is off serv
 |---|---|---|---|
 | GET | `/api/public/books` | **public** | Search the published catalogue. **404** when nothing is published |
 | GET | `/api/public/books/{book_id}` | **public** | One record. **404** for a book that is private, trashed or absent |
-| GET | `/sru` | **public** | The SRU base URL. Same switches, same rate limit. Not in the OpenAPI schema |
+| GET | `/api/public/books/{book_id}/availability` | **public** | `on_shelf`, `on_loan` or `not_for_loan` for the title (`not_for_loan` when every such copy is on a reserved shelf), any copy the library owns and has in counting as on the shelf, an ebook or an audiobook file as much as a printed copy: the copies the catalogue in the building counts. **404** while its own switch is off, and for every reason the record route gives one |
+| GET | `/sru` | **public** | The SRU base URL. Same switches plus its own, same rate limit. Not in the OpenAPI schema |
+| GET | `/oai` | **public** | The OAI-PMH base URL. Same switches plus its own, same rate limit. Not in the OpenAPI schema |
 | GET | `/robots.txt` | **public** | Generated from the switches. Not in the OpenAPI schema |
 
 **`HEAD` answers 404 where `GET` answers 200**, on these routes and on every other GET
@@ -2063,12 +2441,17 @@ matters most. A 403 on the listing would confirm that this deployment holds a ca
 is withholding; a 403 on an item would confirm the id exists, and a stranger counting
 through ids would learn how many private books a library holds.
 
-**The payload is `PublicBookOut`, not `BookOut`**, and it is a separate model rather than
-an exclusion list: an exclusion list publishes every field somebody forgets to add to it.
-It carries the bibliographic record, the format, the tags and the classifications, and
-nothing about a member, the household or the transaction. Ownership, lending willingness,
-reading status, member names, notes, purchase details, the shelf location, the collection
-and the copy count are all absent. A locally uploaded `cover_url` is dropped and only an
+**The listing is a row per title**, not per copy: a title the library holds several of is one
+row, and `total` counts titles, as the catalogue in the building does. **The payload is
+`LibraryBookOut`, not `BookOut`**: `PublicBookOut` plus the title's shelf locations. `PublicBookOut` is a separate model rather than an exclusion list, because an
+exclusion list publishes every field somebody forgets to add to it. It carries the
+bibliographic record, the format, the tags and the classifications, and nothing about a
+member, the household or the transaction. Ownership, lending willingness, reading status,
+member names, notes, purchase details, the collection and the copy count are all absent.
+**`locations` is present in library mode**: each place a public copy of the title the library
+holds stands, once, sorted, the places the catalogue in the building names; a copy withdrawn,
+not owned, never checked or private adds none. **In a household it is absent**, not an empty list, because there the column holds room names; the catalogue is only served
+in library mode, so a household reaches none of these routes anyway. A locally uploaded `cover_url` is dropped and only an
 https URL from a metadata source survives, because `/covers/<id>` is served behind
 `book_for_read` and a public reader cannot fetch it.
 
@@ -2097,12 +2480,50 @@ not trusted. See [security.md](security.md).
 Unless indexing is separately allowed, every response carries `X-Robots-Tag: noindex,
 nofollow` and `/robots.txt` disallows everything.
 
+### The catalogue in the building
+
+The public catalogue as a reader standing in the library sees it, with where to find each
+title and how many copies are in. **Library mode is the gate**, not the publish switch, so a
+library that keeps its catalogue off the internet still has it on the station at the counter
+and on the Lectern, the catalogue terminal for visitors.
+
+| Method | Path | Access | Notes |
+|---|---|---|---|
+| GET | `/api/visit/books` | member, joined station or joined Lectern | A row per title, as the public listing has. The public listing's filters, sorts and paging, and `copy_in=true` for the titles with an owned copy in now. **404** outside library mode |
+| GET | `/api/visit/books/{book_id}` | member, joined station or joined Lectern | One record. **404** for a book that is private, trashed or absent, whoever asks |
+| GET | `/api/visit/pass` | joined Lectern | `LecternPassOut`: the Lectern's `label` and `ends_at`, when its pass ends. **401** to a station or a member's session, which hold no pass |
+
+The rows are the public catalogue's for every caller, a member's own session included, so a
+member's private Book is absent here even to that member. The payload is `VisitBookOut`:
+`PublicBookOut` and three fields for the title, counted over its public copies the library
+owns, in any format (not withdrawn, not a wishlist row or an unchecked import), the same copies
+public availability reads:
+`copies`, `copies_in`, the ones nobody has out now, and `locations`, each place those copies
+stand once. Never a due date or a borrower. A station's token is accepted on both catalogue
+routes. Every route counts 120 requests a minute per Lectern, station or member, never per
+address, because a building's terminals share one.
+
+**A Lectern joins as a kind of station.** An admin asks `POST /api/stations` for a code with
+`{"kind": "visitor", "label": ...}` and no `user_id` (a station names its member and a Lectern
+names nobody, and either mismatch is a 422); outside library mode that is **409**. The device
+redeems the secret at `POST /api/visitor-devices/redeem` with `{secret}` and is answered
+`LecternTokenOut`: `access_token`, `token_type`, `label` and `ends_at`, and no account. Its pass
+lasts 90 days. The door refuses plain HTTP and proxy authentication with **409**, as the
+station's does, shares its limit, and answers a station's code **403**, as the station's door
+answers a Lectern's. The token reaches `/api/visit` and nothing else; every other route answers
+it as it answers no token. The admin's `GET /api/stations` lists Lecterns beside stations, with
+`kind`, `member` null and `pass_ends_at`, and `DELETE /api/stations/{id}` ends one at once, as
+do a restore and its pass lapsing.
+
 ### SRU
 
 `/sru` is the same catalogue over the protocol other library systems speak: CQL in a query
 string, MARCXML out. It runs the **same** gate as the JSON catalogue above, which means the
 same two switches, the same 404 rather than 403, and the same 120 a minute counter shared
-with it rather than a second budget of its own.
+with it rather than a second budget of its own. Then it needs its own switch,
+`sru_server_enabled`, which is off by default; off, `/sru` answers the same 404 as an
+unpublished catalogue. The revision adding it writes it on where the catalogue was already
+published, so an upgraded deployment keeps answering.
 
 It is **not** in the OpenAPI schema, for the reason `/robots.txt` is not: it is a document
 another institution's software fetches, not an operation this application's own client
@@ -2153,8 +2574,10 @@ Masking (`*` and `?`) is supported and anchoring (`^`) is not.
 There is a sixth bound on what the query costs to **run**, which is a different question:
 comparing a term against an index is charged against a budget of **64 units** and a query
 that would spend more is refused. One comparison costs **1 unit** through most indexes and
-**8** through `dc.description` and `dc.subject`, which measured an order of magnitude
-dearer than the rest. `cql.serverChoice` and `bib.anywhere` compare three columns, so one
+**8** through `dc.description`, which measured an order of magnitude dearer than the rest.
+`dc.subject` costs 8 plus one unit for each tag per book above one, averaged over the public
+catalogue, because it compares every tag of every book: 17 where books carry ten tags on
+average. `cql.serverChoice` and `bib.anywhere` compare three columns, so one
 comparison through either costs **3**.
 
 **`=` compares a term once; `any` and `all` compare once per word.** So
@@ -2174,6 +2597,34 @@ rule: `a or b and c` is `(a or b) and c`. Parentheses are how a client says othe
 
 The records are `marc.py`'s, so they carry exactly the fields the MARC export does, which
 is a subset of what `PublicBookOut` publishes. See [security.md](security.md).
+
+### OAI-PMH
+
+`/oai` is the same catalogue for harvesting: OAI-PMH 2.0, GET only. It runs the **same** gate
+as `/sru` and then its own switch, `oai_provider_enabled`, off by default everywhere; off, it
+answers the same 404 as an unpublished catalogue. Not in the OpenAPI schema, for `/sru`'s reason.
+
+| Verb | Arguments | Answers |
+|---|---|---|
+| `Identify` | none | `deletedRecord` is `persistent`, granularity `YYYY-MM-DD`, `adminEmail` the stored contact address |
+| `ListMetadataFormats` | `identifier` optional | `oai_dc` and `marc21` |
+| `ListSets` | `resumptionToken` optional | always `noSetHierarchy` |
+| `GetRecord` | `identifier`, `metadataPrefix` | one record, or a deleted header |
+| `ListIdentifiers`, `ListRecords` | `metadataPrefix`, then `from`, `until`, `set` optional; or `resumptionToken` alone | 50 records a page, in id order |
+
+**Identifiers** are `oai:<host>:<book id>`, the host being the one the request named
+(`/sru`'s rule). **Datestamps are days**, and move on every write that changes the published
+record, a tag, a classification or a link included, and on nothing else. **`from` and `until`
+are both inclusive** and are days; a value with a time is `badArgument`, as the protocol says
+of a granularity finer than the repository's. A record leaving the catalogue answers as a
+deleted header from then on, once the provider has answered its first request.
+
+**A resumption token is opaque and carries nothing a fresh request could not ask for**: the
+format, the window in whole days and the last id served. Anything else, an old token after an upgrade
+included, is `badResumptionToken`; start the harvest again.
+
+Every refusal is an HTTP 200 carrying an OAI-PMH `<error>`. `badVerb` and `badArgument` echo
+no argument back. See [security.md](security.md#oai-pmh).
 
 ### KOReader progress sync
 
@@ -2228,6 +2679,30 @@ waits in the member's inbox until they link it from the book's page.
 | GET | `/api/kosync/books/{id}/documents` | read | The caller's documents linked to this Book |
 | PUT | `/api/kosync/books/{id}/documents/{document}` | read | Link one, and apply where it is now. 404 for a document the caller never pushed |
 | DELETE | `/api/kosync/books/{id}/documents/{document}` | read | 204, back to the inbox. The log rows it wrote stay |
+
+### The reader apps' OPDS feed
+
+In library mode a member's reader app (Thorium or another OPDS 2.0 reader; KOReader from
+2026.07 reads it and downloads loans, but does not borrow) adds `/opds` as a catalogue. It is **not** in the OpenAPI schema and has no session: an app sends
+`Authorization: Basic` with the member's username and their **sync password** (minted under
+*KOReader progress sync* above) on every request. The account's own password and a session
+token do not sign in, so revoking the sync password signs every app out too. A household
+answers 404 everywhere here. A deployment behind a sign in proxy has to let `/opds` and
+`/opds/` through unauthenticated, as it does `/kosync/`.
+
+A refused sign in is **401** with `WWW-Authenticate: Basic` and an Authentication for OPDS 1.0
+document (`application/opds-authentication+json`) as its body. Every link in a document is a
+path, resolved against the feed's own address.
+
+| Method | Path | Answer |
+|---|---|---|
+| GET | `/opds/auth` | The Authentication for OPDS document, without a credential |
+| GET | `/opds` | The start: a navigation feed to the two below |
+| GET | `/opds/loans` | The member's active file loans, newest first, at most 50, each with an acquisition link to its file. Its `availability` is `ready` while the link gives a download and `unavailable` once it does not, `since` and `until` being the loan's start and end |
+| GET | `/opds/lendable?page=` | 50 a page, by title, of the files the member may borrow: a rights basis, not withdrawn, not on a restricted shelf. Each carries a borrow link with `availability` `available` or `unavailable`, and `copies` where the basis limits them. A file the member holds carries its acquisition link instead |
+| GET, POST | `/opds/books/{id}/borrow` | **201** with the publication and its acquisition link (`application/opds-publication+json`). A GET borrows too, as an app follows the link with one. **404** for a Book the member cannot see, and for a request whose `Sec-Fetch-Site` is neither `same-origin` nor `none`; **409** with the codes `POST /api/digital-loans/books/{book_id}` answers. No mail is sent |
+| GET | `/opds/download/{token}` | The marked file, counted as one of the loan's three downloads, answered as `GET /api/digital-loans/download/{token}` answers. **404** for another member's link |
+| GET, POST | any other path under `/opds/` | 404, never the app's page |
 
 ### Readwise highlights
 

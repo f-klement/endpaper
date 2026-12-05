@@ -20,6 +20,7 @@ from tests.corpus import BACKEND, application_modules
 TREE_GUARDS = {
     "TestEndingEverySession": ("application_modules",),
     "TestOnlyAMemberStartsAReset": ("application_modules",),
+    "TestTheSyncPasswordSignsInThroughOneDoor": ("application_modules",),
 }
 
 
@@ -603,6 +604,51 @@ class TestAnUnconfirmedAccountMayDoNothing:
         assert db.query(User).filter(User.username == "stranger").first() is None
 
 
+class TestTheSyncPasswordSignsInThroughOneDoor:
+    """`accounts.device_member` is where KOReader's sync and the reader feed sign
+    in, so the verification rule a session obeys holds for a device too.
+
+    The guard reads every call in every application module's functions. **What
+    it does not see**: `kosync` imported under another name, a call through a
+    variable holding the function, and a call at module scope.
+    """
+
+    def test_an_unconfirmed_member_is_refused_with_the_right_sync_password(self, db, member) -> None:
+        account = db.get(User, member["user"]["id"])
+        key = kosync.device_key(kosync.mint(account))
+        account.email_verified_at = None
+        _turn_the_policy_on(db)
+        db.commit()
+
+        assert accounts.device_member(db, "member", key) is None
+
+    def test_nothing_but_device_member_calls_kosync_authenticate(self) -> None:
+        callers: set[tuple[str, str]] = set()
+        for path in application_modules():
+            tree = ast.parse(path.read_text())
+            imported = any(
+                isinstance(node, ast.ImportFrom)
+                and node.module == "kosync"
+                and any(alias.name == "authenticate" for alias in node.names)
+                for node in ast.walk(tree)
+            )
+            for function in ast.walk(tree):
+                if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+                for node in ast.walk(function):
+                    called = node.func if isinstance(node, ast.Call) else None
+                    named = (
+                        isinstance(called, ast.Attribute)
+                        and called.attr == "authenticate"
+                        and isinstance(called.value, ast.Name)
+                        and called.value.id == "kosync"
+                    ) or (imported and isinstance(called, ast.Name) and called.id == "authenticate")
+                    if named:
+                        callers.add((str(path.relative_to(BACKEND)), function.name))
+
+        assert callers == {("accounts.py", "device_member")}
+
+
 class TestConfirmationDoesNotApplyToADirectoryAccount:
     def test_an_admin_cannot_confirm_what_a_directory_authenticated(self, client, admin, db) -> None:
         db.add(
@@ -1013,3 +1059,28 @@ class TestATokenRecordsWhenItWasMintedToBetterThanASecond:
             "refused the session the password they just set is for."
         )
         assert abs(payload["iat"] - datetime.now(UTC).timestamp()) < 5
+
+
+class TestTheVerificationMail:
+    @pytest.mark.parametrize(
+        ("locale", "subject", "code_line"),
+        [
+            ("en", "Confirm your address", "Your confirmation code is: AAAA-BBBB-CCCC"),
+            ("de", "Adresse bestätigen", "Der Bestätigungscode lautet: AAAA-BBBB-CCCC"),
+        ],
+    )
+    def test_it_is_in_the_default_language_with_every_placeholder_filled(
+        self, db, locale, subject, code_line
+    ):
+        settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+        settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+        settings_store.set_value(db, SettingKey.DEFAULT_LOCALE, locale)
+        user = User(username="kim", email="kim@example.org")
+        db.add(user)
+        db.commit()
+
+        parts = accounts.verification_mail(db, user, "AAAA-BBBB-CCCC")
+
+        assert parts is not None
+        _config, sent_subject, body = parts
+        assert (sent_subject, code_line in body, "kim" in body, "{" in body) == (subject, True, True, False)

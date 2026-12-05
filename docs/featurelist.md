@@ -21,14 +21,26 @@ condition, and where it is shelved.
 search, by pointing at the book's own file, or by hand. ISBN lookup chains
 several sources so a European or pre-ISBN book still resolves rather than
 failing at one provider, and English, German, French, Spanish, Portuguese,
-Italian, Greek, Czech and Hungarian titles all resolve. Greek and Czech are the clearest case for
+Italian, Greek, Czech, Hungarian and Slovak titles all resolve. Greek and Czech are the clearest case for
 chaining them: of 50 Greek ISBNs the other free sources answer 8 between
 them and the Greek national catalogue answers 37, and of 50 Czech ISBNs they
 answer 10 and the Czech national catalogue answers 49.
 
+**A barcode that will not scan** (damaged, creased, or never printed) is read
+from its printed digits instead: the camera reads the ISBN line in the browser,
+so no picture leaves the device, and the number read is offered for confirmation
+before anything is looked up. A read whose check digit fails is reported as a
+misread and offered another read, never a lookup.
+
 **Rapid mode** scans a whole shelf without stopping between books. The batch is
 reviewed before anything is written, so a misread barcode is caught before it
 becomes a row.
+
+**A list of ISBNs**, pasted or picked as a text or CSV file, joins the same
+queue: each is looked up at the pace a folder of files is and waits for the same
+review. One list holds at most 500, and none is taken that would leave more than
+500 entries waiting for a lookup. An ISBN whose check digit is wrong is listed
+back rather than looked up.
 
 **Enrichment** fills a sparse record from an external catalogue on request. It is
 always a choice: nothing is fetched in the background, and a field is only
@@ -61,9 +73,9 @@ National Library and K10plus are asked together and their records merged. When n
 answers, the rest are asked in turn until one does: the National Library of Greece, the
 Polish National Library, the Royal Danish Library, the Italian National Library Service
 (SBN, Italy's union catalogue), PORBASE (Portugal's), the National Széchényi Library
-(Hungary's), Open Library, the Austrian National Library, the Czech National
+(Hungary's), the Slovak National Library, Open Library, the Austrian National Library, the Czech National
 Library, the Spanish National Library, LIBRIS (the Swedish union catalogue), Melinda
-(the Finnish union catalogue), BIBSYS (the Norwegian union catalogue), the Argentine National Library, the Uruguayan National Library and Google Books. The Greek, Polish, Danish, Italian, Portuguese, Hungarian, Austrian and Uruguayan libraries are
+(the Finnish union catalogue), BIBSYS (the Norwegian union catalogue), the Argentine National Library, the Uruguayan National Library and Google Books. The Greek, Polish, Danish, Italian, Portuguese, Hungarian, Slovak, Austrian and Uruguayan libraries are
 asked only about ISBNs in the registration
 groups they collect, so a German book does not wait on Athens, and Settings names the groups
 beside each. A title search asks the German National Library, K10plus, Open Library, the
@@ -85,6 +97,11 @@ checked before it is offered, so a broken link never becomes a book's cover, and
 a stored cover survives the source going away. Fetching is restricted to an
 allowlist of hosts.
 
+**More than one image of a book.** Beside the cover the shelf shows, a book keeps up
+to seven more: the back, the spine, a dust jacket variant, as evidence of which edition
+you hold. Any of them can be made the shelf cover, and the one it replaces is kept in
+its place.
+
 ## Bringing a library in
 
 **From the files themselves.** Point the add page at book files, or at a whole
@@ -95,8 +112,10 @@ description, as far as each format carries them. **The files are read in your
 own browser and are never uploaded**: only what a file said is sent, plus, for a
 file picked from a folder, its location and a fingerprint computed from up to 12 KiB
 of its bytes, which everyone who can see the book can see. The app never takes
-custody of a book. What holds that up is the server rather than the
-page: no route accepts a book file, so there is nowhere to send one. A file that
+custody of a member's book file. What holds that up is the server rather than the
+page: no route accepts a book file, so there is nowhere to send one. The one file a
+server may read is one an operator put in the lending store of a library, mounted read only
+(`LENDING_STORE_DIR`), and it keeps no copy of that either. A file that
 will not open stays in the queue with
 its name and the reason rather than failing the batch, and a format Endpaper
 does not read is counted and reported rather than passed over in silence.
@@ -165,7 +184,8 @@ that a feed is a catalogue rather than a file: there is nothing to avoid
 storing, and a browser cannot fetch a self hosted server that sends no
 permissive CORS headers. **No route accepts a book file.**
 
-**Import and export** as CSV, and a full backup and restore.
+**Import and export** as CSV, export as plain text or as one web page that opens
+offline, and a full backup and restore.
 
 ## Finding things
 
@@ -251,6 +271,13 @@ reported at once, because nothing was tried; a destination that could not be
 reached only after it has failed repeatedly, so a network blip does not raise an
 alarm.
 
+**A queue for a title whose copies are all out**, in library mode: a patron is
+placed in it at the desk, the desk reads it first in line first and can end a
+place, and placing one while a copy is in puts that copy aside at once
+instead. A member reads the queue by surname, given names and the card's last four
+digits; an admin reads the whole card. **The app has no screen for this**: the desk reaches
+it through the API.
+
 **Willingness to lend** is a property of a book, so somebody can see what you
 would part with before asking.
 
@@ -262,12 +289,34 @@ would part with before asking.
 about who may see a book.
 
 **Multiple copies** of one title, each with its own condition, location and
-lending state. The ISBN uniqueness rule applies to single copies only.
+lending state. Copies share their book's ISBN; a second book of one ISBN is
+refused when it is added.
 
 **Ownership** distinguishes what the library holds from what it wants.
 
 **Bulk edits** tag, re-shelve, set a status or delete a whole selection at once,
 so a shelf reorganised in life does not take an evening to reorganise here.
+
+**Spine and item labels** print onto a sheet of labels as a PDF, for a selection on the
+library page or for one copy on its book's page. A spine label carries the call number in
+the chosen classification and, if wanted, an author mark; an item label carries the copy's
+accession number as a barcode, with its call number and shelf location if wanted. Before
+printing, the dialog counts the labels and sheets, starts on any label of a part used sheet,
+and lists each copy that gets no label with its reason; copies without an accession number
+can be numbered from there. Every copy you own is numbered when it is added, and library
+mode shows the number large on its page, to pencil inside the cover until a label is printed. A copy that already carries a number of its own, stamped or written in before the app, keeps it: recorded on the copy, the desk, maintenance and a stocktake find the copy by scanning or typing either number. The PDF is saved as a download, to open and print from the
+computer's own PDF viewer.
+Once the PDF is saved, the dialog lists its labels, all ticked, for the member to untick any
+that jammed and mark the rest as printed. The library filter "No spine label yet" or "No item
+label yet" then finds what still needs one.
+
+**Library cards** print the same way, from the patron register: for one patron, for every
+patron ticked across several searches, or straight after registering one. A card carries the
+library's name, the patron's name and the card number as a barcode with its digits beneath,
+and nothing else about the person; the registration's end date is a setting, off by default.
+A patron registered without a number is issued one. "Replace lost card" asks first, issues a
+new number, makes the old one answer "replaced" at the desk for good, and offers to print the
+new card. Cards print on a sticker sheet or a plain sheet with crop marks, in library mode.
 
 **Custom fields**: a fact the library keeps about a book that Endpaper has no
 column for, defined once and filled in per book. A field can be declared to hold
@@ -302,7 +351,8 @@ whose volume vanished reports unhealthy rather than staying green.
 
 ## The interface
 
-Ten palettes, light and dark, decorated papers, and a per account choice.
+Palettes ported from editor themes and drawn from the materials of the book, each light
+and dark, decorated papers, and a per account choice.
 English and German throughout, the seeded tag vocabulary included: a predefined
 tag reads in the language you chose, while a tag you invented or renamed is
 shown exactly as you typed it. The German is written so that the app
@@ -337,7 +387,9 @@ in the app asks at all.
 library exported; write the whole shelf back out as MARCXML. Matched on ISBN,
 then author and title together. Carries the classifications, which is what a
 receiving library shelves by, and names in `040 $a` the national library that
-created a record where it has a citable MARC organization code.
+created a record where it has a citable MARC organization code. The export writes one record
+per title rather than per copy, and each copy you can see is a holding in it: its shelf in
+`852 $c`, its id and its label in `876`, and in `876 $x` the number the copy carried before the app.
 
 **ISO 2709 is deliberately not read or written**, the binary MARC serialisation. It carries a
 directory of byte offsets that has to agree with the field data after every
@@ -363,7 +415,12 @@ whenever library mode is off, so turning library mode back off cannot leave a
 catalogue public.
 
 What a reader with no account gets is **search and one item record, and nothing
-else**. The record names its source, the catalogue it came from or how it was
+else**, unless an admin turns on a switch of its own, off by default, that adds
+one thing to the record: whether the book is **on the shelf or on loan**. A
+title with several copies reads as on the shelf while any public copy is in. A
+stranger sees whether it is out now, and somebody who keeps checking can tell
+when that changes; nobody sees when it is due back or who has it, and a
+private copy counts for nothing either way. The record names its source, the catalogue it came from or how it was
 entered; whether it was changed here is not published. Ownership, lending
 willingness, reading status, member names, notes, purchase details, the trash
 and every per member field are absent from the payload, not merely hidden by a
@@ -373,7 +430,7 @@ catalogue is `noindex` until indexing is separately allowed, because
 publishing a catalogue and inviting a search engine to crawl it are different
 decisions.
 
-**An SRU server, on the same two switches.** A published catalogue can be
+**An SRU server, on the same two switches and one of its own.** A published catalogue can be
 searched by a person; being searched by another institution's software needs a
 protocol, and the one this domain uses is SRU. `/sru` takes a CQL query and
 answers MARCXML, and `operation=explain` tells a client which indexes exist
@@ -382,7 +439,24 @@ catalogue exposes and not one row more: the same gate, the same rows, the same
 rate limit, and records built by the same MARC writer the export uses. A hostile
 query is bounded five ways on the parse and once more on what it costs to run,
 and refused as an SRU diagnostic rather than as an error a client cannot read.
-With library mode off the endpoint does not exist.
+Publishing the catalogue and serving it over SRU are separate decisions, so the
+protocol has its own switch, off on a new installation until an admin turns it on, and
+on after an upgrade where the catalogue was already published. With library mode,
+publishing or that switch off, the endpoint does not exist.
+
+**An OAI-PMH provider, on the same two switches and one of its own.** Searching is one
+question another institution asks; collecting is the other, and union catalogues and
+aggregators collect over OAI-PMH. `/oai` answers the six verbs with Dublin Core or MARCXML,
+pages a harvest with a resumption token, and stamps every record with the day it last changed,
+so an aggregator coming back asks only for what is new. A record that leaves the published
+catalogue, by the trash, by being made private, by a merge or by a restore, answers as
+deleted from then on, so an aggregator learns to drop it. It serves the same records the
+public catalogue does, through the same gate, the same rows and the same rate limit, with
+Dublin Core built from the same public record the JSON catalogue sends, **plus** the day each
+record last changed and which records have left. A record never edited carries the day its
+book was added, which the JSON catalogue does not show. Its switch is off on every
+installation, new or upgraded, until an admin gives a repository contact address and turns
+it on. With library mode, publishing or that switch off, the endpoint does not exist.
 
 ## Deliberately not built
 
@@ -393,16 +467,10 @@ offline shell could only lie.
 desktop client. The reason is hardware rather than product: building for an
 Apple platform requires Apple hardware to build on. On those platforms the
 progressive web app is the whole offering, and it is a real one, with its own
-icon and its own window. It needs the instance reachable, like every other
+icon and its own window. It needs the deployment reachable, like every other
 screen here.
 
 **No social features**, no federation, no recommendations, no reading goals.
-
-**No library circulation.** No queue positions, no pickup notifications, no
-fines. Koha exists and is better at all of it. MARC21 itself is read and
-written, which is the exchange format rather than the circulation system: see
-*MARC21 import and export* under The interface. No catalogue is asked over
-Z39.50 yet: see *The Z39.50 client library* in `docs/architecture.md`.
 
 **No Z39.50 server.** SRU is served and this is not: Z39.50 is a binary
 protocol over raw TCP, normally served through YAZ, and is not a shape this
@@ -418,10 +486,25 @@ national library numbers for Brazil, Argentina, Spain, Portugal, Italy and
 Chile**, which the GND record does not carry and the VIAF cluster it names does.
 That is what lets an author be looked up outside German. Dates and a one line
 description are shown while you tell two same named writers apart, and are not
-kept. An author stays a derived fact rather than a second thing to maintain.
+kept. In library mode, a name neither the GND nor the Library of Congress holds
+is also put to ORCID, which registers researchers; a household is not offered
+its answers to a name, because for the authors of a household shelf they are
+mostly other people with the same name. An author stays a derived fact rather
+than a second thing to maintain.
 
-Those six are **stored and not resolved**, and the difference is honest rather
-than a limitation being dressed up: Brazil's and Argentina's catalogues refuse
-every request, and the rest speak a protocol this app has no client for. The
-identifier arrives free with a confirmation, which is what would make an adapter
-for one of them cheap on the day it becomes possible.
+**Portugal's is checked and resolved.** Confirming a GND number asks the
+Biblioteca Nacional de Portugal's authority file for the Portuguese number the
+VIAF cluster names, and keeps it only where that record gives the person one
+of the names the GND record does, or links that same cluster; where the
+library cannot be reached, the number is kept as the cluster names it. An author whose only number is a
+Portuguese one is looked up in that file by the number, over plain HTTPS.
+**The other five are stored and not resolved**,
+because none of them serves its authority file to a number lookup this app
+could make: Spain's open SRU serves book records only and its Z39.50 refuses
+without a login; Italy's union catalogue serves no authority database
+over Z39.50 and no SRU; Argentina's authority file answers Z39.50 with the
+published login but no index takes the number, only a name; Brazil's
+catalogue refuses every request; and Chile's accepts no connection, and VIAF
+writes its numbers in a longer form than Wikidata records for it. The
+identifier arrives free with a confirmation, which is what would make an
+adapter for one of them cheap on the day it becomes possible.

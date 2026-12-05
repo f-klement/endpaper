@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { CollectionAccess } from "./collectionAccess.ts";
 
 /**
  * A named part of the shelf, and how much of it the caller can see.
@@ -21,6 +22,7 @@
  * It no longer means "or holds books you cannot see".
  */
 export interface CollectionOut {
+  access: CollectionAccess;
   /** @minimum 0 */
   book_count?: number;
   id: number;

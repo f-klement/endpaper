@@ -1,0 +1,56 @@
+import type { DeskCopyOut, Locale } from "../../api/generated/model";
+import { Button } from "../../components";
+import { useTranslation, type Translate } from "../../i18n";
+import { numericDate } from "../../lib/date";
+import { readingRoomText } from "../../lib/loanState";
+
+interface DeskCopyListProps {
+  copies: DeskCopyOut[];
+  /** Given when the scan named several copies and the screen has to pick one. */
+  onPick?: (bookId: number) => void;
+}
+
+/**
+ * The copies a desk action touched, or that a scan at the desk or in
+ * maintenance named.
+ *
+ * **Whether each is out and until when, never who has it.** The screen faces
+ * the queue (ticket 25), and `DeskCopyOut` carries no person to show. A copy
+ * out on a reading room loan says the hour it is back by, not a date (ticket
+ * 848).
+ */
+export default function DeskCopyList({ copies, onPick }: DeskCopyListProps) {
+  const { t, locale } = useTranslation();
+  return (
+    <ul className="divide-y divide-paper-200 rounded-xl border border-paper-200">
+      {copies.map((copy) => (
+        <li key={copy.book_id} className="flex items-center gap-3 p-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-medium truncate">{copy.title}</p>
+            <p className="text-sm text-paper-600 truncate">
+              {[copy.author, copy.location, copy.accession]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+            <p className="text-sm">
+              {copy.is_out ? t("desk.out") : t("desk.in")}
+              {copy.due_at && ` · ${dueText(copy, locale, t)}`}
+              {copy.is_overdue && ` · ${t("desk.overdue")}`}
+            </p>
+          </div>
+          {onPick && (
+            <Button size="sm" onClick={() => onPick(copy.book_id)}>
+              {t("desk.pick")}
+            </Button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The out copy's deadline: the hour for a reading room loan, the date otherwise. */
+function dueText(copy: DeskCopyOut, locale: Locale, t: Translate): string {
+  if (copy.in_building) return readingRoomText(copy.due_at, locale, t);
+  return t("loans.dueOn", { date: numericDate(copy.due_at, locale) });
+}

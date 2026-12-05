@@ -11,35 +11,31 @@ A self-hosted catalogue for the books you share.
 
 Built for a household's shelves and for the library or archive that has outgrown a
 spreadsheet. Scan a barcode and get a real bibliographic record, or point it at a folder
-of ebooks and let it draft the rows out of them, and know who has what across the people
-and places that share it.
+of ebooks and let it draft the rows from them. Endpaper tracks who has which book across
+the people and places that share it.
 
-Like Endpaper or find it useful? Offer me a coffee. It helps pay for the public
-server that lets two copies of Endpaper reach each other. All features are free
-either way.
+If you find Endpaper useful, you can offer me a coffee. It helps pay for the public server
+that lets two copies of Endpaper reach each other. Every feature is free either way.
 
 ## Motivation
 
 **A book that has been read once goes back on a shelf and stops being a book anybody reads.**
-Most of a household's library is like that: finished, kept because it was good, and invisible
-to everybody who might want it next. The people who would most enjoy a particular book are
-usually the ones already in the same building, the same street or the same group of friends,
-and none of them knows it is there.
+Most of a household's library is like that: finished, kept because it was good, and unseen
+by everybody who might want it next. The people who would most enjoy a particular book are
+often in the same building, street or group of friends, and none of them knows it is there.
 
-Endpaper exists to make a shelf legible to the people around it. Catalogue what you own once,
-and then the question "does anybody have a copy of this" has an answer, as does the more
-interesting question of what is sitting on somebody else's shelf that you would never have
-gone looking for. Lending is tracked because the practical obstacle to lending a book is not
-generosity, it is forgetting who has it.
+Catalogue what you own once, and the question "does anybody have a copy of this" has an
+answer, as does the question of what is on somebody else's shelf that you would never have
+looked for. Lending is tracked because what stops people lending a book is not generosity
+but forgetting who has it.
 
 It is self hosted for the same reason. A record of what you read is not something to hand to
-a company, a shelf is a private thing until its owner decides otherwise, and nothing here
-needs an account with anybody. Books that are private stay private, and what you share is a
-decision you make per book rather than a setting you forget.
+a company, and nothing here needs an account with anybody. Private books stay private, and
+sharing is a choice made per book rather than a setting you forget.
 
-## Quick Start
+## Quick start
 
-Run the published image. No build step, nothing to clone:
+Run the published image; there is nothing to clone or build:
 
 ```bash
 curl -O https://raw.githubusercontent.com/f-klement/endpaper/main/docker-compose.deploy.yml
@@ -48,28 +44,22 @@ mkdir -p data
 docker compose -f docker-compose.deploy.yml up -d
 ```
 
-Create `data` yourself before the first start: the container runs as uid 1000 and writes its
-database there, and a directory Docker creates for the mount belongs to root.
-[Install](docs/configuration.md#install) says what to do when your account is not uid 1000.
+Create `data` before the first start, because the container runs as uid 1000 and a
+directory Docker creates for the mount belongs to root.
+[Install](docs/configuration.md#install) covers an account that is not uid 1000.
 
-Then open port 8000 on that host in a browser. The first account you register becomes the
-admin, so register it before anybody else can reach the port. The same address works on your
-phone, but its camera, and so the barcode scanner, needs HTTPS:
-[Before you expose it](docs/configuration.md#before-you-expose-it).
+Then open port 8000 on that host in a browser. **The first account you register becomes the
+admin**, so register it before anybody else can reach the port. A phone's camera, and so the
+barcode scanner, needs HTTPS: [Before you expose it](docs/configuration.md#before-you-expose-it).
 
-The file names the image [`fklement/endpaper`](https://hub.docker.com/r/fklement/endpaper)
-by digest, so it stays on the release it names until you change its `image:` line, whatever
-`:latest` does in the meantime. [Upgrading](docs/configuration.md#upgrading) says how to
-move it. The image is built for `linux/amd64` only. What changed in each release is in
-[CHANGELOG.md](CHANGELOG.md).
-
-Building from source, the image tags, every environment variable and what to do before
-other people can reach it are in [the configuration reference](docs/configuration.md).
+The compose file pins the image by digest, so it stays on one release until you change its
+`image:` line: [Upgrading](docs/configuration.md#upgrading). Building from source, the image
+tags and every environment variable are in [the configuration reference](docs/configuration.md).
 
 ## Features
 
 - **Barcode scanning** with a phone camera, or type the ISBN.
-- **Records from eighteen catalogues**, asked in an order you choose, with the cover stored here
+- **Records from the catalogue sources**, asked in an order you choose, with the cover stored here
   rather than linked from somebody else's server.
 - **Bringing a library in** from Goodreads, LibraryThing, StoryGraph, Libib, Openreads,
   Calibre or MARC records, or from a folder of ebook files that are read in your browser and
@@ -90,9 +80,9 @@ other people can reach it are in [the configuration reference](docs/configuratio
 - **Installable on a phone** as a progressive web app, with no app store involved.
 - **German and English** throughout the interface.
 
-**The complete list, including what Endpaper deliberately does not do, is
-[`docs/featurelist.md`](docs/featurelist.md)**: no offline mode, no Apple build, no
-circulation desk. Worth knowing before you install it rather than after.
+**The complete list, including what Endpaper deliberately does not do (no offline mode, no
+Apple build, no circulation desk), is [`docs/featurelist.md`](docs/featurelist.md).** Read
+it before you install.
 
 ## Documentation
 
@@ -105,10 +95,10 @@ circulation desk. Worth knowing before you install it rather than after.
 | [The developer docs](docs/README.md) | Changing it: architecture, data model, API, security, testing |
 | [The changelog](CHANGELOG.md) | What changed in each release |
 
-## Local Development
+## Local development
 
-Two processes: the API on `:8000` and the Vite dev server on `:5173`, which proxies
-`/api`, `/auth` and `/covers` across to the API. Run them in separate terminals.
+Run two processes in separate terminals: the API on `:8000`, and the Vite dev server on
+`:5173`, which proxies `/api`, `/auth` and `/covers` to the API.
 
 **Backend**, with [uv](https://docs.astral.sh/uv/) 0.9.17 or later (an older uv cannot read
 `backend/uv.toml` and stops on every command) and Python 3.14:
@@ -117,9 +107,10 @@ cd backend
 uv sync                       # creates .venv and installs from uv.lock
 DATA_DIR=./data uv run uvicorn main:app --reload
 ```
-`DATA_DIR` decides where the SQLite file and uploaded covers live. It defaults to
-`/app/data` (the path inside the container), so set it when running outside one.
-Interactive API docs are then at `http://localhost:8000/docs`.
+`DATA_DIR` is where the SQLite file and uploaded covers live. It defaults to `/app/data`
+wherever `/app` exists, as in the container, and to `./data` otherwise.
+The OpenAPI schema is at `http://localhost:8000/openapi.json`, for a signed in member only:
+send the token as `Authorization: Bearer <token>`.
 
 **Frontend**, with [Bun](https://bun.com) 1.3:
 ```bash
@@ -133,42 +124,34 @@ bun run dev
 install.
 
 **Testing.** Both suites refuse to start unless `ENDPAPER_SUITE_SANCTIONED` is `1`, and
-neither touches the network. [`docs/testing.md`](docs/testing.md#running) says why, how to
-run them and their variants, and how the mirrored test tree is laid out.
+neither touches the network. [`docs/testing.md`](docs/testing.md#running) says why and how to
+run them.
 
 ## Architecture
 
 One Docker container: FastAPI (Python 3.14) serves the REST API and the compiled React 19
-PWA as static files. Storage is SQLite by default, or Postgres. The multi-stage build
-compiles the frontend with Bun, then copies only the built assets into the Python image, so
-Bun and `node_modules` are not in the shipped image. [`docs/architecture.md`](docs/architecture.md)
+PWA. Storage is SQLite by default, or Postgres. [`docs/architecture.md`](docs/architecture.md)
 describes the pieces, the catalogue lookup and the build, with diagrams.
 
 ## Contributing
 
-Bug reports, questions and patches are all welcome. **For anything larger than a small fix,
-open an issue first**, because the reasoning behind a surprising decision is usually written
-down somewhere and it is cheaper to read it than to rediscover it.
+Bug reports, questions and patches are welcome. **For anything larger than a small fix, open
+an issue first**: the reason behind a surprising choice is usually written down, and reading
+it is cheaper than rediscovering it.
 
-Set up a local checkout with *Local Development* above, and run the suites and the linters
-[`docs/testing.md`](docs/testing.md) lists before proposing a change. Both suites run
-offline, so neither needs credentials or a network.
+Before proposing a change, run the suites and linters that [`docs/testing.md`](docs/testing.md)
+lists. A change that ignores these conventions will be sent back:
 
-A few conventions are load bearing, and a change that ignores them will be sent back:
-
-- **Tests mirror the source tree and are never beside the file they test.** `backend/tests/`
-  mirrors `backend/`, and `frontend/tests/` mirrors `frontend/src/`.
-- **Every query that returns or counts books goes through `backend/shelf.py`.** Visibility is
-  applied by construction there. Omitting it is how private books leak with a 200 and no
-  error, which is the one defect class this codebase guards hardest.
+- **Tests mirror the source tree and never sit beside the file they test**:
+  [`docs/testing.md`](docs/testing.md).
+- **Every query that returns or counts books goes through `backend/shelf.py`.** Skipping it
+  leaks private books with a 200 and no error: [the privacy rule](docs/data-model.md#the-privacy-rule).
 - **Write tersely, and explain why rather than what.** A comment that guards a trap says what
-  breaks if it is removed. Prose that merely restates the code is deleted.
-- **No dashes as punctuation.** Use a colon, a comma or a full stop. This is enforced by a
-  test, so a dash will fail the suite rather than a review.
+  breaks if it is removed.
+- **No dashes as punctuation.** Use a colon, a comma or a full stop. A test enforces it.
 
 **Read [`docs/decisions.md`](docs/decisions.md) before changing something that looks wrong.**
-It records what was already tried and why the current shape was chosen, and a good proportion
-of the odd looking things in this repository are odd on purpose.
+Much of what looks odd here is odd on purpose, and the register says why.
 
 ## License
 

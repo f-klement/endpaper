@@ -3,8 +3,8 @@
 **This is the first surface in the application reachable without a session**,
 and everything unusual about this module follows from that one fact.
 
-Six rules apply here that apply nowhere else, and each is enforced in a
-different place on purpose, because a single check that did all six would be a
+Seven rules apply here that apply nowhere else, and each is enforced in a
+different place on purpose, because a single check that did all seven would be a
 single check to get wrong:
 
 | Question | Answered by |
@@ -12,8 +12,9 @@ single check to get wrong:
 | Is anything published at all? | `settings_store.public_catalogue_is_published` |
 | Which **rows** may be shown? | `Shelf.seen_by_the_public` |
 | Which **columns** may be shown? | `schemas/public.py` |
-| May these rows leave the instance? | `shelf.Outbound` |
+| May these rows leave the deployment? | `shelf.Outbound` |
 | How fast may a stranger ask? | `ratelimit.public_catalogue_limiter` |
+| May a stranger learn a book is on loan? | `availability_switch`, asking `settings_store` |
 | May a crawler index it? | `middleware.SecurityHeadersMiddleware` |
 
 **`Outbound` is the type the rows arrive in, and it is the one rule here that
@@ -50,20 +51,23 @@ and there is not meant to be: a public reader has no account to attribute a
 write to, and every write path in this app resolves a member first.
 """
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
+from sqlalchemy import or_, select
 
 import settings_store
 from dependencies import DbSession, Paging, RowId, TagIdList, row_ids
-from enums import BookFormat
-from models import SERIES_NAME_MAX, Book
+from enums import BookFormat, CollectionAccess
+from lending import unavailable_on
+from models import SERIES_NAME_MAX, Book, Collection
 from ratelimit import client_address, public_catalogue_limiter
 from refusals import refuses
-from schemas import Page, PublicBookOut, PublicBookSort
-from serialisation import books_to_public_out
-from shelf import BookFilters, Loading, Shelf, order_for
+from schemas import LibraryBookOut, Page, PublicAvailability, PublicAvailabilityOut, PublicBookSort
+from serialisation import books_to_catalogue_out
+from shelf import BookFilters, Loading, Shelf, held_copies_of, order_for
 
 #: Where a published catalogue lives, as one string.
 #:
@@ -137,7 +141,8 @@ router = APIRouter(tags=["public"])
 
 @catalogue.get(
     "/books",
-    response_model=Page[PublicBookOut],
+    response_model=Page[LibraryBookOut],
+    response_model_exclude_unset=True,
     summary="Search the published catalogue",
 )
 def list_public_books(
@@ -148,8 +153,9 @@ def list_public_books(
     format: Annotated[BookFormat | None, Query()] = None,
     series: Annotated[str | None, Query(max_length=SERIES_NAME_MAX)] = None,
     sort: Annotated[PublicBookSort, Query()] = PublicBookSort.TITLE_ASC,
-) -> Page[PublicBookOut]:
-    """One page of the published catalogue.
+) -> Page[LibraryBookOut]:
+    """One page of the published catalogue, a row per title (owner, Q63 of
+    ticket 825), as the catalogue in the building has: `total` counts titles.
 
     **The filters here are a subset of the signed in listing's, and the ones
     left out are left out by construction rather than by omission.** `status`,
@@ -181,6 +187,7 @@ def list_public_books(
     books, total = (
         Shelf.seen_by_the_public(db)
         .matching(filters)
+        .one_per_title()
         .outbound_page(
             paging.offset,
             paging.limit,
@@ -189,8 +196,8 @@ def list_public_books(
         )
     )
 
-    return Page[PublicBookOut](
-        items=books_to_public_out(books),
+    return Page[LibraryBookOut](
+        items=books_to_catalogue_out(books, db, shows_location=settings_store.library_mode(db)),
         total=total,
         page=paging.page,
         page_size=paging.page_size,
@@ -199,14 +206,15 @@ def list_public_books(
 
 @catalogue.get(
     "/books/{book_id}",
-    response_model=PublicBookOut,
+    response_model=LibraryBookOut,
+    response_model_exclude_unset=True,
     summary="One record from the published catalogue",
 )
 @refuses(404)
 def get_public_book(
     book_id: RowId,
     db: DbSession,
-) -> PublicBookOut:
+) -> LibraryBookOut:
     """One record, or 404.
 
     **404 for every reason**, and that is the house rule rather than laziness:
@@ -222,7 +230,90 @@ def get_public_book(
     books = Shelf.seen_by_the_public(db).where(Book.id == book_id).outbound_first(load=Loading.PUBLISHED)
     if not books:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
-    return books_to_public_out(books)[0]
+    return books_to_catalogue_out(books, db, shows_location=settings_store.library_mode(db))[0]
+
+
+@refuses(404)
+def availability_switch(db: DbSession) -> None:
+    """Refuse the availability route while its own switch is off.
+
+    **Runs after `public_reader`, never instead of it**: the rate limit there
+    bounds probing this switch too, and FastAPI runs a router's dependencies
+    before a route's. The answer is the gate's own 404, so a stranger cannot
+    tell the switch off from a catalogue that is not published.
+    """
+    if not settings_store.availability_is_shown(db):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+
+
+@catalogue.get(
+    "/books/{book_id}/availability",
+    response_model=PublicAvailabilityOut,
+    summary="Whether a published record is on the shelf or on loan",
+    dependencies=[Depends(availability_switch)],
+)
+@refuses(404)
+def get_public_availability(
+    book_id: RowId,
+    db: DbSession,
+) -> PublicAvailabilityOut:
+    """On the shelf or on loan, for the title this record is a copy of.
+
+    **Never a due date, a borrower or when the loan began**: the payload has
+    one field and `PublicAvailability` has three values. What a book with
+    several copies answers, and why a private copy counts for nothing, is
+    `PublicAvailabilityOut`'s docstring.
+
+    404 for every reason `get_public_book` gives one, for the switch off, and
+    for a title with no copy the library owns, every public copy withdrawn,
+    not owned or unchecked: neither value is true of it, and a 404 says
+    nothing a third value would.
+    """
+    copies = _public_copies_of(db, book_id)
+    if not copies:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
+    if _every_copy_reserved(db, copies):
+        return PublicAvailabilityOut(status=PublicAvailability.NOT_FOR_LOAN)
+    # `unavailable_on` is "is it in" for ids already authorised, and these came
+    # off the public shelf. A copy put aside for a pickup reads as on loan:
+    # no fourth value (owner, Q105 of ticket 825), so a stranger learns no
+    # more than a loan would tell them.
+    out = len(unavailable_on(db, copies, datetime.now(UTC).replace(tzinfo=None)))
+    return PublicAvailabilityOut(
+        status=PublicAvailability.ON_SHELF if out < len(copies) else PublicAvailability.ON_LOAN
+    )
+
+
+def _every_copy_reserved(db: DbSession, copies: list[int]) -> bool:
+    """Whether every one of these held copies stands on a reserved shelf: `NOT_FOR_LOAN`.
+
+    Through `Shelf.seen_by_the_public` like the copies themselves, asking for
+    one copy filed nowhere or on a shelf not marked reserved.
+    """
+    reserved = select(Collection.id).where(Collection.access == CollectionAccess.RESERVED.value)
+    elsewhere = Shelf.seen_by_the_public(db).where(
+        Book.id.in_(copies), or_(Book.collection_id.is_(None), Book.collection_id.not_in(reserved))
+    )
+    return elsewhere.first() is None
+
+
+def _public_copies_of(db: DbSession, book_id: int) -> list[int]:
+    """The ids of the copies of this record's title the library owns, or none.
+
+    **`shelf.held_copies_of`, the rule the station reads for "n of m in"**, so
+    the internet and the reading room cannot answer one reader two ways about
+    one title (owner, Q32, puts both in front of the same reader). This route
+    answers only in library mode, where every copy the library owns counts,
+    an ebook and an audiobook file as much as a printed one (owner, Q65), and
+    a `not_owned` record, an `unknown` import or a withdrawn copy does not.
+
+    The record is read through `Shelf.seen_by_the_public`, so a private or
+    trashed `book_id` gives an empty list: the caller's 404.
+    """
+    row = Shelf.seen_by_the_public(db).where(Book.id == book_id).select(Book.instance_id).first()
+    if row is None:
+        return []
+    return [copy.id for copy in held_copies_of(db, [row.instance_id])]
 
 
 @router.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)

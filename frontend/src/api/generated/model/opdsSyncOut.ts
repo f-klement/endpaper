@@ -35,6 +35,11 @@ export interface OpdsSyncOut {
    */
   created: number;
   /**
+   * Rows matched to the caller's private copy of a book whose description it shares with a copy somebody else can see, where the file had a value for a gap in that description. The file did not fill it, only the copy's own fields; edit the description from a public copy, where there is one
+   * @minimum 0
+   */
+  descriptions_withheld?: number;
+  /**
    * Entries passed over because they say nothing about the member holding the book: a link to another feed, or a title offered for sale or loan
    * @minimum 0
    */
@@ -66,7 +71,7 @@ export interface OpdsSyncOut {
    */
   rows_read: number;
   /**
-   * Rows this import could not act on: no title, or an ISBN held by a book the caller cannot see
+   * Rows this import could not act on: no title
    * @minimum 0
    */
   skipped: number;

@@ -1,41 +1,230 @@
 # Changelog
 
-## v0.22.3
-
-_2026-12-02_
-
-**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for cross-spawn, terser, ws.
-
-- GHSA-GHV9-86VM-4V8M (critical) in cross-spawn
-- GHSA-6JPM-P5CQ-9Q44 (medium) in terser
-- GHSA-37G9-W4HG-H9QR (high) in ws
-
-## v0.22.2
-
-_2026-11-28_
-
-**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for libxml2.
-
-- CVE-2026-11979 (high) in libxml2
-- CVE-2026-86138 (high) in libxml2
-- CVE-2026-86139 (high) in libxml2
-- CVE-2026-86140 (high) in libxml2
-- CVE-2026-86142 (high) in libxml2
-- CVE-2026-86143 (high) in libxml2
-
-The fix for libxml2 is in the image rather than in the source: rebuilding at this tag upgrades the operating system packages, and the image is re-scanned and started before anything is published.
-
-## v0.22.1
-
-_2026-11-21_
-
-**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for libxml2.
-
-- CVE-2026-86144 (high) in libxml2
-
-The fix for libxml2 is in the image rather than in the source: rebuilding at this tag upgrades the operating system packages, and the image is re-scanned and started before anything is published.
-
 ## Unreleased
+
+- The file loan mail is written in the library's language, its dates included; it named the month in English on a German instance.
+- A lookup now also asks the Slovak National Library about books from Czech and Slovak publishers, after the Hungarian library and before Open Library; on fifty Slovak books it finds sixteen that no other free catalogue holds.
+- A list of ISBNs, pasted or picked as a text or CSV file, can be catalogued from the Scan page: each is looked up at the same pace as a folder of files and waits in the queue for review before anything is added, and ISBNs with a wrong check digit are listed back rather than looked up.
+- An author with a Portuguese national library number and no GND, Library of Congress or ORCID number is now looked up in the Biblioteca Nacional de Portugal's authority file by that number.
+- Confirming an author's GND number now checks the Portuguese national library number it brings against the Biblioteca Nacional de Portugal's own record, and keeps it only where that record names the same person or links the same VIAF cluster; where the library cannot answer, or answers with an empty record set, the number is kept unchecked.
+- Outside library mode an author lookup no longer offers ORCID's researchers for a name the GND and the Library of Congress do not hold; an ORCID iD already stored still resolves.
+- When a barcode will not scan, the scan page can read the printed ISBN from the camera instead, in the browser so no picture leaves the device, and offers the number read for confirmation before looking it up; a read whose check digit fails is reported as a misread and offered another read.
+- A book keeps up to seven more images beside its cover, such as the back, the spine or a dust jacket, and any of them can be made the shelf cover.
+- A replaced cover shows at once rather than after the browser's cache expires.
+- The image now ships the licence texts of the third party software it carries, linked from the Appearance page.
+- In library mode, each candidate in the title search picker names the catalogue it came from.
+- In library mode, a record offered for a file name in the rapid queue names the catalogue it came from, like the title search does.
+- The SRU server has its own switch, Serve this catalogue over SRU, under the public catalogue settings. It starts off on a new installation; a deployment already serving SRU finds it on and keeps serving.
+- An SRU search by subject is charged by how many tags the public catalogue's books carry on average, so a heavily tagged catalogue refuses a long subject query rather than running it slowly.
+- A published catalogue can show whether each book is on the shelf or on loan, never who has it or when it is due back. Turn it on with Show whether a book is on the shelf or on loan, in the public catalogue settings; it starts off.
+- A slow catalogue is now given up on after a few seconds of its own rather than after ten, so it holds up a lookup less.
+- A Postgres `DATABASE_URL` spelled without `+pg8000` now stops startup with a message naming `postgresql+pg8000://`, instead of an import error about psycopg.
+- `/openapi.json` now needs a signed in member; a request with no session answers 401.
+- `/docs` and `/redoc`, which the page's security policy kept blank, are gone; the schema stays at `/openapi.json` for a signed in member.
+- In library mode, a cataloguer can ask only some of the library's catalogues for one ISBN lookup or one title search.
+- The catalogue list in the settings shows how each catalogue is asked: its protocol, its record schema, whether the connection is encrypted, whether it needs a key or a login, and which classifications it supplies. Switching off the only catalogue supplying a classification, or switching every catalogue off, now asks first.
+- A catalogue that cannot answer, such as Google Books without its key, no longer counts as a supplier when the settings ask before switching a catalogue off.
+- A published catalogue can be harvested by union catalogues and aggregators over OAI-PMH at /oai, which reports changed and withdrawn records. Turn it on with "Let aggregators harvest this catalogue over OAI-PMH" in the public catalogue settings, after setting a repository contact address there; it starts off.
+- Restoring a backup into a new PostgreSQL database no longer makes the next book, tag or account fail to save because its id is already taken.
+- An admin can add a library's own classification scheme in the library settings, choose how its numbers sort, rename it, and delete it while no book uses it.
+- An uploaded Library of Congress MARC file now keeps its Library of Congress subject headings as LCSH classifications.
+- A book list link filtering by a classification scheme the library does not have now shows no books rather than every book.
+- An admin can download a local copy of GND subjects or LCSH from the library settings, where the licence allows, and refresh it by hand; the copy rides the backup.
+- Until a subject vocabulary is copied, the library page points an admin at the settings that download one.
+- The library page's offer of a subject vocabulary copy can be dismissed by an admin, for the whole installation.
+- While a subject vocabulary copy is being made, the library page says so and links to its progress instead of offering the download.
+- A MARC upload from a German speaking catalogue names a subject's vocabulary from its $0, or as LCSH where the local LCSH copy holds the heading.
+- A MARC upload stores a Library of Congress subject heading without the full stop that closes it, as the Library of Congress catalogue sends it.
+- An LCSH heading imported from MARC before this release keeps no closing full stop, so importing the book again adds no second heading.
+- An admin can keep a register of patrons, borrowers with no account, and deleting one keeps their loans' dates and drops their name.
+- A staff page for patrons: search, register, edit and erase.
+- An admin can lend a book to a registered patron from the loan form, finding them with one search field or registering them there and then.
+- An admin sees which patron holds a lent book, by name and card number, and a patron's record lists the books they have out.
+- In library mode an admin can harvest another library system's catalogue over OAI-PMH from the library page: the repository, or one set of it, is read first and what a harvest would add and fill in is counted before anything is written; harvested books belong to nobody and are public.
+- An OAI-PMH harvest keeps each record's subject headings as suggestions on the Book it created, which an admin confirms or discards on the Book.
+- An admin confirms or discards the subject headings a harvest suggests, on each book's page.
+- A harvest reads a repository that offers no MARCXML in Dublin Core, and the preview and result say which format it read.
+- A harvest's result links to the books that run added.
+- The books list filters by origin and by harvest run in library mode, so a member can review the books harvesting, or one run, brought in.
+- A harvest cut short by a limit or a busy repository can now be carried on from where it stopped, from the harvest card.
+- Catalogue settings list a curated registry of national and union catalogues, each shipped with the date it was last checked answering, and every catalogue gains a Test action that reports only whether it answered, answered nothing, refused or could not be reached. A picked registry catalogue is asked last when a book is looked up by its ISBN, once the other catalogues missed, and a book it supplied names it as its record source.
+- The catalogue login settings offer and accept a login only for a catalogue that takes one; storing one for a catalogue that answers without a login, or that uses a key, is refused, since nothing would read it.
+- In library mode, a book's headings can be added from a local copy of GND or LCSH, offered as you type; an admin can switch it off.
+- Overdue reminders can now email each patron about the loans they hold, private books they borrowed included, on a reminder cadence of its own beside the household's. Switching library mode on turns that and the household email on once, leaving either alone if somebody already set it. A library already in library mode is not changed, so it switches them on itself.
+- An author's stored identifiers now say which authority file supplied each one and which second file, if any, tied the same number to the same person; a member's GND number counts as checked by lobid only where lobid's record for it names the author. Identifiers stored earlier read as unrecorded.
+- A copy can carry an accession number: select books and choose "Give accession numbers"; the number shows on the copy and finds the copy at /api/books/accession/{code}.
+- A circulation desk returns, renews and checks out by scanning a label or an ISBN, with a loan rule; returned loans are deleted after a retention period an admin applies, never before the admin has seen how many a shorter period deletes, and the overdue ticker carries the deletion.
+- A renewal at the circulation desk is refused when the same loan was renewed in the last five minutes, so two desks scanning one copy spend one renewal.
+- Loans of a public copy deleted by the retention period or with a purged book leave monthly counts per copy, with no borrower and no day, kept for ever and shown to an admin as loan statistics by year, month and copy.
+- An admin can join a phone or a second desk as a scanning station by showing a one time QR code; the station can use the scan page and nothing else, and can be revoked at any time.
+- A copy of a book now shares one description with its other copies; editing the title of one edits all of them.
+- A backup taken before this version still restores, its copies' descriptions joined the way the upgrade joins them.
+- A copy's class numbers, subject headings, identifiers and online links are now shared with its other copies, like its title.
+- Adding or importing a book whose ISBN only another member's private book holds now makes your own book instead of refusing, and the MARC import and the harvest no longer count such records as left out.
+- Merging two of your private copies with different ISBNs keeps the ISBN of the copy merged away as a private note on the one you keep.
+- The MARC export writes one record per title rather than one per copy, in a new order, with each copy you can see as a holding: its shelf in 852, its id and label in 876. Its 001 is still a copy's id: the lowest one you can see.
+- A catalogue login stored before 2026-09-07 and not opened since is no longer opened and must be typed again.
+- In library mode, an admin can give a shipped catalogue the library's own timeout, up to the shipped ceiling, with the shipped bound and the measured time beside it; go back to the shipped list in one action; and read who changed the catalogue configuration and when.
+- Every copy of a book now shows one shared cover, and uploading or choosing a cover from a private copy of a book somebody else can see is refused.
+- In library mode, with `ALLOW_TYPED_CATALOGUES=true`, an admin can add a catalogue this release does not ship by typing its address on the catalogue settings screen, switch it on or off and remove it. It answers ISBN lookups only, after every other catalogue, and only at a name whose every address is public; a typed Z39.50 catalogue is refused for now, and one restored from a backup arrives switched off.
+- A record from a catalogue the library typed names that catalogue by its label on the book page and in the table, and reads as from a catalogue since removed once it is gone; the add form no longer offers Z39.50, which the server refuses until it is measured.
+- Scanning pages say what a scan does there, a maintenance screen opens a scanned copy's record, and a joined station can run the desk.
+- A copy can be marked damaged or withdrawn, from the record a maintenance scan opens or from its own controls; a withdrawn copy leaves the desk and can be put back on the shelf.
+- A withdrawn copy is not lent and not counted as available in the public catalogue, a copy on loan cannot be withdrawn, and a joined station's desk does not lend or renew a private copy.
+- A member can walk a shelf location and learn which copies are missing, on loan, misfiled or seen while recorded out, and which scanned codes the catalogue does not hold; a closed stocktake keeps its result.
+- A stocktake push answers how many scans it added, a member can list their open stocktakes and holds at most ten at once, and a closed stocktake's report no longer shows another member's copy made private since.
+- A joined scanning station no longer lists, counts or names its member's private books: a copy list, a tag, a collection, a location, a held file or an already held match carried only by one reads as absent, and a private book's id answers 404 there.
+- A joined scanning station's copy count no longer counts its member's private copies, and its desk return answers 404 for a private copy that is not out instead of saying it is not out, and never lists one in a pick.
+- A joined scanning station's desk checkout and renewal answer a private copy as not found, as they do an absent one, and its return of an ISBN naming two private copies out closes the oldest loan instead of listing both.
+- A Stocktake mode joins the scanning strip, on a joined station too: choose a shelf, scan what stands on it with a running count, see what is missing, on loan, misfiled, seen while recorded out or unknown, file the misfiled copies on that shelf (not on a station), and close the walk to keep its result.
+- Print spine and item labels as a PDF from a selection in the library or from one copy's page.
+- A stocktake keeps scans not yet sent across a reload, stops and says so when its walk was closed elsewhere or is full, and "File these here" asks which copies to move, leaving copies matched only by ISBN unticked.
+- Admins can add their own label sheets and printer profiles in Your library settings, and print a calibration page that outlines every label where the printer will put it.
+- Every copy you own gets its accession number the moment it is added, so it can be found at the desk or in a stocktake before any label is printed.
+- In library mode an owned copy's page shows its accession number large, ready to pencil inside the cover.
+- Merging a copy you own into an unconfirmed or wanted record keeps the copy's accession number and marks the kept record as owned.
+- The print dialog asks which labels came out of the printer and marks those copies printed, and the library filters to owned copies with no spine or item label yet; a copy whose class number changes is listed again for a new spine label.
+- On the Collections page an admin can mark a collection not for loan: a member's lend of one of its copies asks once, as for a book marked never lent, and a scanning station refuses it.
+- Through the API, a patron registered without a card number is issued one, and a lost card can be replaced so the old number no longer lends; editing a patron's card number retires the old one the same way.
+- The desk reads a card number typed in lower case, and says when a scanned card was replaced and should be kept rather than handed back.
+- A card number that a scanner would read as a book or a copy is refused.
+- Admins can give the library a name and its opening hours, with holidays and closures, on Settings, Library; while library mode is on anybody may read them, for the Lectern's welcome screen.
+- In library mode a joined scanning station has a Catalogue mode: a reader at the counter can search the library's catalogue, with how many copies of each title are in and where on the shelves they stand, whether or not the catalogue is published online, and can show only the titles with a copy on the shelves now.
+- The published catalogue can be filtered by tag, format, series and sort.
+- Public availability and a station's catalogue count every copy the library owns, an ebook or an audiobook file included; a copy of unknown ownership counts for nothing.
+- In library mode, over HTTPS, an admin can invite a patron to an account of their own, by mail or on a printed slip, and the patron chooses a username and a password with the invite code; a library web address setting lets the invite mail carry a link.
+- At the desk a library card scanned into the code field or read by the camera is held for the next check outs and shown by its last four digits; it is dropped after two minutes without a scan, on a change of mode or once a new card number is typed, a book scanned for check out before a card is refused with "Scan the card first" and can be rescanned at once once the card is held, "Lend it anyway" is offered only while the card it was refused on is still held, and a card scanned anywhere else is named as a library card.
+- A copy can record the number stamped or written in it before the app, in its details beside the accession number; the desk, the maintenance scan and a stocktake find the copy by it as by a second label. A number shaped like an accession label, a library card or an ISBN is refused, so a misread one is still answered as unreadable.
+- An admin can mark a collection admins only: its copies are seen by admins alone, never lent and never published. A collection cannot be marked while one of its copies is out on loan, and the public catalogue says when a title on a reserved shelf is not for loan.
+- The opening hours editor keeps and shows dates up to 400 days past, and holds up to 120 of them, so overdue fees can skip a closed day a loan was late across.
+- A due date that would land on a day the library is closed moves to the next open day, once the library's time zone is set.
+- The hours form offers to move the loans due on a closed date ahead while a loan is still due on it, and not at all until the library's time zone is set.
+- The label sheet list gains sheets for library cards: two sticker sheets, Avery L4785 on A4 and Avery 5997-Face on Letter; two business card sheets, Avery C32011-10 and Avery 5371; and plain A4 and Letter sheets of bank card sized cards to cut, listed as ID-1, A4 and ID-1, Letter, which print with cut marks. A card keeps its text 3 mm in from its edge.
+- The loans list and the overdue list answer several times faster on SQLite with a large catalogue.
+- The author index and the duplicates report answer faster on a large library.
+- A new installation's first admin chooses household or library on a first run screen, and a library picks its kind (public library, school or institution, archive, private collection), which presets its catalogue and reminder switches; Settings can run the setup again. An installation already in use keeps its choice and is not asked.
+- Pages open faster: the barcode reader now loads when a camera opens rather than with every page.
+- Four house palettes drawn from the materials of the book, Morocco, Emerald Green, Mauveine and Cyanotype, straight after Endpaper in the picker and named in German as Maroquin, Smaragdgrün, Mauvein and Cyanotypie.
+- Four more wallpapers: Çintemani, Fleur de Lys and Cracked Ice, its plum blossoms drawn as five separate petals around a centre, under a new Other traditions heading, and Moser's Sternblume among the decorated papers.
+- An admin can join a public computer as a Lectern, a catalogue terminal for visitors, from Settings; it lasts 90 days and can be revoked at once. Joining signs that browser out of Endpaper, so no staff session stays on a public computer. A joined Lectern shows the catalogue in the building at /visit, full screen, clears itself two minutes after the last touch, and says its pass has ended rather than offering a login form.
+- The first screen opens faster on a first visit, and other screens load when first opened; a screen that cannot load after an update offers a reload.
+- When the camera's code cannot load, the scanner says so in its frame and typing the ISBN still works, instead of the whole screen being replaced.
+- A crash that reaches the outermost error screen now shows the error page in your language instead of a blank page.
+- The MARCXML export no longer sorts the whole library once per page on SQLite.
+- Settings, Your library gains an Overdue fees card for an admin in library mode: the switch, the currency, the library's time zone, a lending limit, patron categories with rename and retire, and a grid of rules by category and collection showing which rule an empty cell falls through to. The patron form gains a category and a no fees mark.
+- A late return of a patron's loan is charged under the overdue rule it was lent or last renewed under, once even when the return is sent twice at once, and an admin sees what an open late loan would owe. The fee currency cannot change once a rule or a fee stores an amount in it, and the rule list leaves out rules on collections hidden from the admin.
+- The patron record shows a patron's fees in library mode and takes a payment, a double click or a retry making one receipt; an admin can waive a fee, add a charge by hand or void a receipt, each with a reason, print a receipt and read the fee log, and settled fees stop naming the patron after the loan retention period.
+- The circulation desk marks a card owing fees, with no amount shown, takes a payment from a panel behind the mark, and asks once before lending to a patron whose fees reach the library's limit.
+- An admin can set a yearly card fee per patron category and charge it through the API; paying or waiving it in full extends the registration by a year.
+- The patron record says "Card fee due" when the desk should ask for the yearly card fee.
+- A yearly card fee on a patron's bill and receipt reads "Yearly card fee".
+- Voiding a card fee's receipt is refused while a later card fee has moved the registration on from it; void the later receipt first.
+- Library cards can be planned and printed as a PDF for selected patrons through the API, on the label sheets and printer profiles, with the library's name, the patron's name and the card number in bars; a setting, off by default, also prints the registration's end date.
+- A stocktake finds a copy carrying no code by searching its title, author or ISBN, and choosing it ticks it as seen and gives it an accession number when it has none.
+- A stocktake no longer reports a copy as unknown when both its accession label and its existing number are scanned.
+- Upgrading gives every owned copy that had no accession number its number, so the bulk action is no longer needed for copies added before numbering.
+- Giving accession numbers in bulk leaves a copy whose number another copy already carries unnumbered, rather than failing the whole selection.
+- An admin can mark a collection as lent only with an admin's approval. Every member still sees its copies; a member's lend of one asks an admin, who approves or declines it, and a station refuses them. An approved request keeps the loan period asked for, counted from the approval, so it is never issued overdue, and a member cannot make such a copy private. Only an admin files a copy into or out of an approval collection.
+- The book page shows a request to lend an approval copy as waiting, then approved or declined, and lets the member withdraw it; admins answer requests there and in a queue on the loans page, where a member also sees and withdraws their own, and the desk says a checkout was sent for approval.
+- In library mode every member checks out at the desk.
+- On a library whose catalogue is not published, a signed out browser first chooses how the device is used: staff sign in, a scanning station or a Lectern, with the last sign in door remembered.
+- A loan to a patron from the book page now respects the loan limit, as a desk checkout does. In library mode a patron category can carry loan terms of its own, set through the API; no screen sets them yet.
+- A patron can now sign in at /patron with their username and password, see their first name and when their password was last set, and sign out; thirty minutes without use signs them out. Their page shows them signed out once the library ends their session, and takes their name off the screen as soon as they press Sign out.
+- Settings has a Welcome screen page in library mode: up to five pictures for the Lectern, each framed once and previewed on a wide and a portrait screen, with the name, today's hours and the prompt switchable. It asks before deleting a picture, puts a transparent picture on white rather than black, and says so when a picture is too large to send even made smaller.
+- A Lectern opens on a welcome screen with the library's pictures, name, today's hours and "Search the catalogue", and returns to it after two minutes untouched; the first touch or key leaves it without pressing anything beneath.
+- On a library whose catalogue is published, a visitor who is not signed in lands on the catalogue instead of the login page, with Sign in and Set up this device links; a sign in from the login page now returns to the page the visitor was on, or home, rather than showing the form again.
+- In library mode a member can find a patron on the Patrons page by name, by the whole card number or by its last four characters, seeing the name, the card's last four and until when the registration holds.
+- A patron now has a surname and given names, and a search for a name finds it whatever its case or accents, so "muller" finds "Müller", and "Müller, Anna", as the list shows it.
+- In library mode an admin can record which file in a mounted lending store an ebook is, and the rights basis it may be lent on.
+- In library mode the API records a member's loan of an ebook's file for a set loan period, and its early return, one loan per licensed copy held.
+- In library mode the loan history retention also deletes file loans that ended before its cutoff, and trashing a Book or withdrawing its file ends the loans of that file.
+- In library mode a borrowed EPUB downloads through a link open for 48 hours and three downloads, marked with an opaque loan mark and saved under a name the mark gives; an EPUB too large or in an unsupported compression is refused before a download is counted.
+- A PDF in the lending store can now be lent: each download carries the loan's mark in a footer on every page and in the file's metadata, and a PDF that cannot be marked, among them one with an XFA form or an attached file, is not lent.
+- In library mode, members and admins can borrow under a patron category's loan terms: its period fills an empty due date and its loan limit applies. Set through the API; no screen sets it yet. A member at their loan limit can no longer lend another copy under a typed name, and two loans made at the same moment can no longer both pass a borrower's limit.
+- In library mode an admin can give each patron category loan terms of its own, starting from the default, or return it to the default, and choose which category members and admins borrow under, under Settings, Lending.
+- An admin can lend past a borrower's loan limit with "Lend it anyway" at the desk, and the loan records who did.
+- Mails, the Telegram digest and admin pages are now written in the library's default language, English or German, where they were English only.
+- The public catalogue shows a book's shelf location on a library install, for a copy the library holds.
+- The public catalogue and the catalogue in the building list each title once, with every shelf where its copies stand.
+- A title with several copies is listed by a copy the library holds, before one it withdrew or never owned.
+- The public API's `location` on a listed book is now `locations`, a list of every place a held copy of the title stands.
+- A patron who forgot their password asks for a reset code at /patron/reset, by username or email address, or gets a reset slip at the desk, and sets a new one with it. The code goes to the address on their record, and the patron is told by mail whenever their password changes.
+- An admin can replace a patron's lost card, which withdraws the old number, and register a patron without typing a number, which issues one; in library mode an admin can also print library cards from the patron register, for one patron, for several ticked, or right after registering or replacing one, and choose whether cards print the registration's end date.
+- A device on the landing page can ask an admin to join it; the admin types its code in Settings, Data and accounts.
+- A signed in patron's page at /patron shows their open loans with due dates and renewals left, renews a loan as their loan terms allow, lists the returned loans the library still keeps and offers to forget them; the desk's patron form carries the same switch.
+- The patron page asks before it forgets a history of returned loans.
+- The German patron account, slip and reset pages read their umlauts correctly.
+- Approving a request to lend a copy on an approval shelf puts the copy aside for collection instead of lending it, and the request says whether it is being fetched, ready or collected. A copy put aside reads as out at the Lectern, in the copy in filter and in the public availability, and is lent to its own borrower alone.
+- An admin can enter a library's Readium LCP server settings and test them (experimental: verified against the test profile only). The password field works like every other stored secret, with its own Save and Remove, and is asked for again after a server address changes or the encryption key is lost, rather than sent to the new address or failing.
+- Experimental Readium LCP: link a lendable file to its LCP content id, entered by an admin or posted by `lcpencrypt -notify`, checked with the License Server first.
+- In library mode an OPDS 2 reader app such as Thorium can add /opds as a catalogue, signed in with the sync password, to borrow files and download the member's loans; KOReader from 2026.07 lists and downloads loans but does not borrow. A member whose address is not yet confirmed is refused by KOReader sync and the reader feed, as the web app refuses them.
+- Staff at the desk open a patron's record with their loan history, what they owe and staff notes, which any staff member adds and an admin corrects or deletes; an admin exports a patron for a right of access request as one JSON file with contact, account, sign ins, loans, fees with every payment and waiver, receipts, loan requests and notes, and the file lists what it leaves out and why.
+- A signed in patron can ask for a title to be put aside at the desk, from home or at a Lectern, once per title, and withdraw the request from the book page; a request is refused on an expired card or unpaid fees, and limited to five at a time unless the library's terms say otherwise.
+- The desk API gains a holds queue: place a patron in a title's queue, read the queue and cancel a place.
+- Lost copies (API only until the buttons arrive): a loan can be declared lost and a copy marked lost or found through the API; a lost copy is not lent, labelled or counted available, and a desk return scan finds it.
+- A collection can carry its own loan period and renewals, and a patron category its own on one collection; the copy's shelf outranks the borrower's category.
+- An admin can rename a joined device, see whether it is online or when it was last seen, see what it reports of itself, and declare the printers on a station.
+- The joined devices moved from Data and accounts to a Settings page of their own, Devices, which keeps their online state current while it is open.
+- Deleting or merging away a copy that is out on loan is refused until it is returned, instead of silently ending the loan; a bulk delete leaves such copies where they are.
+- The duplicates page marks a copy out on loan and merges the rest of its group without it, and a bulk delete says how many copies stayed because they are out.
+- Library mode has a statistics page: copies and titles held, loans issued in a chosen period against the previous one or last year, overdue loans by how late, valid cards for admins, and copies still waiting to be processed.
+- EZproxy can ask whether a patron's card number and password are valid.
+- Library mode: an imprint, a privacy notice, an accessibility statement with its conformance status and the postal address, written in Settings or linked where the library publishes them, and linked from the public catalogue, every sign in, join and password reset page, the device doors and the Lectern (#872).
+- Settings, Lending gains a card for loan terms per collection: each collection's period and renewals, a category's on one collection, and where each falls back to.
+- A copy records how it was acquired, and a withdrawn copy when and why it left stock.
+- A patron's data export lists every copy put aside for them, titled as their loans are.
+- A patron's data export lists every place they held in a queue, titled as their loans are.
+- A patron's data export titles each of their loan requests as their loans are, and names who closed a pickup or a hold, who let one past the patron's limit, and when a copy went back to its shelf.
+- Card validation can be opened to SIP2 separately from the HTTP door, through the same callers, verdict and limits; the SIP2 listener follows.
+- A copy returned or found is put aside for the first patron in its title's queue, and a loan somebody waits for can no longer be renewed.
+- A patron lent a copy of a title they wait for leaves its queue.
+- Library statistics keep a month end record of the stock, the patron register and the scheduled opening hours, taken on the hourly ticker or by an admin, with months taken late marked as reconstructed; a deployment running the ticker from cron calls the new snapshot route.
+- The library statistics gain catalogue, stocktake, device and system tabs: missing fields, record origins, headings to confirm, classification and location hygiene; stocktakes closed, missing rates, misplaced copies and locations not checked in a year; devices joined and labels printed; storage and loans due for pruning.
+- A collection can be marked reading room: its copies are lent for the day, due back at the library's closing, and are never renewed, charged or chased by mail; such a loan is marked on the staff digest and the patron's card, and its file is not lent.
+- The book page shows who is waiting for a title, the patron record places a hold, and a renewal refused because somebody waits says so.
+- The library statistics gain collection and circulation figures: copies per title, format, age, condition, not for loan and ownership; turnover, loans per copy, never lent and idle stock; renewals, returns, late returns, mean loan time and refused renewals; a table per collection, the most lent copies for any period, and a weeding list with a CSV download.
+- The desk says a scanned copy is still on loan, or set aside for another reader, instead of a general error.
+- The library's time zone is set with its name and opening hours, prefilled from the server's zone, rather than in the fee settings.
+- The desk has a fetch inbox: requests to fetch, copies on the counter until their date, and copies to put back, with counts. A copy put aside for a reader can no longer be moved to the trash, as a lent copy cannot.
+- A hold or a request is offered a copy that may go home before a reading room copy, and is told when the copy offered is to be read in the room; reading room loans are marked on the loans and overdue lists, at the desk, on the patron record and on the patron's card.
+- A reading room copy that comes back while another copy is in goes back to its shelf, and the hold is offered the copy that may go home.
+- An admin marks a collection reading room only from its card, and a book filed there offers no due date to pick: it is due back at closing.
+- A loan can be claimed returned: it stays open but is no longer chased, its overdue fee stops at the claim, and a stocktake returns it only when it saw that very copy. Renewing a loan claimed returned is refused with its own reason at the desk and on the patron's card.
+- The library statistics gain a patrons tab (active borrowers, registrations, lapsed and renewed cards, erasures, cards by category and postcode area, accounts, email and fee exemption) and a requests tab; a group of fewer than five is hidden.
+- A copy put back while a patron waits for its title is kept in hand for them, and the fetch inbox lists titles with a copy in to fill a hold, counted in the Desk count.
+- The desk return, a put back and a Fill each offer Ready on the copy in hand; where the copy is on a reading room shelf the answer says it is read in the room, and the To fill list marks it.
+- A refused cancel of a hold in a title's queue now says the hold no longer waits, rather than that the queue could not load.
+- The library statistics gain a money tab, admins alone: fees charged and settled, what is owed by age, what is running on open loans and what was collected against what was charged in the period, with a printable cash up of one day's receipts per till.
+- A patron is mailed when a copy put aside for them is ready at the desk, with the last day to collect it, under its own switch in Lending, off by default.
+- A loan declared lost charges its patron the copy's replacement and an optional processing fee. A found copy cancels the replacement, and the patron's bill carries what was paid as a refund due.
+- The patron record and the Fees box name each lost copy's replacement and processing fee by its title.
+- A stocktake can check a collection as well as a shelf location; a restricted collection is offered to admins alone.
+- A stocktake of a collection can file the copies it found into that collection; on a marked collection only an admin may. An admin's stocktake picker marks locations holding copies on a reserved or restricted shelf.
+- Only an admin files a copy into a reserved, approval or reading room collection, at every door.
+- Any member can now register a patron, lend to one by name and take a fee at the desk in library mode.
+- A member at the desk may charge a patron's yearly card fee in library mode.
+- An admin turns patron validation for EZproxy on, and adds and withdraws its callers, in Settings, Your library.
+- A patron is reminded before a copy put aside for them goes back on the shelf, and, under its own switch in Lending, before a loan falls due.
+- An admin or a station gives back what was paid for a lost copy once it is found, and an admin voids a refund.
+- The cash up and the money tab count a refund as money leaving the till, on the day it is given, and a patron's data export lists their refunds.
+- Declaring a loan lost through the API now refuses a field it does not know with 422.
+- A patron asking for a title whose copies are all out joins its queue and is told their place in line.
+- My card lists the titles a patron waits for, with their place in line, and lets them leave a queue.
+- A patron who has a title out is no longer given a second copy of it put aside when they ask again.
+- The ready, lapsing and due soon patron emails each show under their switch in Lending whether they are working, and count in the notice tallies.
+- On a book with an ISBN or a DOI, a member can ask for a free legal online copy, found through Crossref and Unpaywall, and keep its link and its DOI. An admin sets the contact address Unpaywall asks for in Settings, Catalogue sources; without one only Crossref is asked.
+- A patron can pause their place in a queue and keep it, and set the last day they still want the title; a pause running past that day is refused. An admin can set both for a patron.
+- An admin sets the longest pause of a hold in Lending, 90 days by default; a longer pause is refused.
+- A title with every copy out offers "Join the queue" in the public catalogue.
+- A patron who asked to be forgotten is now charged for a late return, and for a loan declared lost its replacement.
+- Patrons see their own fees, receipts and refunds on their card, and until when their card is valid where the library shows it; a renewal refused at the fee limit says to see the desk; the overdue mail says what fee these loans have built up so far.
+- An admin can look for free legal online copies across the whole library at once, in Settings, Catalogue sources, then keep the offers one at a time or together.
+- The loan terms screen sets how many requests one patron may have open, default five, and the desk now holds patrons to the same limit as their own requests.
+- A backup taken before the request limit moved onto the loan terms restores with each patron still held to five open requests.
+- A SIP2 listener for card validation (login, patron status, patron information), TLS only, off by default.
+- A book page can link to the library's own link resolver as "Find it at my library", by OpenURL, once an admin sets its address.
+- The server logs one JSON object per line by default, with a request id returned in X-Request-ID and one record per request; LOG_FORMAT and LOG_LEVEL choose the rendering and the level.
+- The licence texts linked from the Appearance page now include qrcode-generator's MIT licence, which draws the device join codes.
 
 ## v0.22.0
 

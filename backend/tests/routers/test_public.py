@@ -10,16 +10,21 @@ matters most is the refusal: **publish on with library mode off must serve
 nothing**, asserted at the backend rather than through a disabled control.
 """
 
+from datetime import UTC, datetime, timedelta
+from typing import get_args
+
 import pytest
 from fastapi.routing import APIRoute
+from pydantic import BaseModel
 
 import settings_store
 from dependencies import MAX_IDS_IN_A_FILTER
-from enums import SettingKey
+from enums import LIVE_PICKUP_STATES, OwnershipStatus, PickupState, SettingKey
 from main import app, iter_api_routes
-from models import Book
+from models import Book, Loan
 from routers.public import PUBLIC_PAGE_PREFIX, PUBLIC_PREFIX, public_reader
-from tests.helpers import items, total
+from schemas import PublicBookOut
+from tests.helpers import a_minute_ago, a_pickup, items, total
 
 
 def _publish(db, *, mode: bool = True, published: bool = True, indexed: bool = False):
@@ -43,8 +48,6 @@ def shelf(db, admin, member):
     """
     public = Book(title="Public Book", author="A Writer", added_by_user_id=admin["user"]["id"])
     private = Book(title="Private Book", added_by_user_id=member["user"]["id"], is_private=True)
-    from datetime import UTC, datetime
-
     trashed = Book(
         title="Trashed Book",
         added_by_user_id=admin["user"]["id"],
@@ -132,6 +135,16 @@ class TestOnlyPublishedRowsAreShown:
         assert response.status_code == 200
         assert response.json()["title"] == "Public Book"
 
+    @pytest.mark.parametrize("ownership", [OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST])
+    def test_a_public_copy_off_the_shelf_stays_listed(self, client, db, shelf, ownership):
+        """Owner, Q2 of ticket 26 and the design of ticket 844: the public
+        catalogue has no ownership arm, so a withdrawn or lost copy is listed as
+        a not owned one is."""
+        db.get(Book, shelf["public"]).ownership = ownership
+        db.commit()
+        _publish(db)
+        assert [book["title"] for book in items(client.get(f"{PUBLIC_PREFIX}/books"))] == ["Public Book"]
+
     def test_search_narrows_the_published_catalogue(self, client, db, shelf):
         _publish(db)
         assert total(client.get(f"{PUBLIC_PREFIX}/books?q=Public")) == 1
@@ -186,23 +199,23 @@ class TestThePublicPayloadCarriesNoPerMemberField:
     """
 
     def test_the_listing_body_carries_only_published_fields(self, client, db, shelf):
-        from schemas import PublicBookOut
+        from schemas import LibraryBookOut
 
         _publish(db)
         body = items(client.get(f"{PUBLIC_PREFIX}/books"))[0]
-        assert set(body) <= set(PublicBookOut.model_fields)
+        assert set(body) <= set(LibraryBookOut.model_fields)
 
     def test_the_item_body_carries_only_published_fields(self, client, db, shelf):
-        from schemas import PublicBookOut
+        from schemas import LibraryBookOut
 
         _publish(db)
         body = client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}").json()
-        assert set(body) <= set(PublicBookOut.model_fields)
+        assert set(body) <= set(LibraryBookOut.model_fields)
 
     def test_nothing_a_member_wrote_about_themselves_reaches_the_wire(self, client, db, admin, shelf):
         """A sentinel sweep, and what it sweeps is stated rather than implied.
 
-        **Four of the twenty seven withheld fields**, not all of them: the four
+        **A few of the withheld fields**, not all of them: the ones
         that are string or number **columns a household types into**, plus the
         username of the member who added the book. Most of the rest are not
         columns at all (`my_status`, `active_loan`, `discuss_with`) or are enums
@@ -216,7 +229,6 @@ class TestThePublicPayloadCarriesNoPerMemberField:
         """
         _publish(db)
         book = db.get(Book, shelf["public"])
-        book.location = "SENTINELROOM"
         book.purchase_source = "SENTINELSHOP"
         book.purchase_currency = "SEN"
         book.purchase_price_minor = 987654321
@@ -224,7 +236,7 @@ class TestThePublicPayloadCarriesNoPerMemberField:
 
         for path in (f"{PUBLIC_PREFIX}/books", f"{PUBLIC_PREFIX}/books/{book.id}"):
             body = client.get(path).text
-            for sentinel in ("SENTINELROOM", "SENTINELSHOP", "987654321"):
+            for sentinel in ("SENTINELSHOP", "987654321"):
                 assert sentinel not in body, f"{sentinel} leaked from {path}"
             # The member who added it, by username rather than by field name:
             # a member's name reaching a public payload is the leak, whatever
@@ -335,6 +347,138 @@ class TestCrawlersAreNotInvitedUntilSomebodySaysSo:
         assert "Allow:" not in client.get("/robots.txt").text
 
 
+def _lend(db, admin, book_id: int) -> None:
+    """An open loan with every field a stranger must not learn filled in."""
+    moment = datetime.now(UTC).replace(tzinfo=None)
+    db.add(
+        Loan(
+            book_id=book_id,
+            loaned_to_name="Kim",
+            loaned_by_user_id=admin["user"]["id"],
+            loaned_at=moment - timedelta(days=3),
+            due_at=moment + timedelta(days=11),
+        )
+    )
+    db.commit()
+
+
+def _copy(db, admin, book_id: int, **columns) -> int:
+    """A second copy of `book_id`, an item of its instance."""
+    original = db.get(Book, book_id)
+    copy = Book(instance=original.instance, added_by_user_id=admin["user"]["id"], **columns)
+    db.add(copy)
+    db.commit()
+    return copy.id
+
+
+#: The two kinds of copy `Shelf.seen_by_the_public` drops, as `Book` columns.
+HIDDEN_COPIES: dict[str, dict[str, bool | datetime]] = {
+    "private": {"is_private": True},
+    "trashed": {"deleted_at": datetime(2030, 1, 2)},
+}
+
+
+def _availability(client, book_id: int):
+    return client.get(f"{PUBLIC_PREFIX}/books/{book_id}/availability")
+
+
+class TestAvailabilityIsShownOnlyWhenSwitchedOn:
+    """Story 2 of issue #29, as the owner narrowed it: on the shelf or on loan,
+    behind its own switch, and nothing about who or when."""
+
+    @staticmethod
+    def _show(db):
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+
+    def test_a_published_catalogue_does_not_show_it_by_default(self, client, db, shelf):
+        """The default read through the gate, then the same request with the
+        switch set, so the 404 is the switch's and not a missing route's."""
+        _publish(db)
+        assert _availability(client, shelf["public"]).status_code == 404
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+        assert _availability(client, shelf["public"]).status_code == 200
+
+    def test_the_switch_alone_shows_nothing(self, client, db, shelf):
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+        _publish(db, published=False)
+        assert _availability(client, shelf["public"]).status_code == 404
+
+    def test_a_book_with_no_open_loan_is_on_the_shelf(self, client, db, shelf):
+        self._show(db)
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_an_open_loan_reads_as_on_loan_and_nothing_more(self, client, db, admin, shelf):
+        """Equality on the whole body: no due date, borrower or start leaves."""
+        self._show(db)
+        _lend(db, admin, shelf["public"])
+        assert _availability(client, shelf["public"]).json() == {"status": "on_loan"}
+
+    def test_a_returned_loan_puts_it_back_on_the_shelf(self, client, db, admin, shelf):
+        self._show(db)
+        _lend(db, admin, shelf["public"])
+        loan = db.query(Loan).filter(Loan.book_id == shelf["public"]).one()
+        loan.returned_at = datetime.now(UTC).replace(tzinfo=None)
+        db.commit()
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_one_copy_in_puts_the_title_on_the_shelf(self, client, db, admin, shelf):
+        self._show(db)
+        other = _copy(db, admin, shelf["public"])
+        _lend(db, admin, shelf["public"])
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+        _lend(db, admin, other)
+        assert _availability(client, shelf["public"]).json() == {"status": "on_loan"}
+
+    @pytest.mark.parametrize("hidden", HIDDEN_COPIES, ids=list(HIDDEN_COPIES))
+    def test_a_hidden_copy_on_the_shelf_does_not_make_the_title_available(
+        self, client, db, admin, shelf, hidden
+    ):
+        """Counting it would tell a stranger the hidden copy exists."""
+        self._show(db)
+        _copy(db, admin, shelf["public"], **HIDDEN_COPIES[hidden])
+        _lend(db, admin, shelf["public"])
+        assert _availability(client, shelf["public"]).json() == {"status": "on_loan"}
+
+    @pytest.mark.parametrize("hidden", HIDDEN_COPIES, ids=list(HIDDEN_COPIES))
+    def test_a_hidden_copy_on_loan_does_not_put_the_title_out(self, client, db, admin, shelf, hidden):
+        """The other direction, which only shows with the public copy in."""
+        self._show(db)
+        _lend(db, admin, _copy(db, admin, shelf["public"], **HIDDEN_COPIES[hidden]))
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_a_withdrawn_copy_does_not_put_a_title_out_on_the_shelf(self, client, db, admin, shelf):
+        self._show(db)
+        _copy(db, admin, shelf["public"], ownership=OwnershipStatus.WITHDRAWN)
+        _lend(db, admin, shelf["public"])
+        assert _availability(client, shelf["public"]).json() == {"status": "on_loan"}
+
+    @pytest.mark.parametrize("ownership", [OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST])
+    def test_a_title_whose_every_public_copy_is_off_the_shelf_has_no_availability(
+        self, client, db, shelf, ownership
+    ):
+        """Neither value is true of it; the record itself stays listed."""
+        self._show(db)
+        db.get(Book, shelf["public"]).ownership = ownership
+        db.commit()
+        assert _availability(client, shelf["public"]).status_code == 404
+        assert client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}").status_code == 200
+
+    @pytest.mark.parametrize("which", ["private", "trashed"])
+    def test_a_book_the_public_cannot_see_is_404(self, client, db, shelf, which):
+        self._show(db)
+        assert _availability(client, shelf[which]).status_code == 404
+
+    def test_the_record_and_the_listing_are_the_same_with_it_on(self, client, db, admin, shelf):
+        """Availability is its own path, so turning it on changes no other answer."""
+        _publish(db)
+        _lend(db, admin, shelf["public"])
+        paths = [f"{PUBLIC_PREFIX}/books/{shelf['public']}", f"{PUBLIC_PREFIX}/books"]
+        before = [client.get(path).text for path in paths]
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+        assert [client.get(path).text for path in paths] == before
+
+
 class TestThePublicReaderIsRateLimited:
     def test_the_ceiling_answers_429_with_a_retry_after(self, client, db, shelf):
         """This is the first surface a stranger can reach, so it is the first
@@ -366,6 +510,163 @@ class TestThePublicReaderIsRateLimited:
 #: excluded by a path test, because a name is a decision somebody took and a
 #: path is a coincidence.
 UNGATED_BY_DESIGN = {"robots_txt"}
+
+
+class TestTheShelfLocationIsPublishedInLibraryModeOnly:
+    """Owner, Q32: a library shows where a book stands to anybody; a household
+    keeps its room names to itself.
+
+    **The book routes are read off the public router's route table**: every
+    route of `routers.public` whose response is a `PublicBookOut`, alone or as a
+    page of them. A book route added there later is requested by both sweeps
+    below without a list to extend; a book served from another module is not.
+    """
+
+    @staticmethod
+    def _record_model(route: APIRoute) -> type[PublicBookOut] | None:
+        model = route.response_model
+        if isinstance(model, type) and issubclass(model, BaseModel) and "items" in model.model_fields:
+            (model,) = get_args(model.model_fields["items"].annotation)
+        return model if isinstance(model, type) and issubclass(model, PublicBookOut) else None
+
+    @classmethod
+    def _book_routes(cls) -> list[APIRoute]:
+        return [
+            route
+            for route in iter_api_routes(app.routes)
+            if getattr(route.endpoint, "__module__", "") == "routers.public"
+            and cls._record_model(route) is not None
+        ]
+
+    @classmethod
+    def _records(cls, client, book_id: int) -> list[tuple[str, type[PublicBookOut], list[dict]]]:
+        """Each book route's records, requested once, with the model it answers."""
+        out = []
+        for route in cls._book_routes():
+            path = route.path.replace("{book_id}", str(book_id))
+            response = client.get(path)
+            assert response.status_code == 200, path
+            body = response.json()
+            model = cls._record_model(route)
+            assert model is not None
+            out.append((path, model, body.get("items", [body])))
+        return out
+
+    @staticmethod
+    def _every_public_get_path(book_id: int) -> list[str]:
+        return [
+            route.path.replace("{book_id}", str(book_id))
+            for route in iter_api_routes(app.routes)
+            if getattr(route.endpoint, "__module__", "") == "routers.public"
+            and "GET" in (route.methods or set())
+        ]
+
+    def test_the_sweep_finds_both_book_routes(self):
+        assert sorted(route.name for route in self._book_routes()) == ["get_public_book", "list_public_books"]
+
+    def test_library_mode_answers_every_field_and_the_locations_on_every_book_route(self, client, db, shelf):
+        """Equality, not a subset: a field the serialiser leaves unset would
+        vanish from the body under `exclude_unset` and a subset would not see it."""
+        _publish(db)
+        book = db.get(Book, shelf["public"])
+        book.location = "SHELFMARK 12"
+        db.commit()
+
+        for path, model, records in self._records(client, book.id):
+            for record in records:
+                assert set(record) == set(model.model_fields), path
+                assert record["locations"] == ["SHELFMARK 12"], path
+
+    def test_a_household_leaves_the_locations_out_on_every_book_route(self, client, db, shelf, monkeypatch):
+        """The gate 404s every route in a household, so it is lifted here to
+        reach the second line: the key absent, not null, and no room name."""
+        monkeypatch.setitem(app.dependency_overrides, public_reader, lambda: None)
+        _publish(db, mode=False)
+        book = db.get(Book, shelf["public"])
+        book.location = "BEDROOM"
+        db.commit()
+
+        for path, _model, records in self._records(client, book.id):
+            assert records, path
+            for record in records:
+                assert "locations" not in record, path
+                assert "BEDROOM" not in str(record), path
+
+    @pytest.mark.parametrize(
+        "ownership",
+        [OwnershipStatus.WITHDRAWN, OwnershipStatus.NOT_OWNED, OwnershipStatus.UNKNOWN],
+    )
+    def test_a_copy_the_library_does_not_hold_keeps_its_shelf_mark_off_every_book_route(
+        self, client, db, admin, shelf, ownership
+    ):
+        """`shelf.held_copies_of`'s rule: its title's row, and its own record,
+        name the held copies' places alone, as the station does."""
+        _publish(db)
+        db.get(Book, shelf["public"]).location = "A1"
+        db.commit()
+        copy = _copy(db, admin, shelf["public"], ownership=ownership, location="GONESHELF")
+
+        for path, _model, records in self._records(client, copy):
+            assert {record["id"] for record in records} & {shelf["public"], copy}, path
+            assert [record["locations"] for record in records] == [["A1"]], path
+            assert "GONESHELF" not in str(records), path
+
+    def test_a_private_copys_location_is_not_on_its_titles_row(self, client, db, admin, shelf):
+        _publish(db)
+        db.get(Book, shelf["public"]).location = "A1"
+        db.commit()
+        _copy(db, admin, shelf["public"], location="PRIVATESHELF", is_private=True)
+
+        for path, _model, records in self._records(client, shelf["public"]):
+            assert [record["locations"] for record in records] == [["A1"]], path
+
+    def test_a_private_books_location_is_not_published_in_library_mode(self, client, db, shelf):
+        _publish(db)
+        book = db.get(Book, shelf["private"])
+        book.location = "PRIVATESHELF"
+        db.commit()
+        assert "PRIVATESHELF" not in client.get(f"{PUBLIC_PREFIX}/books").text
+
+    def test_a_household_serves_no_public_route_and_so_no_location(self, client, db, shelf):
+        _publish(db, mode=False)
+        book = db.get(Book, shelf["public"])
+        book.location = "BEDROOM"
+        db.commit()
+
+        for path in self._every_public_get_path(book.id):
+            if path == "/robots.txt":
+                continue
+            response = client.get(path)
+            assert response.status_code == 404, path
+            assert "BEDROOM" not in response.text, path
+
+
+class TestTheListingIsARowPerTitle:
+    """Owner, Q63 of ticket 825: a title with several copies is one row, and a
+    page counts titles. `tests/routers/test_visit.py` pins that this listing
+    and the station's agree row for row."""
+
+    def test_two_public_copies_are_one_row_with_both_places(self, client, db, admin, shelf):
+        _publish(db)
+        db.get(Book, shelf["public"]).location = "A1"
+        db.commit()
+        _copy(db, admin, shelf["public"], location="B2")
+        body = client.get(f"{PUBLIC_PREFIX}/books").json()
+        rows = [(r["id"], r["locations"]) for r in body["items"]]
+        assert (rows, body["total"]) == ([(shelf["public"], ["A1", "B2"])], 1)
+
+    def test_paging_by_one_meets_each_title_once_when_ids_interleave(self, client, db, admin, shelf):
+        _publish(db)
+        other = Book(title="Zebra Book", added_by_user_id=admin["user"]["id"])
+        db.add(other)
+        db.commit()
+        _copy(db, admin, shelf["public"])
+        pages = [
+            client.get(f"{PUBLIC_PREFIX}/books", params={"page": page, "page_size": 1}).json()
+            for page in (1, 2, 3)
+        ]
+        walked = [r["id"] for body in pages for r in body["items"]]
+        assert (walked, {body["total"] for body in pages}) == ([shelf["public"], other.id], {2})
 
 
 class TestEveryPublicRouteIsGated:
@@ -443,6 +744,19 @@ class TestEveryPublicRouteIsGated:
             if getattr(route.endpoint, "__module__", "") != "routers.public"
         )
         assert strangers == [], f"These routes serve a public path from another module: {strangers}"
+
+    def test_the_module_serves_exactly_these_routes(self):
+        """The whole surface a browser with no session reads, pinned by path and
+        method. The signed out frontend draws the catalogue at more addresses on
+        a published library, and reads no route but these to do it, so a route
+        added here is a decision of its own rather than a page's side effect."""
+        served = sorted((route.path, sorted(route.methods or set())) for route in self._module_routes())
+        assert served == [
+            (f"{PUBLIC_PREFIX}/books", ["GET"]),
+            (f"{PUBLIC_PREFIX}/books/{{book_id}}", ["GET"]),
+            (f"{PUBLIC_PREFIX}/books/{{book_id}}/availability", ["GET"]),
+            ("/robots.txt", ["GET"]),
+        ]
 
     def test_nothing_in_the_module_writes(self):
         # `route.methods` is typed optional on the base class, so it is
@@ -525,3 +839,103 @@ class TestTheTagFilterCannotBeUsedToBreakOrStallTheApp:
         worth fixing here rather than filing."""
         response = client.get(f"/api/books?tags={value}", headers=admin["headers"])
         assert response.status_code != 500
+
+
+def _shelve(db, book_id: int, access: str) -> None:
+    """File `book_id` on a fresh collection marked `access`."""
+    from models import Collection
+
+    shelf = Collection(name=f"Shelf {access}", name_folded=f"shelf {access}", access=access)
+    db.add(shelf)
+    db.flush()
+    db.get(Book, book_id).collection_id = shelf.id
+    db.commit()
+
+
+class TestTheShelfMarkInAvailability:
+    """Ticket 824 phase 2. A reserved shelf reads `not_for_loan` when it holds
+    every copy (owner, Q60); a copy on a restricted shelf is not public, so it
+    is neither counted nor asked, and its record is 404."""
+
+    @staticmethod
+    def _show(db):
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+
+    def test_a_title_whose_every_copy_is_reserved_is_not_for_loan(self, client, db, admin, shelf):
+        self._show(db)
+        _shelve(db, shelf["public"], "reserved")
+        assert _availability(client, shelf["public"]).json() == {"status": "not_for_loan"}
+
+    def test_one_copy_off_the_reserved_shelf_reads_as_before(self, client, db, admin, shelf):
+        self._show(db)
+        _copy(db, admin, shelf["public"])
+        _shelve(db, shelf["public"], "reserved")
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_a_copy_marked_never_lent_is_not_read_as_not_for_loan(self, client, db, shelf):
+        """The member's own mark stays off the public payload."""
+        from enums import LendingWillingness
+
+        self._show(db)
+        db.get(Book, shelf["public"]).lending = LendingWillingness.NEVER
+        db.commit()
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_a_copy_on_an_approval_shelf_reads_as_on_shelf(self, client, db, shelf):
+        """Owner, 2026-11-29, ticket 824: the approval is the library's step, not a
+        status the public is told."""
+        self._show(db)
+        _shelve(db, shelf["public"], "approval")
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_a_restricted_copy_on_the_shelf_does_not_make_the_title_available(self, client, db, admin, shelf):
+        self._show(db)
+        hidden = _copy(db, admin, shelf["public"])
+        _shelve(db, hidden, "restricted")
+        _lend(db, admin, shelf["public"])
+        assert _availability(client, shelf["public"]).json() == {"status": "on_loan"}
+
+    def test_a_restricted_copy_on_loan_does_not_put_the_title_out(self, client, db, admin, shelf):
+        self._show(db)
+        hidden = _copy(db, admin, shelf["public"])
+        _lend(db, admin, hidden)
+        _shelve(db, hidden, "restricted")
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_a_restricted_record_is_404_and_out_of_the_listing(self, client, db, shelf):
+        self._show(db)
+        _shelve(db, shelf["public"], "restricted")
+        assert client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}").status_code == 404
+        assert _availability(client, shelf["public"]).status_code == 404
+        assert client.get(f"{PUBLIC_PREFIX}/books").json()["total"] == 0
+
+
+class TestACopyPutAsideReadsOnLoanToTheInternet:
+    """A copy held for a live pickup is "on_loan" and nothing more (owner, Q105
+    of ticket 825): no fourth value, so a stranger learns no more than a loan
+    would tell them. A closed or lapsed pickup puts it back on the shelf."""
+
+    CLOSED = [PickupState.COLLECTED, PickupState.CANCELLED, PickupState.LAPSED]
+
+    @staticmethod
+    def _show(db):
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+
+    @pytest.mark.parametrize("state", LIVE_PICKUP_STATES, ids=str)
+    def test_a_live_pickup_reads_on_loan_and_nothing_more(self, client, db, shelf, state):
+        self._show(db)
+        a_pickup(db, shelf["public"], state)
+        assert _availability(client, shelf["public"]).json() == {"status": "on_loan"}
+
+    @pytest.mark.parametrize("state", CLOSED, ids=str)
+    def test_a_closed_pickup_reads_on_the_shelf(self, client, db, shelf, state):
+        self._show(db)
+        a_pickup(db, shelf["public"], state)
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+    def test_a_ready_pickup_past_its_date_reads_on_the_shelf(self, client, db, shelf):
+        self._show(db)
+        a_pickup(db, shelf["public"], PickupState.READY, expires_at=a_minute_ago())
+        assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}

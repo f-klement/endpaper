@@ -6,7 +6,14 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { OwnershipStatus } from "./ownershipStatus.ts";
+import type { WithdrawalReason } from "./withdrawalReason.ts";
 
+/**
+ * A copy's ownership, and why it was withdrawn where it is withdrawn.
+ *
+ * A reason with any other ownership is a 422: it would be dropped.
+ */
 export interface OwnershipUpdate {
   ownership: OwnershipStatus;
+  withdrawal_reason?: WithdrawalReason | null;
 }

@@ -1,0 +1,359 @@
+/** Tests for src/pages/PatronsPage/components/PatronRecord.tsx: the staff record of one patron. */
+
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  FeeKind,
+  Locale,
+  type PatronRecordOut,
+  type RecordLoanOut,
+} from "../../../../src/api/generated/model";
+import { hourMinute } from "../../../../src/lib/date";
+import PatronRecord from "../../../../src/pages/PatronsPage/components/PatronRecord";
+import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
+
+/** The record alone: a string would match the export below it as well. */
+const RECORD = /\/api\/patron-records\/7$/;
+const EXPORT = "/api/patron-records/7/export";
+
+let api: MockApi;
+
+/** Who reads, and in which language. */
+interface Shown {
+  isAdmin?: boolean;
+  locale?: Locale;
+}
+
+beforeEach(() => {
+  api = mockApi();
+});
+
+function loan(overrides: Partial<RecordLoanOut> = {}): RecordLoanOut {
+  return {
+    id: 1,
+    book_id: 11,
+    title: "Dune",
+    loaned_at: "2026-11-01T10:00:00Z",
+    due_at: "2026-11-22T10:00:00Z",
+    returned_at: null,
+    overdue: false,
+    ...overrides,
+  };
+}
+
+function record(overrides: Partial<PatronRecordOut> = {}): PatronRecordOut {
+  return {
+    id: 7,
+    surname: "Lovelace",
+    given_names: "Ada",
+    card_last_four: "1001",
+    expires_on: "2099-12-31",
+    category: null,
+    fee_exempt: null,
+    has_account: false,
+    open_loans: [],
+    history: [],
+    history_more: false,
+    currency: null,
+    owed_minor: 0,
+    blocks_lending: false,
+    open_fees: [],
+    notes: [],
+    ...overrides,
+  };
+}
+
+function openRecord(
+  answer: PatronRecordOut,
+  { isAdmin = false, locale = Locale.en }: Shown = {},
+) {
+  api.on(RECORD, { body: answer });
+  return renderWithProviders(
+    <PatronRecord
+      patronId={7}
+      name="Lovelace, Ada"
+      isAdmin={isAdmin}
+      onClose={() => {}}
+    />,
+    { locale },
+  );
+}
+
+const section = (heading: string) =>
+  screen.getByRole("heading", { name: heading }).closest("section")!;
+
+describe("PatronRecord", () => {
+  it("shows the card's last four, the category and the account in words", async () => {
+    openRecord(record({ category: "Child", has_account: true }));
+
+    expect(await screen.findByText("Card ending 1001")).toBeInTheDocument();
+    expect(screen.getByText("Category: Child")).toBeInTheDocument();
+    expect(screen.getByText("Has an account of their own")).toBeInTheDocument();
+  });
+
+  it("marks a lapsed registration as expired in words", async () => {
+    openRecord(record({ expires_on: "2001-02-03" }));
+
+    expect(
+      await screen.findByText(/^Registration expired on/),
+    ).toBeInTheDocument();
+  });
+
+  it("links a book out and says an overdue loan is overdue in words", async () => {
+    openRecord(record({ open_loans: [loan({ overdue: true })] }));
+
+    await screen.findByText("Card ending 1001");
+    const books = section("Books out");
+    expect(within(books).getByRole("link", { name: "Dune" })).toHaveAttribute(
+      "href",
+      "/book/11",
+    );
+    expect(within(books).getByText("Overdue")).toBeInTheDocument();
+  });
+
+  it("gives a book out on a reading room loan the hour it is back by", async () => {
+    const closing = "2026-11-22T16:00:00Z";
+    openRecord(
+      record({ open_loans: [loan({ due_at: closing, in_building: true })] }),
+    );
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      within(section("Books out")).getByText(
+        new RegExp(`Reading room, back by ${hourMinute(closing, Locale.en)}`),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(section("Books out")).queryByText(/Due /),
+    ).not.toBeInTheDocument();
+  });
+
+  it("dates a book out on any other loan", async () => {
+    openRecord(record({ open_loans: [loan()] }));
+
+    await screen.findByText("Card ending 1001");
+    expect(within(section("Books out")).getByText(/Due /)).toBeInTheDocument();
+    expect(
+      within(section("Books out")).queryByText(/Reading room/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("names a copy the viewer may not see as one, unlinked", async () => {
+    openRecord(record({ open_loans: [loan({ book_id: null, title: null })] }));
+
+    expect(
+      await screen.findByText("A copy you cannot see"),
+    ).toBeInTheDocument();
+    expect(within(section("Books out")).queryByRole("link")).toBeNull();
+  });
+
+  it("lists returned loans and says when more are kept than shown", async () => {
+    openRecord(
+      record({
+        history: [loan({ returned_at: "2026-11-10T10:00:00Z" })],
+        history_more: true,
+      }),
+    );
+
+    await screen.findByText("Card ending 1001");
+    expect(within(section("Returned")).getByText("Dune")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Only the latest 1 returned loans are listed. More are kept.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of more when every returned loan is shown", async () => {
+    openRecord(record({ history: [loan()] }));
+
+    await screen.findByText("Card ending 1001");
+    expect(screen.queryByText(/More are kept/)).toBeNull();
+  });
+
+  it("shows what is owed, each open fee, and that lending is blocked", async () => {
+    openRecord(
+      record({
+        currency: "EUR",
+        owed_minor: 450,
+        blocks_lending: true,
+        open_fees: [
+          {
+            id: 3,
+            kind: FeeKind.overdue,
+            owed_minor: 450,
+            charged_at: "2026-11-20T10:00:00Z",
+            title: "Dune",
+          },
+        ],
+      }),
+    );
+
+    const fees = within(section(await headingOf("Fees")));
+    expect(fees.getByText(/^Owed: EUR/)).toBeInTheDocument();
+    expect(fees.getByText(/^Late return of Dune: EUR/)).toBeInTheDocument();
+    expect(
+      fees.getByText(
+        "Owes enough that no further loan is allowed until something is paid.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("names every kind of fee in its own words", async () => {
+    // Keyed by every kind, so a new one fails typecheck until it is named here.
+    const named: Record<FeeKind, string> = {
+      [FeeKind.manual]: "Charge by hand",
+      [FeeKind.overdue]: "Late return of Dune",
+      [FeeKind.card_fee]: "Yearly card fee",
+      [FeeKind.replacement]: "Replacement of Dune",
+      [FeeKind.processing]: "Processing of Dune",
+    };
+    const kinds = Object.keys(named) as FeeKind[];
+    openRecord(
+      record({
+        currency: "EUR",
+        owed_minor: 100 * kinds.length,
+        open_fees: kinds.map((kind, index) => ({
+          id: index + 1,
+          kind,
+          owed_minor: 100,
+          charged_at: "2026-11-20T10:00:00Z",
+          title: "Dune",
+        })),
+      }),
+    );
+
+    const fees = within(section(await headingOf("Fees")));
+    for (const label of Object.values(named)) {
+      expect(fees.getByText(new RegExp(`^${label}: EUR`))).toBeInTheDocument();
+    }
+  });
+
+  it("calls a late fee without a title a late return", async () => {
+    openRecord(
+      record({
+        currency: "EUR",
+        owed_minor: 100,
+        open_fees: [
+          {
+            id: 1,
+            kind: FeeKind.overdue,
+            owed_minor: 100,
+            charged_at: "2026-11-20T10:00:00Z",
+            title: null,
+          },
+        ],
+      }),
+    );
+
+    const fees = within(section(await headingOf("Fees")));
+    expect(fees.getByText(/^Late return: EUR/)).toBeInTheDocument();
+  });
+
+  it("names a card fee as the yearly card fee", async () => {
+    openRecord(
+      record({
+        currency: "EUR",
+        owed_minor: 1000,
+        open_fees: [
+          {
+            id: 4,
+            kind: FeeKind.card_fee,
+            owed_minor: 1000,
+            charged_at: "2026-11-20T10:00:00Z",
+            title: null,
+          },
+        ],
+      }),
+    );
+
+    const fees = within(section(await headingOf("Fees")));
+    expect(fees.getByText(/^Yearly card fee: EUR/)).toBeInTheDocument();
+  });
+
+  it("draws no fees where none was ever charged", async () => {
+    openRecord(record());
+
+    await screen.findByText("Card ending 1001");
+    expect(screen.queryByRole("heading", { name: "Fees" })).toBeNull();
+  });
+
+  it("offers a member no export", async () => {
+    openRecord(record());
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("button", { name: "Export for an access request" }),
+    ).toBeNull();
+  });
+
+  it("downloads the export for an admin", async () => {
+    api.on(EXPORT, {
+      body: { exported_at: "2026-11-30T10:00:00Z" },
+      headers: {
+        "content-type": "application/json",
+        "content-disposition":
+          'attachment; filename="endpaper-patron-7-2026-11-30.json"',
+      },
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:export");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    openRecord(record(), { isAdmin: true });
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Export for an access request",
+      }),
+    );
+
+    await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(api.lastCall(EXPORT, "GET")).toBeDefined();
+  });
+
+  it("shows the refusal when the export fails", async () => {
+    api.on(EXPORT, { status: 500, body: { detail: "Broken" } });
+    openRecord(record(), { isAdmin: true });
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Export for an access request",
+      }),
+    );
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("shows the refusal when the record fails to load", async () => {
+    api.on(RECORD, { status: 500, body: { detail: "Broken" } });
+    renderWithProviders(
+      <PatronRecord
+        patronId={7}
+        name="Lovelace, Ada"
+        isAdmin={false}
+        onClose={() => {}}
+      />,
+    );
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("speaks of a copy not visible in German", async () => {
+    openRecord(record({ open_loans: [loan({ book_id: null, title: null })] }), {
+      locale: Locale.de,
+    });
+
+    expect(
+      await screen.findByText("Ein nicht sichtbares Exemplar"),
+    ).toBeInTheDocument();
+  });
+});
+
+/** A heading's text once the record has drawn it. */
+async function headingOf(name: string): Promise<string> {
+  await screen.findByRole("heading", { name });
+  return name;
+}

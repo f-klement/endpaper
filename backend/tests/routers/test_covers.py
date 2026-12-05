@@ -3,7 +3,7 @@
 This route exists to close a hole, so these tests are the hole. Covers used to
 be a bare `StaticFiles` mount, which has no dependencies: nothing authenticated
 the caller and nothing asked whether they could see the book. Cover files are
-named by book id, so a member could read another member's **private** book
+named by number, so a member could read another member's **private** book
 cover by counting integers.
 
 The two that matter are `test_a_members_private_cover_is_not_readable_by_another`
@@ -16,6 +16,7 @@ import cover_store
 import routers.covers as covers_router
 from auth import COVER_COOKIE_NAME
 from config import ALLOWED_IMAGE_EXTENSIONS, COVERS_DIR
+from models import Book
 from tests.conftest import TEST_PASSWORD
 from tests.helpers import PNG_BYTES, proxy_headers
 
@@ -40,6 +41,75 @@ def _upload_cover(client, account, book_id: int) -> str:
     return str(response.json()["cover_url"])
 
 
+def _instance_of(db, book_id: int) -> int:
+    """The instance a book is an item of, which names its cover file."""
+    db.expire_all()
+    return db.get(Book, book_id).instance_id
+
+
+class TestTheRouteIsByTheCopy:
+    """Keyed by the copy, served from the instance (owner, Q225): the route
+    resolves the copy through the Shelf and serves its instance's file, so a
+    caller sees a cover only through a copy they see."""
+
+    def test_a_copy_whose_id_is_not_its_instances_shows_and_serves_its_own_path(
+        self, client, admin, covers_dir, db
+    ):
+        spacer = _add_book(client, admin, title="Spacer", is_private=False)
+        client.post(f"/api/books/{spacer}/copies", json={}, headers=admin["headers"])
+        book_id = _add_book(client, admin, title="Dune", is_private=False)
+        assert _instance_of(db, book_id) != book_id
+
+        url = _upload_cover(client, admin, book_id)
+
+        assert cover_store.instance_ids() == {_instance_of(db, book_id)}
+        assert url.partition("?")[0] == f"/covers/{book_id}.png"
+        assert client.get(url, headers=admin["headers"]).content == PNG_BYTES
+
+    def test_a_private_copy_hides_the_cover_a_public_copy_of_it_shows(
+        self, client, admin, member, covers_dir
+    ):
+        """One instance, one file, two copies: the member opens it through the
+        public copy and gets 404 through the private one."""
+        private = _add_book(client, admin, title="Dune", is_private=False)
+        _upload_cover(client, admin, private)
+        copy = client.post(f"/api/books/{private}/copies", json={}, headers=admin["headers"])
+        public = copy.json()["id"]
+        client.patch(f"/api/books/{private}/privacy", json={"is_private": True}, headers=admin["headers"])
+
+        shown = client.get(f"/api/books/{public}", headers=member["headers"]).json()["cover_url"]
+        assert shown.partition("?")[0] == f"/covers/{public}.png"
+        assert client.get(shown, headers=member["headers"]).status_code == 200
+        assert client.get(f"/covers/{private}.png", headers=member["headers"]).status_code == 404
+
+    def test_an_old_url_names_the_copy_it_named_and_not_the_instance_with_its_id(
+        self, client, admin, member, covers_dir, db
+    ):
+        """A URL issued before the cover moved names a Book id, which may now be
+        another instance's id. The ids are arranged so the admin's public book's
+        id is the member's private instance's id."""
+        spacer = _add_book(client, admin, title="Spacer", is_private=False)
+        client.post(f"/api/books/{spacer}/copies", json={}, headers=admin["headers"])
+        public = _add_book(client, admin, title="Dune", is_private=False)
+        diary = _add_book(client, member, title="A diary", is_private=True)
+        _upload_cover(client, member, diary)
+        assert _instance_of(db, diary) == public
+        (covers_dir / f"{_instance_of(db, public)}.jpg").write_bytes(b"the public cover")
+
+        response = client.get(f"/covers/{public}.jpg", headers=admin["headers"])
+
+        assert response.content == b"the public cover"
+        assert client.get(f"/covers/{public}.png", headers=admin["headers"]).status_code == 404
+
+    def test_a_copy_that_is_only_trashed_is_404(self, client, admin, member, covers_dir):
+        """A trashed item is not live, so it opens the cover to nobody else."""
+        book_id = _add_book(client, admin, title="Dune", is_private=False)
+        url = _upload_cover(client, admin, book_id)
+        client.delete(f"/api/books/{book_id}", headers=admin["headers"])
+
+        assert client.get(url, headers=member["headers"]).status_code == 404
+
+
 class TestAuthorisation:
     def test_a_members_private_cover_is_not_readable_by_another(self, client, admin, member, covers_dir):
         """The whole reason this router replaced a static mount."""
@@ -49,7 +119,7 @@ class TestAuthorisation:
         assert client.get(url, headers=admin["headers"]).status_code == 200
         assert client.get(url, headers=member["headers"]).status_code == 404
 
-    def test_an_invisible_cover_is_404_not_403(self, client, admin, member, covers_dir):
+    def test_an_invisible_cover_is_404_not_403(self, client, admin, member, covers_dir, db):
         """A 403 would confirm the book id exists, which is what privacy
         withholds. Same rule the book endpoints already follow."""
         book_id = _add_book(client, admin, title="A diary", is_private=True)
@@ -90,14 +160,14 @@ class TestServing:
         assert "private" in cache_control
         assert "public" not in cache_control
 
-    def test_a_book_with_no_stored_cover_is_404(self, client, admin, covers_dir):
+    def test_a_book_with_no_stored_cover_is_404(self, client, admin, covers_dir, db):
         """The same answer a missing file used to give, and for the same reason:
         a 403 would confirm the id exists."""
         book_id = _add_book(client, admin, title="Dune", is_private=False)
         response = client.get(f"/covers/{book_id}.png", headers=admin["headers"])
         assert response.status_code == 404
 
-    def test_an_extension_the_book_was_not_stored_under_is_404(self, client, admin, covers_dir):
+    def test_an_extension_the_book_was_not_stored_under_is_404(self, client, admin, covers_dir, db):
         """The filename is the cache buster, so a book re-covered in another
         format gets a new URL and the old one stops answering."""
         book_id = _add_book(client, admin, title="Dune", is_private=False)
@@ -110,16 +180,16 @@ class TestServing:
     def test_a_book_that_does_not_exist_is_404(self, client, admin, covers_dir):
         assert client.get("/covers/999999.png", headers=admin["headers"]).status_code == 404
 
-    def test_an_extension_we_do_not_serve_is_404(self, client, admin, covers_dir):
+    def test_an_extension_we_do_not_serve_is_404(self, client, admin, covers_dir, db):
         """Otherwise the route is a way to read any file in the covers
         directory whose name happens to start with a book id."""
         book_id = _add_book(client, admin, title="Dune", is_private=False)
-        (COVERS_DIR / f"{book_id}.svg").write_bytes(b"<svg/>")
+        (COVERS_DIR / f"{_instance_of(db, book_id)}.svg").write_bytes(b"<svg/>")
 
         response = client.get(f"/covers/{book_id}.svg", headers=admin["headers"])
         assert response.status_code in (404, 422)
 
-    def test_the_extension_is_matched_case_insensitively(self, client, admin, covers_dir):
+    def test_the_extension_is_matched_case_insensitively(self, client, admin, covers_dir, db):
         """Some phones upload `.PNG`. The stored name is lower case, so the
         request has to normalise rather than miss."""
         book_id = _add_book(client, admin, title="Dune", is_private=False)
@@ -496,3 +566,44 @@ class TestWhatTheRouteDoesWithBytesThatAreNotAnImage:
 
         assert response.headers["x-frame-options"] == "DENY"
         assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
+class TestTheWelcomeImage:
+    """Public while library mode is on, and only while the screen lists it."""
+
+    @pytest.fixture
+    def listed(self, client, admin, db, covers_dir) -> str:
+        import settings_store
+        from enums import SettingKey
+        from tests.helpers import image_bytes
+
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        answer = client.post(
+            "/api/welcome/images",
+            files={"file": ("a.png", image_bytes(), "image/png")},
+            headers=admin["headers"],
+        )
+        return str(answer.json()["images"][0]["url"])
+
+    def test_it_is_served_to_a_signed_out_caller_for_good(self, client, listed):
+        answer = client.get(listed)
+
+        assert answer.status_code == 200
+        assert answer.headers["content-type"] == "image/webp"
+        assert answer.headers["cache-control"] == "private, max-age=86400, immutable"
+
+    def test_a_household_is_404(self, client, db, listed):
+        import settings_store
+        from enums import SettingKey
+
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "false")
+        assert client.get(listed).status_code == 404
+
+    def test_a_token_the_screen_no_longer_lists_is_404_with_its_file_still_there(self, client, db, listed):
+        import settings_store
+        from enums import SettingKey
+
+        settings_store.set_json(db, SettingKey.WELCOME_SCREEN, {})
+
+        assert list(COVERS_DIR.glob("welcome_*.webp"))
+        assert client.get(listed).status_code == 404

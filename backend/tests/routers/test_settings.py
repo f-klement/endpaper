@@ -14,12 +14,13 @@ import notifications
 import settings_store
 import sources
 import targets
-from enums import CatalogueSource, OverdueNotifyReason, OverdueSender, SettingKey
+from enums import CatalogueSource, Disposition, OverdueNotifyReason, OverdueSender, SettingKey
 from routers import settings as settings_router
 from schemas import RecoveryPhraseOut
 from tests.conftest import forget_any_encryption_key
 from tests.helpers import JPEG_BYTES, NOT_AN_IMAGE, PNG_BYTES, WEBP_BYTES, store_plaintext
 
+HTTPS = {"X-Forwarded-Proto": "https"}
 PNG = PNG_BYTES
 
 
@@ -176,6 +177,7 @@ class TestFeatureFlags:
             "default_locale",
             "library_mode",
             "public_catalogue_published",
+            "patron_accounts_offered",
         }
 
     def test_carries_no_secrets(self, client, admin):
@@ -189,6 +191,22 @@ class TestFeatureFlags:
 
         assert "api_key" not in str(body)
         assert "secret" not in str(body).lower()
+
+    def test_offers_patron_accounts_in_library_mode_over_https(self, client, db):
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        body = client.get("/api/settings/features", headers=HTTPS).json()
+        assert body["patron_accounts_offered"] is True
+
+    @pytest.mark.parametrize("https", [False, True])
+    def test_offers_no_patron_accounts_outside_library_mode_or_over_plain_http(self, client, db, https):
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "false" if https else "true")
+        body = client.get("/api/settings/features", headers=HTTPS if https else {}).json()
+        assert body["patron_accounts_offered"] is False
+
+    def test_offers_no_patron_accounts_under_proxy_auth(self, client, db, proxy_mode):
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        body = client.get("/api/settings/features", headers=HTTPS).json()
+        assert body["patron_accounts_offered"] is False
 
 
 @pytest.mark.usefixtures("encryption_key")
@@ -222,6 +240,22 @@ class TestReadSettings:
 
 
 @pytest.mark.usefixtures("encryption_key")
+class TestTheFirstRunIsPendingUntilHouseholdOrLibraryIsChosen:
+    """`setup_pending` on the admin view. A member reads none of it
+    (`TestReadSettings.test_requires_admin`), and the public flags carry no
+    such field (`TestFeatureFlags.test_carries_no_field_the_client_does_not_read`)."""
+
+    def test_a_fresh_install_is_pending(self, client, admin):
+        assert client.get("/api/settings", headers=admin["headers"]).json()["setup_pending"] is True
+
+    @pytest.mark.parametrize("library_mode", [False, True])
+    def test_a_written_choice_either_way_ends_it(self, client, admin, library_mode):
+        written = client.put("/api/settings", json={"library_mode": library_mode}, headers=admin["headers"])
+
+        assert written.json()["setup_pending"] is False
+
+
+@pytest.mark.usefixtures("encryption_key")
 class TestUpdateSettings:
     def test_requires_admin(self, client, member):
         res = client.put("/api/settings", json={"google_books_enabled": True}, headers=member["headers"])
@@ -243,10 +277,176 @@ class TestUpdateSettings:
     @pytest.mark.parametrize("field", sorted(settings_router._STORED_BOOL))
     @pytest.mark.parametrize("value", [True, False])
     def test_a_stored_switch_is_written_as_it_was_sent(self, client, admin, db, field, value):
+        # The two switches with a precondition: each refuses on without an address.
+        settings_store.set_value(db, SettingKey.OAI_ADMIN_EMAIL, "catalogue@library.example")
+        settings_store.set_value(db, SettingKey.OAI_HARVEST_BASE_URL, "http://10.0.0.10/oai")
         res = client.put("/api/settings", json={field: value}, headers=admin["headers"])
 
         assert res.status_code == 200, res.text
         assert settings_store.get_bool(db, settings_router._STORED_BOOL[field]) is value
+
+    def test_a_member_cannot_switch_the_sru_server_on(self, client, member, db):
+        res = client.put("/api/settings", json={"sru_server_enabled": True}, headers=member["headers"])
+
+        assert res.status_code == 403
+        assert settings_store.get_bool(db, SettingKey.SRU_SERVER_ENABLED) is False
+
+    def test_a_member_cannot_switch_the_oai_provider_on(self, client, member, db):
+        res = client.put("/api/settings", json={"oai_provider_enabled": True}, headers=member["headers"])
+
+        assert res.status_code == 403
+        assert settings_store.get_bool(db, SettingKey.OAI_PROVIDER_ENABLED) is False
+
+    def test_the_oai_provider_is_refused_without_a_contact_address(self, client, admin, db):
+        res = client.put("/api/settings", json={"oai_provider_enabled": True}, headers=admin["headers"])
+
+        assert res.status_code == 409
+        assert settings_store.get_bool(db, SettingKey.OAI_PROVIDER_ENABLED) is False
+
+    def test_the_oai_provider_turns_on_with_its_address_in_the_same_write(self, client, admin, db):
+        body = {"oai_provider_enabled": True, "oai_admin_email": "catalogue@library.example"}
+        res = client.put("/api/settings", json=body, headers=admin["headers"])
+
+        assert res.status_code == 200
+        assert res.json()["oai_admin_email"] == "catalogue@library.example"
+        assert settings_store.get_bool(db, SettingKey.OAI_PROVIDER_ENABLED) is True
+
+    def test_the_address_cannot_be_cleared_while_the_provider_is_on(self, client, admin, db):
+        body = {"oai_provider_enabled": True, "oai_admin_email": "catalogue@library.example"}
+        client.put("/api/settings", json=body, headers=admin["headers"])
+        res = client.put("/api/settings", json={"oai_admin_email": ""}, headers=admin["headers"])
+
+        assert res.status_code == 409
+        db.expire_all()
+        assert settings_store.get_raw(db, SettingKey.OAI_ADMIN_EMAIL) == "catalogue@library.example"
+
+    def test_a_contact_address_that_is_not_one_is_refused(self, client, admin):
+        res = client.put("/api/settings", json={"oai_admin_email": "nobody here"}, headers=admin["headers"])
+
+        assert res.status_code == 422
+
+    def test_a_member_cannot_switch_the_harvester_on(self, client, member, db):
+        body = {"oai_harvest_enabled": True, "oai_harvest_base_url": "https://repository.example/oai"}
+        res = client.put("/api/settings", json=body, headers=member["headers"])
+
+        assert res.status_code == 403
+        assert settings_store.get_bool(db, SettingKey.OAI_HARVEST_ENABLED) is False
+        assert settings_store.get_raw(db, SettingKey.OAI_HARVEST_BASE_URL) == ""
+
+    def test_the_harvester_is_refused_without_a_repository(self, client, admin, db):
+        res = client.put("/api/settings", json={"oai_harvest_enabled": True}, headers=admin["headers"])
+
+        assert res.status_code == 409
+        assert settings_store.get_bool(db, SettingKey.OAI_HARVEST_ENABLED) is False
+
+    def test_the_harvester_turns_on_with_its_repository_in_the_same_write(self, client, admin, db):
+        body = {"oai_harvest_enabled": True, "oai_harvest_base_url": " https://repository.example/oai "}
+        res = client.put("/api/settings", json=body, headers=admin["headers"])
+
+        assert res.status_code == 200
+        assert res.json()["oai_harvest_enabled"] is True
+        assert res.json()["oai_harvest_base_url"] == "https://repository.example/oai"
+        assert settings_store.get_bool(db, SettingKey.OAI_HARVEST_ENABLED) is True
+
+    def test_the_repository_cannot_be_cleared_while_the_harvester_is_on(self, client, admin, db):
+        body = {"oai_harvest_enabled": True, "oai_harvest_base_url": "https://repository.example/oai"}
+        client.put("/api/settings", json=body, headers=admin["headers"])
+        res = client.put("/api/settings", json={"oai_harvest_base_url": ""}, headers=admin["headers"])
+
+        assert res.status_code == 409
+        db.expire_all()
+        assert settings_store.get_raw(db, SettingKey.OAI_HARVEST_BASE_URL) == "https://repository.example/oai"
+
+    def test_the_harvester_and_its_repository_are_cleared_together(self, client, admin, db):
+        body = {"oai_harvest_enabled": True, "oai_harvest_base_url": "https://repository.example/oai"}
+        client.put("/api/settings", json=body, headers=admin["headers"])
+        body = {"oai_harvest_enabled": False, "oai_harvest_base_url": ""}
+        res = client.put("/api/settings", json=body, headers=admin["headers"])
+
+        assert res.status_code == 200
+        assert res.json()["oai_harvest_enabled"] is False
+        assert res.json()["oai_harvest_base_url"] == ""
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "http://10.0.0.10/oai",
+            "http://localhost:8080/oai",
+            "http://172.16.5.20/cgi-bin/oai",
+            "http://127.0.0.1/oai",
+        ],
+    )
+    def test_a_household_repository_is_accepted_over_http(self, client, admin, db, address):
+        """The owner's decision: migrating off a system on the same network is
+        the case the harvester exists for."""
+        res = client.put("/api/settings", json={"oai_harvest_base_url": address}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert settings_store.get_raw(db, SettingKey.OAI_HARVEST_BASE_URL) == address
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "ftp://repository.example/oai",
+            "https://harvest:secret@repository.example/oai",
+            "https://repository.example/oai?verb=Identify",
+            "https://repository.example/oai#records",
+            "http://169.254.169.254/latest",
+            "https:///oai",
+            "https://repository.example:70000/oai",
+            "repository.example/oai",
+        ],
+    )
+    def test_a_repository_address_the_harvester_may_not_reach_is_refused(self, client, admin, db, address):
+        res = client.put("/api/settings", json={"oai_harvest_base_url": address}, headers=admin["headers"])
+
+        assert res.status_code == 400
+        assert "http or https" in res.json()["detail"]
+        assert address not in res.text
+        assert settings_store.get_raw(db, SettingKey.OAI_HARVEST_BASE_URL) == ""
+
+    def test_a_member_cannot_switch_public_availability_on(self, client, member, db):
+        body = {"public_availability_enabled": True}
+        res = client.put("/api/settings", json=body, headers=member["headers"])
+
+        assert res.status_code == 403
+        assert settings_store.get_bool(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED) is False
+
+    def test_the_vocabulary_offer_starts_undismissed(self, client, admin):
+        body = client.get("/api/settings", headers=admin["headers"]).json()
+
+        assert body["vocabulary_offer_dismissed"] is False
+
+    def test_a_dismissed_vocabulary_offer_reads_back_dismissed(self, client, admin):
+        client.put("/api/settings", json={"vocabulary_offer_dismissed": True}, headers=admin["headers"])
+
+        body = client.get("/api/settings", headers=admin["headers"]).json()
+        assert body["vocabulary_offer_dismissed"] is True
+
+    def test_a_member_cannot_dismiss_the_vocabulary_offer(self, client, member, db):
+        body = {"vocabulary_offer_dismissed": True}
+        res = client.put("/api/settings", json=body, headers=member["headers"])
+
+        assert res.status_code == 403
+        assert settings_store.get_bool(db, SettingKey.VOCABULARY_OFFER_DISMISSED) is False
+
+    def test_the_heading_field_switch_reads_back_as_stored_outside_library_mode(self, client, admin):
+        """The admin's intent, not what is in force: the field also needs library mode."""
+        body = client.get("/api/settings", headers=admin["headers"]).json()
+        assert (body["library_mode"], body["headings_from_vocabulary"]) == (False, True)
+
+        body = client.put(
+            "/api/settings", json={"headings_from_vocabulary": False}, headers=admin["headers"]
+        ).json()
+        assert body["headings_from_vocabulary"] is False
+
+    def test_the_sru_switch_reads_back_as_stored_while_nothing_is_published(self, client, admin):
+        """The admin's intent, not what is served: the route also needs the
+        catalogue published, which `public_catalogue_published` reports."""
+        body = client.put("/api/settings", json={"sru_server_enabled": True}, headers=admin["headers"]).json()
+
+        assert body["sru_server_enabled"] is True
+        assert body["public_catalogue_published"] is False
 
     def test_an_absent_field_is_left_alone(self, client, admin):
         """The reason the update is partial.
@@ -583,6 +783,11 @@ class TestOverdueWebhookSettings:
         body = client.put("/api/settings", json={"overdue_reminder_days": 3}, headers=admin["headers"]).json()
         assert body["overdue_reminder_days"] == 3
 
+    def test_the_hold_pause_cap_reads_ninety_until_an_admin_sets_it(self, client, admin):
+        before = client.get("/api/settings", headers=admin["headers"]).json()["hold_pause_max_days"]
+        after = client.put("/api/settings", json={"hold_pause_max_days": 30}, headers=admin["headers"]).json()
+        assert (before, after["hold_pause_max_days"]) == (90, 30)
+
     def test_zero_days_is_refused(self, client, admin):
         """Zero would mean resending the same list on every tick."""
         res = client.put("/api/settings", json={"overdue_reminder_days": 0}, headers=admin["headers"])
@@ -614,7 +819,9 @@ class TestEverySecretSettingIsMasked:
         # and the assertion would pass without proving anything.
         stored = {}
         for index, key in enumerate(sorted(settings_store.SECRET_KEYS)):
-            value = f"secret-value-{index}-{key.value}"
+            # The index last, so no two masks share their four characters: two
+            # names ending in `password` would let one mask stand for both.
+            value = f"secret-value-{key.value}-{index:04d}"
             settings_store.set_value(db, key, value)
             stored[key.value] = value
 
@@ -648,7 +855,7 @@ class TestEverySecretSettingIsMasked:
 
     def test_the_walk_covers_the_secrets_that_exist(self):
         """A guard that inspects nothing is worse than no guard. These are the
-        four the set holds; a fifth is what the walk above is for.
+        five the set holds; a sixth is what the walk above is for.
 
         It read "the two" until the mail password and the Telegram bot token
         joined them, which is the whole reason a comment claiming "there are
@@ -661,6 +868,7 @@ class TestEverySecretSettingIsMasked:
             SettingKey.OVERDUE_WEBHOOK_SECRET,
             SettingKey.MAIL_PASSWORD,
             SettingKey.TELEGRAM_BOT_TOKEN,
+            SettingKey.LCP_CREDENTIAL,
         }
 
     def test_a_secret_long_enough_to_be_partly_shown_still_is(self):
@@ -823,8 +1031,8 @@ def _write_tables() -> dict[str, dict[str, object]]:
     knows about fails on the table added after it, which is the one case it
     exists for.
 
-    A table here is a module level `dict[str, SettingKey]`, which is what all
-    three are and what a fourth would be, **and which `update_settings` actually
+    A table here is a module level `dict[str, SettingKey]`, which is what every
+    one is and what a new one would be, **and which `update_settings` actually
     reads**. That last clause is the second correction: without it a table
     somebody declared and never wired up would count as writing its fields, and
     would forgive exactly the "accepted and dropped" defect this exists to
@@ -860,9 +1068,7 @@ class TestEverySenderFieldIsActuallyWritten:
 
     A field added to `SettingsUpdate` and not to one of them is accepted by the
     schema, answered **200**, and dropped: no error, no log line, and a settings
-    screen that reports the old value back as though the save had worked. Twelve
-    fields against twelve rows today, which is exactly when the guard is worth
-    adding rather than after the thirteenth.
+    screen that reports the old value back as though the save had worked.
 
     Only this direction needs a test. A row naming a field that no longer exists
     raises `AttributeError` on the first `PUT`, which is loud.
@@ -870,21 +1076,16 @@ class TestEverySenderFieldIsActuallyWritten:
 
     def test_the_derivation_finds_the_tables(self):
         """A guard that inspects nothing reads as coverage, and this one has
-        already been blind to a whole table once."""
-        assert set(_write_tables()) == {
-            "_SENDER_TEXT",
-            "_SENDER_BOOL",
-            "_STORED_BOOL",
-        }, (
-            "The write tables in routers/settings.py are pinned here, so a "
-            "fourth fails this until somebody says it is one. That is the "
-            "point: the rule below counts on finding them all, and it was blind "
-            "to the third for a round."
-        )
-        written = _written_fields()
-        assert "mail_server" in written, "the text table is not being found"
-        assert "overdue_in_app_enabled" in written, "the bool table is not"
-        assert "library_mode" in written, "a table added later is not"
+        already been blind to a whole table once. Structural rather than a list
+        of table names, so a new table needs no edit here: more than one table
+        is found, none is empty, and every field one writes is a field the
+        schema accepts."""
+        from schemas import SettingsUpdate
+
+        tables = _write_tables()
+        assert len(tables) > 1, tables
+        assert all(tables.values()), tables
+        assert _written_fields() <= set(SettingsUpdate.model_fields)
 
     def test_a_table_nothing_reads_does_not_count_as_written(self, monkeypatch):
         """A declared but unwired table would otherwise forgive its own fields,
@@ -1125,7 +1326,7 @@ class TestEverySettingsWriteClearsWhatItInvalidates:
 
         **This is one of two legs and it guards the near one.** A write reaching
         `_store` still clears nothing if its `SettingKey` is absent from
-        `notifications._CONFIGURED_BY`, because `sender_for` then answers `None`;
+        `notifications._CONFIGURED_BY`, because `senders_for` then answers none;
         that leg is held by
         `TestEverySenderSettingIsOwned::test_every_settings_row_the_senders_read_belongs_to_one`
         and is invisible from here. Named so a reader does not take a green run
@@ -1290,6 +1491,81 @@ class TestEverySettingsWriteClearsWhatItInvalidates:
         assert next(e for e in after if e["sender"] == "telegram")["failures"] == 1
 
 
+def _notices(db) -> tuple[bool, bool]:
+    """The patron notice's switch and the service digest's, as stored."""
+    return (
+        settings_store.get_bool(db, SettingKey.OVERDUE_PATRON_MAIL_ENABLED),
+        settings_store.get_bool(db, SettingKey.OVERDUE_MAIL_ENABLED),
+    )
+
+
+class TestLibraryModeTurnsTheOverdueNoticesOnOnce:
+    """#24: both notices default on when library mode is switched on, once, and
+    a mode switch never turns them off."""
+
+    def test_switching_library_mode_on_turns_both_notices_on(self, client, admin, db):
+        client.put("/api/settings", json={"library_mode": True}, headers=admin["headers"])
+
+        assert _notices(db) == (True, True)
+
+    def test_a_later_switch_on_leaves_a_notice_the_operator_turned_off(self, client, admin, db):
+        for body in (
+            {"library_mode": True},
+            {"overdue_patron_mail_enabled": False, "overdue_mail_enabled": False},
+            {"library_mode": False},
+            {"library_mode": True},
+        ):
+            client.put("/api/settings", json=body, headers=admin["headers"])
+
+        assert _notices(db) == (False, False)
+
+    def test_switching_library_mode_off_leaves_both_notices_as_they_were(self, client, admin, db):
+        client.put("/api/settings", json={"library_mode": True}, headers=admin["headers"])
+        client.put("/api/settings", json={"library_mode": False}, headers=admin["headers"])
+
+        assert _notices(db) == (True, True)
+
+    def test_a_mode_already_on_is_not_a_switch(self, client, admin, db):
+        """An upgrade that finds library mode on changes nobody's mail by itself."""
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+
+        client.put("/api/settings", json={"library_mode": True}, headers=admin["headers"])
+
+        assert _notices(db) == (False, False)
+
+    def test_the_first_switch_on_keeps_a_notice_switched_off_before_it(self, client, admin, db):
+        """A default fills a value nobody chose. The household email switched off
+        on purpose stays off; the patron notice, never set, still comes on."""
+        client.put("/api/settings", json={"overdue_mail_enabled": False}, headers=admin["headers"])
+        client.put("/api/settings", json={"library_mode": True}, headers=admin["headers"])
+
+        assert _notices(db) == (True, False)
+
+    def test_a_notice_set_in_the_same_request_has_the_last_word(self, client, admin, db):
+        body = {"library_mode": True, "overdue_patron_mail_enabled": False}
+        client.put("/api/settings", json=body, headers=admin["headers"])
+
+        assert _notices(db) == (False, True)
+
+    def test_the_patron_notice_reads_back_as_stored(self, client, admin):
+        client.put("/api/settings", json={"overdue_patron_mail_enabled": True}, headers=admin["headers"])
+
+        body = client.get("/api/settings", headers=admin["headers"]).json()
+        assert body["overdue_patron_mail_enabled"] is True
+
+    def test_switching_library_mode_on_leaves_the_ready_mail_off(self, client, admin, db):
+        """Owner, Q250: the pickup mails have their own switch, and only an admin turns it on."""
+        client.put("/api/settings", json={"library_mode": True}, headers=admin["headers"])
+
+        assert settings_store.get_bool(db, SettingKey.PICKUP_PATRON_MAIL_ENABLED) is False
+
+    def test_the_ready_mail_switch_reads_back_as_stored(self, client, admin):
+        client.put("/api/settings", json={"pickup_patron_mail_enabled": True}, headers=admin["headers"])
+
+        body = client.get("/api/settings", headers=admin["headers"]).json()
+        assert body["pickup_patron_mail_enabled"] is True
+
+
 class TestTheProviderList:
     """`/api/settings` carries the catalogue roster, and a write merges it.
 
@@ -1306,6 +1582,19 @@ class TestTheProviderList:
     def test_the_whole_roster_is_returned_in_order(self, client, admin):
         listed = [row["source"] for row in self._sources(client, admin)]
         assert listed == [source.value for source in sources.DEFAULT_ORDER]
+
+    def test_a_row_carries_how_its_catalogue_is_asked_and_never_its_address(self, client, admin):
+        """The four facts a compliance reader needs reach the wire, and the URL
+        does not: it changes without the policy changing."""
+        loc = next(row for row in self._sources(client, admin) if row["source"] == "loc")
+        assert {key: loc[key] for key in ("protocol", "record_schema", "encrypted", "credential")} == {
+            "protocol": "sru",
+            "record_schema": "mods",
+            "encrypted": False,
+            "credential": "none",
+        }
+        assert "lcc" in loc["classification_schemes"]
+        assert not any("loc.gov" in str(value) for value in loc.values())
 
     def test_a_switched_off_source_is_still_listed(self, client, admin):
         """Or "off" and "not in this build" would look the same on screen."""
@@ -1496,6 +1785,13 @@ class TestARouteRefusesRatherThanAnsweringNothing:
         response = client.post(f"/api/books/{book_id}/enrich", headers=admin["headers"])
         assert response.status_code == 409
 
+    def test_a_library_asking_only_a_pick_is_not_refused_enrichment(self, client, admin):
+        """The up front refusal counts a pick, as a lookup's NO_SOURCES does."""
+        client.put("/api/settings/catalogue-registry/csic", headers=admin["headers"])
+        book_id = self._book(client, admin)
+        response = client.post(f"/api/books/{book_id}/enrich", headers=admin["headers"])
+        assert response.status_code == 200, response.text
+
     def test_the_refusal_names_the_setting_rather_than_the_book(self, client, admin):
         response = client.get("/api/books/search", params={"q": "anything"}, headers=admin["headers"])
         detail = response.json()["detail"]
@@ -1505,10 +1801,11 @@ class TestARouteRefusesRatherThanAnsweringNothing:
 
 @pytest.mark.usefixtures("encryption_key")
 class TestTheLookupCacheIsDroppedByEveryWriteThatChangesWhatIsAsked:
-    """Three writes, not one.
+    """Four writes, not one.
 
     `settings_store.ready_sources` reads the Google Books switch and the Google
-    Books key, so either can take a source out of the plan on its own. Clearing
+    Books key, so either can take a source out of the plan on its own, and
+    library mode switches every fork on or off without changing the cache key. Clearing
     only on the provider list left records from a source switched off through
     its own card served for another day, which is the defect the clear exists to
     prevent, one switch along.
@@ -1526,6 +1823,7 @@ class TestTheLookupCacheIsDroppedByEveryWriteThatChangesWhatIsAsked:
             ("catalogue_sources", [{"source": "dnb", "enabled": False}]),
             ("google_books_enabled", False),
             ("google_books_api_key", "a-new-key"),
+            ("library_mode", True),
         ],
     )
     def test_a_write_that_changes_what_is_asked_clears_it(self, client, admin, cleared, field, value):
@@ -1679,18 +1977,18 @@ class TestTheKeyRoutesReportAboutTheKeyAndNeverTheKey:
     def test_discarding_reports_what_it_stranded(self, client, admin):
         client.post("/api/settings/credential-key", headers=admin["headers"])
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
         body = client.delete("/api/settings/credential-key", headers=admin["headers"]).json()
-        assert body["unreadable_sources"] == ["bne"]
+        assert body["unreadable_sources"] == ["bnu"]
 
     def test_a_new_key_is_refused_while_sealed_logins_are_stranded(self, client, admin):
         """The restore onto a new machine. The phrase is the answer, not a new key."""
         client.post("/api/settings/credential-key", headers=admin["headers"])
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
@@ -1702,12 +2000,12 @@ class TestTheKeyRoutesReportAboutTheKeyAndNeverTheKey:
     def test_and_removing_the_logins_clears_the_way(self, client, admin):
         client.post("/api/settings/credential-key", headers=admin["headers"])
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
         client.delete("/api/settings/credential-key", headers=admin["headers"])
-        client.delete("/api/settings/catalogue-sources/bne/credential", headers=admin["headers"])
+        client.delete("/api/settings/catalogue-sources/bnu/credential", headers=admin["headers"])
         assert client.post("/api/settings/credential-key", headers=admin["headers"]).status_code == 200
 
     def test_discarding_the_key_is_admin_only(self, client, member):
@@ -1795,18 +2093,18 @@ class TestACredentialIsStoredSealedAndShownMasked:
 
     def test_storing_one_reports_it_masked(self, client, keyed):
         body = client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "a-long-username", "password": "hunter2"},
             headers=keyed["headers"],
         ).json()
-        row = self._row(body, "bne")
+        row = self._row(body, "bnu")
         assert row["credential_provenance"] == "stored"
         assert row["credential_username_preview"].endswith("name")
         assert "hunter2" not in str(body)
 
     def test_and_the_password_is_nowhere_in_the_settings_response(self, client, keyed):
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=keyed["headers"],
         )
@@ -1815,7 +2113,7 @@ class TestACredentialIsStoredSealedAndShownMasked:
 
     def test_storing_one_without_a_key_is_refused_with_advice(self, client, admin):
         response = client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
@@ -1827,7 +2125,7 @@ class TestACredentialIsStoredSealedAndShownMasked:
         that is not a phrase reaches `put` and is refused there."""
         monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", "not a recovery phrase")
         response = client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
@@ -1836,45 +2134,45 @@ class TestACredentialIsStoredSealedAndShownMasked:
 
     def test_a_rotated_key_is_reported_as_needing_re_entry(self, client, keyed):
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=keyed["headers"],
         )
         credentials.store_key(credentials.generate_phrase())
         body = client.get("/api/settings", headers=keyed["headers"]).json()
-        row = self._row(body, "bne")
+        row = self._row(body, "bnu")
         assert row["credential_provenance"] == "stored"
         assert row["credential_unreadable"] is True
         assert row["credential_username_preview"] == ""
 
     def test_and_the_key_screen_counts_it(self, client, keyed):
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=keyed["headers"],
         )
         credentials.store_key(credentials.generate_phrase())
         body = client.get("/api/settings/credential-key", headers=keyed["headers"]).json()
-        assert body["unreadable_sources"] == ["bne"]
+        assert body["unreadable_sources"] == ["bnu"]
 
-    def test_removing_one_leaves_the_row_empty(self, client, keyed):
+    def test_removing_one_falls_back_to_the_shipped_login(self, client, keyed):
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=keyed["headers"],
         )
         body = client.delete(
-            "/api/settings/catalogue-sources/bne/credential", headers=keyed["headers"]
+            "/api/settings/catalogue-sources/bnu/credential", headers=keyed["headers"]
         ).json()
-        assert self._row(body, "bne")["credential_provenance"] == "none"
+        assert self._row(body, "bnu")["credential_provenance"] == "shipped"
 
     def test_removing_one_that_is_not_there_is_not_an_error(self, client, keyed):
-        response = client.delete("/api/settings/catalogue-sources/bne/credential", headers=keyed["headers"])
+        response = client.delete("/api/settings/catalogue-sources/bnu/credential", headers=keyed["headers"])
         assert response.status_code == 200
 
     def test_a_username_with_a_colon_is_a_422(self, client, keyed):
         response = client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice:smith", "password": "hunter2"},
             headers=keyed["headers"],
         )
@@ -1882,7 +2180,7 @@ class TestACredentialIsStoredSealedAndShownMasked:
 
     def test_and_a_422_does_not_echo_the_password_back(self, client, keyed):
         response = client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice:smith", "password": "hunter2"},
             headers=keyed["headers"],
         )
@@ -1892,9 +2190,9 @@ class TestACredentialIsStoredSealedAndShownMasked:
 
     def test_a_pinned_variable_that_is_not_a_credential_is_shown_as_broken(self, client, keyed, monkeypatch):
         """Ignoring it offered an edit while the stored login was used instead."""
-        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNE", "bob")
+        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNU", "bob")
         body = client.get("/api/settings", headers=keyed["headers"]).json()
-        row = self._row(body, "bne")
+        row = self._row(body, "bnu")
         assert row["credential_provenance"] == "env"
         assert row["credential_unreadable"] is True
 
@@ -1914,6 +2212,17 @@ class TestACredentialIsStoredSealedAndShownMasked:
         assert response.status_code == 200
         assert credentials.stored_envelope(db, "a-catalogue-that-went-away") == ""
 
+    @pytest.mark.parametrize("source", ["bne", "google_books"])
+    def test_a_source_whose_credential_is_not_a_login_refuses_one(self, client, keyed, db, source):
+        """BNE answers anonymously and Google Books reads a key; nothing reads a login for either."""
+        response = client.put(
+            f"/api/settings/catalogue-sources/{source}/credential",
+            json={"username": "alice", "password": "hunter2"},
+            headers=keyed["headers"],
+        )
+        assert response.status_code == 409
+        assert credentials.stored_envelope(db, source) == ""
+
     def test_an_unknown_source_is_404(self, client, keyed):
         response = client.put(
             "/api/settings/catalogue-sources/no-such-place/credential",
@@ -1923,20 +2232,20 @@ class TestACredentialIsStoredSealedAndShownMasked:
         assert response.status_code == 404
 
     def test_a_pinned_credential_refuses_the_write_and_names_the_variable(self, client, keyed, monkeypatch):
-        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNE", "bob:correcthorse")
+        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNU", "bob:correcthorse")
         response = client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=keyed["headers"],
         )
         assert response.status_code == 409
-        assert "CATALOGUE_CREDENTIAL_BNE" in response.json()["detail"]
+        assert "CATALOGUE_CREDENTIAL_BNU" in response.json()["detail"]
         assert "correcthorse" not in response.json()["detail"]
 
     def test_a_pinned_credential_is_reported_as_such(self, client, keyed, monkeypatch):
-        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNE", "bob:correcthorse")
+        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNU", "bob:correcthorse")
         body = client.get("/api/settings", headers=keyed["headers"]).json()
-        row = self._row(body, "bne")
+        row = self._row(body, "bnu")
         assert row["credential_provenance"] == "env"
         assert "correcthorse" not in str(body)
 
@@ -2017,11 +2326,15 @@ class TestACredentialIsStoredSealedAndShownMasked:
 class TestNoCredentialReachesTheUnauthenticatedFlags:
     def test_the_feature_flags_carry_nothing_about_a_credential(self, client, admin):
         client.post("/api/settings/credential-key", headers=admin["headers"])
-        client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+        stored = client.put(
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
+        # A refused write stores nothing, and the three assertions below would then hold
+        # whatever the flags carried: the guard would be green and empty, as it is on any
+        # source whose credential is not a login, which answers 409.
+        assert stored.status_code == 200
         body = client.get("/api/settings/features").text
         assert "credential" not in body
         assert "alice" not in body
@@ -2041,27 +2354,27 @@ class TestASealedRowUnderAPinnedSourceIsNotADeadEnd:
     def test_the_row_blocks_a_new_key(self, client, admin, db, monkeypatch):
         client.post("/api/settings/credential-key", headers=admin["headers"])
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
         client.delete("/api/settings/credential-key", headers=admin["headers"])
-        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNE", "bob:correcthorse")
+        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNU", "bob:correcthorse")
         response = client.post("/api/settings/credential-key", headers=admin["headers"])
         assert response.status_code == 409
-        assert "bne" in response.json()["detail"]
+        assert "bnu" in response.json()["detail"]
 
     def test_and_can_be_removed_so_the_key_can_be_made(self, client, admin, db, monkeypatch):
         client.post("/api/settings/credential-key", headers=admin["headers"])
         client.put(
-            "/api/settings/catalogue-sources/bne/credential",
+            "/api/settings/catalogue-sources/bnu/credential",
             json={"username": "alice", "password": "hunter2"},
             headers=admin["headers"],
         )
         client.delete("/api/settings/credential-key", headers=admin["headers"])
-        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNE", "bob:correcthorse")
+        monkeypatch.setenv("CATALOGUE_CREDENTIAL_BNU", "bob:correcthorse")
 
-        removed = client.delete("/api/settings/catalogue-sources/bne/credential", headers=admin["headers"])
+        removed = client.delete("/api/settings/catalogue-sources/bnu/credential", headers=admin["headers"])
         assert removed.status_code == 200
         assert client.post("/api/settings/credential-key", headers=admin["headers"]).status_code == 200
 
@@ -2073,7 +2386,7 @@ class TestASealedRowUnderAPinnedSourceIsNotADeadEnd:
 
 
 class TestASettingsSecretIsSealedOnTheScreen:
-    """The four secrets through the routes: refused with no key, reported when stranded,
+    """The secrets through the routes: refused with no key, reported when stranded,
     sealed when a key arrives."""
 
     def test_saving_one_with_no_key_is_a_conflict_and_writes_nothing(self, client, admin, db):
@@ -2126,3 +2439,181 @@ class TestASettingsSecretIsSealedOnTheScreen:
         assert response.status_code == 200, response.text
         db.expire_all()
         assert credentials.is_sealed(settings_store.get_raw(db, SettingKey.TELEGRAM_BOT_TOKEN))
+
+
+class TestCatalogueRegistry:
+    """The registry routes and the source test, admin only."""
+
+    @pytest.fixture
+    def answering(self, monkeypatch) -> None:
+        async def probe(target, isbn, *, access):
+            return Disposition.ANSWERED
+
+        monkeypatch.setattr(metadata, "probe", probe)
+
+    def test_a_member_may_not_read_the_registry(self, client, member):
+        assert client.get("/api/settings/catalogue-registry", headers=member["headers"]).status_code == 403
+
+    def test_a_member_may_not_test_a_source(self, client, member, answering):
+        response = client.post("/api/settings/catalogue-sources/nls/test", json={}, headers=member["headers"])
+        assert response.status_code == 403
+
+    def test_a_pick_shows_on_the_registry(self, client, admin):
+        client.put("/api/settings/catalogue-registry/csic", headers=admin["headers"])
+        entries = client.get("/api/settings/catalogue-registry", headers=admin["headers"]).json()["entries"]
+        assert {entry["source"] for entry in entries if entry["picked"]} == {"csic"}
+
+    def test_picking_a_name_the_registry_does_not_hold_is_a_404(self, client, admin):
+        assert client.put("/api/settings/catalogue-registry/bne", headers=admin["headers"]).status_code == 404
+
+    def test_a_registry_entry_cannot_be_handed_a_login(self, client, admin):
+        response = client.put(
+            "/api/settings/catalogue-sources/nls/credential",
+            json={"username": "alice", "password": "hunter2"},
+            headers=admin["headers"],
+        )
+        assert response.status_code == 404
+
+    def test_testing_a_source_nobody_ships_is_a_404(self, client, admin, answering):
+        response = client.post("/api/settings/catalogue-sources/nope/test", json={}, headers=admin["headers"])
+        assert response.status_code == 404
+
+    def test_testing_with_a_string_that_is_no_isbn_is_a_422(self, client, admin, answering):
+        response = client.post(
+            "/api/settings/catalogue-sources/dnb/test", json={"isbn": "123"}, headers=admin["headers"]
+        )
+        assert response.status_code == 422
+
+    def test_a_test_reports_a_disposition_and_nothing_the_host_said(self, client, admin, answering):
+        response = client.post(
+            "/api/settings/catalogue-sources/nls/test",
+            json={"isbn": "978-0-9713390-8-8"},
+            headers=admin["headers"],
+        )
+        assert response.status_code == 200
+        assert response.json() | {"probed_on": None} == {
+            "probed_on": None,
+            "isbn": "9780971339088",
+            "disposition": "answered",
+        }
+
+
+class TestTheLibraryWebAddress:
+    """The address a patron's invite link is built from (owner, Q49)."""
+
+    def test_an_https_address_is_stored_without_its_trailing_slash(self, client, admin):
+        res = client.put(
+            "/api/settings",
+            json={"library_web_address": " https://library.example.org/ "},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200
+        assert res.json()["library_web_address"] == "https://library.example.org"
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "http://library.example.org",
+            "https://",
+            "https://library.example.org/?next=x",
+            "https://library.example.org/#x",
+            "https://user:pw@library.example.org",
+            "javascript:alert(1)",
+        ],
+    )
+    def test_anything_else_is_refused(self, client, admin, address):
+        res = client.put("/api/settings", json={"library_web_address": address}, headers=admin["headers"])
+        assert res.status_code == 422
+
+    def test_an_empty_string_clears_it(self, client, admin):
+        client.put(
+            "/api/settings", json={"library_web_address": "https://a.example"}, headers=admin["headers"]
+        )
+        res = client.put("/api/settings", json={"library_web_address": ""}, headers=admin["headers"])
+        assert res.json()["library_web_address"] == ""
+
+
+class TestTheOpenAccessContactAddress:
+    def test_an_admin_stores_the_address_trimmed(self, client, admin, db):
+        res = client.put(
+            "/api/settings", json={"open_access_email": " desk@library.example "}, headers=admin["headers"]
+        )
+
+        assert res.json()["open_access_email"] == "desk@library.example"
+        assert settings_store.open_access_email(db) == "desk@library.example"
+
+    def test_an_empty_address_clears_it(self, client, admin, db):
+        client.put(
+            "/api/settings", json={"open_access_email": "desk@library.example"}, headers=admin["headers"]
+        )
+
+        client.put("/api/settings", json={"open_access_email": ""}, headers=admin["headers"])
+
+        db.expire_all()
+        assert settings_store.open_access_email(db) == ""
+
+    def test_an_address_that_is_not_one_is_refused(self, client, admin):
+        res = client.put("/api/settings", json={"open_access_email": "nobody here"}, headers=admin["headers"])
+
+        assert res.status_code == 422
+
+    def test_a_member_cannot_set_it(self, client, member, db):
+        client.put(
+            "/api/settings", json={"open_access_email": "desk@library.example"}, headers=member["headers"]
+        )
+
+        assert settings_store.open_access_email(db) == ""
+
+
+class TestTheLinkResolver:
+    def test_an_admin_stores_the_resolver_trimmed(self, client, admin, db):
+        res = client.put(
+            "/api/settings",
+            json={"link_resolver_url": " https://resolver.library.invalid/openurl "},
+            headers=admin["headers"],
+        )
+
+        assert res.json()["link_resolver_url"] == "https://resolver.library.invalid/openurl"
+        assert settings_store.link_resolver_url(db) == "https://resolver.library.invalid/openurl"
+
+    def test_an_empty_resolver_clears_it(self, client, admin, db):
+        client.put(
+            "/api/settings",
+            json={"link_resolver_url": "https://resolver.library.invalid/openurl"},
+            headers=admin["headers"],
+        )
+
+        client.put("/api/settings", json={"link_resolver_url": ""}, headers=admin["headers"])
+
+        db.expire_all()
+        assert settings_store.link_resolver_url(db) == ""
+
+    @pytest.mark.parametrize(
+        "address",
+        ["javascript:alert(1)", "data:text/html,x", "ftp://resolver.library.invalid/openurl"],
+    )
+    def test_a_resolver_of_another_scheme_is_refused_at_the_write(self, client, admin, db, address):
+        res = client.put("/api/settings", json={"link_resolver_url": address}, headers=admin["headers"])
+
+        assert res.status_code == 422
+        assert settings_store.get_raw(db, SettingKey.LINK_RESOLVER_URL) == ""
+
+    def test_a_resolver_ending_in_a_bare_hash_is_refused_at_the_write(self, client, admin, db):
+        res = client.put(
+            "/api/settings",
+            json={"link_resolver_url": "https://resolver.library.invalid/openurl#"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 422
+        assert settings_store.get_raw(db, SettingKey.LINK_RESOLVER_URL) == ""
+
+    def test_a_member_cannot_set_it(self, client, member, db):
+        client.put(
+            "/api/settings",
+            json={"link_resolver_url": "https://resolver.library.invalid/openurl"},
+            headers=member["headers"],
+        )
+
+        assert settings_store.link_resolver_url(db) == ""

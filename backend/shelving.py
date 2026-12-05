@@ -22,13 +22,15 @@ its own: nothing ships one, so nothing here is public by construction, and no
 query reads who made it.
 """
 
+from collections.abc import Iterable
 from typing import Self, final
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from disclosure import Carrier, Disclosure
-from models import Collection
+from enums import CollectionAccess
+from models import Collection, User
 
 
 @final
@@ -152,13 +154,35 @@ class Shelving:
     consecutive integer primary key, so a filtered list reading 1, 2, 5, 9 says
     that rows exist between them or were deleted. Narrower than a name, still a
     tell, and not closed here.
+
+    ## A restricted collection is never named to anybody but an admin
+
+    Empty or not, and whatever the arms above say (owner, Q14 of ticket 824):
+    its empty arm would otherwise name a fresh restricted shelf to every
+    member. So for a non admin both `listable` and `resolve` drop it, which
+    also makes filing a copy into one an admin's alone: the four book write
+    doors answer such an id 400, as an unknown one. An admin is then under the
+    arms above like anybody, so a restricted shelf holding only another
+    member's private copies is named to nobody.
+
+    **Not closed: the create's 409.** A non admin who creates a collection
+    under a restricted one's name gets the rename's 409 rather than the row
+    (`routers/collections._the_existing_one`). That withholds the stored
+    spelling, and still tells the guesser that the name is held by a shelf
+    they may not see, since one hidden only by its copies' privacy answers
+    with its row. Answering every clash on a collection the caller may not
+    list with a 409 would close it, and is a separate decision.
     """
 
-    __slots__ = ("_db", "_rule")
+    __slots__ = ("_admin", "_db", "_rule")
 
     def __init__(self, db: Session, viewer_id: int) -> None:
         self._db = db
         self._rule = Disclosure.seen_by(db, viewer_id, Carrier.COLLECTION)
+        # Read off the row, live, as `auth._live_user` reads it: a demoted
+        # admin stops being told at once.
+        viewer = db.get(User, viewer_id)
+        self._admin = viewer is not None and viewer.is_admin
 
     @classmethod
     def seen_by(cls, db: Session, viewer_id: int) -> Self:
@@ -202,7 +226,7 @@ class Shelving:
         return [
             row
             for row in self._db.query(Collection).order_by(func.lower(Collection.name)).all()
-            if self._rule.may_be_told(row.id)
+            if self._rule.may_be_told(row.id) and self._may_name(row)
         ]
 
     def resolve(self, collection_id: int) -> Collection | None:
@@ -210,20 +234,41 @@ class Shelving:
         one this Member may not be told about alike.
 
         None means 400 from the four book write doors, which is the answer an
-        unknown id already gets there, and 404 from the rename, which is the
-        answer an absent id already gets there.
+        unknown id already gets there, and 404 from the rename and from an
+        overdue rule's key, which is the answer an absent id already gets there.
 
-        **Four callers and not five.** The delete is admin only and deliberately
-        ungated, with the reason at its own site: an admin has no privilege over
-        another member's private books, so refusing there would make a
-        collection holding only those undeletable for good.
+        **The delete is the one id door that does not ask.** It is admin only
+        and deliberately ungated, with the reason at its own site: an admin has
+        no privilege over another member's private books, so refusing there
+        would make a collection holding only those undeletable for good.
 
         **The same arms as `listable`, and that is a result rather than a
         shortcut**: the class docstring says which of the tag rule's arms would
         move if the empty case ever stopped being a destination.
         """
-        return self._rule.resolve(collection_id, self._row)
+        row = self._rule.resolve(collection_id, self._row)
+        return row if row is not None and self._may_name(row) else None
+
+    def withheld(self, collection_ids: Iterable[int]) -> set[int]:
+        """Of these ids, those naming a collection that exists and this Member
+        may not be told about: what a list keyed by collection id leaves out.
+
+        **An id no row carries is not withheld.** A deleted collection tells
+        nobody anything, and the overdue rules keyed on one stay readable as
+        history (`routers/fees.py`). One `resolve` per distinct id, which is
+        the same answer the id doors give.
+        """
+        return {
+            collection_id
+            for collection_id in set(collection_ids)
+            if self._row(collection_id) is not None and self.resolve(collection_id) is None
+        }
 
     def _row(self, collection_id: int) -> Collection | None:
         """The read `resolve` hands the rule, which asks it after the gate."""
         return self._db.get(Collection, collection_id)
+
+    def _may_name(self, row: Collection) -> bool:
+        """Whether this viewer may be told of `row` by its mark: the class
+        docstring's last section."""
+        return self._admin or row.access != CollectionAccess.RESTRICTED

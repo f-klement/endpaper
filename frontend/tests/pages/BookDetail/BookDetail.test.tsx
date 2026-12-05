@@ -1,17 +1,26 @@
 /** Tests for src/pages/BookDetail. */
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
 import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  BookCondition,
   BookFormat,
   BookIdentifierScheme,
+  ClassificationScheme,
   Locale,
   OwnershipStatus,
   ReadStatus,
+  type ClassificationOut,
   type CustomFieldOut,
   type DigitalReferenceOut,
   type HighlightOut,
@@ -21,12 +30,16 @@ import {
 import { de, en } from "../../../src/i18n";
 import BookDetail from "../../../src/pages/BookDetail";
 import { BOOK_SECTIONS } from "../../../src/pages/BookDetail/hooks";
+import { DEBOUNCE_MS } from "../../../src/pages/components/SearchBar";
 import { writeSectionChoice } from "../../../src/lib/sectionState";
 import {
   makeBook,
+  makeCollection,
   makeHighlight,
   makeLoan,
+  makeLoanRequest,
   makeNote,
+  makePatron,
   makeQuote,
   makeProgress,
   makeTag,
@@ -34,7 +47,12 @@ import {
   resetIds,
 } from "../../factories";
 import { whileStorageRefuses } from "../../storageRefusal";
-import { mockApi, renderWithProviders, type MockApi } from "../../utils";
+import {
+  heldOpen,
+  mockApi,
+  renderWithProviders,
+  type MockApi,
+} from "../../utils";
 import { answersOf } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema, scripted } from "../../schemaPage";
@@ -75,6 +93,7 @@ function stubLoad({
   users = [OWNER, OTHER],
   googleBooks = false,
   goodreads = false,
+  libraryMode = false,
   // **The generated model, not a shape written here.** A mock body typed
   // loosely is a stub that cannot be wrong: a field the model requires can go
   // missing from it with nothing to report that.
@@ -83,6 +102,8 @@ function stubLoad({
   highlights = [] as HighlightOut[],
   kosyncLinked = [] as KosyncDocumentOut[],
   kosyncWaiting = [] as KosyncDocumentOut[],
+  // Read by an admin's page alone: a member's never asks.
+  pendingHeadings = [] as ClassificationOut[],
   customFieldValues = [] as {
     field_id: number;
     name: string;
@@ -104,6 +125,11 @@ function stubLoad({
   // the only one, and that is what the endpoint answers.
   api.on("/api/books/1/copies", { body: [book] });
   api.on("/api/books/1/digital-references", { body: references });
+  api.on("/api/books/1/cover-images", { body: [] });
+  // No resolver set, the server's answer on an instance whose admin set none:
+  // the header then draws no library link.
+  api.on("/api/books/1/library-link", { body: { url: null } });
+  api.on("/api/books/1/pending-headings", { body: pendingHeadings }, "GET");
   api.on("/api/kosync/books/1/documents", { body: kosyncLinked });
   api.on("/api/kosync/inbox", { body: kosyncWaiting });
   api.on("/api/books/tags", { body: tags });
@@ -117,13 +143,18 @@ function stubLoad({
       google_books_ready: googleBooks,
       goodreads_lookup_enabled: goodreads,
       default_locale: "en",
+      library_mode: libraryMode,
     },
   });
+  // Asked only in library mode, by the queue on the lending section.
+  api.on("/api/holds", { body: [] }, "GET");
+  // Asked only in library mode, by the heading field.
+  api.on("/api/books/1/headings/vocabularies", { body: [] });
   api.on(/\/api\/books\/1$/, { body: book });
   return book;
 }
 
-function renderDetail(currentUser: UserOut = OWNER) {
+function renderDetail(currentUser: UserOut = OWNER, route = "/book/1") {
   return renderWithProviders(
     <Routes>
       <Route
@@ -131,7 +162,7 @@ function renderDetail(currentUser: UserOut = OWNER) {
         element={<BookDetail currentUser={currentUser} />}
       />
     </Routes>,
-    { route: "/book/1" },
+    { route },
   );
 }
 
@@ -293,6 +324,18 @@ describe("BookDetail", () => {
     it("hides the toggle from everyone else", async () => {
       stubLoad({ book: makeBook({ id: 1, added_by: OWNER }) });
       renderDetail(OTHER);
+
+      await screen.findByRole("heading", { name: "Dune" });
+      expect(
+        screen.queryByRole("checkbox", { name: /Private/ }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("offers no toggle on a book nobody added, an admin included", async () => {
+      // A harvested Book has no adder and the server refuses to make it
+      // private with a 409, so the switch must not be drawn for anyone.
+      stubLoad({ book: makeBook({ id: 1, added_by: null }) });
+      renderDetail(ADMIN);
 
       await screen.findByRole("heading", { name: "Dune" });
       expect(
@@ -616,6 +659,7 @@ describe("BookDetail", () => {
             loaned_to_user_id: OTHER.id,
             // Exactly one borrower: the API rejects both or neither with a 422.
             loaned_to_name: null,
+            loaned_to_patron_id: null,
             // Explicitly null rather than absent: a loan with no deadline is the
             // common case, and the field is always sent.
             due_at: null,
@@ -654,6 +698,7 @@ describe("BookDetail", () => {
             // Exactly one of the two. Both is a 422.
             loaned_to_user_id: null,
             loaned_to_name: "the neighbour",
+            loaned_to_patron_id: null,
             due_at: null,
             acknowledge_not_lendable: false,
           }),
@@ -685,6 +730,161 @@ describe("BookDetail", () => {
       });
 
       expect(screen.getByRole("button", { name: "Loan" })).toBeDisabled();
+    });
+
+    it("says a registered patron has the book, and never which one", async () => {
+      stubLoad({
+        book: makeBook({
+          id: 1,
+          added_by: OWNER,
+          active_loan: makeLoan({
+            id: 9,
+            loaned_to: null,
+            loaned_to_user_id: null,
+            to_patron: true,
+          }),
+        }),
+      });
+      renderDetail();
+      await openSection("Lending this copy");
+
+      expect(
+        await screen.findByText("Loaned to a registered patron"),
+      ).toBeInTheDocument();
+    });
+
+    it("names the patron and the card where the server sent them, as it does to an admin", async () => {
+      stubLoad({
+        book: makeBook({
+          id: 1,
+          added_by: OWNER,
+          active_loan: makeLoan({
+            id: 9,
+            loaned_to: null,
+            loaned_to_user_id: null,
+            to_patron: true,
+            patron: { surname: "Ode", given_names: "Kim", card_number: "K-41" },
+          }),
+        }),
+      });
+      renderDetail(ADMIN);
+      await openSection("Lending this copy");
+
+      expect(
+        await screen.findByText("Loaned to Kim Ode, card K-41"),
+      ).toBeInTheDocument();
+    });
+
+    // The server refuses a household member's patron loan, so a member offered
+    // the doors there could only ever be answered with a 403.
+    it("offers a member in a household no patron to lend to", async () => {
+      stubLoad();
+      renderDetail(OWNER);
+      await openSection("Lending this copy");
+
+      expect(await screen.findByLabelText("Someone else")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("radio", { name: "A registered patron" }),
+      ).toBeNull();
+    });
+
+    it("lends to the patron a member in library mode found at the desk, by id", async () => {
+      stubLoad({ libraryMode: true });
+      api.on(
+        "/api/patron-search",
+        {
+          body: {
+            patrons: [
+              {
+                id: 41,
+                surname: "Ode",
+                given_names: "Kim",
+                card_last_four: "0041",
+                expires_on: null,
+              },
+            ],
+            more: false,
+          },
+        },
+        "POST",
+      );
+      renderDetail(OWNER);
+      await openSection("Lending this copy");
+      const user = userEvent.setup();
+
+      await user.click(
+        await screen.findByRole("radio", { name: "A registered patron" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Existing patron" }));
+
+      // `fireEvent` on a clock of its own, for the admin arm's reason below.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        fireEvent.change(
+          screen.getByRole("searchbox", { name: "Search patrons" }),
+          { target: { value: "kim" } },
+        );
+        act(() => {
+          vi.advanceTimersByTime(DEBOUNCE_MS);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      await user.click(await screen.findByRole("button", { name: /Kim Ode/ }));
+      await user.click(screen.getByRole("button", { name: "Loan" }));
+
+      await waitFor(
+        () =>
+          expect(api.lastCall(/\/api\/loans$/, "POST")?.body).toMatchObject({
+            loaned_to_patron_id: 41,
+          }),
+        { timeout: 5000 },
+      );
+      expect(api.lastCall(/\/api\/patrons\/search$/, "POST")).toBeUndefined();
+    });
+
+    it("lends to the patron an admin found, by id", async () => {
+      stubLoad({ users: [ADMIN, OTHER] });
+      api.on(
+        "/api/patrons/search",
+        { body: [makePatron({ id: 41, surname: "Ode", given_names: "Kim" })] },
+        "POST",
+      );
+      api.on(/\/api\/loans$/, { body: makeLoan() });
+      renderDetail(ADMIN);
+      await openSection("Lending this copy");
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole("radio", { name: "A registered patron" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Existing patron" }));
+
+      // `fireEvent` on a clock of its own: the field is debounced, and
+      // `user-event` deadlocks against fake timers.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        fireEvent.change(
+          screen.getByRole("searchbox", { name: "Search patrons" }),
+          { target: { value: "kim" } },
+        );
+        act(() => {
+          vi.advanceTimersByTime(DEBOUNCE_MS);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      await user.click(await screen.findByRole("button", { name: /Kim Ode/ }));
+      await user.click(screen.getByRole("button", { name: "Loan" }));
+
+      await waitFor(
+        () =>
+          expect(api.lastCall(/\/api\/loans$/, "POST")?.body).toMatchObject({
+            loaned_to_user_id: null,
+            loaned_to_name: null,
+            loaned_to_patron_id: 41,
+          }),
+        { timeout: 5000 },
+      );
     });
 
     it("names an external borrower on the badge", async () => {
@@ -758,7 +958,12 @@ describe("BookDetail", () => {
       stubLoad();
       api.on(/\/api\/loans$/, {
         status: 409,
-        body: { detail: "Book is already loaned out" },
+        body: {
+          detail: {
+            message: "Book is already loaned out",
+            code: "already_out",
+          },
+        },
       });
       renderDetail(OWNER);
       await openSection("Lending this copy");
@@ -773,6 +978,96 @@ describe("BookDetail", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "Book is already loaned out",
       );
+    });
+
+    describe("on a reserved shelf", () => {
+      const REFERENCE = 5;
+      const ATLASES = 6;
+
+      function stubShelved(collectionId: number) {
+        stubLoad({
+          book: makeBook({
+            id: 1,
+            added_by: OWNER,
+            collection_id: collectionId,
+          }),
+        });
+        api.on("/api/collections", {
+          body: [
+            makeCollection({
+              id: REFERENCE,
+              name: "Reference",
+              access: "reserved",
+            }),
+            makeCollection({ id: ATLASES, name: "Atlases" }),
+          ],
+        });
+      }
+
+      it("warns that a book filed in a reserved collection is not for loan", async () => {
+        stubShelved(REFERENCE);
+        renderDetail(OWNER);
+        await openSection("Lending this copy");
+
+        expect(
+          await screen.findByText(en["lending.reservedWarning"]),
+        ).toBeInTheDocument();
+      });
+
+      it("does not warn about a book filed beside a reserved collection", async () => {
+        stubShelved(ATLASES);
+        renderDetail(OWNER);
+        await openSection("Lending this copy");
+
+        // The picker, in a folded section, lists the collections once they
+        // have arrived, so the absence below is not read before them.
+        await screen.findByRole("option", { name: "Atlases", hidden: true });
+        expect(
+          screen.queryByText(en["lending.reservedWarning"]),
+        ).not.toBeInTheDocument();
+      });
+
+      it("asks for the acknowledgement when a page from before the mark is refused", async () => {
+        stubShelved(ATLASES);
+        renderDetail(OWNER);
+        await openSection("Lending this copy");
+        const user = userEvent.setup();
+        await user.selectOptions(
+          await screen.findByLabelText("Loan to"),
+          String(OTHER.id),
+        );
+        await screen.findByRole("option", { name: "Atlases", hidden: true });
+
+        // An admin marks the shelf while this page holds the list from before.
+        api.on("/api/collections", {
+          body: [
+            makeCollection({
+              id: ATLASES,
+              name: "Atlases",
+              access: "reserved",
+            }),
+          ],
+        });
+        api.on(/\/api\/loans$/, {
+          status: 409,
+          body: {
+            detail: {
+              message: "Send acknowledge_not_lendable to lend it anyway.",
+              code: "not_lendable",
+            },
+          },
+        });
+        await user.click(screen.getByRole("button", { name: "Loan" }));
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          en["lending.refusedNotForLoan"],
+        );
+        expect(
+          await screen.findByRole("checkbox", {
+            name: en["lending.lendAnyway"],
+          }),
+        ).toBeInTheDocument();
+      });
     });
   });
 
@@ -1282,7 +1577,9 @@ describe("BookDetail", () => {
 
   it("uploads a replacement cover", async () => {
     stubLoad();
-    api.on("/api/books/1/cover", {
+    // Anchored: a string matches by substring and would answer the further
+    // images' list at `/api/books/1/cover-images` with a book.
+    api.on(/\/api\/books\/1\/cover$/, {
       body: makeBook({ id: 1, cover_url: "/covers/1.png" }),
     });
     renderDetail();
@@ -1293,7 +1590,7 @@ describe("BookDetail", () => {
       .upload(input, new File(["png"], "cover.png", { type: "image/png" }));
 
     await waitFor(() =>
-      expect(api.lastCall("/api/books/1/cover", "POST")).toBeDefined(),
+      expect(api.lastCall(/\/api\/books\/1\/cover$/, "POST")).toBeDefined(),
     );
   });
 });
@@ -1384,6 +1681,139 @@ const CANDIDATE = {
   ],
   suggested_tag_ids: [],
 };
+
+describe("BookDetail pending headings", () => {
+  const SUGGESTED: ClassificationOut = {
+    scheme: ClassificationScheme.ddc,
+    number: "155.9042",
+    label: null,
+  };
+
+  it("shows an admin what a harvest suggested", async () => {
+    stubLoad({ pendingHeadings: [SUGGESTED], users: [ADMIN, OWNER] });
+    renderDetail(ADMIN);
+
+    expect(
+      await screen.findByText("Suggested by a harvest"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("155.9042")).toBeInTheDocument();
+  });
+
+  it("never asks for a member, nor shows the section", async () => {
+    stubLoad({ pendingHeadings: [SUGGESTED] });
+    renderDetail(OWNER);
+
+    await screen.findByRole("heading", { name: "Dune" });
+    expect(api.lastCall("/pending-headings", "GET")).toBeUndefined();
+    expect(screen.queryByText("Suggested by a harvest")).toBeNull();
+  });
+
+  it("confirms the whole set and reads the book again", async () => {
+    const book = stubLoad({
+      pendingHeadings: [SUGGESTED],
+      users: [ADMIN, OWNER],
+    });
+    api.on("/api/books/1/pending-headings/confirm", { body: book }, "POST");
+    renderDetail(ADMIN);
+    const reads = (path: RegExp) =>
+      api.calls.filter((call) => call.method === "GET" && path.test(call.url))
+        .length;
+    const button = await screen.findByRole("button", { name: "Confirm" });
+    const bookBefore = reads(/\/api\/books\/1$/);
+    const pendingBefore = reads(/\/pending-headings$/);
+
+    await userEvent.setup().click(button);
+
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/books/1/pending-headings/confirm", "POST"),
+      ).toBeDefined(),
+    );
+    // The book carries the confirmed headings, and the list it came from
+    // answers empty now: both are read again rather than patched.
+    await waitFor(() =>
+      expect(reads(/\/api\/books\/1$/)).toBeGreaterThan(bookBefore),
+    );
+    await waitFor(() =>
+      expect(reads(/\/pending-headings$/)).toBeGreaterThan(pendingBefore),
+    );
+  });
+
+  it("offers nothing over a set already confirmed while the list is read again", async () => {
+    const book = stubLoad({
+      pendingHeadings: [SUGGESTED],
+      users: [ADMIN, OWNER],
+    });
+    api.on("/api/books/1/pending-headings/confirm", { body: book }, "POST");
+    renderDetail(ADMIN);
+    const button = await screen.findByRole("button", { name: "Confirm" });
+    // The re-read still answers the old set and is held open, so only the
+    // hook's own emptying can take the buttons away.
+    const reread = heldOpen();
+    api.on("/api/books/1/pending-headings", reread.respond, "GET");
+
+    await userEvent.setup().click(button);
+
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/books/1/pending-headings/confirm", "POST"),
+      ).toBeDefined(),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Suggested by a harvest")).toBeNull(),
+    );
+    reread.release({ body: [] });
+  });
+
+  it("discards the set only once the admin agrees", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    stubLoad({ pendingHeadings: [SUGGESTED], users: [ADMIN, OWNER] });
+    api.on("/api/books/1/pending-headings/discard", { status: 204 }, "POST");
+    renderDetail(ADMIN);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Discard" }));
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringContaining("Discard this suggestion?"),
+    );
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/books/1/pending-headings/discard", "POST"),
+      ).toBeDefined(),
+    );
+  });
+
+  it("asks about several suggestions in the plural", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    stubLoad({
+      pendingHeadings: [SUGGESTED, { ...SUGGESTED, number: "510" }],
+      users: [ADMIN, OWNER],
+    });
+    renderDetail(ADMIN);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Discard" }));
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      expect.stringContaining("Discard these suggestions?"),
+    );
+  });
+
+  it("discards nothing when the admin declines", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    stubLoad({ pendingHeadings: [SUGGESTED], users: [ADMIN, OWNER] });
+    renderDetail(ADMIN);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Discard" }));
+
+    expect(api.lastCall("/pending-headings/discard", "POST")).toBeUndefined();
+  });
+});
 
 describe("BookDetail enrichment", () => {
   it("is offered even with no Google Books key", async () => {
@@ -1525,6 +1955,89 @@ describe("BookDetail enrichment", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Added: page count, language.",
     );
+  });
+});
+
+const numbered = () =>
+  makeBook({ id: 1, added_by: OWNER, accession: "200000018" });
+const region = (name: string) => screen.queryByRole("region", { name });
+
+describe("BookDetail accession number", () => {
+  it("shows large in library mode, to pencil inside the cover", async () => {
+    stubLoad({ book: numbered(), libraryMode: true });
+    renderDetail();
+
+    expect(
+      await screen.findByRole("region", { name: "Accession number" }),
+    ).toHaveTextContent("200000018");
+  });
+
+  it("shows the copy's existing number beside it in library mode", async () => {
+    stubLoad({
+      book: { ...numbered(), existing_number: "K-12" },
+      libraryMode: true,
+    });
+    renderDetail();
+
+    expect(
+      await screen.findByRole("region", { name: "Accession number" }),
+    ).toHaveTextContent("K-12");
+  });
+
+  it("names the region by the existing number on a copy carrying only that", async () => {
+    stubLoad({
+      book: { ...numbered(), accession: null, existing_number: "K-12" },
+      libraryMode: true,
+    });
+    renderDetail();
+
+    expect(
+      await screen.findByRole("region", { name: "Existing number" }),
+    ).toHaveTextContent("K-12");
+  });
+
+  it("shows large in German too", async () => {
+    stubLoad({ book: numbered(), libraryMode: true });
+    renderWithProviders(
+      <Routes>
+        <Route path="/book/:id" element={<BookDetail currentUser={OWNER} />} />
+      </Routes>,
+      { route: "/book/1", locale: Locale.de },
+    );
+
+    expect(
+      await screen.findByRole("region", { name: "Zugangsnummer" }),
+    ).toHaveTextContent(de["accession.pencil"]);
+  });
+
+  it("stays in the copy's details in a household", async () => {
+    stubLoad({ book: numbered(), libraryMode: false });
+    renderDetail();
+    await screen.findByRole("heading", { name: "Dune" });
+
+    expect(region("Accession number")).not.toBeInTheDocument();
+  });
+
+  it("draws nothing for a withdrawn copy, which is not pencilled", async () => {
+    stubLoad({
+      book: { ...numbered(), ownership: OwnershipStatus.withdrawn },
+      libraryMode: true,
+    });
+    renderDetail();
+    await screen.findByRole("heading", { name: "Dune" });
+
+    expect(region("Accession number")).not.toBeInTheDocument();
+  });
+
+  it("draws nothing in library mode for a copy with no number", async () => {
+    stubLoad({
+      book: makeBook({ id: 1, added_by: OWNER }),
+      libraryMode: true,
+    });
+    renderDetail();
+    await screen.findByRole("heading", { name: "Dune" });
+
+    expect(region("Accession number")).not.toBeInTheDocument();
   });
 });
 
@@ -1684,6 +2197,150 @@ describe("BookDetail lending with a due date", () => {
 
     await screen.findByRole("heading", { name: "Dune" });
     expect(screen.queryByLabelText("Due back")).not.toBeInTheDocument();
+  });
+});
+
+describe("BookDetail lending a copy on a reading room shelf", () => {
+  it("offers no due date for a book filed in a reading room collection", async () => {
+    stubLoad({ book: makeBook({ id: 1, added_by: OWNER, collection_id: 8 }) });
+    api.on("/api/collections", {
+      body: [
+        makeCollection({
+          id: 8,
+          name: "Local history",
+          access: "reading_room",
+        }),
+      ],
+    });
+    renderDetail(OWNER);
+    await openSection("Lending this copy");
+
+    expect(
+      await screen.findByText(en["loans.readingRoomDue"]),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Due back")).not.toBeInTheDocument();
+  });
+});
+
+/** A copy filed in `filedIn`, beside one open and three marked collections. */
+function stubShelves(filedIn: number | null) {
+  stubLoad({
+    book: makeBook({ id: 1, added_by: OWNER, collection_id: filedIn }),
+  });
+  api.on("/api/collections", {
+    body: [
+      makeCollection({ id: 5, name: "Atlases" }),
+      makeCollection({ id: 6, name: "Reference", access: "reserved" }),
+      makeCollection({ id: 7, name: "Rare", access: "approval" }),
+      makeCollection({
+        id: 8,
+        name: "Local history",
+        access: "reading_room",
+      }),
+    ],
+  });
+}
+
+describe("BookDetail's collection picker", () => {
+  it("offers a member no marked collection to file the copy into", async () => {
+    stubShelves(null);
+    renderDetail(OWNER);
+
+    await screen.findByRole("option", { name: "Atlases", hidden: true });
+    for (const name of ["Reference", "Rare", "Local history"]) {
+      expect(
+        screen.queryByRole("option", { name, hidden: true }),
+      ).not.toBeInTheDocument();
+    }
+  });
+
+  it("still shows a member the marked collection the copy stands in", async () => {
+    stubShelves(6);
+    renderDetail(OWNER);
+
+    expect(
+      await screen.findByRole("option", { name: "Reference", hidden: true }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("option", { name: "Rare", hidden: true }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers an admin every collection", async () => {
+    stubShelves(null);
+    renderDetail(ADMIN);
+
+    await screen.findByRole("option", { name: "Atlases", hidden: true });
+    for (const name of ["Reference", "Rare", "Local history"]) {
+      expect(
+        screen.getByRole("option", { name, hidden: true }),
+      ).toBeInTheDocument();
+    }
+  });
+});
+
+/** A book filed on a shelf lent only with an admin's approval. */
+function stubApprovalCopy() {
+  stubLoad({ book: makeBook({ id: 1, added_by: OWNER, collection_id: 7 }) });
+  api.on("/api/collections", {
+    body: [makeCollection({ id: 7, name: "Rare", access: "approval" })],
+  });
+}
+
+describe("BookDetail lending a copy on an approval shelf", () => {
+  it("shows a member's lend as waiting for an admin once it is filed", async () => {
+    stubApprovalCopy();
+    let filed: ReturnType<typeof makeLoanRequest>[] = [];
+    api.on("/api/loans/requests", () => ({ body: filed }), "GET");
+    api.on(
+      /\/api\/loans$/,
+      () => {
+        filed = [makeLoanRequest({ book_id: 1, requested_by: OWNER })];
+        return { status: 202, body: filed[0] };
+      },
+      "POST",
+    );
+    renderDetail(OWNER);
+    await openSection("Lending this copy");
+
+    const user = userEvent.setup();
+    await user.selectOptions(
+      await screen.findByLabelText("Loan to"),
+      String(OTHER.id),
+    );
+    await user.click(screen.getByRole("button", { name: "Ask an admin" }));
+
+    expect(
+      await screen.findByText("Waiting for an admin to approve."),
+    ).toBeInTheDocument();
+  });
+
+  it("lets the member who asked withdraw the request", async () => {
+    stubApprovalCopy();
+    api.on("/api/loans/requests", {
+      body: [makeLoanRequest({ id: 31, book_id: 1, requested_by: OWNER })],
+    });
+    api.on(
+      "/api/loans/requests/31/cancel",
+      {
+        body: makeLoanRequest({ id: 31, status: "cancelled" }),
+      },
+      "POST",
+    );
+    renderDetail(OWNER);
+    await openSection("Lending this copy");
+
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: "Withdraw the request" }),
+      );
+
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/loans/requests/31/cancel", "POST"),
+      ).toBeDefined(),
+    );
   });
 });
 
@@ -1985,6 +2642,39 @@ describe("BookDetail sections", () => {
     ).toHaveAttribute("aria-expanded", "true");
   });
 
+  it("opens the copies of a book a maintenance scan opened, with a way back", async () => {
+    stubLoad({ book: makeBook({ id: 1, added_by: OWNER, copy_count: 1 }) });
+    renderDetail(OWNER, "/book/1?maintain=1");
+
+    expect(
+      await screen.findByRole("button", { name: "Your copies" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("link", { name: "Back to scanning" }),
+    ).toHaveAttribute("href", "/maintain");
+  });
+
+  it("marks a copy damaged from a maintenance scan", async () => {
+    const book = makeBook({ id: 1, added_by: OWNER });
+    stubLoad({ book });
+    api.on(
+      /\/api\/books\/1$/,
+      { body: { ...book, condition: BookCondition.damaged } },
+      "PATCH",
+    );
+    renderDetail(OWNER, "/book/1?maintain=1");
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Mark damaged" }));
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/books\/1$/, "PATCH")?.body).toEqual({
+        condition: "damaged",
+      }),
+    );
+  });
+
   it("remembers what a reader closed, against what the book would do", async () => {
     // The whole point of storing three states. The book says open, the reader
     // says closed, and the reader wins on the next visit.
@@ -2128,7 +2818,7 @@ describe("BookDetail over any answer the schema permits", () => {
     "names a 422 whose only message is blank in the reader's language (%s)",
     async (locale) => {
       // The property's counterexample, its answers in the order the page asked.
-      // The last is the one: a `msg` of only a tab, which the alert showed as
+      // The custom fields' is the one: a `msg` of only a tab, which the alert showed as
       // its retry button and nothing else. Its status text is empty, as over
       // HTTP/2, where a fallback to it showed an English literal.
       const book = {
@@ -2192,6 +2882,7 @@ describe("BookDetail over any answer the schema permits", () => {
             ],
             ["list_copies", empty],
             ["list_digital_references", empty],
+            ["list_cover_images", empty],
             ["list_custom_fields", empty],
             [
               "get_custom_fields",
@@ -2200,6 +2891,7 @@ describe("BookDetail over any answer the schema permits", () => {
                 body: { detail: [{ loc: [], msg: "\t", type: "" }] },
               },
             ],
+            ["read_library_link", { status: 200, body: { url: null } }],
           ]),
           { route: "/book/12", locale },
         );

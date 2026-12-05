@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field, field_validator
 
+from enums import CollectionAccess
 from models import COLLECTION_NAME_MAX
 from schemas.common import RowIdField, one_line_without_invisible_characters
 
@@ -22,6 +23,9 @@ class CollectionOut(BaseModel):
     id: int
     name: str
     book_count: int = Field(default=0, ge=0)
+    #: How the library handles every copy filed here. Required, so a construction
+    #: that forgets it is a `ValidationError` rather than a shelf served as open.
+    access: CollectionAccess
     model_config = {"from_attributes": True}
 
 
@@ -65,3 +69,13 @@ class CollectionAssign(BaseModel):
     """
 
     collection_id: RowIdField | None = None
+
+
+class CollectionAccessIn(BaseModel):
+    """How the library handles every copy filed in one collection: `enums.CollectionAccess`.
+
+    Its own body and its own route rather than a field on `CollectionUpdate`,
+    because a rename is any member's and this is an admin's.
+    """
+
+    access: CollectionAccess

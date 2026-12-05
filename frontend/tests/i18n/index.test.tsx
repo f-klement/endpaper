@@ -319,6 +319,17 @@ describe("catalogues", () => {
     expect(offenders).toEqual([]);
   });
 
+  it("carry no UTF-8 read back as Latin-1, in either language", () => {
+    // An umlaut saved through the wrong encoding reads as a capital A tilde
+    // followed by a byte in U+0080..U+00BF, and passes every other arm here
+    // because the string is whole and has its placeholders.
+    const DOUBLE_ENCODED = /Ã[\u0080-¿]/;
+    const offenders = [...Object.entries(en), ...Object.entries(de)]
+      .filter(([, value]) => DOUBLE_ENCODED.test(value))
+      .map(([key]) => key);
+    expect(offenders).toEqual([]);
+  });
+
   it("keep every placeholder that the English text declares", () => {
     // A dropped {count} is silent: the German sentence just reads oddly.
     const placeholders = (value: string) =>

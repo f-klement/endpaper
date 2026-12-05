@@ -1,0 +1,451 @@
+"""Patrons: finding one, issuing and replacing their card, and erasing one so
+that no loan keeps their name.
+
+`models.Patron` says what the record is and the three rules that bind on it.
+This module is where they are kept: the search an admin runs and the
+narrower one a member runs at the desk, the erasure, and who learns which
+patron holds a lent book. Who may search or erase is `routers/patrons.py`,
+which takes `require_admin` on every route but the member's search;
+`named_on_loans` is the one function here that reads a caller, because the
+loan routes it serves are open to every member.
+
+**One erasure, whatever asked for it** (owner, 2026-09-05). Deleting one
+patron and any future bulk erasure, such as lapsed registrations, both call
+`erase`, so there is one implementation to test rather than two that drift.
+
+**Deleting a patron's account and codes is here too** (`forget_accounts`),
+though `patron_access` writes them, so that the erasure needs nothing from the
+identity layer and the desk's close and the erasure delete the same rows.
+"""
+
+import secrets
+from collections.abc import Callable, Collection, Iterable
+from datetime import date, datetime
+from typing import Any, Final, Literal, cast
+
+from sqlalchemy import CursorResult, and_, delete, func, literal, or_, select, update
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
+
+import accession
+import fees
+import tallies
+from models import (
+    Fee,
+    Hold,
+    Loan,
+    LoanRequest,
+    Patron,
+    PatronAccount,
+    PatronCode,
+    PatronNote,
+    PatronSession,
+    Pickup,
+    Receipt,
+    Refund,
+    User,
+    WithdrawnCardNumber,
+    fold_patron_name,
+)
+
+#: The most rows one search returns. A search is how staff find the patron in
+#: front of them, so a long list is a term that was too short; a cap also means
+#: no single request can page the whole register out.
+SEARCH_LIMIT_MAX: Final = 50
+
+#: How many numbers `issue_card_number` draws before it gives up. A billion
+#: serials against a register of thousands makes a second draw rare and a
+#: thirty second unheard of; the bound turns a broken draw into a 500 rather
+#: than a request that never ends.
+CARD_DRAWS_MAX: Final = 32
+
+#: The LIKE escape character. SQLite has no default, so every pattern names it,
+#: or a search for `50%` matches every card containing `50` (`shelf.py`,
+#: `_searching`, states the same rule at its own site).
+_LIKE_ESCAPE: Final = "\\"
+
+
+def search(db: Session, term: str, limit: int) -> list[Patron]:
+    """The patrons whose name, email or card number contains `term`, by surname.
+
+    The name as `_names_contain` matches it; the email and the card case
+    insensitive on each engine's own rule. `term` is matched as the characters
+    it is: `%` and `_` are escaped rather than read as wildcards.
+    """
+    like = f"%{_escaped(term)}%"
+    query = (
+        select(Patron)
+        .where(
+            or_(
+                _names_contain(term),
+                Patron.email.ilike(like, escape=_LIKE_ESCAPE),
+                Patron.card_number.ilike(like, escape=_LIKE_ESCAPE),
+            )
+        )
+        .order_by(*_BY_SURNAME)
+        .limit(min(limit, SEARCH_LIMIT_MAX))
+    )
+    return list(db.scalars(query))
+
+
+#: The most rows a member's search returns (Q138), with no next page: paging
+#: under a one letter term would list the whole register to anybody at the desk.
+MEMBER_SEARCH_LIMIT: Final = 25
+#: How many trailing characters of a card a member reads, and may search by.
+CARD_TAIL: Final = 4
+
+
+def find_for_member(db: Session, term: str) -> tuple[list[Patron], bool]:
+    """The patrons a member at the desk finds by `term`, by surname, and whether more matched.
+
+    **Narrower than `search`, on purpose** (Q138): the names by contains, and
+    the card only whole, the full number or exactly its last four. Never the
+    email, which a member is never shown, so matching it would tell them who
+    uses an address; never a card prefix, from which a member could rebuild
+    numbers they are only ever shown the tail of. `%` and `_` are literal, as
+    in `search`.
+
+    At most `MEMBER_SEARCH_LIMIT` rows; one more is read only to say that a
+    narrower term is needed, and is never returned.
+    """
+    card = term.upper()
+    matches = [_names_contain(term), Patron.card_number == card]
+    # The typed term's length, not the upper cased one's: `ß` upper cases to
+    # `SS`, so three typed letters would otherwise search as a card's tail.
+    if len(term) == CARD_TAIL:
+        matches.append(Patron.card_number.like(f"%{_escaped(card)}", escape=_LIKE_ESCAPE))
+    query = select(Patron).where(or_(*matches)).order_by(*_BY_SURNAME).limit(MEMBER_SEARCH_LIMIT + 1)
+    rows = list(db.scalars(query))
+    return rows[:MEMBER_SEARCH_LIMIT], len(rows) > MEMBER_SEARCH_LIMIT
+
+
+#: A patron with no given names reads as an empty string rather than null, so
+#: the concatenations below are not null and the order is one on both engines,
+#: which otherwise put a null first (SQLite) or last (Postgres).
+_GIVEN: Final = func.coalesce(Patron.given_names_folded, "")
+#: The register's order: surname, then given names, folded, then the id.
+_BY_SURNAME: Final = (Patron.surname_folded, _GIVEN, Patron.id)
+
+
+def names_searchable(term: str) -> bool:
+    """Whether `term` leaves anything of a name to match once folded.
+
+    False for a term the fold empties, such as a combining mark alone, or
+    leaves blank, such as the spacing acute (U+00B4), which decomposes to a
+    space and a mark; and for a comma alone. Each would otherwise reach
+    `_names_contain` as a pattern every patron matches, so the search schemas
+    refuse it as they refuse a blank term.
+    """
+    return any(_name_parts(term))
+
+
+def _name_parts(term: str) -> tuple[str] | tuple[str, str]:
+    """`term` folded; split at its first comma into surname and given names.
+
+    **A comma means surname first**, the way a row of the register reads a
+    name (`Müller, Anna`), so each part is matched against its own column.
+    """
+    folded = fold_patron_name(term)
+    if "," not in folded:
+        return (folded.strip(),)
+    surname, _, given = folded.partition(",")
+    return surname.strip(), given.strip()
+
+
+def _names_contain(term: str) -> ColumnElement[bool]:
+    """Whether the names contain `term`, folded, in the order it gives them.
+
+    Both the term and the stored columns go through `fold_patron_name`, so
+    "muller" finds "Müller" on SQLite, whose `ilike` folds ASCII alone. A term
+    without a comma is read against the names as one line both ways round, so
+    "anna mul" and "muller a" both find Anna Müller, and either name alone
+    finds her too. A term with one (`Müller, Anna`, `muller,an`) is surname
+    first: each part is contained in its own name.
+
+    **Folded before escaped**: NFKD turns the full width percent sign and low
+    line (U+FF05, U+FF3F) into LIKE's wildcards, which the escape then makes
+    literal.
+    """
+    parts = _name_parts(term)
+    if len(parts) == 2:
+        surname, given = parts
+        return and_(
+            Patron.surname_folded.like(f"%{_escaped(surname)}%", escape=_LIKE_ESCAPE),
+            _GIVEN.like(f"%{_escaped(given)}%", escape=_LIKE_ESCAPE),
+        )
+    like = f"%{_escaped(parts[0])}%"
+    space = literal(" ")
+    return or_(
+        (_GIVEN + space + Patron.surname_folded).like(like, escape=_LIKE_ESCAPE),
+        (Patron.surname_folded + space + _GIVEN).like(like, escape=_LIKE_ESCAPE),
+    )
+
+
+def _escaped(term: str) -> str:
+    """`term` with LIKE's two wildcards and its escape character escaped."""
+    for special in (_LIKE_ESCAPE, "%", "_"):
+        term = term.replace(special, _LIKE_ESCAPE + special)
+    return term
+
+
+def card_number_taken(db: Session, card_number: str, *, other_than: int | None = None) -> bool:
+    """Whether another patron already carries this card number.
+
+    For a 409 that names the field. The unique index is what holds the rule
+    against two requests racing; this only answers before it has to.
+    """
+    query = select(Patron.id).where(Patron.card_number == card_number)
+    if other_than is not None:
+        query = query.where(Patron.id != other_than)
+    return db.scalar(query.limit(1)) is not None
+
+
+def card_holder(db: Session, card_number: str) -> int | None:
+    """The id of the patron carrying exactly this card number, or None.
+
+    An id and nothing else, for the desk, which lends to the card and shows
+    nobody's name on a screen the queue can read.
+    """
+    return db.scalar(select(Patron.id).where(Patron.card_number == card_number).limit(1))
+
+
+def named_on_loans(db: Session, viewer: User, loans: Iterable[Loan | LoanRequest]) -> dict[int, Patron]:
+    """The patrons these loans went to, by id, for an admin; nobody for anyone else.
+
+    **The one place a loan's patron is looked up for a reader** (owner,
+    2026-11-20): an admin sees who holds a book and whom to chase, and a member,
+    who reads the same loan, is told only that a registered patron has it. The
+    badge, the loans and overdue pages and a lend or return all ask here, so the
+    rule has one site and one test.
+
+    **No statement at all for a member**, so a patron's row is never read on a
+    member's request, and none when no loan went to a patron. Otherwise one, for
+    the whole page.
+    """
+    if not viewer.is_admin:
+        return {}
+    ids = {loan.loaned_to_patron_id for loan in loans if loan.loaned_to_patron_id is not None}
+    if not ids:
+        return {}
+    return {patron.id: patron for patron in db.scalars(select(Patron).where(Patron.id.in_(ids)))}
+
+
+def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
+    """Delete these patrons, taking each off every loan first. Returns the loans changed.
+
+    **The loans stay, with their dates and their book**, and lose the borrower:
+    `loaned_to_patron_id` is cleared and `borrower_anonymised_at` is stamped
+    with `now`, naive UTC like every loan column. `ck_loans_one_borrower` admits
+    a loan naming nobody only beside that stamp, so a loan cannot be left
+    pointing at nobody by any other path, and the foreign key refuses deleting
+    a patron a loan still names. An open loan is anonymised too: the book is
+    still out, and the archive still needs to know it.
+
+    **Their fees stay, and lose them**: what is left of each is written off
+    (`fees.write_off`), then `patron_id` and `loan_id` are cleared
+    and `anonymised_at` stamped, so the amounts and dates still add up in the
+    library's accounts and no fee names the person or the book. Their receipts
+    and refunds lose `patron_id` the same way. Never refused
+    over money (owner, Q69).
+
+    The patron's account and codes go with the row (`forget_accounts`), and
+    every loan request, pickup, hold and staff note naming them.
+
+    Flushes and does not commit, so the caller decides the transaction and the
+    statements land together or not at all.
+    """
+    ids = sorted(set(patron_ids))
+    if not ids:
+        return 0
+    # A DML statement's result is a cursor result; the session types it wider.
+    anonymised = cast(
+        CursorResult[Any],
+        db.execute(
+            update(Loan)
+            .where(Loan.loaned_to_patron_id.in_(ids))
+            .values(loaned_to_patron_id=None, borrower_anonymised_at=now)
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    fees.write_off(db, ids, now)
+    # Counted after `write_off` holds each patron, not before: a read and an
+    # upsert ahead of the hold meet a payment already holding one, and SQLite
+    # refuses the erasure with `database is locked` rather than waiting.
+    _count_erased(db, ids, now)
+    db.execute(
+        update(Fee)
+        .where(Fee.patron_id.in_(ids))
+        .values(patron_id=None, loan_id=None, anonymised_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(Receipt)
+        .where(Receipt.patron_id.in_(ids))
+        .values(patron_id=None, anonymised_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(Refund)
+        .where(Refund.patron_id.in_(ids))
+        .values(patron_id=None, anonymised_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    # A hold naming them goes, waiting or closed: a place in a queue for
+    # nobody, and a closed one a reading interest with a name on it. Before
+    # the pickups, one of which a filled hold may name.
+    db.execute(delete(Hold).where(Hold.patron_id.in_(ids)).execution_options(synchronize_session=False))
+    # A pickup naming them is deleted, live or closed: a live one
+    # holds a copy for nobody, and a closed one is a reading interest with a
+    # name on it. The copy reads as in at once.
+    db.execute(
+        delete(Pickup).where(Pickup.loaned_to_patron_id.in_(ids)).execution_options(synchronize_session=False)
+    )
+    # A request naming them asks to lend to nobody, and unlike a loan it
+    # records nothing the archive needs, so it goes rather than anonymised.
+    db.execute(
+        delete(LoanRequest)
+        .where(LoanRequest.loaned_to_patron_id.in_(ids))
+        .execution_options(synchronize_session=False)
+    )
+    # Their account and every code they were handed, in this transaction, so
+    # erasure stays one function and leaves no sign in behind the record.
+    forget_accounts(db, ids)
+    # Staff notes are about the person and nothing else, so they go with the row.
+    db.execute(
+        delete(PatronNote).where(PatronNote.patron_id.in_(ids)).execution_options(synchronize_session=False)
+    )
+    # The years they borrowed in (Q215 B): the one statistic keyed by them.
+    tallies.forget_borrowers(db, ids)
+    db.execute(delete(Patron).where(Patron.id.in_(ids)).execution_options(synchronize_session=False))
+    db.expire_all()
+    return anonymised.rowcount
+
+
+def _random_serial() -> int:
+    """A card serial from `secrets`, since a predictable one lets anybody guess a neighbour's card."""
+    return secrets.randbelow(accession.CARD_SERIAL_MAX + 1)
+
+
+def card_number_withdrawn(db: Session, card_number: str) -> bool:
+    """Whether this number was given up when its card was replaced, and so is refused for good."""
+    return db.get(WithdrawnCardNumber, card_number) is not None
+
+
+#: Why a number may not go on a patron. `copy_shaped`: it reads as a copy's
+#: number or an ISBN (owner Q62, 2026-11-27), so a scan by shape would act on
+#: a copy or a book rather than name the patron.
+CardRefusal = Literal["taken", "withdrawn", "copy_shaped"]
+
+
+def card_number_refusal(
+    db: Session, card_number: str, *, other_than: int | None = None
+) -> CardRefusal | None:
+    """Why `card_number` may not go on a patron, or None where it may.
+
+    **The one rule for a number typed and a number minted alike**, so a refusal
+    added here binds both. `other_than` is the patron being edited, who may
+    keep the number they carry.
+    """
+    if accession.classify(card_number) in ("accession", "isbn"):
+        return "copy_shaped"
+    if card_number_taken(db, card_number, other_than=other_than):
+        return "taken"
+    if card_number_withdrawn(db, card_number):
+        return "withdrawn"
+    return None
+
+
+def issue_card_number(db: Session, draw: Callable[[], int] = _random_serial) -> str:
+    """A new card number in `accession.card_code`'s shape, carried by nobody and never withdrawn.
+
+    **The one minter.** `draw` is the serial's source, a parameter so a test
+    can seed it; the application never passes one. The unique index on
+    `patrons.card_number` still holds against two requests drawing the same
+    number at once.
+    """
+    for _ in range(CARD_DRAWS_MAX):
+        number = accession.card_code(draw())
+        if card_number_refusal(db, number) is None:
+            return number
+    raise RuntimeError(f"no free card number in {CARD_DRAWS_MAX} draws")
+
+
+def _count_erased(db: Session, ids: list[int], now: datetime) -> None:
+    """Count each erasure under the category the patron was in, read before the row goes."""
+    for category_id, erased in db.execute(
+        select(Patron.category_id, func.count()).where(Patron.id.in_(ids)).group_by(Patron.category_id)
+    ):
+        tallies.count(db, tallies.Measure.ERASED, now, tallies.of_category(category_id), by=erased)
+
+
+def enrol(db: Session, patron: Patron, now: datetime) -> None:
+    """Add a newly registered patron to the session and count the registration. Flushes, does not commit."""
+    db.add(patron)
+    db.flush()
+    tallies.count(db, tallies.Measure.ENROLLED, now, tallies.of_category(patron.category_id))
+
+
+def count_renewal(db: Session, patron: Patron, before: date | None, now: datetime) -> None:
+    """Count a registration renewed where an edit moved its expiry later than `before`, its old one.
+
+    A first expiry set where there was none renews nothing, and neither does
+    one brought forward or cleared. Does not commit.
+    """
+    if before is not None and patron.expires_on is not None and patron.expires_on > before:
+        tallies.count(db, tallies.Measure.RENEWED_CARD, now, tallies.of_category(patron.category_id))
+
+
+def change_card(db: Session, patron: Patron, number: str, now: datetime) -> None:
+    """Put `number` on `patron` and withdraw the one their card carried, for good.
+
+    **Every change of a patron's number withdraws the old one** (owner Q61,
+    2026-11-27), an edit as much as a replacement: a printed card left free
+    could be typed onto somebody else and lend in their name. The same number
+    changes nothing. `now` is naive UTC. Flushes and does not commit, so the
+    withdrawal and the new number land together or not at all.
+    """
+    if number == patron.card_number:
+        return
+    db.add(WithdrawnCardNumber(number=patron.card_number, withdrawn_at=now))
+    patron.card_number = number
+    db.flush()
+
+
+def replace_card(db: Session, patron: Patron, now: datetime) -> None:
+    """Give `patron` a newly issued number through `change_card`, for a lost or stolen card.
+
+    The patron's loans name their id, never the number, so they stay with them.
+    """
+    change_card(db, patron, issue_card_number(db), now)
+
+
+def forget_accounts(db: Session, patron_ids: Collection[int]) -> int:
+    """Delete these patrons' accounts, their sessions and their codes. Returns the rows deleted.
+
+    `erase` and the desk's close both come here, so the two cannot differ about
+    what an account leaves behind. **The sessions first**, which also ends every
+    patron signed in at once: a token naming a deleted row is refused
+    (`patron_access.live_session`). Flushes and does not commit.
+    """
+    ids = sorted(set(patron_ids))
+    if not ids:
+        return 0
+    accounts = select(PatronAccount.id).where(PatronAccount.patron_id.in_(ids)).scalar_subquery()
+    ended = cast(
+        CursorResult[Any],
+        db.execute(
+            delete(PatronSession)
+            .where(PatronSession.account_id.in_(accounts))
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    deleted = ended.rowcount
+    for model in (PatronCode, PatronAccount):
+        result = cast(
+            CursorResult[Any],
+            db.execute(
+                delete(model).where(model.patron_id.in_(ids)).execution_options(synchronize_session=False)
+            ),
+        )
+        deleted += result.rowcount
+    return deleted

@@ -11,6 +11,7 @@ import of the same file does, and what a member may see in an export.
 
 import ast
 import inspect
+from datetime import datetime
 from pathlib import Path
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
@@ -26,7 +27,8 @@ import main
 import marc
 import recognition
 import settings_store
-from enums import LinkRelationship, SettingKey
+import vocabulary_copy
+from enums import LinkRelationship, OwnershipStatus, SettingKey
 from models import (
     AUTHOR_LINE_MAX,
     CLASSIFICATION_LABEL_MAX,
@@ -42,12 +44,14 @@ from models import (
     TITLE_MAX,
     Book,
     Classification,
+    Instance,
     OnlineLink,
 )
 from routers import books as books_router
 from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK
 from tests.corpus import application_modules
 from tests.test_errors import postgres_shaped_error
+from vocabularies import Entry
 
 TREE_GUARDS = {
     "TestNoProductionModuleWritesAWholeCollection": ("application_modules",),
@@ -61,7 +65,7 @@ def widest_links(fill: str) -> list[OnlineLink]:
     writes it (escaped, `catalogue.Link`) and each label at its ceiling.
 
     The fill goes in the query, which `web_link` leaves as it is, after a
-    serial that keeps the URLs distinct for `uq_online_links_book_url`.
+    serial that keeps the URLs distinct for `uq_online_links_instance_url`.
     """
     rows = []
     for serial in range(MAX_ONLINE_LINKS_PER_BOOK):
@@ -210,6 +214,165 @@ class TestTheExport:
         res = client.get("/api/books/export", params={"format": "marcxml"}, headers=member["headers"])
         assert res.status_code == 200
         assert "<collection" in res.text
+
+
+def exported_records(client, headers) -> list[ElementTree.Element]:
+    """The `<record>` elements of a MARCXML export, as `headers` sees it."""
+    res = client.get("/api/books/export", params={"format": "marcxml"}, headers=headers)
+    assert res.status_code == 200
+    return ElementTree.fromstring(res.content).findall(f"{{{MARCXML}}}record")
+
+
+def subfields_of(record: ElementTree.Element, tag: str) -> list[dict[str, str]]:
+    """Each `tag` field of `record` as its subfields, code to value."""
+    return [
+        {sub.get("code", ""): sub.text or "" for sub in datafield}
+        for datafield in record.findall(f"{{{MARCXML}}}datafield")
+        if datafield.get("tag") == tag
+    ]
+
+
+def control_numbers(record: ElementTree.Element) -> list[str | None]:
+    """The `001` of `record`, as a list so a missing or doubled one shows."""
+    return [field.text for field in record.findall(f"{{{MARCXML}}}controlfield") if field.get("tag") == "001"]
+
+
+class TestTheExportIsOneRecordPerInstance:
+    """Ticket 27 after the split: the description once, each item a holding.
+
+    The privacy half is the rule no export may relax, applied per item: a
+    record names only the items its requester sees, and an instance none of
+    whose items they see is not in the file.
+    """
+
+    @pytest.fixture
+    def mixed(self, db, admin, member):
+        """One instance held twice: the admin's public copy, and the member's
+        private copy on a shelf and with a label the admin must not learn."""
+        library_mode(db)
+        public = Book(
+            title="Stoner",
+            isbn="9780099561545",
+            added_by_user_id=admin["user"]["id"],
+            location="Hall",
+            accession="200047116",
+        )
+        db.add(public)
+        db.flush()
+        private = Book(
+            instance=public.instance,
+            added_by_user_id=member["user"]["id"],
+            is_private=True,
+            location="Bedside drawer",
+            accession="200000018",
+        )
+        db.add(private)
+        db.commit()
+        return public, private
+
+    def test_two_copies_are_one_record_naming_both_items(self, client, member, mixed):
+        public, private = mixed
+
+        (record,) = exported_records(client, member["headers"])
+
+        assert [held["a"] for held in subfields_of(record, "876")] == [str(public.id), str(private.id)]
+        assert [held["p"] for held in subfields_of(record, "876")] == ["200047116", "200000018"]
+        assert [held["c"] for held in subfields_of(record, "852")] == ["Hall", "Bedside drawer"]
+
+    def test_the_record_is_numbered_by_the_lowest_item_the_requester_sees(self, client, admin, member, db):
+        """A migrated instance took its lowest item's id, here another member's
+        private copy: numbering the record by the instance would name that copy."""
+        library_mode(db)
+        instance = Instance(id=900, title="Stoner")
+        private = Book(id=900, instance=instance, added_by_user_id=member["user"]["id"], is_private=True)
+        public = Book(id=901, instance=instance, added_by_user_id=admin["user"]["id"])
+        db.add_all([instance, private, public])
+        db.commit()
+
+        (record,) = exported_records(client, admin["headers"])
+
+        assert control_numbers(record) == ["901"]
+
+    def test_a_title_added_after_another_s_copy_is_numbered_by_its_own_item(self, client, admin, db):
+        """The instance and Book counters move apart once a copy is added, so a
+        later title's instance id can be the copy's item id."""
+        library_mode(db)
+        first = client.post("/api/books", json={"title": "First"}, headers=admin["headers"]).json()
+        client.post(f"/api/books/{first['id']}/copies", json={}, headers=admin["headers"])
+        second = client.post("/api/books", json={"title": "Second"}, headers=admin["headers"]).json()
+
+        first_record, second_record = exported_records(client, admin["headers"])
+
+        assert control_numbers(first_record) == [str(first["id"])]
+        assert control_numbers(second_record) == [str(second["id"])]
+
+    def test_each_location_is_linked_to_its_item(self, client, member, mixed):
+        """`$8` is what tells a receiving system which `852` goes with which
+        `876`; without it two locations and two items are four loose facts."""
+        (record,) = exported_records(client, member["headers"])
+
+        assert [held["8"] for held in subfields_of(record, "852")] == ["1", "2"]
+        assert [held["8"] for held in subfields_of(record, "876")] == ["1.1", "2.1"]
+
+    def test_another_members_private_copy_is_not_among_the_holdings(self, client, admin, mixed):
+        public, _ = mixed
+
+        res = client.get("/api/books/export", params={"format": "marcxml"}, headers=admin["headers"])
+        (record,) = ElementTree.fromstring(res.content).findall(f"{{{MARCXML}}}record")
+
+        assert [held["a"] for held in subfields_of(record, "876")] == [str(public.id)]
+        assert "Bedside drawer" not in res.text
+        assert "200000018" not in res.text
+
+    def test_an_instance_of_only_private_copies_is_not_exported(self, client, admin, member, db, mixed):
+        """The instance level of the rule: nothing of it is selected, so its
+        description is not in the file either."""
+        hidden = Book(title="Diary", added_by_user_id=member["user"]["id"], is_private=True)
+        db.add(hidden)
+        db.commit()
+
+        res = client.get("/api/books/export", params={"format": "marcxml"}, headers=admin["headers"])
+
+        assert "Diary" not in res.text
+        assert res.text.count("<record>") == 1
+
+    @pytest.mark.parametrize("ownership", [OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST])
+    def test_a_withdrawn_or_lost_item_is_no_holding(self, client, admin, db, ownership):
+        """Stock gone is not carried into the next system as held; the title still is."""
+        library_mode(db)
+        kept = Book(title="Stoner", added_by_user_id=admin["user"]["id"])
+        db.add(kept)
+        db.flush()
+        db.add(Book(instance=kept.instance, added_by_user_id=admin["user"]["id"], ownership=ownership))
+        db.commit()
+
+        (record,) = exported_records(client, admin["headers"])
+
+        assert [held["a"] for held in subfields_of(record, "876")] == [str(kept.id)]
+
+    def test_an_item_with_no_location_writes_no_location_field(self, client, admin, db):
+        library_mode(db)
+        db.add(Book(title="Unshelved", added_by_user_id=admin["user"]["id"]))
+        db.commit()
+
+        (record,) = exported_records(client, admin["headers"])
+
+        assert subfields_of(record, "852") == []
+        assert len(subfields_of(record, "876")) == 1
+
+    def test_the_import_reads_an_instance_record_back_as_one_book(self, client, admin, member, db, mixed):
+        """The round trip after the split: the holdings are not read, and the
+        description comes back once rather than once a copy."""
+        exported = client.get("/api/books/export", params={"format": "marcxml"}, headers=member["headers"])
+        db.query(Book).delete()
+        db.commit()
+
+        res = upload(client, admin["headers"], exported.content)
+
+        assert res.json()["created"] == 1
+        book = db.query(Book).one()
+        assert (book.title, book.isbn) == ("Stoner", "9780099561545")
+        assert (book.location, book.accession) == (None, None)
 
 
 class TestTheExportIsPagedRatherThanWhole:
@@ -373,6 +536,33 @@ class TestTheExportIsPagedRatherThanWhole:
         assert self.export(client, admin["headers"]).status_code == 200
         assert states == [(inspect.GEN_CREATED, inspect.GEN_CREATED)]
 
+    def test_an_instance_cut_by_the_page_limit_is_one_whole_record(self, client, admin, db, small_pages):
+        """A full page may end part way through an instance's items. That
+        instance is read again whole, so its copies are one record, not two.
+        The reread keeps them in id order, which is what numbers the record
+        by its lowest copy (Q224)."""
+        library_mode(db)
+        self.a_shelf(db, admin, small_pages - 1)
+        first = Book(title="Straddling", added_by_user_id=admin["user"]["id"])
+        db.add(first)
+        db.flush()
+        copies = [Book(instance=first.instance, added_by_user_id=admin["user"]["id"]) for _ in range(2)]
+        db.add_all(copies)
+        db.commit()
+
+        text = self.export(client, admin["headers"]).text
+        (record,) = [
+            record
+            for record in exported_records(client, admin["headers"])
+            if any(title["a"].startswith("Straddling") for title in subfields_of(record, "245"))
+        ]
+
+        assert text.count("Straddling") == 1
+        assert text.count('tag="876"') == small_pages - 1 + 3
+        assert control_numbers(record) == [str(first.id)]
+        held = [str(item.id) for item in [first, *copies]]
+        assert [field["a"] for field in subfields_of(record, "876")] == held
+
     def test_a_book_deleted_behind_the_walk_does_not_take_a_later_one_with_it(self, db, admin, small_pages):
         """What an offset would have lost, and the reason the walk uses a key.
 
@@ -389,10 +579,10 @@ class TestTheExportIsPagedRatherThanWhole:
 
         pages = books_router._marcxml_pages(db, admin["user"]["id"])
         first = next(pages)
-        written = [book.title for book in first]
-        db.delete(db.get(Book, first[0].id))
+        written = [record.book.title for record in first]
+        db.delete(db.get(Book, first[0].book.id))
         db.commit()
-        written += [book.title for page in pages for book in page]
+        written += [record.book.title for page in pages for record in page]
 
         assert written == expected
 
@@ -428,11 +618,11 @@ class TestTheExportIsPagedRatherThanWhole:
         self.a_shelf(db, admin, len(expected), title=lambda n: f"Book {n:02d}")
 
         pages = books_router._marcxml_pages(db, admin["user"]["id"])
-        written = [book.title for book in next(pages)]
-        later = db.query(Book).filter(Book.title == expected[-1]).one()
+        written = [record.book.title for record in next(pages)]
+        later = db.query(Book).join(Book.instance).filter(Book.title == expected[-1]).one()
         later.title = "Aardvark"
         db.commit()
-        written += [book.title for page in pages for book in page]
+        written += [record.book.title for page in pages for record in page]
 
         assert sorted(written) == sorted([*expected[:-1], "Aardvark"])
 
@@ -458,11 +648,11 @@ class TestTheExportIsPagedRatherThanWhole:
         written = marc._record_element
         calls = {"n": 0}
 
-        def failing(book):
+        def failing(*args):
             calls["n"] += 1
             if calls["n"] > small_pages:
                 raise RuntimeError("the writer gave out")
-            return written(book)
+            return written(*args)
 
         monkeypatch.setattr(marc, "_record_element", failing)
 
@@ -593,6 +783,12 @@ class TestThePageSizeThatBoundsTheExport:
     Driven against the writer, and the Books are never saved: bytes per record
     is the writer's property alone, and a page of rows through the API would
     be measuring the fixtures.
+
+    **Each record here holds no item, and that is a limit rather than the worst
+    case.** A record carries an `852` and an `876` for each item of its
+    instance the requester sees, and nothing bounds how many copies one title
+    has, so no fixture is the widest record. This figure is the description's
+    shape; `TestTheExportIsOneRecordPerInstance` holds the holdings'.
     """
 
     #: What a full page of the widest records weighs, to the byte.
@@ -711,7 +907,7 @@ class TestThePageSizeThatBoundsTheExport:
 
     def page_bytes(self, fill: str, credits: int = 1, links: bool = True) -> int:
         page = [self.widest_book(fill, credits, links) for _ in range(marc.EXPORT_PAGE_RECORDS)]
-        written = "".join(marc.stream([page]))
+        written = "".join(marc.stream([[marc.InstanceRecord(book, book.id) for book in page]]))
         assert written.count("<record>") == marc.EXPORT_PAGE_RECORDS
         return len(written.encode())
 
@@ -913,7 +1109,7 @@ class TestTheImport:
 
         assert res.status_code == 200, res.text
         assert res.json()["created"] == 1
-        book = db.query(Book).filter(Book.title == "Stoner").one()
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one()
         assert (book.author, book.isbn) == ("John Williams", "9780099561545")
 
     def test_a_created_book_arrives_unconfirmed(self, client, admin, db):
@@ -921,7 +1117,7 @@ class TestTheImport:
         library_mode(db)
         upload(client, admin["headers"], collection(a_marc_book("Stoner")))
 
-        assert db.query(Book).filter(Book.title == "Stoner").one().ownership == "unknown"
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one().ownership == "unknown"
 
     def test_it_writes_the_classifications_a_cataloguer_would_have_retyped(self, client, admin, db):
         library_mode(db)
@@ -938,11 +1134,35 @@ class TestTheImport:
             ),
         )
 
-        book = db.query(Book).filter(Book.title == "Stoner").one()
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one()
         assert sorted((c.scheme, c.number) for c in book.classifications) == [
             ("ddc", "813.54"),
             ("gnd", "4203576-4"),
         ]
+
+    def test_a_heading_the_local_lcsh_copy_confirms_is_written_as_lcsh(self, client, admin, db):
+        """Option AC on an OENB record from a medical library: indicator `0`
+        counts because the loaded LCSH copy holds `Toxicology`."""
+        library_mode(db)
+        lcsh = Entry(
+            id="http://id.loc.gov/authorities/subjects/sh1", scheme="lcsh", subject="Toxicology", synonyms=()
+        )
+        vocabulary_copy.load(db, "lcsh", iter([lcsh]), datetime(2026, 11, 20), None)
+
+        upload(
+            client,
+            admin["headers"],
+            collection(
+                record(
+                    field("040", ("a", "UBG")),
+                    field("245", ("a", "Gifte")),
+                    field("650", ("a", "Toxicology")).replace('ind2=" "', 'ind2="0"'),
+                )
+            ),
+        )
+
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Gifte").one()
+        assert [(c.scheme, c.number) for c in book.classifications] == [("lcsh", "Toxicology")]
 
     def test_nothing_personal_is_written(self, client, admin, db):
         """A catalogue record carries no reading history, so `MarcImport` never
@@ -980,7 +1200,7 @@ class TestTheImport:
 
         assert res.json()["unmatched_titles"] == ["Stoner"]
         assert res.json()["created"] == 0
-        assert db.query(Book).filter(Book.title == "Stoner").count() == 0
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Stoner").count() == 0
 
     def test_a_file_that_is_not_marc_is_a_400_with_a_reason(self, client, admin, db):
         """ "0 books imported" tells somebody who picked the wrong file
@@ -1014,7 +1234,7 @@ class TestAnOnlineLinkIsKeptOnTheBook:
                 record(field("245", ("a", "Stoner")), link_field("https://a.example/x", "Volltext", "0"))
             ),
         )
-        book = db.query(Book).filter(Book.title == "Stoner").one()
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one()
 
         res = client.get(f"/api/books/{book.id}", headers=admin["headers"])
 
@@ -1038,7 +1258,7 @@ class TestAnOnlineLinkIsKeptOnTheBook:
         upload(client, admin["headers"], collection(first))
         upload(client, admin["headers"], collection(second))
 
-        book = db.query(Book).filter(Book.title == "Stoner").one()
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one()
         assert [link.url for link in book.online_links] == [
             "https://a.example/x",
             "https://b.example/y",
@@ -1053,7 +1273,7 @@ class TestAnOnlineLinkIsKeptOnTheBook:
             collection(record(field("245", ("a", "Stoner")), *(link_field(url) for url in urls))),
         )
 
-        book = db.query(Book).filter(Book.title == "Stoner").one()
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one()
         assert [link.url for link in book.online_links] == urls[:MAX_ONLINE_LINKS_PER_BOOK]
 
     def test_the_export_writes_the_stored_link_back(self, client, admin, db):
@@ -1084,7 +1304,7 @@ class TestImportingTwiceDoesNotDoubleTheCatalogue:
 
         assert (first["created"], first["matched"]) == (1, 0)
         assert (second["created"], second["matched"]) == (0, 1)
-        assert db.query(Book).filter(Book.title == "Stoner").count() == 1
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Stoner").count() == 1
 
     def test_one_file_naming_the_same_work_twice_creates_it_once(self, client, admin, db):
         """A freshly created Book has to be findable by later records of the
@@ -1096,7 +1316,7 @@ class TestImportingTwiceDoesNotDoubleTheCatalogue:
         res = upload(client, admin["headers"], collection(one, one))
 
         assert res.status_code == 200, res.text
-        assert db.query(Book).filter(Book.title == "Stoner").count() == 1
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Stoner").count() == 1
 
     def test_a_record_matching_on_author_and_title_is_not_created_again(self, client, admin, db, make_book):
         """No ISBN on either side, so the match is the identity key."""
@@ -1143,7 +1363,7 @@ class TestImportingTwiceDoesNotDoubleTheCatalogue:
             ),
         )
 
-        book = db.query(Book).filter(Book.title == "Stoner").one()
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one()
         assert book.publisher == "Vintage"
         assert (book.year, book.page_count) == (1965, 288)
 
@@ -1391,7 +1611,7 @@ class TestTruncationDoesNotBreakMatching:
         # The first record's ISBN survives and the second's is nowhere.
         book = db.query(Book).one()
         assert book.isbn == "9780099561545"
-        assert db.query(Book).filter(Book.isbn == "9780345339683").count() == 0
+        assert db.query(Book).join(Book.instance).filter(Book.isbn == "9780345339683").count() == 0
 
     def test_an_over_long_description_is_cut_to_the_bound(self, client, admin, db):
         """`description` had no bound on either path, so the importer honouring
@@ -1413,16 +1633,12 @@ class TestTruncationDoesNotBreakMatching:
 class TestAMatchedBookNeverGainsAnIsbn:
     """The one column the gap filler must not write, and why.
 
-    Found by the security seat while narrowing the `blocked` count: a record
-    whose ISBN belongs to a Book this member cannot see, whose title and author
-    match one they can, is **matched** rather than blocked: `recognition` asks
-    the shelf on the identity key before it asks the whole table.
-
-    If `isbn` were in `_MARC_GAP_FIELDS` the filler would then write the
-    invisible Book's ISBN onto the visible one and trip `books.isbn`'s unique
-    index at the commit, after the whole file had been walked: a five thousand
-    record transfer writing nothing and answering 500. The incoming ISBN is
-    dropped instead, which is the cheaper loss.
+    A record whose title and author match a Book the member can see is
+    **matched**, whatever its ISBN. If `isbn` were in `_MARC_GAP_FIELDS` the
+    filler would write a stranger's ISBN onto that Book on a title match
+    alone, and every copy of its instance would carry it
+    (`book_columns.WORK_IDENTITY`). The incoming ISBN is dropped instead,
+    which is the cheaper loss.
 
     Nothing else would notice the tuple gaining one entry, which is the whole
     reason this exists.
@@ -1467,8 +1683,8 @@ class TestAMatchedBookNeverGainsAnIsbn:
         assert (res.json()["matched"], res.json()["created"]) == (1, 0)
         # The visible Book did not take the private one's ISBN, so nothing
         # collided and nothing was disclosed.
-        assert db.query(Book).filter(Book.title == "Stoner").one().isbn is None
-        assert db.query(Book).filter(Book.isbn == "9780099561545").count() == 1
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Stoner").one().isbn is None
+        assert db.query(Book).join(Book.instance).filter(Book.isbn == "9780099561545").count() == 1
 
 
 class TestTheWholeFileBeingWrong:
@@ -1502,45 +1718,26 @@ class TestTheWholeFileBeingWrong:
         assert res.status_code == 413
 
 
-class TestThePreviewCountsBothRefusals:
-    def test_a_record_the_import_will_refuse_is_counted_as_blocked(
-        self, client, admin, member, db, make_book
-    ):
-        """**`readable - already_held` overstated what an import would add.**
-        A record whose ISBN belongs to a Book the member cannot see is neither
-        held nor creatable, so the preview promised a record the import then
-        refused."""
+class TestAHiddenHolderCountsAsNobody:
+    """Owner, Q222: a record whose ISBN only a Book the member cannot see
+    holds is created as their own, and the preview counts it as it counts a
+    record nobody holds."""
+
+    def test_the_preview_reads_as_for_an_isbn_nobody_holds(self, client, admin, member, db, make_book):
         library_mode(db)
         make_book(admin["headers"], title="Secret", isbn="9780099561545", is_private=True)
 
-        res = upload(
-            client,
-            member["headers"],
-            collection(a_marc_book("Something else", "An Author", "9780099561545")),
-            path="/api/imports/marc/preview",
-        )
+        def preview(isbn: str) -> dict:
+            body = collection(a_marc_book("Something else", "An Author", isbn))
+            res = upload(client, member["headers"], body, path="/api/imports/marc/preview")
+            return {key: value for key, value in res.json().items() if key != "rows"}
 
-        body = res.json()
-        assert (body["readable"], body["already_held"], body["blocked"]) == (1, 0, 1)
+        assert preview("9780099561545") == preview("9780441013593")
+        assert "blocked" not in preview("9780099561545")
 
-    def test_the_preview_and_the_import_agree_on_that_record(self, client, admin, member, db, make_book):
-        """The two numbers are computed by the same index and the same
-        predicates, so this is what says they cannot drift."""
-        library_mode(db)
-        make_book(admin["headers"], title="Secret", isbn="9780099561545", is_private=True)
-        payload = collection(a_marc_book("Something else", "An Author", "9780099561545"))
-
-        preview = upload(client, member["headers"], payload, path="/api/imports/marc/preview").json()
-        result = upload(client, member["headers"], payload).json()
-
-        assert preview["blocked"] == 1
-        assert (result["created"], result["skipped"]) == (0, 1)
-
-    def test_a_blocked_record_never_names_the_book_it_collided_with(
+    def test_the_import_creates_it_and_names_nothing_of_the_hidden_one(
         self, client, admin, member, db, make_book
     ):
-        """A count, never a title. Naming it would be an oracle for "does a
-        private book with this ISBN exist in this house"."""
         library_mode(db)
         make_book(admin["headers"], title="Secret", isbn="9780099561545", is_private=True)
 
@@ -1550,8 +1747,8 @@ class TestThePreviewCountsBothRefusals:
             collection(a_marc_book("Something else", "An Author", "9780099561545")),
         )
 
+        assert (res.json()["created"], res.json()["skipped"]) == (1, 0)
         assert "Secret" not in res.text
-        assert res.json()["unmatched_titles"] == []
 
 
 class TestOnlyALostRaceAsksForTheFileAgain:
@@ -1609,7 +1806,7 @@ class TestAMatchedBookDeletedMidImportAsksForTheFileAgain:
 
         db.expire_all()
         assert res.status_code == 409
-        assert db.query(Book).filter(Book.title == "Mort").count() == 0
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Mort").count() == 0
 
     @pytest.mark.answers_500(raises=(NoResultFound,))
     def test_an_unrelated_missing_row_in_the_gap_fill_answers_500(self, client, admin, db, monkeypatch):

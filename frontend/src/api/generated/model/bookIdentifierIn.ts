@@ -14,6 +14,10 @@ import type { BookIdentifierScheme } from "./bookIdentifierScheme.ts";
  * so a client cannot invent one, and the value is bounded and checked. The
  * producer is a member's own browser, which `lib/bookBounds.ts` and
  * `models.DigitalReference` both state is not a trusted producer.
+ *
+ * **A `doi` meets `bibliographic.as_doi`**, the rule the server's own DOI
+ * writer meets: no browser reader produces one, so it has the shape and the
+ * case of a DOI Crossref answered or none at all.
  */
 export interface BookIdentifierIn {
   scheme: BookIdentifierScheme;

@@ -40,6 +40,7 @@ import {
   getListAuthorSuggestionsQueryKey,
   getListAuthorsQueryKey,
   getGetBookQueryKey,
+  getGetScannedCopiesQueryKey,
   getListBooksInfiniteQueryKey,
   getListBooksQueryKey,
   getListCopiesQueryKey,
@@ -51,14 +52,26 @@ import {
   getListClassificationsQueryKey,
   getListTagsQueryKey,
   getListTrashQueryKey,
+  getReadLibraryLinkQueryKey,
 } from "./generated/endpoints/books/books";
 import { getListCollectionsQueryKey } from "./generated/endpoints/collections/collections";
 import {
+  getListLoanRequestsQueryKey,
   getListLoansQueryKey,
   getListOverdueQueryKey,
   getMyOverdueQueryKey,
 } from "./generated/endpoints/loans/loans";
+import {
+  getListFillableQueryKey,
+  getListQueueQueryKey,
+} from "./generated/endpoints/holds/holds";
+import { getPlanLabelsQueryKey } from "./generated/endpoints/labels/labels";
+import {
+  getCountPickupsQueryKey,
+  getListPickupsQueryKey,
+} from "./generated/endpoints/pickups/pickups";
 import { getGetStatsQueryKey } from "./generated/endpoints/stats/stats";
+import { getReadWeedingQueryKey } from "./generated/endpoints/statistics/statistics";
 
 /**
  * The marker orval puts in front of an infinite query's path.
@@ -74,10 +87,19 @@ import { getGetStatsQueryKey } from "./generated/endpoints/stats/stats";
  */
 const INFINITE = getListBooksInfiniteQueryKey()[0];
 
-/** The endpoint path a key is about, with the infinite marker stepped over. */
+/**
+ * The marker orval puts in front of the path of a query sent as a POST, such
+ * as the label plan: `["POST", "/api/labels/plan", body]`. Stepped over for
+ * the infinite marker's reason, read off a generated key for the same one.
+ */
+const POSTED = getPlanLabelsQueryKey()[0];
+/** The label plan's own path, which the book writes drop (`book`, `listings`). */
+const PLAN = getPlanLabelsQueryKey()[1];
+
+/** The endpoint path a key is about, with either marker stepped over. */
 function pathOf(query: Query): unknown {
   const [first, second] = query.queryKey;
-  return first === INFINITE ? second : first;
+  return first === INFINITE || first === POSTED ? second : first;
 }
 
 /** Both spellings of the library list: the paginated one and the grid. */
@@ -142,6 +164,20 @@ const LIBRARY_WIDE: ReadonlySet<unknown> = new Set([
   // outlives the save, and a second copy scanned within the staleTime shows
   // no warning.
   getAlreadyHeldQueryKey()[0],
+  // The copies a maintenance scan names. A label just assigned, a copy
+  // trashed or one made private moves the answer, and a cached one would
+  // open a record the scan no longer names, or say a fresh label names
+  // nothing.
+  getGetScannedCopiesQueryKey()[0],
+  // A label plan. A list of copies with their accession numbers and class
+  // numbers, so assigning a number, trashing a copy or making one private
+  // moves it; a cached plan would refuse a copy just numbered. Indexed past
+  // the POST marker.
+  getPlanLabelsQueryKey()[1],
+  // The weeding list. A list a librarian acts on row by row rather than an
+  // aggregate: a copy withdrawn or trashed and still listed is weeded twice,
+  // and a CSV taken then carries it.
+  getReadWeedingQueryKey()[0],
 ]);
 
 /**
@@ -158,20 +194,38 @@ const LIBRARY_WIDE: ReadonlySet<unknown> = new Set([
  * Merging duplicates writes all four without going through any of those hooks:
  * it moves a deleted book's notes, quotes, progress and reading statuses onto
  * the survivor. So `DuplicatesPage` does not call this group.
+ *
+ * **A copy found by its accession number is the same record under its label**,
+ * so it is here too: a bulk assign or a merge moves which copy a code answers
+ * with, and a cached 404 would hide a label just numbered.
  */
-const BOOK_RECORD = /^\/api\/books\/\d+(\/copies)?$/;
+const BOOK_RECORD = /^\/api\/books\/(\d+(\/copies)?|accession\/[^/]+)$/;
+
+/**
+ * What declaring one loan lost would charge (ticket 844). Keyed by loan, so a
+ * pattern: a declare closes the loan and a book found settles what it charged,
+ * and a cached figure would offer a charge the loan no longer carries.
+ */
+const LOST_CHARGE = /^\/api\/loans\/\d+\/replacement$/;
+
+function isLostCharge(query: Query): boolean {
+  const path = pathOf(query);
+  return typeof path === "string" && LOST_CHARGE.test(path);
+}
 
 /**
  * Whether a cached query is part of the catalogue.
  *
  * Exported for the inventory test, which walks every query key the generated
  * client can produce and asserts each one is classified deliberately. That
- * test is the guard on the four exclusions below, all of which are outward
+ * test is the guard on the five exclusions below, all of which are outward
  * calls this app does not own: `/api/books/lookup` (Open Library),
  * `/api/books/search` (Google Books, billed), `/api/books/authors/authority`
- * (lobid and Wikidata, rate limited at 10 a minute) and
- * `/api/books/authors/wikipedia` (Wikidata, sharing that same counter). None is derived from the books table,
- * so none belongs to any write, and a fifth one arriving unclassified fails
+ * (lobid and Wikidata, rate limited at 10 a minute),
+ * `/api/books/authors/wikipedia` (Wikidata, sharing that same counter) and
+ * `/api/books/{id}/open-access` (Crossref and Unpaywall, on the member's
+ * lookup budget, outside `BOOK_RECORD` by its path). None is derived from the
+ * books table, so none belongs to any write, and a sixth one arriving unclassified fails
  * that test rather than quietly joining every invalidate.
  *
  * **The third and the fourth both arrived exactly that way.** `authorAuthority`
@@ -185,8 +239,9 @@ const BOOK_RECORD = /^\/api\/books\/\d+(\/copies)?$/;
  *
  * **The published catalogue is outside all of this too, and for a different
  * reason, which is why it is a separate paragraph rather than a fifth item
- * above.** Those four cannot be made stale by a write. `/api/public/books` and
- * `/api/public/books/{id}` can: editing a book does change what a visitor sees.
+ * above.** Those four cannot be made stale by a write. `/api/public/books`,
+ * `/api/public/books/{id}` and its `/availability` can: editing or lending a
+ * book does change what a visitor sees.
  * They are excluded because of who pays for the refresh. They are the only
  * queries here with no session behind them, answered under a rate limit keyed
  * on the **source address**, which behind a reverse proxy is close to a global
@@ -195,8 +250,8 @@ const BOOK_RECORD = /^\/api\/books\/\d+(\/copies)?$/;
  * catalogue for the people it was published for.
  *
  * What that gives up is bounded: a signed-out reader never invalidates anything,
- * so the only client holding both is an admin previewing, and both public hooks
- * carry a sixty second `staleTime`. **It falls out of the path predicates today
+ * so the only client holding both is an admin previewing, and every public hook
+ * carries a sixty second `staleTime`. **It falls out of the path predicates today
  * rather than out of a rule**, since `BOOK_RECORD` is anchored at
  * `^/api/books/` and `/api/public/books` is not in `LIBRARY_WIDE`, so
  * `tests/api/invalidate.test.ts` pins it as a decision instead of leaving it an
@@ -274,7 +329,12 @@ export function invalidateWith(queryClient: QueryClient): Invalidate {
     void queryClient.invalidateQueries({ predicate });
 
   return {
-    listings: () => drop((query) => pathOf(query) === BOOKS),
+    listings: () =>
+      drop((query) => {
+        const path = pathOf(query);
+        // The plan too: an author merge moves the author mark a label carries.
+        return path === BOOKS || path === PLAN;
+      }),
 
     loans: () => {
       const own = new Set<unknown>([
@@ -282,8 +342,20 @@ export function invalidateWith(queryClient: QueryClient): Invalidate {
         getListLoansQueryKey()[0],
         getListOverdueQueryKey()[0],
         getMyOverdueQueryKey()[0],
+        // The approval queue: a loan write, a desk checkout among them, is
+        // what files, approves or closes a request.
+        getListLoanRequestsQueryKey()[0],
+        // A title's holds queue: a return fills the first waiting hold, so
+        // without it the queue still lists a patron whose copy is waiting.
+        getListQueueQueryKey()[0],
+        // The fetch inbox and its Desk count: an approval puts a copy aside,
+        // a desk return may capture one for a hold, a checkout collects one.
+        getListPickupsQueryKey()[0],
+        getCountPickupsQueryKey()[0],
+        // The To fill list: a return, a place or a cancel moves who is first in line.
+        getListFillableQueryKey()[0],
       ]);
-      drop((query) => own.has(pathOf(query)));
+      drop((query) => own.has(pathOf(query)) || isLostCharge(query));
     },
 
     book: (bookId) => {
@@ -291,7 +363,14 @@ export function invalidateWith(queryClient: QueryClient): Invalidate {
       // together, so a regeneration that moves an endpoint moves this with it.
       const own = new Set<unknown>([
         getGetBookQueryKey(bookId)[0],
+        // A label plan names this book's copy, its call number and whether it
+        // is owned, and a book write changes all three. A dialog on the same
+        // page would otherwise show a plan the PDF no longer matches.
+        PLAN,
         getListCopiesQueryKey(bookId)[0],
+        // The library link is built from the title, ISBN and DOI a book write
+        // may change, and accepting an open access DOI is one.
+        getReadLibraryLinkQueryKey(bookId)[0],
         BOOKS,
         getListLoansQueryKey()[0],
         getGetStatsQueryKey()[0],
@@ -302,8 +381,13 @@ export function invalidateWith(queryClient: QueryClient): Invalidate {
         // And the list that banner links to, for the same reason: a loan
         // returned from a book page is a row that has to leave that page.
         getListOverdueQueryKey()[0],
+        // A lend from a book page of a copy on an approval shelf files a
+        // request rather than a loan, and the page shows it waiting.
+        getListLoanRequestsQueryKey()[0],
+        // A return from a book page fills the first hold on its title.
+        getListQueueQueryKey()[0],
       ]);
-      drop((query) => own.has(pathOf(query)));
+      drop((query) => own.has(pathOf(query)) || isLostCharge(query));
     },
 
     catalogue: () => drop(isCatalogueQuery),

@@ -16,6 +16,9 @@
  * EX_LIBRARY is not a point on the scale: it is a fact about provenance that
  * changes what a copy is worth and what it looks like, and it is the one
  * category people actually recognise.
+ *
+ * DAMAGED is not a point on the scale either: it says the copy needs repair
+ * or replacing, which a grade of wear does not.
  */
 export type BookCondition = (typeof BookCondition)[keyof typeof BookCondition];
 
@@ -25,4 +28,5 @@ export const BookCondition = {
   fair: "fair",
   poor: "poor",
   ex_library: "ex_library",
+  damaged: "damaged",
 } as const;

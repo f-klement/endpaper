@@ -13,12 +13,13 @@ from sqlalchemy.orm import Session
 import book_columns
 import credentials
 import errors
+import logs
 import main
 import settings_store
 from database import Base, engine
 from enums import SettingKey, TagKey
 from models import Tag
-from tests.helpers import store_plaintext
+from tests.helpers import rendered_records, store_plaintext
 
 
 class TestSeedTags:
@@ -77,8 +78,8 @@ class TestTheSeededVocabularyIsKeyed:
 
 
 class TestAppWiring:
-    def test_every_router_is_registered(self, client):
-        paths = client.get("/openapi.json").json()["paths"]
+    def test_every_router_is_registered(self):
+        paths = main.app.openapi()["paths"]
         for expected in (
             "/auth/login",
             "/api/books",
@@ -89,8 +90,8 @@ class TestAppWiring:
         ):
             assert expected in paths
 
-    def test_the_cover_route_exists(self, client):
-        paths = client.get("/openapi.json").json()["paths"]
+    def test_the_cover_route_exists(self):
+        paths = main.app.openapi()["paths"]
         assert "/covers/{book_id}.{extension}" in paths
 
     def test_covers_are_registered_before_the_spa_catch_all(self):
@@ -129,12 +130,26 @@ class TestAppWiring:
         from disk."""
         assert client.get("/covers/1.jpg").status_code == 401
 
-    def test_openapi_schema_builds(self, client):
+    def test_openapi_schema_builds(self, client, member):
         """Catches unresolvable response models across every route at once."""
-        assert client.get("/openapi.json").status_code == 200
+        assert client.get("/openapi.json", headers=member["headers"]).status_code == 200
 
-    def test_docs_are_served(self, client):
-        assert client.get("/docs").status_code == 200
+    def test_no_session_reads_the_schema(self, client):
+        """Every route docstring is in the schema, and the owner put it behind sign in."""
+        assert client.get("/openapi.json").status_code == 401
+
+    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/docs/oauth2-redirect"])
+    def test_the_schema_viewers_are_gone_and_answer_a_json_404(self, client, member, path):
+        """The page's CSP refused their CDN script, so neither ever rendered.
+
+        A browser navigation, signed in, so neither the gate nor the shell can
+        answer in the route's place: `errors.API_PREFIXES` keeps both paths.
+        """
+        headers = {**member["headers"], "Accept": "text/html"}
+        res = client.get(path, headers=headers)
+
+        assert res.status_code == 404
+        assert res.headers["content-type"].startswith("application/json")
 
     def test_no_cors_headers_by_default(self, client):
         """The API and the compiled frontend are served from one origin, so no
@@ -186,6 +201,50 @@ class TestInitDb:
 
         main.init_db()
         assert COVERS_DIR.is_dir()
+
+
+class TestEveryRequestIsLogged:
+    """The application mounts `logs.RequestLog`: its behaviour is pinned in `test_logs.py`."""
+
+    @pytest.fixture
+    def crashing_route(self):
+        """A route that raises, removed in a `finally` for the reason `test_errors.py`'s
+        `exploding_route` gives: `main.app` is process wide."""
+
+        @main.app.get("/log-crash-test", include_in_schema=False)
+        def crashes() -> None:
+            raise RuntimeError("a crash")
+
+        try:
+            yield
+        finally:
+            main.app.routes[:] = [
+                route for route in main.app.routes if getattr(route, "path", None) != "/log-crash-test"
+            ]
+
+    @pytest.mark.answers_500(raises=(RuntimeError,))
+    def test_a_crash_carries_the_request_id_on_its_500_and_on_its_record(self, client, crashing_route):
+        """Pins the order of the middleware: the request log outside the 500's answer."""
+        from fastapi.testclient import TestClient
+
+        with (
+            rendered_records() as records,
+            TestClient(main.app, raise_server_exceptions=False) as safe_client,
+        ):
+            response = safe_client.get("/log-crash-test")
+        (crash,) = [record for record in records if record["message"].startswith("Unhandled error")]
+        assert response.status_code == 500
+        assert crash["request_id"] == response.headers[logs.REQUEST_ID_HEADER]
+
+    def test_a_signed_in_request_is_recorded_with_its_route_template_and_member(self, client, admin):
+        with rendered_records() as records:
+            response = client.get("/auth/me", headers=admin["headers"])
+        (completed,) = [record for record in records if record["event"] == "request.completed"]
+        assert (completed["request_id"], completed["route"], completed["member_id"]) == (
+            response.headers[logs.REQUEST_ID_HEADER],
+            "/auth/me",
+            admin["user"]["id"],
+        )
 
 
 class TestHealthz:
@@ -280,9 +339,12 @@ class TestTheOverdueTicker:
         import notifications
 
         started: list[str] = []
+        handed: list[object] = []
+        self.handed = handed
 
-        async def fake_ticker() -> None:
+        async def fake_ticker(*purges) -> None:
             started.append("started")
+            handed.extend(purges)
             # Long enough that the lifespan's cancel is what ends it, which is
             # the half of the wiring a started-only assertion would miss.
             await asyncio.sleep(3600)
@@ -297,6 +359,26 @@ class TestTheOverdueTicker:
 
     async def test_it_starts_a_ticker(self, monkeypatch):
         assert await self._run_lifespan(monkeypatch, enabled="true") == ["started"]
+
+    async def test_it_hands_the_ticker_the_purge_and_the_snapshots(self, monkeypatch):
+        """`notifications` cannot import `patron_access` or `snapshots` (an
+        import cycle each), so without this hand over nothing purges and no
+        month end is taken on the ticker's beat."""
+        import patron_access
+        import snapshots
+
+        await self._run_lifespan(monkeypatch, enabled="true")
+
+        assert self.handed == [patron_access.purge, snapshots.catch_up]
+
+    async def test_every_chore_handed_over_beats_under_a_ticker_name(self, monkeypatch):
+        """A purge beats under its module's name, and `notifications._beat`
+        drops a name `Ticker` lacks: the heartbeat would be missing silently."""
+        from enums import Ticker
+
+        await self._run_lifespan(monkeypatch, enabled="true")
+
+        assert all(chore.__module__ in Ticker for chore in self.handed)
 
     async def test_shutdown_cancels_it_rather_than_leaving_it_pending(self, monkeypatch):
         """Without the await after the cancel, the interpreter can exit while
@@ -319,6 +401,33 @@ class TestTheOverdueTicker:
         import config
 
         assert config.overdue_ticker_enabled() is False
+
+
+class TestSeveralWorkers:
+    """The tickers and an admin's open access run assume one worker process."""
+
+    async def _logged(self, monkeypatch, caplog, workers: str) -> str:
+        import main
+
+        monkeypatch.setenv("ENABLE_OVERDUE_TICKER", "false")
+        monkeypatch.setenv("ENABLE_READWISE_TICKER", "false")
+        monkeypatch.setenv("WEB_CONCURRENCY", workers)
+        with caplog.at_level(logging.WARNING, logger="endpaper"):
+            async with main.lifespan(main.app):
+                pass
+        return caplog.text
+
+    async def test_more_than_one_is_warned_of_at_startup(self, monkeypatch, caplog):
+        assert "WEB_CONCURRENCY=4" in await self._logged(monkeypatch, caplog, "4")
+
+    async def test_two_are_warned_of_at_startup(self, monkeypatch, caplog):
+        assert "WEB_CONCURRENCY=2" in await self._logged(monkeypatch, caplog, "2")
+
+    async def test_one_is_not_warned_of(self, monkeypatch, caplog):
+        assert "WEB_CONCURRENCY" not in await self._logged(monkeypatch, caplog, "1")
+
+    async def test_a_value_that_is_not_a_number_does_not_stop_startup(self, monkeypatch, caplog):
+        assert "WEB_CONCURRENCY" not in await self._logged(monkeypatch, caplog, "two")
 
 
 class TestTheReadwiseTicker:
@@ -345,6 +454,44 @@ class TestTheReadwiseTicker:
             await asyncio.sleep(0)
 
         assert started == ["started"]
+
+
+class TestTheSip2Listener:
+    """The lifespan wiring alone; the listener itself is `tests/test_sip2_listener.py`."""
+
+    async def test_it_serves_sip2_over_the_patron_access_door_while_the_app_runs(self, monkeypatch):
+        import contextlib
+
+        import patron_access
+        import sip2_listener
+
+        served: list[str] = []
+
+        @contextlib.asynccontextmanager
+        async def fake_serving(door, clock):
+            served.append(type(door).__name__)
+            yield None
+            served.append("stopped")
+
+        monkeypatch.setattr(sip2_listener, "serving", fake_serving)
+        monkeypatch.setenv("ENABLE_OVERDUE_TICKER", "false")
+        monkeypatch.setenv("ENABLE_READWISE_TICKER", "false")
+
+        async with main.lifespan(main.app):
+            assert served == [patron_access.Sip2Door.__name__]
+
+        assert served == [patron_access.Sip2Door.__name__, "stopped"]
+
+    async def test_a_half_configured_listener_refuses_startup(self, monkeypatch):
+        monkeypatch.setenv("ENABLE_OVERDUE_TICKER", "false")
+        monkeypatch.setenv("ENABLE_READWISE_TICKER", "false")
+        monkeypatch.setenv("SIP2_PORT", "6001")
+        monkeypatch.delenv("SIP2_CERT_FILE", raising=False)
+        monkeypatch.delenv("SIP2_KEY_FILE", raising=False)
+
+        with pytest.raises(RuntimeError, match="SIP2_CERT_FILE"):
+            async with main.lifespan(main.app):
+                pass
 
 
 SHELL_MARKER = "<title>Endpaper</title>"

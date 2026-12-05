@@ -20,12 +20,13 @@ import type { DuplicateGroup } from "./duplicateGroup.ts";
  *
  * **Of those, only the groups this viewer can merge.** A merge deletes every
  * Book but the one kept, and a viewer who is not an admin may delete only
- * Books they added, so a group with no row whose `may_merge_away` is true is
- * left out of both numbers: its card could fold nothing, and counted it
- * would take the place of a group the viewer can work on. A group mixing the
- * viewer's Books with any others is in, and one of the others may be the one
- * kept. Of a group larger than one merge, the rows shown are chosen from
- * those the viewer may merge away first.
+ * Books they added, and nobody merges away a copy out on loan, so a group
+ * with no row whose `may_merge_away` is true is left out of both numbers:
+ * its card could fold nothing, and counted it would take the place of a
+ * group the viewer can work on. A group mixing the viewer's Books with any
+ * others is in, and one of the others may be the one kept. Of a group
+ * larger than one merge, the rows shown are chosen from those the viewer
+ * may merge away first.
  */
 export interface DuplicateReport {
   groups: DuplicateGroup[];

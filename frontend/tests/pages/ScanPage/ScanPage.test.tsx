@@ -20,19 +20,27 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { installCamera } from "../../doubles/camera";
+import * as recogniser from "../../doubles/textRecognition";
 import { decodeFromStream, emitBarcode } from "../../doubles/zxing";
 
 import { en } from "../../../src/i18n/en";
+import { mint } from "../../../src/lib/accession";
 import ScanPage from "../../../src/pages/ScanPage";
-import { makeBook, makeTagSet, resetIds } from "../../factories";
+import {
+  makeBook,
+  makeCollection,
+  makeTagSet,
+  resetIds,
+} from "../../factories";
 import { rememberCarried } from "../../../src/lib/carryOver";
 import { answersOf, DISTINCT } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema, type OverSchema } from "../../schemaPage";
 import { mockApi, renderWithProviders, type MockApi } from "../../utils";
+import { loadLazyImportsOf } from "../../lazyImports";
 import { epubFile, packageDocument } from "../../zipFixtures";
 
 const LOOKUP = {
@@ -81,6 +89,66 @@ async function openCamera() {
   return user;
 }
 
+/** One search answer from the DNB, and the library mode flag as given. */
+function stubSearch(libraryMode: boolean) {
+  api.on("/api/settings/features", {
+    body: {
+      google_books_ready: false,
+      goodreads_lookup_enabled: false,
+      default_locale: "en",
+      library_mode: libraryMode,
+    },
+  });
+  // Library mode asks which catalogues a search may be narrowed to.
+  api.on("/api/books/lookup/catalogues", { body: [] });
+  api.on("/api/books/search", {
+    body: {
+      matches: [{ title: "Dune", source: "dnb" }],
+      asked: ["dnb"],
+      unasked: [],
+    },
+  });
+}
+
+async function search() {
+  const user = userEvent.setup();
+  await user.type(
+    screen.getByLabelText("Search by title or author"),
+    "dune{Enter}",
+  );
+  await screen.findByRole("button", { name: /Dune/ });
+}
+
+/** Library mode offering the DNB and the BnF on both paths. */
+function offerBoth() {
+  api.on("/api/books/lookup/catalogues", {
+    body: [
+      { source: "dnb", answers_lookup: true, answers_search: true },
+      { source: "bnf", answers_lookup: true, answers_search: true },
+    ],
+  });
+}
+
+/** Tick `name` in the `which`th disclosure: 0 the lookup's, 1 the search's. */
+async function tick(which: number, name: string) {
+  const user = userEvent.setup();
+  const summaries = await screen.findAllByText("Ask only some catalogues", {
+    selector: "summary",
+  });
+  await user.click(summaries[which]!);
+  await user.click(screen.getAllByRole("checkbox", { name })[which]!);
+  return user;
+}
+
+/** Press the printed number reader's read button once the engine is ready. */
+async function readPrinted(user: ReturnType<typeof userEvent.setup>) {
+  const read = await screen.findByRole("button", {
+    name: "Read the number",
+  });
+  await waitFor(() => expect(read).toBeEnabled());
+  await user.click(read);
+}
+
 async function scan(code = "9780441013593") {
   const user = await openCamera();
   // ZXing calls back outside React, so the state this sets has no act() of its
@@ -90,6 +158,10 @@ async function scan(code = "9780441013593") {
   });
   return user;
 }
+
+// The scanner's decoder loads on the first camera press; pay for that load here,
+// not inside a test's waitFor (see lazyImports.ts).
+beforeAll(() => loadLazyImportsOf("pages/ScanPage/ScanPage.tsx"));
 
 describe("ScanPage", () => {
   it("checks the files saved from a folder when the folder is picked again", async () => {
@@ -105,7 +177,7 @@ describe("ScanPage", () => {
     Object.defineProperty(file, "webkitRelativePath", {
       value: "Books/notes.txt",
     });
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
     await user.upload(screen.getByLabelText("A whole folder of books"), file);
 
@@ -115,18 +187,171 @@ describe("ScanPage", () => {
   });
 
   it("offers manual ISBN entry alongside the camera", () => {
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
     expect(screen.getByLabelText("ISBN")).toBeInTheDocument();
+  });
+
+  describe("the catalogue a search candidate came from", () => {
+    it("is named in library mode", async () => {
+      stubSearch(true);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      await search();
+
+      expect(
+        await screen.findByText("Source: German National Library"),
+      ).toBeInTheDocument();
+    });
+
+    it("is not named in a household", async () => {
+      stubSearch(false);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      await search();
+      // False is also the answer before the flags arrive, so the row is read
+      // only once they have been asked; the panel's own tests hold the rest.
+      await waitFor(() =>
+        expect(api.lastCall("/api/settings/features")).toBeDefined(),
+      );
+
+      expect(screen.queryByText(/^Source:/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("narrowing one search to some catalogues", () => {
+    it("asks only the ticked ones, from the box under the search", async () => {
+      stubSearch(true);
+      api.on("/api/books/lookup/catalogues", {
+        body: [
+          { source: "dnb", answers_lookup: true, answers_search: true },
+          { source: "bnf", answers_lookup: false, answers_search: true },
+        ],
+      });
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      const user = userEvent.setup();
+      // The lookup's box offers only the DNB, so it renders nothing, and the
+      // one disclosure on the page is the search's.
+      await user.click(
+        await screen.findByText("Ask only some catalogues", {
+          selector: "summary",
+        }),
+      );
+      await user.click(
+        screen.getByRole("checkbox", { name: "National Library of France" }),
+      );
+      await search();
+
+      const sent = new URL(
+        api.lastCall("/api/books/search")!.url,
+        "http://localhost",
+      ).searchParams;
+      expect(sent.getAll("only")).toEqual(["bnf"]);
+    });
+
+    it("names the catalogues the search on screen was narrowed to", async () => {
+      stubSearch(true);
+      offerBoth();
+      api.on("/api/books/search", {
+        body: {
+          matches: [{ title: "Dune", source: "bnf" }],
+          asked: ["bnf"],
+          unasked: [],
+        },
+      });
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      await tick(1, "National Library of France");
+      await search();
+
+      expect(
+        screen.getByText("Asked only National Library of France."),
+      ).toBeInTheDocument();
+    });
+
+    it("names the catalogues the lookup on screen was narrowed to", async () => {
+      stubSearch(true);
+      offerBoth();
+      api.on("/api/books/lookup?", { body: LOOKUP });
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      const user = await tick(0, "German National Library");
+      fireEvent.change(screen.getByLabelText("ISBN"), {
+        target: { value: "9780441013593" },
+      });
+      await user.click(screen.getByRole("button", { name: "Look up" }));
+
+      expect(
+        await screen.findByText("Asked only German National Library."),
+      ).toBeInTheDocument();
+    });
+
+    it("says the catalogue list changed when the narrowed lookup is refused", async () => {
+      stubSearch(true);
+      offerBoth();
+      api.on("/api/books/lookup?", {
+        status: 409,
+        body: { detail: "Only catalogues this Library asks can be chosen." },
+      });
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      const user = await tick(0, "German National Library");
+      // Switched off in another tab after this page read the list.
+      api.on("/api/books/lookup/catalogues", {
+        body: [{ source: "bnf", answers_lookup: true, answers_search: true }],
+      });
+      fireEvent.change(screen.getByLabelText("ISBN"), {
+        target: { value: "9780441013593" },
+      });
+      await user.click(screen.getByRole("button", { name: "Look up" }));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "The catalogues this library asks have changed",
+      );
+      // Retrying would send the same name and be refused again.
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("checkbox", { name: "German National Library" }),
+        ).toBeNull(),
+      );
+    });
+
+    it("says the catalogue list changed when the narrowed search is refused", async () => {
+      stubSearch(true);
+      offerBoth();
+      api.on("/api/books/search", {
+        status: 409,
+        body: { detail: "Only catalogues this Library asks can be chosen." },
+      });
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      await tick(1, "National Library of France");
+      // Switched off in another tab after this page read the list.
+      api.on("/api/books/lookup/catalogues", {
+        body: [{ source: "dnb", answers_lookup: true, answers_search: true }],
+      });
+      const user = userEvent.setup();
+      await user.type(
+        screen.getByLabelText("Search by title or author"),
+        "dune{Enter}",
+      );
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "The catalogues this library asks have changed",
+      );
+      // One catalogue left is nothing to narrow, so the box goes.
+      await waitFor(() =>
+        expect(
+          screen.queryByText("Ask only some catalogues", {
+            selector: "summary",
+          }),
+        ).toBeNull(),
+      );
+    });
   });
 
   describe("a file is the fourth way of choosing which book", () => {
     it("offers the picker beside the camera and the search box", () => {
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
       expect(screen.getByLabelText("Book files")).toBeInTheDocument();
     });
 
     it("shows no queue until something is in it", () => {
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
       expect(screen.queryByText("Nothing scanned yet")).not.toBeInTheDocument();
     });
 
@@ -136,7 +361,7 @@ describe("ScanPage", () => {
       // path beside it.
       const user = userEvent.setup();
       const file = await epubFile("dune.epub");
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await user.upload(screen.getByLabelText("Book files"), file);
 
@@ -163,7 +388,7 @@ describe("ScanPage", () => {
             `<dc:subject>Science Fiction</dc:subject>`,
         ),
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await user.upload(screen.getByLabelText("Book files"), file);
 
@@ -192,7 +417,7 @@ describe("ScanPage", () => {
       // A dead end until the filename fallback shipped: the file is still a
       // book and the name is what is left to go on.
       const user = userEvent.setup();
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await user.upload(
         screen.getByLabelText("Book files"),
@@ -208,7 +433,7 @@ describe("ScanPage", () => {
     it("offers a whole folder as well as single files", async () => {
       // Only a folder pick carries the path, and the folder above a file is
       // often the one thing that names its author.
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
       expect(
         screen.getByLabelText("A whole folder of books"),
       ).toBeInTheDocument();
@@ -216,7 +441,7 @@ describe("ScanPage", () => {
 
     it("offers the catalogue lookup rather than running it", async () => {
       const user = userEvent.setup();
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await user.upload(
         screen.getByLabelText("Book files"),
@@ -233,7 +458,7 @@ describe("ScanPage", () => {
 
     it("says what it passed over rather than showing an empty queue", async () => {
       const user = userEvent.setup();
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       // Through the folder input, which is where a format the picker filters
       // out actually arrives: a browser applies `accept` to a file dialog and
@@ -259,20 +484,20 @@ describe("ScanPage", () => {
     // held it there through everything that followed.
 
     it("does not open the camera on arrival", () => {
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
       expect(
         screen.queryByRole("button", { name: "Stop scanning" }),
       ).not.toBeInTheDocument();
     });
 
     it("says the camera is off rather than showing a black rectangle", () => {
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
       expect(screen.getByText("The camera is off")).toBeInTheDocument();
     });
 
     it("opens it when asked", async () => {
       const user = userEvent.setup();
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await user.click(screen.getByRole("button", { name: "Start scanning" }));
 
@@ -283,7 +508,7 @@ describe("ScanPage", () => {
 
     it("closes it again when asked", async () => {
       const user = userEvent.setup();
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await user.click(screen.getByRole("button", { name: "Start scanning" }));
       await user.click(screen.getByRole("button", { name: "Stop scanning" }));
@@ -298,7 +523,7 @@ describe("ScanPage", () => {
       // that form keeps the indicator lit for as long as somebody takes to
       // check a title.
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -311,7 +536,7 @@ describe("ScanPage", () => {
 
     it("opens it for rapid scanning, and closes it when that is finished", async () => {
       const user = userEvent.setup();
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await user.click(screen.getByRole("button", { name: "Scan several" }));
       await waitFor(() => expect(decodeFromStream).toHaveBeenCalled());
@@ -351,7 +576,7 @@ describe("ScanPage", () => {
     ])("stays off %s", async (_, leave) => {
       // The entry panel unmounts the scanner on both routes, so a camera left
       // switched on underneath comes back with no tap once the panel returns.
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
       const user = await openCamera();
 
       await leave(user);
@@ -369,7 +594,7 @@ describe("ScanPage", () => {
     api.on("/api/books/lookup", { body: LOOKUP });
     api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
     const user = userEvent.setup();
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
     await user.click(screen.getByRole("button", { name: "Scan several" }));
     await waitFor(() => expect(decodeFromStream).toHaveBeenCalled());
     await act(async () => {
@@ -387,7 +612,7 @@ describe("ScanPage", () => {
     it("says what it read instead of going quiet", async () => {
       // Silence here reads as a broken scanner, when what happened is that the
       // price code beside the ISBN was read.
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan("4001234567890");
 
@@ -395,7 +620,7 @@ describe("ScanPage", () => {
     });
 
     it("clears the notice when scanning starts again", async () => {
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan("4001234567890");
       await user.click(screen.getByRole("button", { name: "Stop scanning" }));
@@ -404,10 +629,71 @@ describe("ScanPage", () => {
     });
   });
 
+  describe("the printed number, for a barcode that will not scan", () => {
+    it("switches the open camera from the barcode to the printed number", async () => {
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      const user = await openCamera();
+
+      await user.click(
+        screen.getByRole("button", {
+          name: "Barcode will not scan? Read the printed number",
+        }),
+      );
+
+      expect(
+        await screen.findByRole("button", { name: "Read the number" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Scan the barcode instead" }),
+      ).toBeInTheDocument();
+    });
+
+    it("looks up the ISBN read only once the member confirms it", async () => {
+      api.on("/api/books/lookup", { body: LOOKUP });
+      recogniser.read.mockResolvedValue("ISBN 978-0-441-01359-3");
+      const user = userEvent.setup();
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+
+      await user.click(
+        screen.getByRole("button", {
+          name: "Barcode will not scan? Read the printed number",
+        }),
+      );
+      await readPrinted(user);
+      await screen.findByText("Read ISBN 9780441013593");
+      expect(api.lastCall("/api/books/lookup")).toBeUndefined();
+
+      await user.click(screen.getByRole("button", { name: "Look it up" }));
+
+      expect(await screen.findByText("Dune")).toBeInTheDocument();
+      expect(api.lastCall("/api/books/lookup")?.url).toContain(
+        "isbn=9780441013593",
+      );
+    });
+
+    it("looks nothing up from a read whose check digit fails", async () => {
+      recogniser.read.mockResolvedValue("ISBN 978-0-441-01359-4");
+      const user = userEvent.setup();
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+
+      await user.click(
+        screen.getByRole("button", {
+          name: "Barcode will not scan? Read the printed number",
+        }),
+      );
+      await readPrinted(user);
+
+      expect(
+        await screen.findByText(/check digit does not match/),
+      ).toBeInTheDocument();
+      expect(api.lastCall("/api/books/lookup")).toBeUndefined();
+    });
+  });
+
   describe("lookup", () => {
     it("looks up a scanned barcode", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -417,7 +703,7 @@ describe("ScanPage", () => {
 
     it("sends the ISBN as a query parameter", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -430,7 +716,7 @@ describe("ScanPage", () => {
 
     it("looks up a manually typed ISBN", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = userEvent.setup();
       fireEvent.change(screen.getByLabelText("ISBN"), {
@@ -449,7 +735,7 @@ describe("ScanPage", () => {
         status: 503,
         body: { detail: "Could not reach the book catalogues." },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
       const user = userEvent.setup();
       const isbn = screen.getByLabelText("ISBN");
 
@@ -468,8 +754,63 @@ describe("ScanPage", () => {
       ).not.toBeInTheDocument();
     });
 
+    it("refuses a copy's label rather than looking it up, and links it to maintenance", async () => {
+      // A wedge types a label as readily as an ISBN; looking one up is how a
+      // copy the library holds gets catalogued twice.
+      const { path } = renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      const user = userEvent.setup();
+      const label = mint(4711);
+
+      fireEvent.change(screen.getByLabelText("ISBN"), {
+        target: { value: label },
+      });
+      await user.click(screen.getByRole("button", { name: "Look up" }));
+
+      expect(
+        screen.getByText(en["scan.labelInAcquisition"]),
+      ).toBeInTheDocument();
+      expect(api.lastCall("/api/books/lookup")).toBeUndefined();
+      await user.click(
+        screen.getByRole("link", { name: en["scan.openInMaintenance"] }),
+      );
+      expect(path()).toBe(`/maintain?code=${label}`);
+    });
+
+    it("names a typed library card as one rather than as a mistyped ISBN", async () => {
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
+      fireEvent.change(screen.getByLabelText("ISBN"), {
+        target: { value: "41234567895" },
+      });
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Look up" }));
+
+      expect(screen.getByText(en["desk.refused.cardHere"])).toBeInTheDocument();
+      expect(api.lastCall("/api/books/lookup")).toBeUndefined();
+    });
+
+    it("offers no maintenance link on a screen without maintenance", async () => {
+      renderWithProviders(
+        <ScanPage accountId={ME} modes={["acquire", "circulate"]} isAdmin />,
+      );
+
+      fireEvent.change(screen.getByLabelText("ISBN"), {
+        target: { value: mint(4711) },
+      });
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Look up" }));
+
+      expect(
+        screen.getByText(en["scan.labelInAcquisition"]),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("link", { name: en["scan.openInMaintenance"] }),
+      ).not.toBeInTheDocument();
+    });
+
     it("ignores an empty manual submission", async () => {
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await userEvent
         .setup()
@@ -484,7 +825,7 @@ describe("ScanPage", () => {
         status: 404,
         body: { detail: "Book not found" },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -500,7 +841,7 @@ describe("ScanPage", () => {
         status: 503,
         body: { detail: "Could not reach the book catalogues." },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       const retry = await screen.findByRole("button", { name: "Try again" });
@@ -515,7 +856,7 @@ describe("ScanPage", () => {
         status: 503,
         body: { detail: "Could not reach the book catalogues." },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -534,7 +875,7 @@ describe("ScanPage", () => {
       api.on("/api/books/lookup", {
         body: { ...LOOKUP, suggested_tag_ids: [tags[1]!.id] },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -554,7 +895,7 @@ describe("ScanPage", () => {
 
     it("says the same ISBN is already held and links to it", async () => {
       api.on(ALREADY_HELD, { body: { match: "isbn", book_ids: [42] } });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -570,7 +911,7 @@ describe("ScanPage", () => {
 
     it("says a title and author match is only possibly the same book", async () => {
       api.on(ALREADY_HELD, { body: { match: "title_author", book_ids: [7] } });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -586,7 +927,7 @@ describe("ScanPage", () => {
       // The generated client spells a null as the string "null", which the
       // server would compare as an author called that.
       api.on("/api/books/lookup", { status: 404, body: { detail: "nope" } });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
       fireEvent.change(await screen.findByLabelText("Title *"), {
@@ -607,7 +948,7 @@ describe("ScanPage", () => {
 
     it("posts the looked-up fields", async () => {
       api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -626,7 +967,7 @@ describe("ScanPage", () => {
     it("strips the client-only fields from the payload", async () => {
       // suggested_tag_ids and notFound are UI state, not columns.
       api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -648,7 +989,7 @@ describe("ScanPage", () => {
       // These are not UI state: the lookup is the only place they exist, and a
       // payload that dropped them would leave the scan flow storing none.
       api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -666,7 +1007,7 @@ describe("ScanPage", () => {
 
     it("navigates to the new book", async () => {
       api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
-      const { path } = renderWithProviders(<ScanPage accountId={ME} />);
+      const { path } = renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -680,7 +1021,7 @@ describe("ScanPage", () => {
 
     it("marks the book private when the box is ticked", async () => {
       api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(await screen.findByRole("checkbox"));
@@ -698,7 +1039,7 @@ describe("ScanPage", () => {
       api.on("/api/books/tags", { body: tags });
       api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
       api.on(/\/api\/books\/12\/tags\//, { body: makeBook({ id: 12 }) });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       // The tag categories start closed: the curated vocabulary is 105 tags.
@@ -718,7 +1059,7 @@ describe("ScanPage", () => {
       api.on("/api/books/tags", { body: tags });
       api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
       api.on("/api/books/12/tags", { body: makeBook({ id: 12 }) });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.type(await screen.findByLabelText("New tag"), "Loft finds");
@@ -741,7 +1082,7 @@ describe("ScanPage", () => {
     it("and cancelling the scan asks the server for nothing at all", async () => {
       const tags = makeTagSet();
       api.on("/api/books/tags", { body: tags });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.type(await screen.findByLabelText("New tag"), "Loft finds");
@@ -762,7 +1103,7 @@ describe("ScanPage", () => {
         status: 404,
         body: { detail: "Tag not found" },
       });
-      const { path } = renderWithProviders(<ScanPage accountId={ME} />);
+      const { path } = renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       // The tag categories start closed: the curated vocabulary is 105 tags.
@@ -778,7 +1119,7 @@ describe("ScanPage", () => {
         status: 409,
         body: { detail: "Book with this ISBN already in catalog" },
       });
-      const { path } = renderWithProviders(<ScanPage accountId={ME} />);
+      const { path } = renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -804,7 +1145,7 @@ describe("ScanPage", () => {
           },
         },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -825,7 +1166,7 @@ describe("ScanPage", () => {
         status: 409,
         body: { detail: "Book with this ISBN already in catalog" },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -849,7 +1190,7 @@ describe("ScanPage", () => {
           detail: { message: "The server's sentence", code: "in_trash" },
         },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -870,7 +1211,7 @@ describe("ScanPage", () => {
         status: 404,
         body: { detail: "not found" },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -885,7 +1226,7 @@ describe("ScanPage", () => {
         status: 404,
         body: { detail: "not found" },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
       fireEvent.change(await screen.findByLabelText("Title *"), {
@@ -905,7 +1246,7 @@ describe("ScanPage", () => {
 
     it("prints the publisher and the year on one line", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -916,7 +1257,7 @@ describe("ScanPage", () => {
 
     it("prints the ISBN that was looked up", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -929,7 +1270,7 @@ describe("ScanPage", () => {
       api.on("/api/books/lookup", {
         body: { ...LOOKUP, subtitle: "The First Book" },
       });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -938,7 +1279,7 @@ describe("ScanPage", () => {
 
     it("leaves the tag heading out while the library has no tags", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -949,7 +1290,7 @@ describe("ScanPage", () => {
     it("shows no count while no tag is chosen", async () => {
       api.on("/api/books/tags", { body: makeTagSet() });
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -962,7 +1303,7 @@ describe("ScanPage", () => {
       // and a count of the ids alone read as the typing having been lost.
       api.on("/api/books/tags", { body: makeTagSet() });
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.type(await screen.findByLabelText("New tag"), "Loft finds");
@@ -973,7 +1314,7 @@ describe("ScanPage", () => {
 
     it("offers to replace the catalogue's cover", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       await scan();
 
@@ -984,7 +1325,7 @@ describe("ScanPage", () => {
 
     it("names the cover file once one is chosen", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.upload(
@@ -998,7 +1339,7 @@ describe("ScanPage", () => {
     it("says what went wrong in its own words when the server gave none", async () => {
       api.on("/api/books/lookup", { body: LOOKUP });
       api.on("/api/books/scan", { status: 500, statusText: "", body: {} });
-      renderWithProviders(<ScanPage accountId={ME} />);
+      renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
       const user = await scan();
       await user.click(
@@ -1026,7 +1367,7 @@ describe("ScanPage", () => {
 
       it("files the scan as another copy of it on the press", async () => {
         api.on("/api/books/42/copies", { body: makeBook({ id: 99 }) }, "POST");
-        renderWithProviders(<ScanPage accountId={ME} />);
+        renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
         const user = await scan();
         await user.click(
@@ -1042,7 +1383,7 @@ describe("ScanPage", () => {
       });
 
       it("says before the press what a copy takes from that book", async () => {
-        renderWithProviders(<ScanPage accountId={ME} />);
+        renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
         const user = await scan();
         await user.click(
@@ -1058,7 +1399,7 @@ describe("ScanPage", () => {
 
   it("Cancel returns to the scanner", async () => {
     api.on("/api/books/lookup", { body: LOOKUP });
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
     const user = await scan();
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
@@ -1075,7 +1416,7 @@ describe("ScanPage", () => {
       body: { detail: "Book not found" },
     });
     api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
     const user = await scan();
     fireEvent.change(await screen.findByLabelText("Title *"), {
@@ -1110,11 +1451,41 @@ const lookedUpTitle = (rendered: OverSchema) => {
   return typeof title === "string" && DISTINCT.test(title) ? title : undefined;
 };
 
+describe("ScanPage's carried collection", () => {
+  it.each([
+    ["a member", false, ["Novels"]],
+    ["an admin", true, ["Novels", "Reference", "Rare", "Local history"]],
+  ])(
+    "offers %s only the collections they may file into",
+    async (_reader, isAdmin, offered) => {
+      api.on("/api/collections", {
+        body: [
+          makeCollection({ name: "Novels" }),
+          makeCollection({ name: "Reference", access: "reserved" }),
+          makeCollection({ name: "Rare", access: "approval" }),
+          makeCollection({ name: "Local history", access: "reading_room" }),
+        ],
+      });
+      api.on("/api/books/lookup", { body: LOOKUP });
+      renderWithProviders(<ScanPage accountId={ME} isAdmin={isAdmin} />);
+
+      await scan();
+
+      await screen.findByRole("option", { name: "Novels" });
+      const picker = screen.getByRole("combobox", { name: "Collection" });
+      const names = within(picker)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(names).toEqual([en["collections.none"], ...offered]);
+    },
+  );
+});
+
 describe("ScanPage and a book that starts private", () => {
   it("says on the form that the book is private because the last one was", async () => {
     rememberCarried(ME, { isPrivate: true });
     api.on("/api/books/lookup", { body: LOOKUP });
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
     await scan();
 
@@ -1131,7 +1502,7 @@ describe("ScanPage and a book that starts private", () => {
   it("says nothing of another member's last book", async () => {
     rememberCarried(SOMEBODY_ELSE, { isPrivate: true });
     api.on("/api/books/lookup", { body: LOOKUP });
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
     await scan();
 
@@ -1146,7 +1517,7 @@ describe("ScanPage and a book that starts private", () => {
     rememberCarried(ME, { isPrivate: true });
     api.on("/api/books/lookup", { body: LOOKUP });
     api.on("/api/books/scan", { body: makeBook({ id: 12 }) });
-    renderWithProviders(<ScanPage accountId={ME} />);
+    renderWithProviders(<ScanPage accountId={ME} isAdmin />);
 
     const user = await scan();
     await user.click(
@@ -1185,7 +1556,7 @@ describe("ScanPage over any answer the schema permits", () => {
         async (answers) => {
           try {
             const rendered = await overSchema(
-              <ScanPage accountId={ME} />,
+              <ScanPage accountId={ME} isAdmin />,
               answers,
               {
                 uses: [

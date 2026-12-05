@@ -1,0 +1,330 @@
+{
+  "$schema": "../schema/visibility.schema.json",
+  "domain": "visibility",
+  "cases": [
+    {
+      "id": "own-private-is-on-the-shelf",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": true, "trashed": false },
+      "expect": true,
+      "why": "A private book is visible to the account that added it. The ownership arm of the rule is what lets a member see their own private book at all."
+    },
+    {
+      "id": "another-members-private-is-absent",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": true, "trashed": false },
+      "expect": false,
+      "why": "A private book is visible to the account that added it and to nobody else. Missing this leaks with a 200 and no error, which is the failure the rule exists to prevent."
+    },
+    {
+      "id": "another-members-public-is-seen",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": false },
+      "expect": true,
+      "why": "A public book is on every member's shelf, whoever added it. An ownership test in place of the privacy test hides it."
+    },
+    {
+      "id": "a-public-book-with-no-adder-is-seen",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": null, "private": false, "trashed": false },
+      "expect": true,
+      "why": "A row with no recorded adder, as a harvest or an old import leaves, is public and on every shelf. A comparison against a null adder must not decide it."
+    },
+    {
+      "id": "a-private-book-with-no-adder-is-seen-by-nobody",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "admin" },
+      "view": "shelf",
+      "book": { "added_by": null, "private": true, "trashed": false },
+      "expect": false,
+      "why": "With no adder the ownership arm matches nobody, the admin included: an admin does not bypass the visibility predicate."
+    },
+    {
+      "id": "own-trashed-is-off-the-shelf",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": false, "trashed": true },
+      "expect": false,
+      "why": "The trashed check rides along with privacy, so a deleted book leaves every shelf, its adder's included. This is the case a naive implementation gets wrong."
+    },
+    {
+      "id": "another-members-trashed-public-is-off-the-shelf",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": true },
+      "expect": false,
+      "why": "A trashed public book is visible in the trash and nowhere else. Checking only privacy keeps it on every shelf."
+    },
+    {
+      "id": "own-trashed-is-in-the-trash",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "trash",
+      "book": { "added_by": "alice", "private": false, "trashed": true },
+      "expect": true,
+      "why": "The trash view is the shelf with the deleted arm turned over and nothing else changed, so a member's own deleted book is there to restore."
+    },
+    {
+      "id": "own-trashed-private-is-in-the-trash",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "trash",
+      "book": { "added_by": "alice", "private": true, "trashed": true },
+      "expect": true,
+      "why": "The ownership arm holds in the trash as on the shelf, so a member restores their own private book."
+    },
+    {
+      "id": "another-members-trashed-public-is-in-the-trash",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "trash",
+      "book": { "added_by": "bob", "private": false, "trashed": true },
+      "expect": true,
+      "why": "The trash view is not an ownership test: nothing records who deleted a row, and every member's trashed public books are in it."
+    },
+    {
+      "id": "another-members-trashed-private-is-not-in-the-trash",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "trash",
+      "book": { "added_by": "bob", "private": true, "trashed": true },
+      "expect": false,
+      "why": "Somebody else's private book stays invisible in the trash too. Reading the trash as every deleted row shows it."
+    },
+    {
+      "id": "a-book-on-the-shelf-is-not-in-the-trash",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "trash",
+      "book": { "added_by": "alice", "private": false, "trashed": false },
+      "expect": false,
+      "why": "The trash holds deleted books alone. A trash view that forgot to turn the deleted arm over lists the whole shelf."
+    },
+    {
+      "id": "library-mode-keeps-own-private-on-the-shelf",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": true, "trashed": false },
+      "expect": true,
+      "why": "Library mode changes which columns are drawn and publishes nothing, so a member's own private book stays on their shelf."
+    },
+    {
+      "id": "library-mode-hides-another-members-private",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": true, "trashed": false },
+      "expect": false,
+      "why": "A private book stays private in every mode, and that rule is not library mode's to change."
+    },
+    {
+      "id": "library-mode-keeps-another-members-public",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": false },
+      "expect": true,
+      "why": "The household answer, in library mode. A mode that narrowed a member's shelf to their own books would hide the library's stock."
+    },
+    {
+      "id": "an-admin-does-not-see-a-members-private-in-a-household",
+      "mode": "household",
+      "viewer": { "kind": "member", "account": "admin" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": true, "trashed": false },
+      "expect": false,
+      "why": "An admin does not bypass the visibility predicate in a listing: somebody else's private book is absent to an admin as to any member."
+    },
+    {
+      "id": "an-admin-does-not-see-a-members-private-in-library-mode",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "admin" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": true, "trashed": false },
+      "expect": false,
+      "why": "The same in library mode: the member shelf carries no admin arm, so an admin's listing is the member's rule."
+    },
+    {
+      "id": "an-admin-does-not-see-a-members-trashed-private",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "admin" },
+      "view": "trash",
+      "book": { "added_by": "bob", "private": true, "trashed": true },
+      "expect": false,
+      "why": "Nor in the trash: the admin's trash view is the member's, so another member's private deleted book is absent there."
+    },
+    {
+      "id": "an-admin-does-not-see-a-trashed-private-book-with-no-adder",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "admin" },
+      "view": "trash",
+      "book": { "added_by": null, "private": true, "trashed": true },
+      "expect": false,
+      "why": "An admin may delete for good a trashed book with no recorded adder (docs/data-model.md), but sees in the trash only what the member's rule shows, so that wider reach is not copied into the view."
+    },
+    {
+      "id": "a-trashed-public-book-with-no-adder-is-in-the-trash",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "admin" },
+      "view": "trash",
+      "book": { "added_by": null, "private": false, "trashed": true },
+      "expect": true,
+      "why": "The pair of the case above: a trashed public book with no recorded adder is in every member's trash, an admin's included."
+    },
+    {
+      "id": "an-admin-sees-their-own-private",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "admin" },
+      "view": "shelf",
+      "book": { "added_by": "admin", "private": true, "trashed": false },
+      "expect": true,
+      "why": "An admin is a member for this rule, ownership arm included, so their own private book is on their shelf."
+    },
+    {
+      "id": "a-reserved-collection-hides-nothing",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": false, "collection": "reserved" },
+      "expect": true,
+      "why": "A reserved collection is a handling mark on the shelf and not a secret: every member sees what is filed there, and the visibility rule does not read the mark."
+    },
+    {
+      "id": "a-reserved-collection-shows-the-public",
+      "mode": "library",
+      "viewer": { "kind": "public" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": false, "collection": "reserved" },
+      "expect": true,
+      "why": "Reserved governs lending and not sight, so a public book on a reserved shelf is in the public catalogue."
+    },
+    {
+      "id": "a-reserved-collection-opens-no-private-book",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": true, "trashed": false, "collection": "reserved" },
+      "expect": false,
+      "why": "Filing a private book on a shelf every member sees does not make it visible: the collection's mark widens nothing."
+    },
+    {
+      "id": "an-open-collection-opens-no-private-book",
+      "mode": "library",
+      "viewer": { "kind": "member", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": true, "trashed": false, "collection": "open" },
+      "expect": false,
+      "why": "The open mark is the reserved case's control: neither access mark reaches the visibility rule."
+    },
+    {
+      "id": "the-public-sees-a-public-book",
+      "mode": "library",
+      "viewer": { "kind": "public" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": false, "trashed": false },
+      "expect": true,
+      "why": "A reader with no account sees what is on the shelf and public. Whether anything is served at all is the publish switch's question, not this rule's."
+    },
+    {
+      "id": "the-public-does-not-see-a-private-book",
+      "mode": "library",
+      "viewer": { "kind": "public" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": true, "trashed": false },
+      "expect": false,
+      "why": "The public rule has no ownership arm at all, so no input can make a private book match. A private book never leaves the deployment."
+    },
+    {
+      "id": "the-public-does-not-see-a-trashed-book",
+      "mode": "library",
+      "viewer": { "kind": "public" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": false, "trashed": true },
+      "expect": false,
+      "why": "The trashed check rides along on the public rule as on the member's: a deleted public book is not in the published catalogue."
+    },
+    {
+      "id": "a-station-leaves-out-its-members-own-private",
+      "mode": "library",
+      "viewer": { "kind": "station", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": true, "trashed": false },
+      "expect": false,
+      "why": "A station is a shared device at a counter, so on a joined station's session the member's own private books are absent. Without the narrowing a station shows every private book its member does, with a 200."
+    },
+    {
+      "id": "a-station-shows-a-public-book",
+      "mode": "library",
+      "viewer": { "kind": "station", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": false },
+      "expect": true,
+      "why": "The station's narrowing only takes books away from its member's rule, so a public book stays."
+    },
+    {
+      "id": "a-station-does-not-see-another-members-private",
+      "mode": "library",
+      "viewer": { "kind": "station", "account": "alice" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": true, "trashed": false },
+      "expect": false,
+      "why": "The member's rule still applies whole under the station's narrowing, which is one more criterion rather than a second predicate."
+    },
+    {
+      "id": "a-stations-trash-leaves-out-its-members-own-private",
+      "mode": "library",
+      "viewer": { "kind": "station", "account": "alice" },
+      "view": "trash",
+      "book": { "added_by": "alice", "private": true, "trashed": true },
+      "expect": false,
+      "why": "A joined station's session narrows the trash view as it narrows the shelf, so a private deleted book is absent at the counter."
+    },
+    {
+      "id": "a-stations-trash-shows-a-trashed-public-book",
+      "mode": "library",
+      "viewer": { "kind": "station", "account": "alice" },
+      "view": "trash",
+      "book": { "added_by": "alice", "private": false, "trashed": true },
+      "expect": true,
+      "why": "The narrowing removes private books and nothing else, so the station's trash still holds a deleted public book."
+    },
+    {
+      "id": "a-lectern-sees-a-public-book",
+      "mode": "library",
+      "viewer": { "kind": "lectern" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": false },
+      "expect": true,
+      "why": "The catalogue in the building serves the public rows to every caller, so a public book is on the Lectern."
+    },
+    {
+      "id": "a-lectern-does-not-see-a-private-book",
+      "mode": "library",
+      "viewer": { "kind": "lectern" },
+      "view": "shelf",
+      "book": { "added_by": "alice", "private": true, "trashed": false },
+      "expect": false,
+      "why": "The Lectern reads the public rows whoever is signed in, so a station never browses its member's shelf and a private book is absent."
+    },
+    {
+      "id": "a-lectern-does-not-see-a-trashed-book",
+      "mode": "library",
+      "viewer": { "kind": "lectern" },
+      "view": "shelf",
+      "book": { "added_by": "bob", "private": false, "trashed": true },
+      "expect": false,
+      "why": "The public rule's trashed check, on the Lectern: a deleted book is off the catalogue in the building too."
+    }
+  ]
+}

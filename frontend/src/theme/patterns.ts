@@ -1,12 +1,15 @@
 /**
- * Wallpaper: eight William Morris repeats and eight decorated papers.
+ * Wallpaper: William Morris repeats, decorated papers, and ornament from other
+ * traditions.
  *
- * The second half are the papers a book is actually bound with: two marbled
- * sheets, three Japanese repeats, a Greek fret, an Insular plait and a Persian
- * marquetry field. They are here for the same reason the Morris repeats are,
- * and they pull the engine in the other direction: a Morris tile is grown along
- * curves and a decorated paper is set out on a lattice, so between them they
- * need both halves of what is below.
+ * The papers are the ones a book is actually bound with: marbled sheets,
+ * Japanese repeats, a Greek fret, an Insular plait, a Persian marquetry field
+ * and a Secession endpaper. They are here for the same reason the Morris
+ * repeats are, and they pull the engine in the other direction: a Morris tile
+ * is grown along curves and a decorated paper is set out on a lattice, so
+ * between them they need both halves of what is below. The other traditions,
+ * an Ottoman velvet, a Gothic diaper and a porcelain ground, are drawn from
+ * the same two halves.
  *
  * Drawn here rather than shipped as images, for three reasons. Morris designs
  * themselves are public domain (he died in 1896), but the high-resolution scans
@@ -18,7 +21,7 @@
  * The papers raise the same question and answer it more easily: every one of
  * them is a geometric construction from a living tradition, with no author to
  * have held a copyright in a rule for setting out circles on a lattice. What
- * each of the sixteen reproduces, and on what basis, is tabulated in
+ * each pattern reproduces, and on what basis, is tabulated in
  * `docs/theming.md`. Nothing here is traced from an image; each pattern is
  * written as a rule, and the rule is what follows.
  *
@@ -61,7 +64,7 @@
  * A layer states a **weight**, which is how far one of its marks should move
  * the page, in OKLab lightness. The opacity that reaches it is solved against
  * the palette's own ink and page. It has to be that way round: the ink follows
- * the palette, and one opacity over ten inks is ten different weights, measured
+ * the palette, and one opacity over many inks is as many weights, measured
  * 1.27x apart in light and 1.32x in dark across the seven palettes that shipped
  * when that was measured, which is the width of the whole budget the tile is
  * supposed to sit inside.
@@ -137,13 +140,15 @@ export interface Layer {
 /**
  * Which group a pattern belongs to.
  *
- * The split is editorial rather than technical: a Morris repeat is a wallpaper
- * and a decorated paper is what is pasted inside the board of a book. The
- * picker will show it as two headings; what it already does is scope the one
- * rule that cannot apply to both, in `patterns.test.ts`. A repeat is admitted
- * partly on how densely it is grown, and a plait grown densely is not a plait.
+ * The split is editorial rather than technical: a Morris repeat is a wallpaper,
+ * a decorated paper is what is pasted inside the board of a book, and an
+ * ornament is a repeat from another tradition that is neither, such as a
+ * velvet or a porcelain ground. The picker shows one heading per family. The
+ * split also scopes the one rule that cannot apply to all of them, in
+ * `patterns.test.ts`: a Morris repeat is admitted partly on how densely it is
+ * grown, and a plait grown densely is not a plait.
  */
-export type PatternFamily = "morris" | "papers";
+export type PatternFamily = "morris" | "papers" | "ornament";
 
 export interface Pattern {
   /** Stable id, used as the storage key and in tests. */
@@ -1041,6 +1046,66 @@ const ROSE_PETAL = "M0 0C4 -10 14 -14 22 -9C24 -5 24 5 22 9C14 14 4 10 0 0Z";
  */
 const RAY = "M0 0C7 -4 18 -4 26 0C18 4 7 4 0 0Z";
 
+/**
+ * The paired "tiger stripe" under Çintemani's three balls: two waves of a
+ * wavy line, 44px across. Open, because it is stroked.
+ */
+const STRIPE =
+  "M-22 0C-18.3 -5.3 -14.7 -5.3 -11 0C-7.3 5.3 -3.7 5.3 0 0" +
+  "C3.7 -5.3 7.3 -5.3 11 0C14.7 5.3 18.3 5.3 22 0";
+
+/**
+ * A heraldic fleur de lys: a lanceolate centre petal, two side petals curling
+ * out and back, a band across them and a three lobed foot.
+ *
+ * One outline rather than a subpath per part, because the measures read a
+ * motif's subpaths even and odd: two parts that overlap would be drawn as a
+ * hole where they meet. It is symmetric about the x axis, so nothing that
+ * places it needs a mirror.
+ */
+const FLEUR =
+  "M20 0C13 3 5 5 0 5C4 9 9 15 7 19C5 22 0 22 -3 18C-1 16 0 13 -1 10" +
+  "L-2 9L-6 9C-9 11 -14 13 -16 11C-13 8 -10 6 -8 4C-12 4 -16 2 -18 0" +
+  "C-16 -2 -12 -4 -8 -4C-10 -6 -13 -8 -16 -11C-14 -13 -9 -11 -6 -9" +
+  "L-2 -9L-1 -10C0 -13 -1 -16 -3 -18C0 -22 5 -22 7 -19C9 -15 4 -9 0 -5" +
+  "C5 -5 13 -3 20 0Z";
+
+/**
+ * Moser's heart, point along +x, faceted: straight edges where a drawn heart
+ * would curve, which is the Secession's hand rather than a simplification.
+ * 48px across and 43 long, about 1,290px2.
+ */
+const HEART =
+  "M22 0L-4 24L-14 22L-21 15L-21 7L-13 0L-21 -7L-21 -15L-14 -22L-4 -24Z";
+
+/**
+ * The two arms that hold the heart, as one band: up from below its point and
+ * out round both sides to a tip beside each lobe.
+ *
+ * One band and not two arms, for the same reason `FLEUR` is one outline, and
+ * because `place` rotates and scales but cannot reflect: a symmetric motif
+ * needs no mirror at all.
+ */
+const ARMS =
+  "M-24 -28C-16 -34 -6 -35 6 -33C22 -30 32 -14 32 0C32 14 22 30 6 33" +
+  "C-6 35 -16 34 -24 28C-14 29 -4 27 4 26C18 23 26 12 26 0" +
+  "C26 -12 18 -23 4 -26C-4 -27 -14 -29 -24 -28Z";
+
+/**
+ * A plum petal: a round lobe on a short claw, so a plum and not a rose.
+ *
+ * Narrow enough that five at 72 degrees leave paper between neighbours and
+ * round the centre: a prunus on cracked ice is read by its five separate
+ * petals, and petals that overlap fill in to a disc at the tile's own scale.
+ */
+const PLUM_PETAL =
+  "M3 0C4.5 -2.5 6 -4.5 9.5 -4.5C13 -4.5 15.5 -2.5 15.5 0" +
+  "C15.5 2.5 13 4.5 9.5 4.5C6 4.5 4.5 2.5 3 0Z";
+/** The stamens, as one dot in the paper ring the petals leave. */
+const PLUM_HEART =
+  "M-1.8 0C-1.8 -1 -1 -1.8 0 -1.8C1 -1.8 1.8 -1 1.8 0" +
+  "C1.8 1 1 1.8 0 1.8C-1 1.8 -1.8 1 -1.8 0Z";
+
 // ── The designs ───────────────────────────────────────────────────────────────
 
 /** A serpentine climbing the full height of a tile, returning to its own x. */
@@ -1386,7 +1451,7 @@ const MARIGOLD_SIZE = 300;
  * out only to x = 52, so with its mirror at x = 248 the tile carried one ogee
  * about the centre line and nothing at all at the edges: **68 columns of the
  * 300px tile were empty**, one contiguous run on the torus, and 77 columns sat
- * under a quarter of the tile mean. Every other tile of the sixteen has no
+ * under a quarter of the tile mean. Every other tile of the sixteen then had no
  * empty column or row at all, bar Meander's and Curl's own 11px mark gaps, and
  * the next thinnest column anywhere is Strawberry's at 0.086 of mean.
  *
@@ -1398,10 +1463,10 @@ const MARIGOLD_SIZE = 300;
  *
  * **Neither admission number could see this, and one of them rewarded it.** The
  * blur is 3.46px against a 68px void, so the tint measure never resolves it, and
- * Marigold scored the highest tint contrast of the sixteen, 1.749, partly
- * *because* a large empty region raises the variance the measure is built on; it
- * reads 1.526 now. Peak coverage asks only that a mark somewhere reaches full
- * weight.
+ * Marigold scored the highest tint contrast of the sixteen then shipped, 1.749,
+ * partly *because* a large empty region raises the variance the measure is
+ * built on; it reads 1.526 now. Peak coverage asks only that a mark somewhere
+ * reaches full weight.
  *
  * There is a third measure now, `widestEmptyRun` in `rasterise.ts`, asserted at
  * zero for this family. What took a round to get right is that it has **no
@@ -1431,10 +1496,10 @@ const MARIGOLD_SCROLL: Branch = [
  * Strawberry's stems. There is nothing wrong with that, and there was something
  * wrong with the shape it had, which sagged 2px over 150px: measured on the
  * ground layer alone, the widest 8px row band it inked ran to **1.000 of the
- * tile's width**, the only layer of the sixteen to do that, against 0.268 to
- * 0.547 for every other Morris ground. A stroke that crosses the tile at one
- * height is a rule ruled across the paper, which is the one thing a scrolling
- * turnover is not.
+ * tile's width**, the only layer of the sixteen then shipped to do that,
+ * against 0.268 to 0.547 for every other Morris ground. A stroke that crosses
+ * the tile at one height is a rule ruled across the paper, which is the one
+ * thing a scrolling turnover is not.
  *
  * What fixes it is arching rather than breaking, because the link is what closes
  * the ogee and a scrolling stem is what the design is made of. At this arch,
@@ -1988,6 +2053,366 @@ function curlLine(warp: (point: Point) => Point, y: number): string {
       .map((p) => `L${p}`)
       .join("")
   );
+}
+
+const CINTEMANI_SIZE = 240;
+/**
+ * Powdered rather than grown: one unit on open ground, staggered so the rows
+ * interlock. Every other tile in the set is an all over field, and this is the
+ * one whose ground is meant to show.
+ */
+const CINTEMANI_PITCH = { x: 80, y: 60 };
+/**
+ * The three balls, at the corners of an equilateral triangle of side 24,
+ * apex up, lifted 8px so the stripes beneath them fit the cell.
+ */
+const CINTEMANI_BALLS: Point[] = [0, 1, 2].map((index): Point => {
+  const angle = ((-90 + 120 * index) * Math.PI) / 180;
+  const radius = 24 / Math.sqrt(3);
+  return [radius * Math.cos(angle), radius * Math.sin(angle) - 8];
+});
+/** How far below the unit's centre each of the two stripes runs. */
+const CINTEMANI_STRIPES = [18, 27];
+/**
+ * A ring and a smaller disc set off centre inside it, which is the crescent
+ * and pearl the velvets draw. The radii must differ: at one radius the two
+ * would intern as one shape drawn at two weights, legal and misleading.
+ */
+const CINTEMANI_RING = arcPath(9.5, 0, 360);
+const CINTEMANI_PEARL = arcPath(5, 0, 360) + "Z";
+const CINTEMANI_PEARL_SHIFT = 2;
+
+/** One unit drawn at every staggered Çintemani cell. */
+function cintemaniField(unit: (x: number, y: number) => string): string {
+  return lattice(CINTEMANI_SIZE, CINTEMANI_PITCH, ({ x, y }) => unit(x, y), {
+    stagger: true,
+  });
+}
+
+const FLEUR_SIZE = 240;
+const FLEUR_PITCH = 60;
+/**
+ * Pugin's lattice: where the stems cross, and the lozenges between them.
+ *
+ * A crossing is every point of the 60px grid whose two indices sum even, and a
+ * lozenge centre every one that sums odd, which on a 240 tile is eight of each.
+ */
+const FLEUR_GRID = [0, 1, 2, 3].flatMap((i) =>
+  [0, 1, 2, 3].map((j): [Point, boolean] => [
+    [i * FLEUR_PITCH, j * FLEUR_PITCH],
+    (i + j) % 2 === 0,
+  ]),
+);
+const FLEUR_CROSSINGS = FLEUR_GRID.filter(([, even]) => even).map(([at]) => at);
+const FLEUR_LOZENGES = FLEUR_GRID.filter(([, even]) => !even).map(([at]) => at);
+
+/**
+ * A stem from one crossing to the next, bowed one way and then the other so it
+ * is a shallow ogee rather than a ruled line: Pugin's 1848 Westminster paper
+ * carries its fleurs between ogee stems.
+ */
+function ogee(from: Point, to: Point, bow: number): Branch {
+  const [x0, y0] = from;
+  const dx = to[0] - x0;
+  const dy = to[1] - y0;
+  const length = Math.hypot(dx, dy);
+  const nx = (-dy / length) * bow;
+  const ny = (dx / length) * bow;
+  return [
+    [
+      from,
+      [x0 + dx / 3 + nx, y0 + dy / 3 + ny],
+      [x0 + (2 * dx) / 3 - nx, y0 + (2 * dy) / 3 - ny],
+      to,
+    ],
+  ];
+}
+
+/**
+ * Two stems out of every crossing, down right and up right. Each crossing's
+ * other two are its neighbours' first two, so the sixteen edges are each
+ * written once. Every stem runs at 45 degrees, so none can lie under a line
+ * of text as a rule.
+ */
+const FLEUR_STEMS: Branch[] = FLEUR_CROSSINGS.flatMap(([x, y]) => [
+  ogee([x, y], [x + FLEUR_PITCH, y + FLEUR_PITCH], 7),
+  ogee([x, y], [x + FLEUR_PITCH, y - FLEUR_PITCH], 7),
+]);
+
+const STERNBLUME_SIZE = 240;
+/** The hearts, in a half drop: two to a row, the second row shifted half. */
+const STERNBLUME_PITCH = { x: 120, y: 120 };
+
+/** One unit drawn at every Sternblume cell, in the half drop. */
+function sternblumeField(unit: (x: number, y: number) => string): string {
+  return lattice(STERNBLUME_SIZE, STERNBLUME_PITCH, ({ x, y }) => unit(x, y), {
+    stagger: true,
+  });
+}
+
+/**
+ * The six pointed star of the name, in the gap beside each heart.
+ *
+ * Isolated rather than joined into the plate's triangle lattice, which would
+ * be Asanoha's mesh a second time.
+ */
+const STERNBLUME_STAR = starPath(6, 18, 10.4);
+/** A hexagon ring in the gap below each heart. */
+const STERNBLUME_HEXAGON =
+  "M" +
+  hexagon(10)
+    .map(([x, y]) => `${round(x)} ${round(y)}`)
+    .join("L") +
+  "Z";
+
+const ICE_SIZE = 240;
+
+/** One straight crack, from end to end. */
+export type Crack = [Point, Point];
+
+/**
+ * The cracks that divide the ground into its large plates: an irregular net of
+ * twelve, meeting three at a time.
+ *
+ * A crack that crosses the seam is written once, with one end outside the
+ * tile, and the nine offsets draw its other half.
+ */
+const ICE_PRIMARY: Crack[] = [
+  [
+    [-8, 28],
+    [6, 92],
+  ],
+  [
+    [128, 14],
+    [112, 104],
+  ],
+  [
+    [70, 132],
+    [52, 226],
+  ],
+  [
+    [170, 150],
+    [186, 212],
+  ],
+  [
+    [52, -14],
+    [128, 14],
+  ],
+  [
+    [112, 104],
+    [70, 132],
+  ],
+  [
+    [70, 132],
+    [6, 92],
+  ],
+  [
+    [-8, 28],
+    [52, -14],
+  ],
+  [
+    [186, -28],
+    [232, 28],
+  ],
+  [
+    [246, 92],
+    [170, 150],
+  ],
+  [
+    [170, 150],
+    [112, 104],
+  ],
+  [
+    [128, 14],
+    [186, -28],
+  ],
+];
+
+/**
+ * The finer cracks inside each plate: three from a point and one across a
+ * corner, which splits a plate into four cells. A secondary crack ends on a
+ * primary and never crosses one, which is what makes the two read as a
+ * hierarchy rather than as one net.
+ */
+const ICE_SECONDARY: Crack[] = [
+  [
+    [62, 64],
+    [28, 2.8],
+  ],
+  [
+    [62, 64],
+    [90, 0],
+  ],
+  [
+    [62, 64],
+    [54, 122],
+  ],
+  [
+    [120, 59],
+    [80.5, 125],
+  ],
+  [
+    [172, 70],
+    [157, -7],
+  ],
+  [
+    [172, 70],
+    [220.5, 14],
+  ],
+  [
+    [172, 70],
+    [155.5, 138.5],
+  ],
+  [
+    [236.2, 47.2],
+    [208, 121],
+  ],
+  [
+    [-4, 176],
+    [31.6, 108],
+  ],
+  [
+    [-4, 176],
+    [-20.6, 112.3],
+  ],
+  [
+    [-4, 176],
+    [7, 257.5],
+  ],
+  [
+    [-62, 181],
+    [-31, 240],
+  ],
+  [
+    [124, 176],
+    [126.5, 115.5],
+  ],
+  [
+    [124, 176],
+    [71, 233],
+  ],
+  [
+    [124, 176],
+    [151.2, 237.2],
+  ],
+  [
+    [97.3, 113.8],
+    [61, 179],
+  ],
+];
+
+/** The plum blossoms, inside the cells and now and then over a crack. */
+const ICE_BLOSSOMS: At[] = [
+  { x: 60, y: 24, r: 0, s: 1.35 },
+  { x: 22, y: 64, r: 30, s: 1.15 },
+  { x: 98, y: 80, r: 50, s: 1.35 },
+  { x: 196, y: 40, r: 10, s: 1.15 },
+  { x: 150, y: 92, r: 40, s: 1.35 },
+  { x: 10, y: 210, r: 20, s: 1.35 },
+  { x: 132, y: 206, r: 60, s: 1.15 },
+  { x: 210, y: 170, r: 5, s: 1.35 },
+];
+
+/** How near a crack an end must land to be on it, in px. */
+const ICE_REACH = 0.5;
+/** No crack lies nearer horizontal than this, so none reads as a rule. */
+const ICE_LEVEL = Math.sin((15 * Math.PI) / 180);
+/** Itself and its eight neighbours, as offsets. */
+const ICE_SHIFTS: Point[] = [-1, 0, 1].flatMap((column) =>
+  [-1, 0, 1].map((row): Point => [column * ICE_SIZE, row * ICE_SIZE]),
+);
+
+/**
+ * Refuses a crack network that is not ice, at module load.
+ *
+ * Three rules, each one a defect a hand edit to the data makes silently: an
+ * end that stops in mid air, which ice never does; a crack within 15 degrees
+ * of horizontal, which reads as a rule under a line of text; and a secondary
+ * crack crossing a primary, which flattens the hierarchy. All three are
+ * measured on the torus, against every crack's nine copies.
+ *
+ * What it does not check is the size of the cells, 30 to 90px across, which
+ * needs the faces of the net rather than its edges. That was measured when the
+ * data was written.
+ */
+export function refuseLooseIce(primary: Crack[], secondary: Crack[]): void {
+  const all = [...primary, ...secondary];
+  for (const crack of all) {
+    const [[x0, y0], [x1, y1]] = crack;
+    if (Math.abs(y1 - y0) < Math.hypot(x1 - x0, y1 - y0) * ICE_LEVEL) {
+      throw new Error(`ice crack from ${x0},${y0} lies too near level`);
+    }
+    for (const end of crack) refuseLooseEnd(end, crack, all);
+  }
+  for (const crack of secondary) {
+    for (const against of primary) refuseCrossing(crack, against);
+  }
+}
+
+/** Throws unless `end` lies on some crack other than `own`. */
+function refuseLooseEnd(end: Point, own: Crack, all: Crack[]): void {
+  const on = all.some((crack) =>
+    ICE_SHIFTS.some(
+      ([dx, dy]) =>
+        (crack !== own || dx !== 0 || dy !== 0) &&
+        distanceToCrack(end, crack, dx, dy) < ICE_REACH,
+    ),
+  );
+  if (!on) throw new Error(`ice crack ends in mid air at ${end[0]},${end[1]}`);
+}
+
+/** Throws where `crack` crosses any copy of `against`, rather than ending on it. */
+function refuseCrossing(crack: Crack, against: Crack): void {
+  for (const [dx, dy] of ICE_SHIFTS) {
+    const moved: Crack = [
+      [against[0][0] + dx, against[0][1] + dy],
+      [against[1][0] + dx, against[1][1] + dy],
+    ];
+    if (straddles(crack, moved) && straddles(moved, crack)) {
+      throw new Error(`ice crack from ${crack[0][0]},${crack[0][1]} crosses`);
+    }
+  }
+}
+
+/**
+ * Whether the two ends of `crack` lie on opposite sides of the line through
+ * `line`, each by more than `ICE_REACH`. An end on the line is a junction,
+ * not a crossing.
+ */
+function straddles(crack: Crack, line: Crack): boolean {
+  const [[ax, ay], [bx, by]] = line;
+  const length = Math.hypot(bx - ax, by - ay);
+  const side = ([x, y]: Point) =>
+    ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / length;
+  const first = side(crack[0]);
+  const second = side(crack[1]);
+  return (
+    Math.min(Math.abs(first), Math.abs(second)) > ICE_REACH &&
+    first * second < 0
+  );
+}
+
+/** Distance from `point` to `crack` moved by `dx`, `dy`. */
+function distanceToCrack(
+  point: Point,
+  crack: Crack,
+  dx: number,
+  dy: number,
+): number {
+  const [[ax, ay], [bx, by]] = crack;
+  const [x0, y0] = [ax + dx, ay + dy];
+  const [ex, ey] = [bx - ax, by - ay];
+  const along =
+    ((point[0] - x0) * ex + (point[1] - y0) * ey) / (ex * ex + ey * ey);
+  const t = Math.max(0, Math.min(1, along));
+  return Math.hypot(point[0] - (x0 + ex * t), point[1] - (y0 + ey * t));
+}
+
+refuseLooseIce(ICE_PRIMARY, ICE_SECONDARY);
+
+/** Every crack in a list as one path, each its own subpath. */
+function crackPath(cracks: Crack[]): string {
+  return `<path d="${cracks.map(([a, b]) => segment(a, b)).join("")}"/>`;
 }
 
 interface PatternSpec {
@@ -2747,6 +3172,153 @@ export const PATTERNS: Pattern[] = [
       ];
     },
   }),
+  define({
+    id: "sternblume",
+    name: "Sternblume",
+    family: "papers",
+    size: STERNBLUME_SIZE,
+    build: (m) => {
+      // Moser's 1901 endpaper, and the one member of this family that is an
+      // endpaper by name. Every placement is upright, so the motifs written
+      // along +x are turned a quarter onto their points.
+      return [
+        {
+          weight: "ground",
+          body: stroked(
+            sternblumeField(
+              (x, y) =>
+                place(m.id(STERNBLUME_STAR), x + 60, y, 0, 1) +
+                place(m.id(STERNBLUME_HEXAGON), x, y + 60, 0, 1),
+            ),
+            2.2,
+          ),
+        },
+        {
+          weight: "foliage",
+          body: filled(
+            sternblumeField((x, y) => place(m.id(ARMS), x, y, 90, 1)),
+          ),
+        },
+        {
+          weight: "bloom",
+          body: filled(
+            sternblumeField((x, y) => place(m.id(HEART), x, y, 90, 1)),
+          ),
+        },
+      ];
+    },
+  }),
+  define({
+    id: "cintemani",
+    name: "Çintemani",
+    family: "ornament",
+    size: CINTEMANI_SIZE,
+    build: (m) => {
+      const balls = (shape: string, shift: number) =>
+        cintemaniField((x, y) =>
+          CINTEMANI_BALLS.map(([bx, by]) =>
+            place(m.id(shape), x + bx + shift, y + by - shift, 0, 1),
+          ).join(""),
+        );
+      return [
+        {
+          weight: "ground",
+          body: stroked(
+            cintemaniField((x, y) =>
+              CINTEMANI_STRIPES.map((below) =>
+                place(m.id(STRIPE), x, y + below, 0, 1),
+              ).join(""),
+            ),
+            2.7,
+          ),
+        },
+        {
+          weight: "foliage",
+          body: stroked(balls(CINTEMANI_RING, 0), 2.3, "{bloom}"),
+        },
+        {
+          weight: "bloom",
+          body: filled(balls(CINTEMANI_PEARL, CINTEMANI_PEARL_SHIFT)),
+        },
+      ];
+    },
+  }),
+  define({
+    id: "fleur",
+    name: "Fleur de Lys",
+    family: "ornament",
+    size: FLEUR_SIZE,
+    build: (m) => [
+      { weight: "ground", body: stems(FLEUR_STEMS, 2.2) },
+      {
+        // No jitter, and that is the design rather than an omission: Pugin's
+        // flat Gothic is regular, and the regularity is what separates it
+        // from Morris's naturalism grown on the same engine.
+        weight: "foliage",
+        body:
+          filled(
+            grow(m, FLEUR_STEMS, {
+              shape: ROUND_LEAF,
+              spacing: 48,
+              lean: 60,
+              scale: 0.5,
+              inset: 0.2,
+            }),
+          ) +
+          // A quatrefoil at each crossing, its petals between the stems.
+          filled(
+            FLEUR_CROSSINGS.map(([x, y]) =>
+              radial(
+                m,
+                ROSE_PETAL,
+                { x, y, r: 45 },
+                {
+                  count: 4,
+                  spread: 90,
+                  scale: 0.45,
+                },
+              ),
+            ).join(""),
+          ),
+      },
+      {
+        weight: "bloom",
+        body: filled(
+          scatter(
+            m,
+            FLEUR,
+            FLEUR_LOZENGES.map(([x, y]) => ({ x, y, r: -90, s: 0.9 })),
+          ),
+        ),
+      },
+    ],
+  }),
+  define({
+    id: "ice",
+    name: "Cracked Ice",
+    family: "ornament",
+    size: ICE_SIZE,
+    build: (m) => [
+      { weight: "ground", body: stroked(crackPath(ICE_SECONDARY), 2) },
+      {
+        weight: "foliage",
+        body: stroked(crackPath(ICE_PRIMARY), 2.8, "{bloom}"),
+      },
+      {
+        weight: "bloom",
+        body: filled(
+          ICE_BLOSSOMS.map(
+            (at) =>
+              radial(m, PLUM_PETAL, at, {
+                count: 5,
+                spread: 72,
+                scale: [1, 0.9],
+              }) + place(m.id(PLUM_HEART), at.x, at.y, 0, at.s ?? 1),
+          ).join(""),
+        ),
+      },
+    ],
+  }),
 ];
 
 /**
@@ -2754,13 +3326,13 @@ export const PATTERNS: Pattern[] = [
  *
  * These are OKLab lightness deltas: how far one mark of that layer moves the
  * page it sits on. They were opacities until the ink started following the
- * palette, and then they could not be, because one alpha over ten inks is ten
- * weights. Measured at the shipped alphas the mean tile weight ran 1.27x apart
- * in light and 1.32x in dark, against a budget band 1.31x wide: the palette
- * alone consumed the whole budget, and the dimmer inks landed up to 30% under
- * target in dark. That measurement was taken across the seven palettes that
- * shipped then, and is left attached to seven rather than restated over ten,
- * because nobody has re-run it.
+ * palette, and then they could not be, because one alpha over many inks is as
+ * many weights. Measured at the shipped alphas the mean tile weight ran 1.27x
+ * apart in light and 1.32x in dark, against a budget band 1.31x wide: the
+ * palette alone consumed the whole budget, and the dimmer inks landed up to 30%
+ * under target in dark. That measurement was taken across the seven palettes
+ * that shipped then, and is left attached to seven rather than restated over
+ * the catalogue, because nobody has re-run it.
  *
  * Solving the alpha from the weight instead takes that spread to 1.052x in
  * light and 1.030x in dark, and what is left is not the palette: in continuous
@@ -2788,16 +3360,16 @@ const TARGETS: Record<ResolvedTheme, Record<LayerWeight, number>> = {
  * Not the weight ceiling: that is `TARGETS`, and it is the same perceptual
  * number for every palette. This is the guard on what an ink is allowed to
  * spend reaching it, and it binds only where the ink is so close to its own
- * page that no reasonable alpha gets there. The highest solve across the twenty
- * palette-modes is **still** Solarized dark's bloom at 0.2082, recounted
- * against all ten palettes when the eighth, ninth and tenth landed, so at 0.30
- * this catches an ink that is genuinely unusable rather than one that is merely
+ * page that no reasonable alpha gets there. The highest solve across every
+ * palette mode is **still** Solarized dark's bloom at 0.2082, recounted
+ * against the whole catalogue each time a palette landed, so at 0.30 this
+ * catches an ink that is genuinely unusable rather than one that is merely
  * dim.
  *
  * It replaced a flat 0.15, which was the right number while the alpha was the
- * instrument and is the wrong one now: seven of the ten palettes need more than
- * 0.15 in dark to reach a weight Endpaper reaches at 0.1322, and the dark
- * ground alpha alone runs 0.0720 (Ayu) to 0.1093 (Rose Pine).
+ * instrument and is the wrong one now: a weight Endpaper reaches at 0.1322 in
+ * dark costs Solarized 0.2082, so a flat 0.15 refuses a shipped palette, and
+ * the dark ground alpha alone runs 0.0720 (Ayu) to 0.1093 (Rose Pine).
  */
 const ALPHA_CEILING = 0.3;
 

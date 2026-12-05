@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -154,11 +155,17 @@ class TestUnhandledExceptions:
         def boom() -> None:
             raise RuntimeError("a secret internal detail")
 
+        @main.app.get("/boom-test/{token}", include_in_schema=False)
+        def boom_with_a_token(token: str) -> None:
+            raise RuntimeError("a secret internal detail")
+
         try:
             yield
         finally:
             main.app.routes[:] = [
-                route for route in main.app.routes if getattr(route, "path", None) != "/boom-test"
+                route
+                for route in main.app.routes
+                if getattr(route, "path", None) not in ("/boom-test", "/boom-test/{token}")
             ]
 
     def test_returns_500_without_the_traceback(self, client, exploding_route):
@@ -187,6 +194,22 @@ class TestUnhandledExceptions:
 
         # The detail has to go somewhere, or the bug is invisible to operators.
         assert any("Unhandled error" in record.message for record in caplog.records)
+
+    def test_the_failure_names_the_route_template_never_a_token_in_the_path(
+        self, client, exploding_route, caplog
+    ):
+        from fastapi.testclient import TestClient
+
+        import main
+
+        with TestClient(main.app, raise_server_exceptions=False) as safe_client:
+            safe_client.get("/boom-test/capability-0f3a", headers=JSON)
+
+        (crash,) = [
+            record.getMessage() for record in caplog.records if "Unhandled error" in record.getMessage()
+        ]
+        assert "capability-0f3a" not in crash
+        assert "GET /boom-test/{token}" in crash
 
 
 class _Counted(BaseModel):
@@ -455,6 +478,42 @@ def _free_port() -> int:
         return int(probe.getsockname()[1])
 
 
+#: How long a starting server may write nothing before it is called hung.
+#: **A bound on silence, not on the start.** The server runs the whole
+#: migration chain before it listens and logs a line a revision, so a start
+#: slowed by a loaded node keeps writing and is waited for, up to the suite's
+#: own per test `--timeout`. A fixed 60 s from launch failed this test twice in
+#: merged gates on a node loaded by a full suite, and it passed alone every time.
+_SILENT_FOR = 60
+
+
+def _answer_once_started(server: subprocess.Popen[bytes], log: Path, url: str) -> httpx.Response | None:
+    """The server's answer to `url`, asked until it listens.
+
+    None once it has exited, written nothing for `_SILENT_FOR` seconds while
+    not yet listening, or not answered within the read timeout; the caller's
+    assertion then carries its log.
+
+    **Only a refused connection is asked again.** Once the server listens, a
+    request that times out may have been served, and asking again would log
+    the error twice, which is the failure this test exists to catch."""
+    heard, written = time.monotonic(), 0
+    while server.poll() is None:
+        try:
+            return httpx.get(url, headers=JSON, timeout=httpx.Timeout(60, connect=5))
+        except httpx.ConnectError:
+            pass
+        except httpx.ReadTimeout:
+            return None
+        size = log.stat().st_size
+        if size != written:
+            heard, written = time.monotonic(), size
+        elif time.monotonic() - heard > _SILENT_FOR:
+            return None
+        time.sleep(0.2)
+    return None
+
+
 class TestTheServerLogsAValidation500Once:
     """The bar on the shipped start command, which `TestClient` cannot see:
     it has no uvicorn, and uvicorn is what logged the second copy."""
@@ -491,21 +550,11 @@ class TestTheServerLogsAValidation500Once:
                 start_new_session=True,
             )
         try:
-            answer = None
-            deadline = time.monotonic() + 60
             # Passed through the suite's own router, which refuses every
             # request nobody mocked: this one is the point.
             with respx.mock(assert_all_called=False) as router:
                 router.route(host="127.0.0.1").pass_through()
-                while answer is None and time.monotonic() < deadline:
-                    try:
-                        answer = httpx.get(
-                            f"http://127.0.0.1:{port}/invalid-response-test",
-                            headers=JSON,
-                            timeout=5,
-                        )
-                    except httpx.TransportError:
-                        time.sleep(0.2)
+                answer = _answer_once_started(server, log, f"http://127.0.0.1:{port}/invalid-response-test")
         finally:
             # The group, so nothing the server started outlives the test.
             if server.poll() is None:

@@ -19,14 +19,26 @@ which frame it claims, not that the claim is true.
 
 import importlib
 import inspect
-import pkgutil
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any, cast
 
 from pydantic import BaseModel, PlainSerializer, TypeAdapter
 
 import main
 import schemas
+from tests.corpus import application_modules
+
+#: Read by the suite runner's tree guards mode, so a branch changing a schema module
+#: runs this file: it sits below `tests/`, where the mode's match by basename does not
+#: reach, and a naive datetime one branch added was caught only at the merged gate.
+TREE_GUARDS = {
+    "TestEveryPublishedDatedFieldCarriesAnOffset": ("application_modules",),
+    "TestNothingDatedEscapesTheWalk": ("application_modules",),
+}
+
+#: The directory holding the `schemas` package, so a walked path names its module.
+BACKEND = Path(schemas.__file__).resolve().parent.parent
 
 #: The value pushed through every field. Naive, because that is what a column
 #: hands the serialiser, and a value already carrying an offset would pass on
@@ -87,10 +99,11 @@ def _declared_formats_deep(node: Any) -> list[str]:
 def _models_under_the_schemas_package() -> dict[type[BaseModel], str]:
     """Every pydantic model the schema package defines or re-exports.
 
-    `pkgutil` over `schemas.__path__` rather than a file list, for the reason
-    `tests/test_house_rules.py` gives at its own walk of this package: a model
-    can be declared in any module there and an inclusion list of one file is
-    what goes stale.
+    A walk of the application's modules under `schemas/` rather than a file
+    list, for the reason `tests/test_house_rules.py` gives at its own walk of
+    this package: a model can be declared in any module there and an inclusion
+    list of one file is what goes stale. Through `tests.corpus`, so the walk is
+    declared in `TREE_GUARDS` above.
 
     **The count this returns is not load bearing and no arm reads it.** It moves
     with what has already been imported, because `vars()` sees a module's
@@ -99,8 +112,11 @@ def _models_under_the_schemas_package() -> dict[type[BaseModel], str]:
     the population; the models are how they are reached.
     """
     found: dict[type[BaseModel], str] = {}
-    for info in pkgutil.iter_modules(schemas.__path__):
-        module = importlib.import_module(f"schemas.{info.name}")
+    for path in application_modules(BACKEND):
+        relative = path.relative_to(BACKEND)
+        if relative.parts[0] != schemas.__name__ or relative.name == "__init__.py":
+            continue
+        module = importlib.import_module(".".join(relative.with_suffix("").parts))
         for _name, obj in vars(module).items():
             if inspect.isclass(obj) and issubclass(obj, BaseModel) and obj is not BaseModel:
                 found[obj] = obj.__name__

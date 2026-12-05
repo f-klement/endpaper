@@ -16,35 +16,58 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Final
 
 import pytest
-from sqlalchemy import text, update
-from sqlalchemy.exc import DBAPIError, IntegrityError, InvalidRequestError
+from httpx import Response
+from sqlalchemy import event, select, text, update
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError, IntegrityError, NoResultFound
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+import cover_store
+import covers
 import database
 import folding
 import importing
+import lending
 import marc
 import recognition
 from catalogue import Heading, Link, Record
 from classifications import add_headings
 from database import engine, server_fields
-from enums import ClassificationScheme
+from enums import ClassificationScheme, HoldState, LoanRequestStatus
 from errors import MetAnotherChange
 from importing import Import, MarcImport, OpdsImport
-from models import MAX_ONLINE_LINKS_PER_BOOK, Book, Classification, OnlineLink, UserBook
+from models import (
+    MAX_ONLINE_LINKS_PER_BOOK,
+    Book,
+    Classification,
+    CoverImage,
+    Hold,
+    Instance,
+    Loan,
+    LoanRequest,
+    OnlineLink,
+    Patron,
+    Pickup,
+    UserBook,
+)
 from schemas import MAX_CLASSIFICATIONS_PER_BOOK
 from schemas.classification import ClassificationIn
 from tests import test_folding
+from tests.helpers import JPEG_BYTES, PNG_BYTES
+from tests.routers.test_books_cover_images import _images_of, _shelve
+from tests.routers.test_books_cover_images import _upload as _upload_cover_image
 from tests.routers.test_imports import csv_bytes, goodreads_row
 from tests.routers.test_imports import upload as upload_csv
 from tests.routers.test_imports_marc import collection, field, library_mode, link_field, record, upload
+from tests.routers.test_loans import _ask_to_lend, _on_an_approval_shelf
 from tests.test_importing import catalogued, held, one_marc_file, parse, row
+from tests.test_lending import _a_patron, _a_title, _placing, _waiting_hold, now
 
 if engine.dialect.name != "postgresql":
     pytest.skip(
@@ -86,6 +109,174 @@ class TestHoldingABooksCeilingsTakesNoSharedLockSlotPerBook:
             session.rollback()
 
 
+class TestHoldingAnItemHoldsItsInstance:
+    """The headings, identifiers and links hang off the instance, so their
+    ceilings count per instance: two copies each holding only their own row
+    both counted seven and both added one."""
+
+    def test_a_copy_of_the_same_title_waits_for_the_holder(self, db):
+        """The waiting side gives up after a second, so a sibling that is not
+        held fails this with no error rather than hanging the run."""
+        first = Book(title="Mort")
+        db.add(first)
+        db.flush()
+        second = Book(instance=first.instance)
+        db.add(second)
+        db.commit()
+
+        with Session(bind=engine) as holding, Session(bind=engine) as waiting:
+            assert database.hold_book_ceilings(holding, first.id)
+            waiting.execute(text("SET LOCAL lock_timeout = '1s'"))
+            with pytest.raises(DBAPIError):
+                database.hold_book_ceilings(waiting, second.id)
+            waiting.rollback()
+            holding.rollback()
+
+    def test_the_holder_writes_a_copys_row_while_the_copy_waits_and_both_finish(self, db):
+        """The heading's commit stamps every item of the instance
+        (`harvest._stamp_the_items_of`), an UPDATE on the copy's row. Held item
+        first, the waiting side held the copy's row while it waited on the
+        instance, and Postgres aborted one of the two for the deadlock."""
+        first = Book(title="Mort")
+        db.add(first)
+        db.flush()
+        second = Book(instance=first.instance)
+        db.add(second)
+        db.commit()
+        first_id, second_id = first.id, second.id
+
+        def hold_the_copy() -> bool:
+            with Session(bind=engine) as waiting:
+                held = database.hold_book_ceilings(waiting, second_id)
+                waiting.rollback()
+                return held
+
+        with ThreadPoolExecutor(max_workers=1) as pool, Session(bind=engine) as holding:
+            book = holding.get(Book, first_id)
+            assert book is not None
+            add_headings(book, [ClassificationIn(scheme=ClassificationScheme.DDC, number="823")], holding)
+            waited = pool.submit(hold_the_copy)
+            _until_another_session_waits_on_this_one(holding)
+            holding.commit()
+
+            assert waited.result(timeout=_RACE_BOUND_SECONDS) is True
+
+
+class TestADescriptionEditBesideASiblingsHolderFinishes:
+    """An edit of the shared description stamps every item of the instance and
+    then writes the instance. Stamped before the instance was held, the editor
+    held sibling Y while a holder of Y held the instance and waited on Y, the
+    editor's `UPDATE instances` waited on the holder, and Postgres aborted one:
+    a 500 on the edit."""
+
+    def test_the_edit_and_the_hold_both_finish(self, client, admin, db):
+        owner = admin["user"]["id"]
+        first = Book(title="Mort", added_by_user_id=owner)
+        db.add(first)
+        db.flush()
+        second = Book(instance=first.instance, added_by_user_id=owner)
+        db.add(second)
+        db.commit()
+        first_id, second_id = first.id, second.id
+
+        def hold_the_copy() -> bool:
+            with Session(bind=engine) as waiting:
+                held = database.hold_book_ceilings(waiting, second_id)
+                waiting.rollback()
+                return held
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holds: list[Future[bool]] = []
+
+            def let_the_holder_in(_mapper: object, connection: Connection, _target: object) -> None:
+                # Once, after the stamp and before the editor's `UPDATE instances`.
+                if not holds:
+                    holds.append(pool.submit(hold_the_copy))
+                    _until_another_session_waits_on_this_one(connection)
+
+            event.listen(Instance, "before_update", let_the_holder_in)
+            try:
+                res = client.patch(
+                    f"/api/books/{first_id}", json={"title": "Mort, revised"}, headers=admin["headers"]
+                )
+            finally:
+                event.remove(Instance, "before_update", let_the_holder_in)
+
+            assert (res.status_code, holds[0].result(timeout=_RACE_BOUND_SECONDS)) == (200, True)
+
+
+class TestAWriterOfSeveralItemsBesideASiblingsHolderFinishes:
+    """A flush writing items X and then Y of one instance, as a bulk door's and
+    a tag rename's do, took X with no instance held. A holder of Y held the
+    instance, took Y and waited on X for its sibling stamp; the writer then
+    waited on Y and Postgres aborted one, a 500 on routes outside
+    `errors.a_lost_race_answers_409`. Every flush now holds its instances first
+    (`harvest._before_flush`), so the holder waits on the instance instead."""
+
+    def test_the_writer_and_the_heading_holder_both_finish(self, db):
+        first = Book(title="Mort")
+        db.add(first)
+        db.flush()
+        second = Book(instance=first.instance)
+        db.add(second)
+        db.commit()
+        first_id, second_id = first.id, second.id
+
+        def add_a_heading_to_the_copy() -> None:
+            with Session(bind=engine) as holding:
+                copy = holding.get(Book, second_id)
+                assert copy is not None
+                add_headings(copy, [ClassificationIn(scheme=ClassificationScheme.DDC, number="823")], holding)
+                holding.commit()
+
+        with ThreadPoolExecutor(max_workers=1) as pool, Session(bind=engine) as writer:
+            _relocate(writer, first_id)
+            added = pool.submit(add_a_heading_to_the_copy)
+            _until_another_session_waits_on_this_one(writer)
+            _relocate(writer, second_id)
+            writer.commit()
+
+            added.result(timeout=_RACE_BOUND_SECONDS)
+
+
+class TestABulkDoorHoldsItsSelectionsInstancesFirst:
+    """An autoflush between two Books of a selection holds each Book's instance
+    in its own flush, two ascending runs that together are not the one lock
+    order, so the door holds every instance of the selection before any verb
+    runs. A status change writes no Book row, so only that hold makes it wait."""
+
+    def test_a_status_change_waits_on_a_holder_of_its_selections_instance(self, client, admin):
+        book_id = _a_book_of(admin["user"]["id"])
+
+        res = _racing(
+            book_id,
+            lambda _session: None,
+            lambda: client.post(
+                "/api/books/bulk",
+                json={"book_ids": [book_id], "action": "set_status", "value": "read"},
+                headers=admin["headers"],
+            ),
+        )
+
+        assert res.status_code == 200, res.text
+
+
+def _relocate(session: Session, book_id: int) -> None:
+    """Move one Book to another shelf and flush, which locks its row."""
+    book = session.get(Book, book_id)
+    assert book is not None
+    book.location = "Box 1"
+    session.flush()
+
+
+def _a_book_of(owner: int) -> int:
+    with Session(bind=engine) as session:
+        book = Book(title="Mort", added_by_user_id=owner)
+        session.add(book)
+        session.commit()
+        return book.id
+
+
 class TestAMergeHoldsTheKeepersCeilingsAgainstAWriterCountingFirst:
     """The races of `test_folding.py::TestAMergeHoldsTheKeepersCeilings` through
     the two writers that count before they write."""
@@ -96,8 +287,20 @@ class TestAMergeHoldsTheKeepersCeilingsAgainstAWriterCountingFirst:
         merge's commit carries the loser's past it to 9."""
         keeper, loser = make_book(admin["headers"]), make_book(admin["headers"])
         for index in range(MAX_CLASSIFICATIONS_PER_BOOK - 1):
-            db.add(Classification(book_id=keeper["id"], scheme=ClassificationScheme.DDC, number=f"{index}00"))
-        db.add(Classification(book_id=loser["id"], scheme=ClassificationScheme.DDC, number="990"))
+            db.add(
+                Classification(
+                    instance_id=db.get(Book, keeper["id"]).instance_id,
+                    scheme=ClassificationScheme.DDC,
+                    number=f"{index}00",
+                )
+            )
+        db.add(
+            Classification(
+                instance_id=db.get(Book, loser["id"]).instance_id,
+                scheme=ClassificationScheme.DDC,
+                number="990",
+            )
+        )
         db.commit()
 
         def enrich(session: Session) -> object:
@@ -109,8 +312,37 @@ class TestAMergeHoldsTheKeepersCeilingsAgainstAWriterCountingFirst:
 
         _merge_racing(keeper["id"], loser["id"], enrich)
 
-        held = db.query(Classification).filter(Classification.book_id == keeper["id"]).count()
+        held = (
+            db.query(Classification)
+            .filter(Classification.instance_id.in_(select(Book.instance_id).where(Book.id == keeper["id"])))
+            .count()
+        )
         assert held == MAX_CLASSIFICATIONS_PER_BOOK
+
+    def test_a_heading_added_to_a_copy_the_merge_moved_while_it_waited_lands_on_the_keepers_instance(
+        self, admin, make_book, db
+    ):
+        """The copy is not merged, so the merge moves it to the keeper's
+        instance. Kept reading the instance it loaded, the writer put the
+        heading on the loser's, which the loser's delete then sweeps."""
+        keeper, loser = make_book(admin["headers"]), make_book(admin["headers"])
+        copy = Book(instance_id=db.get(Book, loser["id"]).instance_id)
+        db.add(copy)
+        db.commit()
+        copy_id = copy.id
+
+        def enrich(session: Session) -> object:
+            book = session.get(Book, copy_id)
+            assert book is not None
+            add_headings(book, [ClassificationIn(scheme=ClassificationScheme.DDC, number="823")], session)
+            session.commit()
+            return None
+
+        _merge_racing(keeper["id"], loser["id"], enrich)
+
+        db.expire_all()
+        on = db.scalars(select(Classification.instance_id).where(Classification.number == "823")).all()
+        assert on == [db.get(Book, keeper["id"]).instance_id]
 
     def test_a_link_an_import_adds_to_the_keeper_mid_merge_stays_within_the_ceiling(
         self, admin, make_book, db
@@ -121,8 +353,12 @@ class TestAMergeHoldsTheKeepersCeilingsAgainstAWriterCountingFirst:
         commit carries the loser's past it to 9."""
         keeper, loser = make_book(admin["headers"]), make_book(admin["headers"])
         for index in range(MAX_ONLINE_LINKS_PER_BOOK - 1):
-            db.add(OnlineLink(book_id=keeper["id"], url=f"https://keeper.example/{index}"))
-        db.add(OnlineLink(book_id=loser["id"], url="https://loser.example/"))
+            db.add(
+                OnlineLink(
+                    instance_id=db.get(Book, keeper["id"]).instance_id, url=f"https://keeper.example/{index}"
+                )
+            )
+        db.add(OnlineLink(instance_id=db.get(Book, loser["id"]).instance_id, url="https://loser.example/"))
         db.commit()
 
         def import_links(session: Session) -> object:
@@ -135,7 +371,11 @@ class TestAMergeHoldsTheKeepersCeilingsAgainstAWriterCountingFirst:
 
         _merge_racing(keeper["id"], loser["id"], import_links)
 
-        held = db.query(OnlineLink).filter(OnlineLink.book_id == keeper["id"]).count()
+        held = (
+            db.query(OnlineLink)
+            .filter(OnlineLink.instance_id.in_(select(Book.instance_id).where(Book.id == keeper["id"])))
+            .count()
+        )
         assert held == MAX_ONLINE_LINKS_PER_BOOK
 
 
@@ -161,9 +401,12 @@ class TestAMarcImportAddingNothingToABookLeavesItEditable:
             commit = importing_session.commit
 
             def edit_then_commit() -> None:
+                # Through the ORM: the title is the instance's, so the edit
+                # updates `instances` and then stamps the item on `books`, and
+                # a lock held on either row times it out.
                 with Session(bind=engine) as editing:
                     editing.execute(text("SET LOCAL lock_timeout = '1s'"))
-                    editing.execute(update(Book).where(Book.id == book_id).values(title="Edited"))
+                    editing.get_one(Book, book_id).title = "Edited"
                     editing.commit()
                 commit()
 
@@ -194,7 +437,7 @@ class TestAMarcImportAddingNothingToABookLeavesItEditable:
 _RACE_BOUND_SECONDS = 15
 
 
-def _until_another_session_waits_on_this_one(session: Session) -> None:
+def _until_another_session_waits_on_this_one(session: Session | Connection) -> None:
     """Return once some backend is blocked on a lock `session` holds.
 
     `pg_locks` rather than `pg_stat_activity`, which a transaction reads from a
@@ -283,7 +526,12 @@ class TestAMarcImportDeadlockingWithAMergeAnswers409:
         db.expire_all()
         assert res.status_code == 409
         assert db.get(Book, loser_id) is None
-        assert db.query(OnlineLink).filter(OnlineLink.book_id == keeper_id).count() == 0
+        assert (
+            db.query(OnlineLink)
+            .filter(OnlineLink.instance_id.in_(select(Book.instance_id).where(Book.id == keeper_id)))
+            .count()
+            == 0
+        )
 
 
 class TestAMergeDeadlockingWithAnotherWriterAnswers409:
@@ -380,7 +628,7 @@ class TestAnImportWhoseMatchedBookAMergeDeletedAnswers409:
         db.expire_all()
         assert res.status_code == 409
         assert db.get(Book, loser_id) is None
-        assert db.query(Book).filter(Book.title == "Mort").count() == 0
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Mort").count() == 0
 
 
 class TestADefaultCsvImportWhoseMatchedBookAMergeDeletesAfterItsLoadAnswers409:
@@ -504,11 +752,19 @@ _SHAPES: dict[str, _Shape] = {
     "csv, a status only, at the commit": _Shape(
         _csv(row("Pyramids", isbn=_LOSER_ISBN), fill=False), _a_foreign_key_violation
     ),
-    "csv, the Book named twice, the second load from the identity map": _Shape(
+    # The first fill dirties the loser's instance, not the Book, and a session
+    # holds only a changed row strongly, so the Book has left the identity map
+    # and the second naming reads it again and finds it gone. That rests on
+    # nothing else holding the Book: a cache, a back reference or a kept
+    # traceback would keep it mapped and turn this shape into StaleDataError.
+    # The guarantee, MetAnotherChange, holds either way; only this shape moves.
+    "csv, the Book named twice, the second load reads the row again": _Shape(
         _csv(row("Pyramids", isbn=_LOSER_ISBN), row("Pyramids", isbn=_LOSER_ISBN), fill=True),
-        _exactly(StaleDataError),
+        _exactly(NoResultFound),
     ),
-    "marc, a link, at the refresh": _Shape(_marc_with_a_link, _exactly(InvalidRequestError)),
+    # The link writer's lock finds the Book gone and raises the race itself,
+    # before any statement fails, so there is no cause to read.
+    "marc, a link, at the hold": _Shape(_marc_with_a_link, lambda cause: cause is None),
     "opds, a gap filled, at the commit": _Shape(_opds, _exactly(StaleDataError)),
 }
 
@@ -589,3 +845,433 @@ class TestABookTheImportCreatedIsNotAVanishedMatch:
 
         with database.SessionLocal() as session, pytest.raises(IntegrityError):
             apply(session, member["user"]["id"])
+
+
+def _holding(book_id: int, held: threading.Event, meanwhile: Callable[[Session], None]) -> None:
+    """Hold `book_id`'s lock, wait for a request to queue behind it, run
+    `meanwhile` and commit: another transaction's write landing while the
+    request waits."""
+    with Session(bind=engine) as session:
+        database.hold_book_ceilings(session, book_id)
+        held.set()
+        _until_another_session_waits_on_this_one(session)
+        meanwhile(session)
+        session.commit()
+
+
+def _racing(book_id: int, meanwhile: Callable[[Session], None], request: Callable[[], Response]) -> Response:
+    """Send `request` while `_holding` holds `book_id`, and answer its response."""
+    held = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        holding = pool.submit(_holding, book_id, held, meanwhile)
+        assert held.wait(timeout=_RACE_BOUND_SECONDS)
+        response = request()
+        holding.result(timeout=_RACE_BOUND_SECONDS)
+    return response
+
+
+class TestACoverSwapReadsTheShelfCoverUnderTheLock:
+    """A swap loads the book before it takes the lock, so a shelf cover
+    uploaded while it waited was read as the link it replaced, never demoted,
+    and written over. SQLite's stale snapshot fails the write instead."""
+
+    def test_a_cover_uploaded_while_the_swap_waited_is_kept_as_a_further_image(
+        self, client, admin, make_book, covers_dir
+    ):
+        book_id = make_book(admin["headers"])["id"]
+        chosen, front = JPEG_BYTES + b"chosen", JPEG_BYTES + b"front"
+        [image] = _upload_cover_image(client, admin, book_id, chosen, "chosen.jpg").json()
+        with database.SessionLocal() as db:
+            instance_id = db.get_one(Book, book_id).instance_id
+
+        def upload_the_front(session: Session) -> None:
+            # The cover is the instance's, and Postgres refuses an UPDATE of
+            # `books` that sets it through the hybrid. The holder already holds
+            # the instance before the item, so this takes no lock out of order.
+            cover_store.write(instance_id, front)
+            session.execute(
+                update(Instance)
+                .where(Instance.id == instance_id)
+                .values(cover_url=covers.replaced_url(instance_id, "jpg"))
+            )
+
+        res = _racing(book_id, upload_the_front, lambda: _shelve(client, admin, book_id, image["id"]))
+
+        assert res.status_code == 200, res.text
+        kept = client.get(_images_of(book_id), headers=admin["headers"]).json()
+        assert [client.get(held["url"], headers=admin["headers"]).content for held in kept] == [front]
+        assert cover_store.cover_bytes(instance_id) == chosen
+
+
+class TestAShelfCoverUploadWritesNothingBeforeTheLock:
+    """A swap writes the shelf cover's file under the book's lock. An upload
+    that wrote first and waited only at its commit overwrote the swap's file,
+    and each settled against a `before` the other had changed."""
+
+    def test_the_upload_has_written_no_file_while_another_writer_holds_the_book(
+        self, client, admin, make_book, covers_dir
+    ):
+        book_id = make_book(admin["headers"])["id"]
+        seen: list[frozenset[object]] = []
+
+        res = _racing(
+            book_id,
+            lambda _: seen.append(cover_store.on_disk(book_id)),
+            lambda: client.post(
+                f"/api/books/{book_id}/cover",
+                files={"file": ("front.png", PNG_BYTES, "image/png")},
+                headers=admin["headers"],
+            ),
+        )
+
+        assert res.status_code == 200, res.text
+        assert seen == [frozenset()]
+        assert cover_store.cover_bytes(book_id) == PNG_BYTES
+
+
+class TestAMergeHoldsItsLosersToo:
+    """A merge that held only its keeper repointed a loser's images before a
+    writer holding the loser committed, then waited at the loser's DELETE,
+    whose cascade took the image the writer had added."""
+
+    def test_an_image_added_to_the_loser_while_the_merge_waited_reaches_the_keeper(
+        self, client, admin, make_book, db
+    ):
+        keeper_id = make_book(admin["headers"], title="Small Gods")["id"]
+        loser_id = make_book(admin["headers"], title="Pyramids")["id"]
+
+        res = _racing(
+            loser_id,
+            lambda session: session.add(CoverImage(book_id=loser_id, extension="png")),
+            lambda: client.post(
+                "/api/books/merge",
+                json={"book_ids": [keeper_id, loser_id], "keep_id": keeper_id},
+                headers=admin["headers"],
+            ),
+        )
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert db.query(CoverImage).filter(CoverImage.book_id == keeper_id).count() == 1
+
+
+def _merge_returning_its_outcome(keeper_id: int, loser_id: int) -> str:
+    """The merge door's transaction on its own connection, answering how it
+    ended rather than raising: a deadlock is what the sort exists to stop."""
+    with Session(bind=engine, autoflush=False) as session:
+        kept, lost = session.get(Book, keeper_id), session.get(Book, loser_id)
+        assert kept is not None
+        assert lost is not None
+        try:
+            folding.fold(session, kept, [lost])
+            session.expire(lost)
+            session.delete(lost)
+            session.commit()
+        except MetAnotherChange:
+            return "met another change"
+        except DBAPIError as error:
+            if fields := server_fields(error):
+                return f"aborted {fields.get('C')}"
+            raise
+    return "merged"
+
+
+class TestTwoMergesWithTheirKeepersSwappedQueueRatherThanDeadlock:
+    """A merge that held its keeper first and then its losers held one Book
+    while the other merge held the second, each waited on the other's, and
+    Postgres aborted one. In ascending id the second merge waits on the first
+    Book, then finds the Book the first deleted."""
+
+    def test_one_merges_and_the_other_meets_its_change(self, admin, make_book, monkeypatch):
+        first_id = make_book(admin["headers"], title="Small Gods")["id"]
+        second_id = make_book(admin["headers"], title="Pyramids")["id"]
+        holding: set[int] = set()
+        counted = threading.Lock()
+        hold = database.hold_book_ceilings
+
+        def hold_then_let_the_other_take_its_first(db: Session, *book_ids: int) -> bool:
+            # Each merge, once it holds its first Books, waits until the other
+            # holds some too or queues behind it, so a cycle the order allows
+            # is met every run rather than by luck.
+            found = hold(db, *book_ids)
+            with counted:
+                first = id(db) not in holding
+                holding.add(id(db))
+            if first:
+                _until_both_hold_or_one_waits(db, holding)
+            return found
+
+        monkeypatch.setattr(folding, "hold_book_ceilings", hold_then_let_the_other_take_its_first)
+
+        with ThreadPoolExecutor(2) as pool:
+            merges = [
+                pool.submit(_merge_returning_its_outcome, first_id, second_id),
+                pool.submit(_merge_returning_its_outcome, second_id, first_id),
+            ]
+            outcomes = sorted(merge.result(timeout=2 * _RACE_BOUND_SECONDS) for merge in merges)
+
+        assert outcomes == ["merged", "met another change"]
+
+    def test_two_merges_whose_books_order_their_instances_oppositely_both_finish(
+        self, admin, make_book, monkeypatch
+    ):
+        """Held Book by Book in ascending id, the first merge took instance B
+        and the second instance A, each then waited on the other's, and
+        Postgres aborted one. Every instance first, both take A before B."""
+        a = make_book(admin["headers"], title="Small Gods")["id"]
+        b = make_book(admin["headers"], title="Pyramids")["id"]
+        with Session(bind=engine) as session:
+            instance_of = {book: session.get_one(Book, book).instance_id for book in (a, b)}
+            copies = [Book(instance_id=instance_of[b]), Book(instance_id=instance_of[a])]
+            session.add_all(copies)
+            session.commit()
+            copy_on_b, copy_on_a = copies[0].id, copies[1].id
+        holding: set[int] = set()
+        counted = threading.Lock()
+        hold = database.hold_book_ceilings
+
+        def hold_then_let_the_other_take_its_first(db: Session, *book_ids: int) -> bool:
+            found = hold(db, *book_ids)
+            with counted:
+                first = id(db) not in holding
+                holding.add(id(db))
+            if first:
+                _until_both_hold_or_one_waits(db, holding)
+            return found
+
+        monkeypatch.setattr(folding, "hold_book_ceilings", hold_then_let_the_other_take_its_first)
+
+        with ThreadPoolExecutor(2) as pool:
+            merges = [
+                pool.submit(_merge_returning_its_outcome, a, b),
+                pool.submit(_merge_returning_its_outcome, copy_on_b, copy_on_a),
+            ]
+            outcomes = [merge.result(timeout=2 * _RACE_BOUND_SECONDS) for merge in merges]
+
+        assert [outcome for outcome in outcomes if outcome.startswith("aborted")] == []
+
+
+def _until_both_hold_or_one_waits(session: Session, holding: set[int]) -> None:
+    deadline = time.monotonic() + _RACE_BOUND_SECONDS
+    while len(holding) < 2:
+        blocked = session.execute(
+            text(
+                "SELECT count(*) FROM pg_locks"
+                " WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+            )
+        ).scalar_one()
+        if blocked:
+            return
+        if time.monotonic() > deadline:
+            raise AssertionError("neither merge came to hold or wait")
+        time.sleep(0.02)
+
+
+def _delete(book_id: int) -> Callable[[Session], None]:
+    """Another merge's DELETE of `book_id`, cascading as the merge door's does."""
+
+    def meanwhile(session: Session) -> None:
+        book = session.get(Book, book_id)
+        assert book is not None
+        session.delete(book)
+
+    return meanwhile
+
+
+class TestAWriterWhoseBookAMergeDeletedWhileItWaited:
+    """The lock found no row, and the writer went on: a cover file named for
+    the dead id, then a 500 at the stale UPDATE, the foreign key, or the
+    merge's first read of the gone loser."""
+
+    def test_a_shelf_cover_upload_answers_404_and_writes_no_file(self, client, admin, make_book, covers_dir):
+        book_id = make_book(admin["headers"])["id"]
+
+        res = _racing(
+            book_id,
+            _delete(book_id),
+            lambda: client.post(
+                f"/api/books/{book_id}/cover",
+                files={"file": ("front.png", PNG_BYTES, "image/png")},
+                headers=admin["headers"],
+            ),
+        )
+
+        assert res.status_code == 404, res.text
+        assert cover_store.on_disk(book_id) == frozenset()
+
+    def test_a_further_image_upload_answers_404_and_keeps_no_row(
+        self, client, admin, make_book, db, covers_dir
+    ):
+        book_id = make_book(admin["headers"])["id"]
+
+        res = _racing(book_id, _delete(book_id), lambda: _upload_cover_image(client, admin, book_id))
+
+        assert res.status_code == 404, res.text
+        assert db.query(CoverImage).filter(CoverImage.book_id == book_id).count() == 0
+
+    def test_a_swap_answers_404_and_writes_no_file(self, client, admin, make_book, covers_dir):
+        book_id = make_book(admin["headers"])["id"]
+        [image] = _upload_cover_image(client, admin, book_id).json()
+
+        res = _racing(book_id, _delete(book_id), lambda: _shelve(client, admin, book_id, image["id"]))
+
+        assert res.status_code == 404, res.text
+        assert cover_store.on_disk(book_id) == frozenset()
+
+    def test_a_merge_answers_409_and_merges_nothing(self, client, admin, make_book, db):
+        keeper_id = make_book(admin["headers"], title="Small Gods")["id"]
+        loser_id = make_book(admin["headers"], title="Pyramids")["id"]
+
+        res = _racing(
+            loser_id,
+            _delete(loser_id),
+            lambda: client.post(
+                "/api/books/merge",
+                json={"book_ids": [keeper_id, loser_id], "keep_id": keeper_id},
+                headers=admin["headers"],
+            ),
+        )
+
+        assert res.status_code == 409, res.text
+        db.expire_all()
+        keeper = db.get(Book, keeper_id)
+        assert keeper is not None
+        assert keeper.title == "Small Gods"
+
+
+class TestAnApprovalWaitsForALendHoldingItsCopy:
+    """A lend and an approval each hold the copy before reading whether it is
+    out (`routers/loans._refuse_to_lend`). Without the hold both read it in
+    under READ COMMITTED, and the copy ends both lent and put aside."""
+
+    def test_the_approval_waits_then_answers_409_and_puts_nothing_aside(
+        self, client, admin, member, make_book, db
+    ):
+        """The holder stands for the lend: it holds the copy as `_refuse_to_lend`
+        does and inserts the loan once the approval queues behind it."""
+        book = _on_an_approval_shelf(client, admin, make_book(admin["headers"], title="Atlas"))
+        asked = _ask_to_lend(client, member, book)
+        lender = admin["user"]["id"]
+
+        def lend(session: Session) -> None:
+            session.add(Loan(book_id=book["id"], loaned_to_name="Lee", loaned_by_user_id=lender))
+
+        res = _racing(
+            book["id"],
+            lend,
+            lambda: client.post(f"/api/loans/requests/{asked['id']}/approve", headers=admin["headers"]),
+        )
+
+        assert res.status_code == 409, res.text
+        db.expire_all()
+        assert db.get_one(LoanRequest, asked["id"]).status == LoanRequestStatus.PENDING
+        assert db.query(Pickup).count() == 0
+
+
+class TestAPlaceAndALendToItsPatronTakeTheirLocksInOneOrder:
+    """A lend locks the borrower's row and then holds the copy
+    (`routers/loans._refuse_to_lend`), and `lending.place_hold` takes the two
+    in the same order. Taken the other way round, each waits on the other and
+    Postgres aborts one of them as a deadlock."""
+
+    def test_a_place_queued_behind_a_lends_patron_lock_finishes_after_it(self, admin, db):
+        """The holder stands for the lend: the patron's row, then, once the
+        place waits on it, the copy. A limit is set so the place counts under
+        the patron's lock, as it does at the desk."""
+        title, copies = _a_title(db, admin["user"]["id"])
+        patron = _a_patron(db)
+        patron_held = threading.Event()
+
+        def lend() -> None:
+            with Session(bind=engine) as session:
+                session.execute(
+                    update(Patron).where(Patron.id == patron).values(enrolled_at=Patron.enrolled_at)
+                )
+                patron_held.set()
+                _until_another_session_waits_on_this_one(session)
+                assert database.hold_book_ceilings(session, copies[0])
+                session.commit()
+
+        with ThreadPoolExecutor(1) as pool:
+            lent = pool.submit(lend)
+            assert patron_held.wait(timeout=_RACE_BOUND_SECONDS)
+            with Session(bind=engine) as session:
+                placed = lending.place_hold(session, title, _placing(patron, limit=5), now())
+                session.commit()
+            lent.result(timeout=_RACE_BOUND_SECONDS)
+
+        assert isinstance(placed, Pickup)
+
+
+class TestACancelQueuedBehindAFillLeavesItFilled:
+    """`lending.cancel_hold` is one UPDATE that still requires waiting. A read
+    then a write would read waiting, queue behind the fill's row lock, and then
+    overwrite `filled` with `cancelled` once the fill committed."""
+
+    def test_the_cancel_is_refused_and_the_hold_stays_filled(self, admin, db):
+        title, _ = _a_title(db, admin["user"]["id"])
+        hold_id = _waiting_hold(db, title, _a_patron(db), now()).id
+        row_held = threading.Event()
+
+        def fill() -> None:
+            with Session(bind=engine) as session:
+                session.execute(select(Hold.id).where(Hold.id == hold_id).with_for_update())
+                row_held.set()
+                _until_another_session_waits_on_this_one(session)
+                session.execute(
+                    update(Hold).where(Hold.id == hold_id).values(state=HoldState.FILLED, closed_at=now())
+                )
+                session.commit()
+
+        with ThreadPoolExecutor(1) as pool:
+            filled = pool.submit(fill)
+            assert row_held.wait(timeout=_RACE_BOUND_SECONDS)
+            with Session(bind=engine) as session, pytest.raises(lending.HoldRefused) as refused:
+                lending.cancel_hold(session, session.get_one(Hold, hold_id), now(), admin["user"]["id"])
+            filled.result(timeout=_RACE_BOUND_SECONDS)
+
+        assert refused.value.code == lending.NOT_WAITING
+        db.expire_all()
+        stored = db.get_one(Hold, hold_id)
+        assert (stored.state, stored.closed_by_user_id) == (HoldState.FILLED, None)
+
+
+class TestAReturnHoldsItsCopyBeforeItReadsTheQueue:
+    """`lending.capture` holds the copy before it reads the title's queue. A
+    place holds every copy of the title before it reads whether one is out, so
+    a return reading the queue first could read it empty while the place read
+    the copy still out, and the hold would wait with the copy on the shelf."""
+
+    def test_a_place_committing_while_the_return_waits_on_the_copy_is_filled_by_it(self, admin, db):
+        """The holder stands for the place: the copy held, a waiting hold
+        written, and committed once the return waits on the copy."""
+        from enums import HoldSource
+
+        title, copies = _a_title(db, admin["user"]["id"])
+        patron = _a_patron(db)
+        db.add(Loan(book_id=copies[0], loaned_to_name="Ann", loaned_by_user_id=admin["user"]["id"]))
+        db.commit()
+        copy_held = threading.Event()
+
+        def place() -> None:
+            with Session(bind=engine) as session:
+                assert database.hold_book_ceilings(session, copies[0])
+                hold = Hold(instance_id=title, patron_id=patron, source=HoldSource.DESK, placed_at=now())
+                session.add(hold)
+                session.flush()
+                copy_held.set()
+                _until_another_session_waits_on_this_one(session)
+                session.commit()
+
+        with ThreadPoolExecutor(1) as pool:
+            placed = pool.submit(place)
+            assert copy_held.wait(timeout=_RACE_BOUND_SECONDS)
+            with Session(bind=engine) as session:
+                lending.close(session.scalars(select(Loan).where(Loan.book_id == copies[0])).one(), now())
+                copy = session.get_one(Book, copies[0])
+                pickup = lending.capture(session, copy, now(), library_today=now().date())
+                taken = None if pickup is None else pickup.loaned_to_patron_id
+                session.commit()
+            placed.result(timeout=_RACE_BOUND_SECONDS)
+
+        assert taken == patron

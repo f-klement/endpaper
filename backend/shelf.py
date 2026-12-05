@@ -19,10 +19,10 @@ account, and it is not an exception. It applies a **stricter** predicate than
 mistake sees less rather than more. `TestThePublicShelfHasNoOwnershipArm` pins
 that.
 
-**Three functions here read past a viewer** and they are named at the bottom of
-this file rather than left as comments: the table wide uniqueness check, the
-re-read of rows a caller already filtered, and the set of vocabulary entries some
-Book carries. The third answers whether there is anything to disclose at all,
+**Some functions here read past a viewer** and they are named at the bottom of
+this file rather than left as comments, among them the re-read of rows a caller
+already filtered and the set of vocabulary entries some Book carries. The second
+answers whether there is anything to disclose at all,
 which is a question no viewer can be applied to without changing it into a
 different one; `disclosure.Disclosure` is its only caller and says why.
 
@@ -30,9 +30,10 @@ different one; `disclosure.Disclosure` is its only caller and says why.
 longer records whose shelf produced it, so a member's own shelf and the public
 one are the same `list[Book]` to every serialiser downstream. `Outbound` carries
 that missing fact, and `outbound_page` and `outbound_first` are the two ways to
-one: both refuse a shelf that has a viewer. A private Book therefore never
-reaches a payload addressed to somebody this instance cannot name, which is
-`docs/data-model.md`'s "a private book never leaves the instance".
+one: both refuse every shelf but the public one (`Shelf._refuse_a_viewer`),
+a member's and the library's own alike. A private Book therefore never
+reaches a payload addressed to somebody this deployment cannot name, which is
+`docs/data-model.md`'s "a private book never leaves the deployment".
 
 **The anchoring fixes the join direction and nothing else.** It does not stop a
 caller forgetting the join: measured, both the filtered and the unfiltered
@@ -59,28 +60,56 @@ to `query()`**, which is why the house rule asserts it separately.
 user, so they have no viewer of their own and their privacy is entirely the
 Book's. Reading one outside this module is reading a Book's data without a Book,
 which is what the fourth house rule pass exists to report.
+
+**`instances` is the same, from the other side**: a Book's description lives
+there, and an instance is visible only through an item somebody may see. So every
+shelf joins it by construction (`_shelved`), `Shelf.instances` reads distinct
+ones by `EXISTS` over items, and a query over the table alone is what the fourth
+pass reports.
 """
 
 import sys
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Self
 
-from sqlalchemy import func, literal, nullslast, or_, select
-from sqlalchemy.orm import InstrumentedAttribute, Query, Session, joinedload, selectinload
-from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
+from sqlalchemy import and_, case, exists, func, inspect, literal, nullslast, or_, select, update
+from sqlalchemy.orm import Query, Session, aliased, contains_eager, defaultload, joinedload, selectinload
+from sqlalchemy.orm.util import AliasedClass
+from sqlalchemy.sql import visitors
+from sqlalchemy.sql.elements import ColumnClause, ColumnElement, UnaryExpression
 
+import classification_schemes
 import filing
 from enums import (
     BookFormat,
+    BookOrigin,
     BookSort,
     ClassificationScheme,
+    LabelKind,
     LendingWillingness,
     OwnershipStatus,
     ReadStatus,
 )
-from models import Book, Classification, Tag, UserBook, in_trash_for, visible_to
+from models import (
+    LABEL_PRINTED_AT,
+    Book,
+    Classification,
+    Fee,
+    Hold,
+    Instance,
+    Loan,
+    LoanRequest,
+    Pickup,
+    Tag,
+    User,
+    UserBook,
+    in_trash_for,
+    outside_restricted,
+    visible_to,
+)
 
 if TYPE_CHECKING:
     # The type alone: `disclosure` reads Books through this module, so a run
@@ -103,6 +132,10 @@ class Loading(Enum):
     * `SERIALISED`: one. `added_by` is a many to one and rides on the row.
     * `EXPORTED`: two. `collection` joins; `tags` costs one for the whole page.
     * `PUBLISHED`: four. Three collections, one statement each per page.
+    * `LABELLED`: two. The instance rides on the row; its class numbers cost
+      one for the whole selection.
+    * `PHYSICAL`: two. `digital_references`, which `lending.is_requested_not_lent`
+      reads to tell a file from a disc, for every row in one statement.
 
     **`SERIALISED` deliberately does not load `tags` and `EXPORTED` does.** A Book
     fetched with `SERIALISED` and then serialised goes through `books_to_out`,
@@ -112,14 +145,11 @@ class Loading(Enum):
 
     **The stronger sentence is false**, and it was the one written here until it
     was measured: "everything fetched with `SERIALISED` is serialised by
-    `books_to_out`" is falsified by **33 of the 50 routes** reaching
-    `book_for_read` or `book_in_trash`. **22** serialise a sub-resource and never
-    the book, **10** answer 204 and serialise nothing at all, and `add_copy`
-    serialises the copy rather than the book it read.
-
-    **Those numbers are recomputed from the routers** by
-    `tests/test_shelf.py::TestTheRoutesThisDocstringCounts`, so they cannot go
-    stale quietly.
+    `books_to_out`" is falsified by most of the routes reaching `book_for_read`
+    or `book_in_trash`. Some serialise a sub-resource and never the book, some
+    answer 204 and serialise nothing at all, `add_copy` serialises the copy
+    rather than the book it read, and `list_copies` every item of its instance,
+    that book among them, as one page.
 
     **One arm of one route is dearer without the option**, because it reads a
     collection already on the book: 12 statements against 11. The rule stands and
@@ -131,6 +161,8 @@ class Loading(Enum):
     SERIALISED = "serialised"
     EXPORTED = "exported"
     PUBLISHED = "published"
+    LABELLED = "labelled"
+    PHYSICAL = "physical"
 
 
 _LOADING_OPTIONS: dict[Loading, tuple[Any, ...]] = {
@@ -144,11 +176,14 @@ _LOADING_OPTIONS: dict[Loading, tuple[Any, ...]] = {
     # `PublicBookOut` has no member on it, so loading the User who added a Book
     # would fetch a row nothing may render. Four statements in all: the rows,
     # then one each for the three collections.
+    # `defaultload`, never `joinedload`, on `Book.instance`: `_shelved` already
+    # fills it by `contains_eager`, and a second strategy on the same path
+    # raises `InvalidRequestError` on every published page.
     Loading.PUBLISHED: (
         selectinload(Book.tags),
-        selectinload(Book.classifications),
+        defaultload(Book.instance).selectinload(Instance.classifications),
         # `marc._online_links` writes `856` from it on both MARC doors.
-        selectinload(Book.online_links),
+        defaultload(Book.instance).selectinload(Instance.online_links),
     ),
     Loading.EXPORTED: (
         joinedload(Book.added_by),
@@ -159,6 +194,14 @@ _LOADING_OPTIONS: dict[Loading, tuple[Any, ...]] = {
         joinedload(Book.collection),
         selectinload(Book.tags),
     ),
+    # A label's call number is read through the copy's instance
+    # (`routers/labels.py`), never by a query over `classifications` of its
+    # own, so the rows a label may print are the rows this shelf admitted.
+    # `defaultload` for the reason `PUBLISHED` gives.
+    Loading.LABELLED: (defaultload(Book.instance).selectinload(Instance.classifications),),
+    # Without it, sorting a shelf of audiobooks into discs and files costs a
+    # statement per audiobook (`routers/stocktakes.py`).
+    Loading.PHYSICAL: (selectinload(Book.digital_references),),
 }
 
 
@@ -237,8 +280,10 @@ def _division_key(number: Any) -> Any:
 def _shelf_order(scheme: ClassificationScheme) -> tuple[UnaryExpression[Any], ...]:
     """This Book's place on a shelf filed under one scheme.
 
-    **The key is the scheme's own, and that is the whole point.** `filing.py`
-    holds one rule per scheme and this asks it rather than deciding; before it
+    **The key is the scheme's own, and that is the whole point.** The
+    scheme's row names its rule in `filing.py` and this asks it rather than
+    deciding. Only a built in scheme reaches here, whose row is locked to
+    `classification_schemes.BUILT_IN`, so that table is what is read; before it
     existed there was one order, Dewey's, offered on a column that also draws
     Library of Congress numbers. `BF75` files before `BF575` on a shelf and
     after it in a string comparison, so the old order was wrong exactly where a
@@ -269,8 +314,8 @@ def _shelf_order(scheme: ClassificationScheme) -> tuple[UnaryExpression[Any], ..
     Nothing recomputes it here, which is what makes the order cheap and what
     makes a change to `filing.py` a data migration.
 
-    **No index for this, deliberately.** `uq_classifications_book_scheme_number`
-    already leads with `(book_id, scheme)`, which is exactly what this subquery
+    **No index for this, deliberately.** `uq_classifications_instance_scheme_number`
+    already leads with `(instance_id, scheme)`, which is exactly what this subquery
     narrows on, and `MAX_CLASSIFICATIONS_PER_BOOK` bounds what is left to eight
     rows. An index carrying the key as well would be a write on every heading
     to save a `min` over at most eight values.
@@ -295,7 +340,7 @@ def _shelf_order(scheme: ClassificationScheme) -> tuple[UnaryExpression[Any], ..
     while `_MULTI_COLUMN_ORDERS` is built: the failure is a broken import in
     the developer's own gate, not a 500 for a member.
     """
-    rule = filing.rule_for(scheme)
+    rule = filing.FILING_RULES[classification_schemes.BUILT_IN[scheme].filing]
     if not rule.orders_a_shelf:
         raise ValueError(
             f"{scheme.value!r} files under the {rule.name} rule, which orders no "
@@ -304,7 +349,7 @@ def _shelf_order(scheme: ClassificationScheme) -> tuple[UnaryExpression[Any], ..
     lowest = (
         select(func.min(Classification.sort_key))
         .where(
-            Classification.book_id == Book.id,
+            Classification.instance_id == Book.instance_id,
             Classification.scheme == scheme,
         )
         .scalar_subquery()
@@ -314,13 +359,14 @@ def _shelf_order(scheme: ClassificationScheme) -> tuple[UnaryExpression[Any], ..
 
 #: Which `BookSort` value asks for which scheme's shelf order.
 #:
-#: **Two tables meeting, and the test is what holds them together.** `filing`
-#: says which schemes file a shelf and this says how a client asks for one, and
-#: neither can derive the other: `BookSort` is the API's vocabulary and a
-#: scheme is the catalogue's. `tests/test_shelf.py::TestEverySortHasAnOrdering`
-#: pins that this covers `filing.SHELF_SCHEMES` exactly, so a scheme whose rule
-#: starts ordering a shelf is a failing test rather than an order nobody can ask
-#: for.
+#: **Two tables meeting, and the test is what holds them together.**
+#: `classification_schemes` says which built in schemes file a shelf and this
+#: says how a client asks for one, and neither can derive the other: `BookSort`
+#: is the API's vocabulary and a scheme is the catalogue's.
+#: `tests/test_shelf.py::TestEverySortHasAnOrdering` pins that this covers
+#: `classification_schemes.SHELF_SCHEMES` exactly, so a built in scheme whose
+#: rule starts ordering a shelf is a failing test rather than an order nobody
+#: can ask for.
 _SHELF_SORTS: dict[BookSort, ClassificationScheme] = {
     BookSort.DDC: ClassificationScheme.DDC,
     BookSort.LCC: ClassificationScheme.LCC,
@@ -378,15 +424,25 @@ class BookFilters:
     unfiled: bool = False
     unrated: bool = False
     discuss: bool = False
+    #: Harvested Books, or every other. See `BookOrigin`.
+    origin: BookOrigin | None = None
+    #: One harvest run's Books, `books.harvest_id`. Composes with `origin`,
+    #: which it makes redundant beside `harvested` and empty beside `added`.
+    harvest_id: int | None = None
     #: Exact headings, each a scheme and that scheme's own identifier.
     #:
     #: A pair rather than a string, because the number alone means nothing:
     #: `004` is computing in Dewey and is not a Library of Congress call number
     #: at all. Parsed at the edge (`dependencies.headings`), so what reaches
-    #: here is already a closed-enum scheme and a bounded string.
-    headings: Sequence[tuple[ClassificationScheme, str]] = ()
+    #: here is already a scheme code's shape and a bounded string.
+    headings: Sequence[tuple[str, str]] = ()
     #: Dewey divisions, as the three digit strings `ddc.division` produces.
     ddc_divisions: Sequence[str] = ()
+    #: Owned copies nobody has confirmed a label of this kind printed for:
+    #: the selection that ends a cataloguing session in one print job.
+    no_label: LabelKind | None = None
+    #: Only the titles with a copy in now: see `Shelf._with_a_copy_in`.
+    copy_in: bool = False
 
 
 #: How many distinct headings the facet list will offer.
@@ -404,7 +460,7 @@ MAX_HEADING_FACETS = 500
 
 @dataclass(frozen=True, slots=True)
 class Outbound:
-    """Books that may leave this instance, and the only rows a serialiser for a
+    """Books that may leave this deployment, and the only rows a serialiser for a
     stranger will accept.
 
     **The rule is "never sent", not "never shown".** A private Book is one this
@@ -414,8 +470,10 @@ class Outbound:
     can be enforced where the payload is built.
 
     `Shelf.outbound_page` and `Shelf.outbound_first` are the two ways to a value
-    of this type, and both refuse a Shelf that has a viewer. The only Shelf with
-    no viewer is `seen_by_the_public`, which has no ownership arm at all, so
+    of this type, and both refuse every Shelf but the public one
+    (`Shelf._refuse_a_viewer`): a member's, which has a viewer, and the
+    library's own, which has none but holds restricted copies. The public one,
+    `seen_by_the_public`, has no ownership arm and no restricted copy, so
     **there is no input any caller can supply that puts a private Book in one**.
     That is the same construction argument `seen_by_the_public` makes, one step
     further out: the shelf makes the rows safe, and this makes them stay safe
@@ -452,10 +510,10 @@ class Outbound:
     `PublicBookOut` with nothing red anywhere. Only a reviewer stood between
     that and a deployment.
 
-    **`marc.stream` deliberately still takes plain iterables**, because it
+    **`marc.stream` deliberately still takes plain records**, because it
     serialises a member's own shelf for that member. This type does not mean
-    "serialised", it means "addressed to somebody this instance cannot name".
-    `docs/data-model.md` §A private book never leaves the instance argues it.
+    "serialised", it means "addressed to somebody this deployment cannot name".
+    `docs/data-model.md` §A private book never leaves the deployment argues it.
 
     Iterable and sized, so a caller writes `for book in outbound` and
     `if not outbound` rather than reaching for the tuple.
@@ -471,8 +529,8 @@ class Outbound:
         # returning, which is a refusal too, so both failure modes deny.
         if sys._getframe(2).f_globals.get("__name__") != __name__:
             raise TypeError(
-                "An Outbound says its rows came off a shelf with no viewer, "
-                "which is a fact only this module can establish. Ask "
+                "An Outbound says its rows came off the public shelf, which "
+                "is a fact only this module can establish. Ask "
                 "Shelf.seen_by_the_public(db).outbound_page(...) or "
                 ".outbound_first() for one."
             )
@@ -488,14 +546,14 @@ class Outbound:
 class HeadingCount:
     """One distinct heading on a shelf, and how many Books carry it."""
 
-    scheme: ClassificationScheme
+    #: The code as stored. Any row of `classification_schemes` may be one.
+    scheme: str
     number: str
     label: str | None
     #: What this heading asserts, null where no record ever said.
     #:
     #: **`str | None` rather than the enum, because that is what the column
-    #: hands back** and this row is not coerced the way `scheme` beside it is.
-    #: Coercing here would be the one place that raises on a value
+    #: hands back**, as `scheme` beside it is. Coercing here would be the one place that raises on a value
     #: `ck_classifications_kind` did not exist to refuse when the row was
     #: written; `HeadingFacetOut` types the field and is where the coercion
     #: belongs.
@@ -517,6 +575,133 @@ class DivisionCount:
     book_count: int
 
 
+@dataclass(frozen=True, slots=True)
+class HeldCopy:
+    """One copy the library holds: which, of what, and where it stands, if anywhere."""
+
+    id: int
+    instance_id: int
+    location: str | None
+
+
+def held_copies_of(db: Session, instance_ids: Collection[int]) -> list[HeldCopy]:
+    """The copies of these titles the library holds, in id order.
+
+    **The one answer to "is it in"**, read by both doors a reader meets in
+    library mode: `VisitBookOut`'s counts and places, and public availability,
+    so the station and the internet cannot tell one reader two things about
+    one title. Which copies those are is `_a_held_copy`; the titles the copy
+    in filter keeps read the same clause. Open loans are the caller's: a held
+    copy on loan is still held. One SELECT, through `seen_by_the_public`.
+    """
+    rows = (
+        Shelf.seen_by_the_public(db)
+        .where(Book.instance_id.in_(instance_ids), _a_held_copy())
+        .select(Book.id, Book.instance_id, Book.location)
+        .order_by(Book.id)
+    )
+    return [HeldCopy(row.id, row.instance_id, row.location) for row in rows.all()]
+
+
+def _a_held_copy(copy: type[Book] | AliasedClass[Book] = Book) -> ColumnElement[bool]:
+    """Whether a Book is a copy the library holds, as a clause.
+
+    **Public and owned, in any format** (owner, Q65 of ticket 825): a printed
+    book, an ebook and an audiobook, a disc or a file, are all stock the
+    library lends or hands out. Not `unknown`, which nobody checked, nor
+    `not_owned`, a wishlist row or a borrowed book the library does not hold,
+    nor `withdrawn`, taken out of stock. Private, so no query outside this
+    module composes it: `held_copies_of` and `Shelf._with_a_copy_in` are its
+    two readers.
+
+    **Public whoever asks**, so a private copy is neither counted nor placed:
+    it would otherwise tell a stranger it exists.
+    """
+    return and_(*_public_criteria(copy), copy.ownership == OwnershipStatus.OWNED)
+
+
+def _public_criteria(book: type[Book] | AliasedClass[Book] = Book) -> tuple[ColumnElement[bool], ...]:
+    """`Shelf.seen_by_the_public`'s predicate, one home for its builder and
+    for `Shelf.public_columns`, and over a copy for `_a_held_copy`.
+
+    Written out rather than composed from `visible_to`, because composing it
+    is exactly what cannot be done: this is that predicate with its second
+    disjunct removed, not that predicate with an argument. `.is_(False)`,
+    never `not Book.is_private`, which evaluates the Column's Python
+    truthiness and matches every row.
+
+    **And the restricted arm with its admin branch removed**, the same way:
+    a copy on a restricted shelf is never public (`models.outside_restricted`),
+    so the Lectern, public availability, SRU, OAI and the channels never count
+    or name one.
+    """
+    return (book.deleted_at.is_(None), book.is_private.is_(False), outside_restricted(book))
+
+
+#: The key `join_station` leaves on a request's Session.
+_STATION = "endpaper_station"
+
+
+def join_station(db: Session, station_id: int) -> None:
+    """Mark `db` as a joined station's: every Shelf built on it from now on
+    reads the member's own Private Books as absent.
+
+    **On the Session, not as a keyword at each call site** (owner, Q10 of
+    ticket 26: a station is a shared device at a counter). A request has one
+    Session, which FastAPI caches across its dependencies, and every Shelf is
+    built on it, so a route, a helper three calls deep and a serialiser all
+    narrow without being told. A keyword threaded through them leaked the first
+    time one was missed: the copy count on every Book a station received.
+    `auth._station_user` is the one caller; removed, a station sees every
+    Private Book its member does, with a 200.
+    """
+    db.info[_STATION] = station_id
+
+
+def joined_station(db: Session) -> int | None:
+    """The station `join_station` marked `db` with, or None for a member's own session."""
+    station = db.info.get(_STATION)
+    return station if isinstance(station, int) else None
+
+
+def _at_the_station(
+    db: Session, criteria: tuple[ColumnElement[bool], ...]
+) -> tuple[ColumnElement[bool], ...]:
+    """`criteria`, and on a joined station's Session the viewer's own Private Books left out.
+
+    One more criterion rather than a second predicate, so the viewer's rule
+    still applies whole: this can only take Books away.
+    """
+    if joined_station(db) is None:
+        return criteria
+    return (*criteria, Book.is_private.is_(False))
+
+
+def _shelved(db: Session) -> Query[Book]:
+    """Every Book with its instance, joined once, before any predicate.
+
+    **Inner and by construction**, because a Book's description is its
+    instance's: `Book.title` compiles to `instances.title`, so a narrowing or a
+    sort over it needs this join, and a query without it is a cartesian product
+    with a wrong count. `contains_eager` fills `Book.instance` from this join,
+    so its own joined load does not add a second one.
+    """
+    return db.query(Book).join(Book.instance).options(contains_eager(Book.instance))
+
+
+@dataclass(frozen=True, slots=True)
+class Borrower:
+    """A patron a shelf is built for: `Shelf.lent_to_patron`'s and `Shelf.held_for_patron`'s viewer.
+
+    **A type of its own, never the patron's id in the member's slot.** A Shelf
+    carrying an `int` reads it as a member's id, so a patron's id there would
+    narrow by the reading state of whichever member holds the same number. Not
+    None either, which is the public's and may mint an `Outbound`.
+    """
+
+    patron_id: int
+
+
 class Shelf:
     """The Books one Member may see, narrowed but not yet read.
 
@@ -526,24 +711,28 @@ class Shelf:
     given a different one than the query was built for.
 
     **A Shelf may have no viewer at all**, which is what
-    `seen_by_the_public` builds and is the only way that happens. `_viewer`
-    rather than `_viewer_id` is what the two per-member narrowings read, and
-    it raises rather than returning None: see its docstring for what the
-    silent version answered.
+    `seen_by_the_public` builds, and the library's own two shelves
+    (`of_the_library`). `_viewer` rather than `_viewer_id` is what the
+    two per-member narrowings read, and it raises rather than returning None:
+    see its docstring for what the silent version answered. Only the public
+    shelf may hand rows to an outbound payload (`_refuse_a_viewer`), and the
+    library's shelves hand out no Book at all, only counts (`_refuse_rows`).
     """
 
-    __slots__ = ("_criteria", "_db", "_joined", "_query", "_viewer_id")
+    __slots__ = ("_criteria", "_db", "_joined", "_may_leave", "_query", "_viewer_id")
 
     def __init__(
         self,
         db: Session,
         query: Query[Book],
-        viewer_id: int | None,
+        viewer_id: int | Borrower | None,
         criteria: tuple[ColumnElement[bool], ...],
         joined: bool = False,
+        *,
+        may_leave: bool = False,
     ) -> None:
         # Private by convention and by the absence of any other caller: the
-        # three class methods below are the only ways in, and they are what
+        # class methods below are the only ways in, and they are what
         # applies the predicate. A caller that builds one of these directly has
         # already decided to write its own privacy rule.
         self._db = db
@@ -560,15 +749,37 @@ class Shelf:
         # widened the result. `_joined` is why it refuses instead.
         self._criteria = criteria
         self._joined = joined
+        # Whether rows off this shelf may leave the deployment: true of
+        # `seen_by_the_public` alone, and carried by every narrowing. Not read
+        # off `_viewer_id`, because the library's own shelves have no viewer
+        # either and hold copies on restricted shelves the public never sees.
+        self._may_leave = may_leave
 
     @classmethod
     def seen_by(cls, db: Session, viewer_id: int) -> Self:
         """The Books on the shelf that this Member may see.
 
-        Public Books, plus their own Private ones, minus anything trashed.
+        Public Books, plus their own Private ones, minus anything trashed. **On
+        a joined station's Session their own Private ones are left out too**
+        (`join_station`).
         """
-        predicate = visible_to(viewer_id)
-        return cls(db, db.query(Book).filter(predicate), viewer_id, (predicate,))
+        criteria = _at_the_station(db, (visible_to(viewer_id),))
+        return cls(db, _shelved(db).filter(*criteria), viewer_id, criteria)
+
+    @classmethod
+    def at_the_desk(cls, db: Session, viewer_id: int) -> Self:
+        """`seen_by` without a joined station's narrowing: the one way past it.
+
+        **For the station's desk return alone** (`routers/loans._returnable`),
+        which takes back a private copy the member lent, since refusing it
+        would strand the book out (owner, Q10 of ticket 26). A named way in
+        rather than a keyword on `seen_by`, so
+        `tests/test_shelf.py::test_the_named_ways_past_a_viewer_have_the_callers_they_claim`
+        counts its callers and a second one is a decision rather than an edit.
+        On a member's own session it is `seen_by`.
+        """
+        criteria = (visible_to(viewer_id),)
+        return cls(db, _shelved(db).filter(*criteria), viewer_id, criteria)
 
     @classmethod
     def trashed_by(cls, db: Session, viewer_id: int) -> Self:
@@ -584,9 +795,10 @@ class Shelf:
         "on the shelf" and sometimes means "in the trash" depending on an
         argument is one a caller can get backwards, and getting it backwards
         here would show every deleted Book in the Library.
+        A joined station's Session narrows it as it does `seen_by`.
         """
-        predicate = in_trash_for(viewer_id)
-        return cls(db, db.query(Book).filter(predicate), viewer_id, (predicate,))
+        criteria = _at_the_station(db, (in_trash_for(viewer_id),))
+        return cls(db, _shelved(db).filter(*criteria), viewer_id, criteria)
 
     @classmethod
     def seen_by_the_public(cls, db: Session) -> Self:
@@ -621,13 +833,136 @@ class Shelf:
         `settings_store.public_catalogue_is_published`, and the router is what
         asks. This answers only which rows a public reader may be shown.
         """
-        # Written out rather than composed from `visible_to`, because
-        # composing it is exactly what cannot be done: this is that predicate
-        # with its second disjunct removed, not that predicate with an
-        # argument. `.is_(False)`, never `not Book.is_private`, which
-        # evaluates the Column's Python truthiness and matches every row.
+        criteria = _public_criteria()
+        return cls(db, _shelved(db).filter(*criteria), None, criteria, may_leave=True)
+
+    @classmethod
+    def of_the_library(cls, db: Session) -> Self:
+        """Every library copy of any ownership, wanted and withdrawn included, on any shelf; none private.
+
+        **What a library statistic counts** (`analytics.py`), and the one
+        viewerless shelf that is not the public one. `seen_by` will not do,
+        since it admits its viewer's own private Books, and `seen_by_the_public`
+        drops the copies on a restricted shelf, which are the library's stock
+        all the same. A count has no reader to apply either to: the month end
+        ticker runs for nobody, as the prune does. Whether a member's count
+        may include the restricted copies is the caller's
+        (`analytics._for_the_reader`).
+
+        **No ownership narrowing**, unlike `_a_held_copy`: a metric that means
+        owned stock says so itself.
+
+        **It hands out counts, never a Book.** It holds restricted copies, so
+        `all`, `limited`, `first` and `page` refuse it (`_refuse_rows`), as
+        `outbound_page` and `outbound_first` do, and the two per member
+        narrowings refuse it for having no viewer. **`select` stays open**,
+        since every count is built on it, so a caller selecting a column of
+        rows off it has written the words. Its callers are counted in
+        `tests/test_shelf.py`, so a second reader is a decision rather than an
+        edit.
+        """
         criteria = (Book.deleted_at.is_(None), Book.is_private.is_(False))
-        return cls(db, db.query(Book).filter(*criteria), None, criteria)
+        return cls(db, _shelved(db).filter(*criteria), None, criteria)
+
+    @classmethod
+    def trashed_of_the_library(cls, db: Session) -> Self:
+        """The mirror image: the library's own copies in the trash, of any ownership.
+
+        For a figure about something that happened to a copy since trashed,
+        such as a loan issued in the period: the issue happened whatever became
+        of the copy. A separate way in, for `trashed_by`'s reason. A private
+        Book is in neither, so it counts nowhere (`circulation_months`' rule).
+        """
+        criteria = (Book.deleted_at.is_not(None), Book.is_private.is_(False))
+        return cls(db, _shelved(db).filter(*criteria), None, criteria)
+
+    @classmethod
+    def lent_to_patron(cls, db: Session, patron_id: int) -> Self:
+        """The Books lent to this patron and not yet forgotten, for that patron alone.
+
+        **The one way a private title reaches a screen not signed in as its
+        member** (ticket 826): a copy in the patron's hands is not disclosed to
+        them by its title, as their overdue mail already names it
+        (`notifications.due_for_patrons`). So no privacy arm and no trashed arm:
+        a copy trashed while out is still on their card, and the caller says
+        "a removed item" for it. The rows are the patron's own by the loan,
+        which is the whole predicate; a caller joining `loans` must narrow
+        the join to this patron too, or it reads the other loans of each copy
+        (`lending.Loans.lent_to_patron`).
+
+        Its viewer is a `Borrower`, so neither member narrowing nor an
+        `Outbound` can be had from it.
+        """
+        lent = select(Loan.id).where(Loan.book_id == Book.id, Loan.loaned_to_patron_id == patron_id)
+        criteria = (lent.correlate(Book).exists(),)
+        return cls(db, _shelved(db).filter(*criteria), Borrower(patron_id), criteria)
+
+    @classmethod
+    def held_for_patron(cls, db: Session, patron_id: int) -> Self:
+        """The copies of every title this patron holds a place for, open or closed, for that patron alone.
+
+        **What names a title on the patron's Waiting list** (ticket 843,
+        design section 7). The patron named the title through a public copy,
+        so it stays named whatever later happens to its copies: no privacy arm
+        and no trashed arm, as `lent_to_patron` has none. The rows are the
+        patron's own by the hold, which is the whole predicate; a caller
+        reading `holds` must narrow it to this patron too
+        (`lending.awaited_by`), or it reads other patrons' places.
+
+        Its viewer is a `Borrower`, so neither member narrowing nor an
+        `Outbound` can be had from it.
+        """
+        held = select(Hold.id).where(Hold.instance_id == Book.instance_id, Hold.patron_id == patron_id)
+        criteria = (held.correlate(Book).exists(),)
+        return cls(db, _shelved(db).filter(*criteria), Borrower(patron_id), criteria)
+
+    @classmethod
+    def charged_to_patron(cls, db: Session, patron_id: int) -> Self:
+        """The copies of the loans this patron's fees are for, for that patron alone.
+
+        **What titles a fee on the patron's own record** (ticket 831, design
+        section 8). A fee for a late or lost copy names the copy the patron
+        had in hand, private or since trashed, as `lent_to_patron` does, and
+        the caller says "a removed item" for a trashed one. A forgotten loan
+        stays here while its fee is unsettled, since a settled fee alone loses
+        its loan (`lending.forget_settled_fees`). The rows are the patron's own
+        by the fee, which is the whole predicate; a caller joining `fees` must
+        narrow the join to this patron too, or it reads other patrons' fees on
+        the same copy.
+
+        Its viewer is a `Borrower`, so neither member narrowing nor an
+        `Outbound` can be had from it.
+        """
+        charged = (
+            select(Fee.id)
+            .join(Loan, Loan.id == Fee.loan_id)
+            .where(Loan.book_id == Book.id, Fee.patron_id == patron_id)
+        )
+        criteria = (charged.correlate(Book).exists(),)
+        return cls(db, _shelved(db).filter(*criteria), Borrower(patron_id), criteria)
+
+    @staticmethod
+    def public_columns() -> tuple[ColumnClause[Any], ...]:
+        """The columns deciding whether a Book is in `seen_by_the_public`.
+
+        Read off the criteria that build it rather than listed, so a writer
+        asking whether a change could move a Book in or out of the public view
+        (`harvest.py`) never holds a second spelling of the rule. A tuple
+        rather than a set: a column's `==` builds an expression. Static, as
+        it builds no Shelf: the classmethods are the constructors, and
+        `tests/test_shelf.py` classifies every one of them by its viewer. A
+        criterion written as text names no column and goes unwatched.
+
+        **Columns of `collections` too**, read inside the restricted arm's
+        subquery: marking a shelf moves every Book filed on it, and
+        `harvest.watched` watches those on the Collection row.
+        """
+        return tuple(
+            element
+            for criterion in _public_criteria()
+            for element in visitors.iterate(criterion)
+            if isinstance(element, ColumnClause)
+        )
 
     @property
     def _viewer(self) -> int:
@@ -640,10 +975,10 @@ class Shelf:
         the **whole** public catalogue and every other status returns nothing,
         with no error anywhere. A wrong answer, not a failure.
         """
-        if self._viewer_id is None:
+        if self._viewer_id is None or isinstance(self._viewer_id, Borrower):
             raise ValueError(
-                "This shelf has no viewer, so it cannot be narrowed by one "
-                "member's reading state. A public reader has no reading state."
+                "This shelf has no viewer who is a member, so it cannot be narrowed by one "
+                "member's reading state. A public reader and a patron have none."
             )
         return self._viewer_id
 
@@ -664,6 +999,7 @@ class Shelf:
             self._viewer_id,
             self._criteria + criteria,
             self._joined,
+            may_leave=self._may_leave,
         )
 
     def matching(self, filters: BookFilters) -> Shelf:
@@ -676,17 +1012,21 @@ class Shelf:
         shelf = self._narrowed_by_columns(filters)
         if filters.q:
             shelf = shelf._searching(filters.q)
+        if filters.copy_in:
+            shelf = shelf._with_a_copy_in()
         return shelf._narrowed_by_reading(filters)._narrowed_by_subject(filters)
 
     def _narrowed_by_columns(self, filters: BookFilters) -> Shelf:
         """Narrowed by the filters that read a column of `books` alone."""
-        exact: tuple[tuple[InstrumentedAttribute[Any], object], ...] = (
+        # `Any` columns: `series_name` is the instance's, through a hybrid.
+        exact: tuple[tuple[Any, object], ...] = (
             (Book.collection_id, filters.collection_id),
             (Book.ownership, filters.ownership),
             (Book.format, filters.format),
             (Book.lending, filters.lending),
             (Book.series_name, filters.series),
             (Book.location, filters.location),
+            (Book.harvest_id, filters.harvest_id),
         )
         shelf = self
         for column, value in exact:
@@ -694,6 +1034,17 @@ class Shelf:
                 shelf = shelf.where(column == value)
         if filters.unfiled:
             shelf = shelf.where(Book.collection_id.is_(None))
+        if filters.origin is BookOrigin.HARVESTED:
+            shelf = shelf.where(Book.harvest_id.is_not(None))
+        elif filters.origin is BookOrigin.ADDED:
+            shelf = shelf.where(Book.harvest_id.is_(None))
+        if filters.no_label is not None:
+            # Owned only: the label doors refuse every other copy (`labels.layout`),
+            # so a wanted book listed here could never leave the list. An owned copy
+            # with no accession number yet stays listed for an item label on
+            # purpose: it needs the number first, which the print dialog offers.
+            printed_at = getattr(Book, LABEL_PRINTED_AT[filters.no_label])
+            shelf = shelf.where(Book.ownership == OwnershipStatus.OWNED, printed_at.is_(None))
 
         # One id is one bound parameter, and SQLite has a ceiling on those:
         # `SQLITE_LIMIT_VARIABLE_NUMBER`, measured per environment rather than
@@ -721,8 +1072,8 @@ class Shelf:
         """Narrowed to the Books whose title, author or ISBN contains `text`."""
         # **Escaped, and the escape character declared.** A reader searching
         # for `100%` means the four characters, and an unescaped `%` in a
-        # LIKE pattern means "anything", so that search used to match every
-        # title containing `100`. `_` is the same bug one character wide.
+        # LIKE pattern means "anything", so unescaped that search would match
+        # every title containing `100`. `_` is the same bug one character wide.
         #
         # SQLite has no default LIKE escape, so `escape=` is not optional
         # here: without it a `\%` in the pattern is a literal backslash
@@ -781,14 +1132,14 @@ class Shelf:
         # `docs/decisions.md`.
         for scheme, number in filters.headings:
             shelf = shelf.where(
-                Book.classifications.any(
+                Instance.classifications.any(
                     (Classification.scheme == scheme) & (Classification.number == number)
                 )
             )
 
         if filters.ddc_divisions:
             shelf = shelf.where(
-                Book.classifications.any(
+                Instance.classifications.any(
                     (Classification.scheme == ClassificationScheme.DDC)
                     & _looks_like_a_notation(Classification.number)
                     & _division_key(Classification.number).in_(
@@ -814,7 +1165,7 @@ class Shelf:
         # `joined=True`, which is what makes `select()` refuse rather than
         # rebuild this narrowing without its outer join and quietly return
         # every Book again.
-        return Shelf(self._db, query, self._viewer_id, self._criteria, joined=True)
+        return Shelf(self._db, query, self._viewer_id, self._criteria, joined=True, may_leave=self._may_leave)
 
     def _unrated(self) -> Shelf:
         """Narrowed to the Books this viewer has not rated.
@@ -857,6 +1208,84 @@ class Shelf:
         )
         return self.where(offered.exists())
 
+    def _with_a_copy_in(self) -> Shelf:
+        """Narrowed to the Books whose title has a copy in now.
+
+        **Any copy of the title, not this Book**: a reader asks whether the
+        library has the book in, and `VisitBookOut.copies_in` answers the same
+        question per row, so the filter keeps exactly the rows showing a
+        count above nought. The copy is one `_a_held_copy` counts, the public
+        predicate applied to it whoever is viewing, so a private copy never
+        keeps a title in the list it would otherwise leave: the filter would
+        then say it exists. Neither lent nor put aside for a pickup.
+
+        Whether a copy is out is `lending.out_now`'s, read at this request's
+        clock, so lent and put aside keep one home. Imported here, not at the
+        top: `lending.py` imports this module.
+
+        `correlate(Book)` for the reason `_unrated` gives: the copy is a
+        second `books` in the FROM, and SQLAlchemy would otherwise correlate
+        it out of its own subquery.
+        """
+        from lending import out_now
+
+        now = datetime.now(UTC).replace(tzinfo=None)
+        copy = aliased(Book)
+        held = (
+            select(copy.id)
+            .where(copy.instance_id == Book.instance_id, _a_held_copy(copy), ~out_now(copy, now))
+            .correlate(Book)
+        )
+        return self.where(held.exists())
+
+    def one_per_title(self) -> Shelf:
+        """Narrowed to one Book per title: of each title's copies on this
+        shelf, as narrowed so far, the lowest id the library holds, or the
+        lowest id when it holds none.
+
+        **For the catalogue a reader browses** (owner, Q63 of ticket 825): a
+        title the library holds five of is one entry, and `count()`, so a
+        page's `total`, counts titles. Narrow first: the one chosen is among
+        the rows the filters kept, so `format=ebook` answers with the ebook
+        copy, and on the public shelf a private copy is never chosen. The
+        copies behind the row are the serialiser's (`held_copies_of`).
+
+        **A held copy first** (`_a_held_copy`), because the row shows its own
+        format and tags: a withdrawn or wishlist copy with a lower id would
+        otherwise list a held ebook as the hardback the library gave away.
+
+        A derived table rather than a correlated `NOT EXISTS` over a lower id
+        sibling, because the sibling would have to repeat every criterion on
+        this shelf over an alias; `select()` rebuilds them as they stand.
+        """
+        held_first = func.min(case((_a_held_copy(), Book.id)))
+        firsts = (
+            self.select(func.coalesce(held_first, func.min(Book.id)).label("id"))
+            .group_by(Book.instance_id)
+            .subquery()
+        )
+        return self.where(Book.id.in_(select(firsts.c.id)))
+
+    def classified_under(self, scheme: str) -> Shelf:
+        """This shelf, narrowed to the Books carrying a heading in `scheme`.
+
+        What `classification_schemes.remove` counts when it refuses a delete.
+        """
+        return self.where(Instance.classifications.any(Classification.scheme == scheme))
+
+    def labelled(self, *codes: str) -> Shelf:
+        """This shelf, narrowed to the copies whose label or existing number is one of `codes`.
+
+        A narrowing rather than a lookup of its own, so a code on somebody's
+        private Book, or on a trashed one, is not found from `seen_by`: a scan
+        answers exactly what an id in the path answers. **Both columns**,
+        because a copy's existing number is a second label (`accession.py`)
+        and a merge may put a minted number there. The codes are not checked
+        here; a caller refuses a malformed one and spells the rest by
+        `accession.typed_code` before asking.
+        """
+        return self.where(or_(Book.accession.in_(codes), Book.existing_number.in_(codes)))
+
     def count(self) -> int:
         """How many Books are on this shelf.
 
@@ -872,6 +1301,7 @@ class Shelf:
         load: Loading = Loading.NOTHING,
     ) -> list[Book]:
         """Every Book on this shelf."""
+        self._refuse_rows("all")
         query = self._query.options(*_LOADING_OPTIONS[load])
         if order:
             query = query.order_by(*order)
@@ -925,6 +1355,7 @@ class Shelf:
 
         `routers/books.py::_export_pages` is the caller and states the rest.
         """
+        self._refuse_rows("limited")
         if not order:
             raise ValueError(
                 "limited() needs an ordering: a LIMIT with no ORDER BY is an "
@@ -940,6 +1371,7 @@ class Shelf:
         here becomes 404, never 403**: a 403 confirms the id exists, which is
         exactly what privacy withholds.
         """
+        self._refuse_rows("first")
         return self._query.options(*_LOADING_OPTIONS[load]).first()
 
     def page(
@@ -956,26 +1388,51 @@ class Shelf:
         loading options, so a `selectinload` does not issue its statement for a
         count that discards the rows.
         """
+        self._refuse_rows("page")
         total = self.count()
         books = (
             self._query.options(*_LOADING_OPTIONS[load]).order_by(*order).offset(offset).limit(limit).all()
         )
         return books, total
 
+    def _refuse_rows(self, method: str) -> None:
+        """Refuse to hand out a Book from a viewerless shelf that may not leave.
+
+        **The library's shelves count and nothing else** (`of_the_library`).
+        They name no viewer and hold copies on a restricted shelf, so a row off
+        one reaching a member or a stranger would carry a title `visible_to`
+        hides from them, with a 200 and nothing red. A shelf with a viewer
+        hands that viewer their rows, and the public one hands out public rows.
+        """
+        if self._viewer_id is None and not self._may_leave:
+            raise ValueError(
+                f"{method}() hands out Books, and this shelf is the library's "
+                "own, which counts and nothing else: it carries copies on a "
+                "restricted shelf and names nobody they may be shown to."
+            )
+
     def _refuse_a_viewer(self, method: str) -> None:
-        """Refuse to hand rows to an outbound payload unless nobody is named.
+        """Refuse to hand rows to an outbound payload unless the shelf is the public one.
 
         A shelf built for a member carries that member's own private Books by
         design, so it is exactly the wrong source for a payload addressed to
         somebody else. The failure is silent otherwise: the rows are correct
         for the viewer they were fetched for and wrong for the reader they
-        reach, and no query, status code or type would say so.
+        reach, and no query, status code or type would say so. **The library's
+        shelves are refused too**, though they name nobody: they hold the
+        copies on a restricted shelf (`of_the_library`).
         """
         if self._viewer_id is not None:
             raise ValueError(
-                f"{method}() is for rows leaving this instance, and this shelf "
+                f"{method}() is for rows leaving this deployment, and this shelf "
                 "was built for one member, so it carries that member's own "
                 "private Books. Build it with Shelf.seen_by_the_public()."
+            )
+        if not self._may_leave:
+            raise ValueError(
+                f"{method}() is for rows leaving this deployment, and this shelf "
+                "is the library's own, so it carries copies on a restricted "
+                "shelf. Build it with Shelf.seen_by_the_public()."
             )
 
     def outbound_page(
@@ -1080,17 +1537,17 @@ class Shelf:
                 Classification.number,
                 func.max(Classification.label),
                 func.max(Classification.kind),
-                func.count(Classification.book_id).label("book_count"),
+                func.count(Book.id).label("book_count"),
             )
-            .join(Classification, Classification.book_id == Book.id)
+            .join(Classification, Classification.instance_id == Book.instance_id)
             .group_by(Classification.scheme, Classification.number)
-            .order_by(func.count(Classification.book_id).desc(), Classification.number)
+            .order_by(func.count(Book.id).desc(), Classification.number)
             .limit(MAX_HEADING_FACETS)
             .all()
         )
         return [
             HeadingCount(
-                scheme=ClassificationScheme(scheme),
+                scheme=scheme,
                 number=number,
                 label=label,
                 kind=kind,
@@ -1112,9 +1569,9 @@ class Shelf:
         rows = (
             self.select(
                 _division_key(Classification.number),
-                func.count(func.distinct(Classification.book_id)),
+                func.count(func.distinct(Book.id)),
             )
-            .join(Classification, Classification.book_id == Book.id)
+            .join(Classification, Classification.instance_id == Book.instance_id)
             .filter(
                 Classification.scheme == ClassificationScheme.DDC,
                 _looks_like_a_notation(Classification.number),
@@ -1166,36 +1623,10 @@ class Shelf:
         # since the duplicates route stopped hydrating whole Books; the count
         # is not repeated as a figure here because it is the kind that goes
         # stale the moment a third one lands.
-        query: Query[Any] = self._db.query(*columns).select_from(Book)
+        # Joined to the instance for `_shelved`'s reason: a column of the
+        # description is a column of `instances`.
+        query: Query[Any] = self._db.query(*columns).select_from(Book).join(Book.instance)
         return query.filter(*self._criteria)
-
-
-def whole_table_for_uniqueness(db: Session, *columns: Any) -> Query[Any]:
-    """Every row in `books`, invisible ones included, for a uniqueness check.
-
-    **This is not an escape hatch, it is a different rule.** The ISBN is unique
-    across the whole table and so is a copy group token, so a clash with a Book
-    the caller cannot see is still a clash. Filtering these would miss the row
-    that is actually going to collide and turn a 409 into a 500, or clear a
-    group token another Member's Private copy still needs.
-
-    It sees **trashed** rows too, which is the trap soft deletion introduces:
-    a number is held by a Book in the bin until that Book is purged.
-
-    Three callers, all of them deciding whether a value is already taken: the
-    two halves of the copy group check in `_normalise_copy_group`, and
-    `recognition.Index`, which the importers and the add door both ask. A
-    fourth would be worth a hard look, because "I need to see everything" is
-    what somebody writes just before disclosing everything, and
-    `tests/test_shelf.py::test_the_named_ways_past_a_viewer_have_the_callers_they_claim`
-    is what makes adding one a decision rather than an edit.
-
-    Named rather than a comment because a comment is something a reader has to
-    notice. The five `# visible_to exempt:` comments this replaced were audited
-    by a test that counted them, which is the shape of a rule nothing owns.
-    """
-    query: Query[Any] = db.query(*(columns or (Book,)))
-    return query
 
 
 def rereading_filtered_rows(db: Session, book_ids: Collection[int]) -> Query[Book]:
@@ -1240,3 +1671,275 @@ def entries_any_book_carries(db: Session, carrier: Carrier) -> frozenset[int]:
     """
     rows = db.query(carrier.entry).filter(carrier.entry.isnot(None)).distinct()
     return frozenset(row[0] for row in rows if row[0] is not None)
+
+
+def private_among(db: Session, book_ids: Collection[int]) -> frozenset[int]:
+    """Which of these Book ids are private, trashed or not, viewer or no viewer.
+
+    **The retention prune's question, and no viewer can be applied to it.** A
+    private Book's loans leave nothing behind in `circulation_months` (owner,
+    2026-11-23), so the prune, which the ticker runs with no viewer at
+    all, has to tell a private Book from a public one across the whole table,
+    the bin included: a trashed public Book's loans are library circulation
+    and still count. Every Shelf drops one of those two arms.
+
+    **Ids in, ids out, never a title and never a count**, for the reason
+    `entries_any_book_carries` gives: what crosses back is a subset of what
+    the caller already holds, so nothing about a Book it did not name can leave
+    through it.
+
+    One caller: `lending.prune_closed_before`. `tests/test_shelf.py::
+    test_the_named_ways_past_a_viewer_have_the_callers_they_claim` is what makes
+    a second one a decision rather than an edit.
+    """
+    rows = db.query(Book.id).filter(Book.id.in_(book_ids), Book.is_private.is_(True))
+    return frozenset(book_id for (book_id,) in rows)
+
+
+def still_stored(db: Session, book_ids: Collection[int]) -> frozenset[int]:
+    """Which of these Book ids still have a row, trashed or not, viewer or no viewer.
+
+    **A closed stocktake's question** (`routers/stocktakes._withholding`): its
+    starter's own copy stays listed once gone for good, and leaves the report
+    while it stands on a shelf the starter may no longer see. Every Shelf hides
+    the second as it hides the first, so only the row itself tells them apart.
+
+    Ids in, ids out, for `private_among`'s reason: nothing about a Book the
+    caller did not name can leave through it.
+    """
+    return frozenset(book_id for (book_id,) in db.query(Book.id).filter(Book.id.in_(book_ids)))
+
+
+def instances_still_held(
+    db: Session, instance_ids: Collection[int], leaving: Collection[int]
+) -> frozenset[int]:
+    """Which of these instances keep an item once the items in `leaving` go.
+
+    **The orphan sweep's question** (`models._sweep_described_by_nothing`), and
+    no viewer applies: an instance another member's private item still
+    describes is held, and deleting it would take that item's description.
+
+    **Ids in, ids out, never a title and never a count**, for the reason
+    `entries_any_book_carries` gives. One caller: the sweep.
+    """
+    rows = db.query(Book.instance_id).filter(Book.instance_id.in_(instance_ids), Book.id.not_in(leaving))
+    return frozenset(instance_id for (instance_id,) in rows.distinct())
+
+
+def instances_no_item_holds(db: Session) -> frozenset[int]:
+    """Every instance with no item at all, trashed items counting as items.
+
+    **The orphan sweep's question after a bulk DELETE on `books`**
+    (`models._sweep_after_a_bulk_delete`), which no flush sees, so the items
+    that left cannot be named. Ids out, never a title. Two callers: that
+    listener, and `backup._sweep_restored_instances`, whose Core inserts no
+    listener follows.
+    """
+    held = select(Book.id).where(Book.instance_id == Instance.id).exists()
+    return frozenset(db.scalars(select(Instance.id).where(~held)))
+
+
+def lent_from(db: Session, collection_id: int) -> bool:
+    """Whether any copy filed in this collection is out on loan, whoever may see it.
+
+    **The refusal of marking a shelf restricted** (design section 4 of ticket
+    824): the mark takes every copy on the shelf out of every member's sight,
+    a member's own private copy included, so a loan of one would leave its
+    borrower's and its lender's lists with no error. Every Shelf drops some of
+    those copies, so this reads past a viewer; a trashed copy counts, since a
+    restore brings it back. **A boolean, never an id or a count**, for the
+    reason `describes_beyond_its_adder` gives. One caller:
+    `routers/collections.set_collection_access`.
+
+    Whether a copy is lent is `lending.lent_now`'s, imported here for the
+    reason `_with_a_copy_in` gives. Lent, not out: a copy put aside for a
+    pickup is on no borrower's list.
+    """
+    from lending import lent_now
+
+    lent = select(Book.id).where(Book.collection_id == collection_id, lent_now(Book)).exists()
+    return bool(db.scalar(select(lent)))
+
+
+def titles_lent_or_held_for(db: Session, patron_id: int) -> dict[int, str]:
+    """The title of every Book lent, put aside or asked for this patron, by Book id, whoever may see it.
+
+    **The patron's own right of access** (owner, Q234, Q238): the admin's
+    export of one patron names each book that patron borrowed, another
+    member's private copy included, because which book they borrowed is the
+    patron's own data. A copy put aside for them on a pickup, and a copy a
+    loan request asked for them, are theirs by the same reasoning: they asked
+    for it or were handed it. **Only the Books on this patron's own loans,
+    pickups and loan requests**, so no other patron's and no other private
+    Book can reach the export through it. A trashed copy counts, since the
+    loan or the request happened. One caller: `routers/patrons.export_patron`;
+    the staff record titles through the viewer's Shelf as every other screen
+    does.
+    """
+    lent = select(Loan.book_id).where(Loan.loaned_to_patron_id == patron_id)
+    held = select(Pickup.book_id).where(Pickup.loaned_to_patron_id == patron_id)
+    asked = select(LoanRequest.book_id).where(LoanRequest.loaned_to_patron_id == patron_id)
+    ids = lent.union(held, asked).scalar_subquery()
+    rows = db.execute(select(Book.id, Book.title).join(Book.instance).where(Book.id.in_(ids)))
+    return dict(rows.tuples().all())
+
+
+def titles_awaited_by(db: Session, patron_id: int) -> dict[int, str]:
+    """The title of every instance this patron holds a place for, by instance id, whoever may see it.
+
+    **A hold is the patron's own, as a loan is** (owner, Q234, Q238): which
+    title they waited for is their data, so the admin's export names it even
+    where every copy is another member's private book. **Only the instances on
+    this patron's own holds**, so no other patron's wait and no other title
+    reaches the export through it. One caller: `routers/patrons._export_holds`.
+    """
+    awaited = select(Hold.instance_id).where(Hold.patron_id == patron_id).scalar_subquery()
+    rows = db.execute(select(Instance.id, Instance.title).where(Instance.id.in_(awaited)))
+    return dict(rows.tuples().all())
+
+
+def describes_beyond_its_adder(db: Session, item: Book) -> bool:
+    """Whether an edit of this item's description would reach somebody else.
+
+    **The owner's rule (2026-11-23), and it reads past a viewer on purpose.** An
+    edit of the shared description from a **private** item goes through only
+    when every item of its instance is private and was added by the same member,
+    a null adder counting as its own. Otherwise the private item's adder would
+    publish their text on a public sibling, or show it to the member holding
+    another private one, and neither sibling is on the editor's shelf: a Shelf
+    would answer "nobody else" for exactly the case this refuses.
+
+    A public item is never refused: its text is already as wide as any sibling.
+    **A boolean, never an id or a count**, so nothing about a sibling the editor
+    cannot see leaves through it. Two callers: `routers/books.py`, at each door
+    that writes the description from a member's request, and `importing.py`,
+    whose gap fill skips the description where this answers yes.
+    """
+    if not item.is_private:
+        return False
+    other = (
+        db.query(Book.id)
+        .filter(
+            Book.instance_id == item.instance_id,
+            Book.id != item.id,
+            or_(Book.is_private.is_(False), Book.added_by_user_id.is_distinct_from(item.added_by_user_id)),
+        )
+        .first()
+    )
+    return other is not None
+
+
+def described_beyond_its_adder() -> ColumnElement[bool]:
+    """`describes_beyond_its_adder` as a clause over `Book`, for a bulk door
+    that picks its Books by a query rather than holding one.
+
+    **A correlated EXISTS over another item of the same instance**, so
+    `Shelf.where` takes it as a clause over `books` alone, and it reads past
+    the viewer for the reason the function above does. A boolean per row,
+    never a sibling. One caller: the identifier backfill, which leaves such a
+    Book out of its candidates rather than withholding its write, since a
+    withheld Book would stay a candidate and cost a metered request on every
+    press.
+    """
+    sibling = aliased(Book)
+    return Book.is_private.is_(True) & exists().where(
+        sibling.instance_id == Book.instance_id,
+        sibling.id != Book.id,
+        or_(sibling.is_private.is_(False), sibling.added_by_user_id.is_distinct_from(Book.added_by_user_id)),
+    )
+
+
+@dataclass(frozen=True)
+class Standing:
+    """One item of an instance a merge folds, as the collapse rule ranks it.
+
+    Ids and flags, never a title: the merge reads another member's private
+    item through this, to know how wide the audience of its description is.
+    """
+
+    item_id: int
+    instance_id: int
+    is_private: bool
+    live: bool
+    adder: int | None
+    #: Who holds a note the merge keeps for this item: its adder, or the lowest
+    #: id admin where it has none (owner, Q210), and None with no admin at all.
+    note_holder: int | None
+
+
+def standings_of(db: Session, instance_ids: Collection[int]) -> list[Standing]:
+    """Every item of these instances, trashed ones and the merge's losers included.
+
+    **The merge's census** (`folding._collapse`), and it reads past every viewer
+    on purpose: the widest audience of a description is set by every item that
+    shows it, another member's private copy and a trashed one among them, or
+    the collapse would pick by what the merging member happens to see. One
+    SELECT, in item id order, the lowest admin a subquery of it, so the merge
+    reads no account table of its own. One caller.
+    """
+    lowest_admin = select(func.min(User.id)).where(User.is_admin.is_(True)).scalar_subquery()
+    rows = (
+        db.query(
+            Book.id,
+            Book.instance_id,
+            Book.is_private,
+            Book.deleted_at,
+            Book.added_by_user_id,
+            func.coalesce(Book.added_by_user_id, lowest_admin),
+        )
+        .filter(Book.instance_id.in_(instance_ids))
+        .order_by(Book.id)
+    )
+    return [
+        Standing(item_id, instance_id, bool(private), deleted_at is None, adder, holder)
+        for item_id, instance_id, private, deleted_at, adder, holder in rows
+    ]
+
+
+def items_follow(
+    db: Session, keeper: Book, instance_ids: Collection[int], leaving: Collection[int], *, adder_only: bool
+) -> None:
+    """Make every item of `instance_ids` but `leaving` an item of the keeper's instance.
+
+    **The merge's repoint** (`folding._repoint_items`), and it reads past every
+    viewer on purpose: another member's copy of the losing book follows it too,
+    or it would be left describing a book the merge said was another.
+    `adder_only` keeps it to the private items of the keeper's adder, a null
+    adder its own: the folding of copies all private, where another adder's
+    copy keeps its own instance (owner, Q209 at migration, Q211 at a merge).
+
+    One UPDATE and no read: `evaluate` sets `instance_id` on the items the
+    session holds without a SELECT. **It does not move their `instance`**, so
+    each held item that moved has it expired here: otherwise it reads, and a
+    write through it lands on, the losing instance the sweep deletes. Ids in,
+    nothing out. One caller.
+    """
+    if not instance_ids:
+        return
+    moving: list[ColumnElement[bool]] = [Book.instance_id.in_(instance_ids), Book.id.not_in(leaving)]
+    if adder_only:
+        adder = keeper.added_by_user_id
+        moving += [
+            Book.is_private.is_(True),
+            Book.added_by_user_id.is_(None) if adder is None else Book.added_by_user_id == adder,
+        ]
+    held = _held_items(db, instance_ids, leaving)
+    db.execute(
+        update(Book).where(*moving).values(instance_id=keeper.instance_id),
+        execution_options={"synchronize_session": "evaluate"},
+    )
+    for item in held:
+        if inspect(item).dict.get("instance_id") == keeper.instance_id:
+            db.expire(item, ["instance"])
+
+
+def _held_items(db: Session, instance_ids: Collection[int], leaving: Collection[int]) -> list[Book]:
+    """The items of `instance_ids` the session holds, off their loaded state:
+    reading the attribute of an expired one would cost a SELECT."""
+    return [
+        row
+        for row in db.identity_map.values()
+        if isinstance(row, Book)
+        and inspect(row).dict.get("instance_id") in instance_ids
+        and inspect(row).dict.get("id") not in leaving
+    ]

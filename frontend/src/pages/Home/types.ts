@@ -1,7 +1,9 @@
 import { DEFAULT_FILTERS } from "../../lib/bookFilters";
 import type { BookFilters } from "../../lib/bookFilters";
 import {
+  BookOrigin,
   BookSort,
+  LabelKind,
   LendingWillingness,
   OwnershipStatus,
   ReadStatus,
@@ -97,6 +99,7 @@ export const OWNERSHIP_FILTERS: {
   { label: "ownership.owned", value: OwnershipStatus.owned },
   { label: "ownership.unknown", value: OwnershipStatus.unknown },
   { label: "ownership.not_owned", value: OwnershipStatus.not_owned },
+  { label: "ownership.withdrawn", value: OwnershipStatus.withdrawn },
 ];
 
 /**
@@ -122,6 +125,29 @@ export const LENDING_FILTERS: {
   { label: "lending.happy", value: LendingWillingness.happy },
   { label: "lending.in_use", value: LendingWillingness.in_use },
   { label: "lending.never", value: LendingWillingness.never },
+];
+
+/**
+ * Copies still waiting for a label of one kind. Offered in every mode, as the
+ * print dialog is.
+ */
+export const NO_LABEL_FILTERS: {
+  label: MessageKey;
+  value: LabelKind | null;
+}[] = [
+  { label: "labels.filterAll", value: null },
+  { label: "labels.filterNoSpine", value: LabelKind.spine },
+  { label: "labels.filterNoItem", value: LabelKind.item },
+];
+
+/** Drawn in library mode only, where a harvest can have created a book. */
+export const ORIGIN_FILTERS: {
+  label: MessageKey;
+  value: BookOrigin | null;
+}[] = [
+  { label: "library.originAll", value: null },
+  { label: "library.originHarvested", value: BookOrigin.harvested },
+  { label: "library.originAdded", value: BookOrigin.added },
 ];
 
 export const SORT_OPTIONS: { label: MessageKey; value: BookSort }[] = [

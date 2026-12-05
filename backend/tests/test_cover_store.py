@@ -9,19 +9,20 @@ cover somebody can see. Two `ast` passes ask whether any module but this one
 still knows either fact.
 
 The rest drive the module itself. The two that matter most are the pair that
-tells the writers apart: a settled `write` sweeps the other formats of a book and
+tells the writers apart: a settled `write` sweeps the other formats of an instance and
 `restore` must not, and neither an argument nor a comment is worth much on its own, so both
 directions are asserted.
 
 `_to_serve` and `_within` are reached directly by the containment tests below.
 They are private, and they are reached anyway because the arm they guard is
-unreachable through the public functions: a book id is an `int` and the login
+unreachable through the public functions: an instance id is an `int` and the login
 background's base is a constant. Asserting it through the route instead would
 assert the route's own regex, and the check exists for the day somebody changes
 that regex. It was `# pragma: no cover` at its old site for exactly this reason.
 """
 
 import ast
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -50,7 +51,7 @@ _THE_WRITERS = {"write_image", "replace_image"}
 #: One sample of every format `uploads.sniff_image_extension` recognises.
 #:
 #: `jpeg` is in the allowlist and is not here, because the sniffer answers "jpg"
-#: for both so that a book has one predictable cover filename rather than two.
+#: for both so that an instance has one predictable cover filename rather than two.
 #: The route still serves a `.jpeg` a legacy archive holds.
 _EVERY_FORMAT = (JPEG_BYTES, PNG_BYTES, WEBP_BYTES)
 
@@ -169,7 +170,7 @@ class TestTheDirectoryHasOneOwner:
         assert corpus >= _ALLOWED_TO_WRITE
 
 
-class TestWritingABookCover:
+class TestWritingAnInstanceCover:
     def test_it_names_the_file_from_the_bytes(self, covers_dir):
         """Whatever anybody called it, and whatever format the last one was.
 
@@ -181,13 +182,13 @@ class TestWritingABookCover:
         assert cover_store.write(7, PNG_BYTES).name == "7.png"
         assert cover_store.write(8, WEBP_BYTES).name == "8.webp"
 
-    def test_the_sweep_takes_the_other_formats_of_the_same_book(self, covers_dir):
+    def test_the_sweep_takes_the_other_formats_of_the_same_instance(self, covers_dir):
         cover_store.write(7, JPEG_BYTES)
         cover_store.sweep(7, cover_store.write(7, PNG_BYTES))
 
         assert sorted(path.name for path in covers_dir.glob("7.*")) == ["7.png"]
 
-    def test_the_sweep_leaves_another_book_alone(self, covers_dir):
+    def test_the_sweep_leaves_another_instance_alone(self, covers_dir):
         cover_store.write(7, JPEG_BYTES)
         cover_store.sweep(8, cover_store.write(8, PNG_BYTES))
 
@@ -201,11 +202,11 @@ class TestWritingABookCover:
 
         assert list(covers_dir.iterdir()) == []
 
-    def test_the_login_background_is_not_a_book(self, covers_dir):
+    def test_the_login_background_is_not_an_instance(self, covers_dir):
         cover_store.save_login_background(PNG_BYTES)
 
         assert (covers_dir / "login_bg.png").is_file()
-        assert cover_store.book_ids() == set()
+        assert cover_store.instance_ids() == set()
 
     def test_it_refuses_a_login_background_that_is_not_an_image(self, covers_dir):
         with pytest.raises(cover_store.NotAnImage):
@@ -251,7 +252,7 @@ class TestSettlingAWriteAgainstItsCommit:
         assert (covers_dir / "7.jpg").is_file()
 
     def test_a_rollback_leaves_a_file_another_request_wrote_since(self, db, covers_dir):
-        """Two uploads in one format to one book, the second committed first: its
+        """Two uploads in one format to one instance, the second committed first: its
         row names the file, and the first one's rollback must not take it."""
         cover_store.write(7, JPEG_BYTES)
         self._replace(db, PNG_BYTES)
@@ -370,7 +371,7 @@ class TestRestoringFromAnArchive:
 
 
 class TestFindingWhatIsStored:
-    def test_a_book_with_no_cover_is_none(self, covers_dir):
+    def test_an_instance_with_no_cover_is_none(self, covers_dir):
         assert cover_store.path_of(7) is None
 
     def test_it_finds_whichever_format_is_there(self, covers_dir):
@@ -378,7 +379,7 @@ class TestFindingWhatIsStored:
 
         assert cover_store.path_of(7) == covers_dir / "7.webp"
 
-    def test_two_formats_of_one_book_resolve_the_same_way_every_time(self, covers_dir, monkeypatch):
+    def test_two_formats_of_one_instance_resolve_the_same_way_every_time(self, covers_dir, monkeypatch):
         """A restore can leave two, and `ALLOWED_IMAGE_EXTENSIONS` is a frozenset.
 
         Re-presenting the allowlist in a different order is what a second process
@@ -414,18 +415,18 @@ class TestFindingWhatIsStored:
         (covers_dir / "7.jpg").mkdir()
         try:
             assert cover_store.path_of(7) is None
-            assert cover_store.book_ids() == set()
+            assert cover_store.instance_ids() == set()
             assert cover_store.files() == []
         finally:
             # The `covers_dir` fixture unlinks files and would leave this for
             # every test after it.
             (covers_dir / "7.jpg").rmdir()
 
-    def test_book_ids_skips_a_name_that_is_not_a_number(self, covers_dir):
+    def test_instance_ids_skips_a_name_that_is_not_a_number(self, covers_dir):
         cover_store.write(7, JPEG_BYTES)
         cover_store.save_login_background(PNG_BYTES)
 
-        assert cover_store.book_ids() == {7}
+        assert cover_store.instance_ids() == {7}
 
     def test_files_holds_the_login_background_too(self, covers_dir):
         """An archive that dropped it would restore a library with no login page
@@ -443,7 +444,7 @@ class TestServingOne:
         assert cover_store.cover_to_serve(7, "jpg") == covers_dir / "7.jpg"
 
     def test_a_format_that_is_not_there_is_none(self, covers_dir):
-        """A book holding a JPEG says nothing about a request for its PNG."""
+        """An instance holding a JPEG says nothing about a request for its PNG."""
         cover_store.write(7, JPEG_BYTES)
 
         assert cover_store.cover_to_serve(7, "png") is None
@@ -470,7 +471,7 @@ class TestServingOne:
         check and not the file simply being absent.
 
         Unreachable through the two public callers, which is why it is asked of
-        the private one: a book id is an `int` and the other base is a constant.
+        the private one: an instance id is an `int` and the other base is a constant.
         This is what still holds when that stops being true.
         """
         outside = covers_dir.parent / "secret.jpg"
@@ -482,7 +483,7 @@ class TestServingOne:
 
     def test_a_base_reaching_into_a_subdirectory_is_none(self, covers_dir):
         """Contained and still refused: this directory is flat, so a file in a
-        subdirectory is one `files` and `book_ids` cannot see."""
+        subdirectory is one `files` and `instance_ids` cannot see."""
         (covers_dir / "sub").mkdir()
         (covers_dir / "sub" / "1.jpg").write_bytes(JPEG_BYTES)
         try:
@@ -501,51 +502,8 @@ class TestServingOne:
         assert cover_store.cover_to_serve(7, "jpg") is None
 
 
-class TestMovingAndCopying:
-    def test_copy_leaves_the_source_where_it_was(self, covers_dir):
-        cover_store.write(7, JPEG_BYTES)
-
-        assert cover_store.copy(8, 7) == covers_dir / "8.jpg"
-        assert (covers_dir / "7.jpg").is_file()
-
-    def test_move_takes_the_source_with_it(self, covers_dir):
-        cover_store.write(7, JPEG_BYTES)
-
-        assert cover_store.move(8, 7) == covers_dir / "8.jpg"
-        assert not (covers_dir / "7.jpg").exists()
-
-    def test_nothing_to_move_is_none(self, covers_dir):
-        assert cover_store.move(8, 7) is None
-        assert cover_store.copy(8, 7) is None
-
-    def test_the_name_travels_rather_than_the_bytes_deciding(self, covers_dir):
-        """A legacy cover whose name and bytes disagree keeps its name.
-
-        Re-deriving it here would rename the file and leave the `cover_url` the
-        caller is about to write pointing at the name that was there before.
-        """
-        cover_store.restore("7.jpg", PNG_BYTES)
-
-        assert cover_store.move(8, 7) == covers_dir / "8.jpg"
-
-    def test_moving_a_book_onto_its_own_id_keeps_the_cover(self, covers_dir):
-        """Unreachable through `merge_books`, which passes two distinct ids. What
-        it would cost is a deleted cover reported as a successful move."""
-        cover_store.write(7, JPEG_BYTES)
-
-        assert cover_store.move(7, 7) == covers_dir / "7.jpg"
-        assert (covers_dir / "7.jpg").is_file()
-
-    def test_the_receiving_book_keeps_one_cover(self, covers_dir):
-        cover_store.write(7, JPEG_BYTES)
-        cover_store.write(8, PNG_BYTES)
-        cover_store.move(8, 7)
-
-        assert sorted(path.name for path in covers_dir.glob("8.*")) == ["8.jpg"]
-
-
 class TestRemovingAndClearing:
-    def test_remove_takes_every_format_of_one_book(self, covers_dir):
+    def test_remove_takes_every_format_of_one_instance(self, covers_dir):
         cover_store.restore("7.jpg", JPEG_BYTES)
         cover_store.restore("7.png", PNG_BYTES)
         cover_store.write(8, JPEG_BYTES)
@@ -555,7 +513,7 @@ class TestRemovingAndClearing:
         assert [path.name for path in cover_store.files()] == ["8.jpg"]
 
     def test_remove_leaves_the_login_background(self, covers_dir):
-        """It is not a book, so no book id can reach it."""
+        """It is not an instance, so no instance id can reach it."""
         cover_store.save_login_background(PNG_BYTES)
 
         cover_store.remove(7)
@@ -582,8 +540,8 @@ class TestRemovingAndClearing:
 
 class TestTheNamesThisModuleOwns:
     def test_the_login_background_base_is_not_a_number(self):
-        """`book_ids` reads an integer stem, so a numeric base would make the
-        login background look like a book and put it in front of `remove`."""
+        """`instance_ids` reads an integer stem, so a numeric base would make the
+        login background look like an instance and put it in front of `remove`."""
         assert not cover_store.LOGIN_BG_BASE.isdigit()
 
     def test_it_writes_every_format_the_app_serves_and_no_other(self, covers_dir):
@@ -623,3 +581,72 @@ class TestContainment:
         """A name with a NUL byte raises out of `resolve()` on some platforms and
         not on others, and either way this is a "no" and not a 500."""
         assert not cover_store._within(Path("\x00"))
+
+
+class TestTheWelcomeImages:
+    def test_a_written_image_is_served_by_its_token(self, covers_dir):
+        token = cover_store.write_welcome_image(WEBP_BYTES)
+
+        served = cover_store.welcome_image_to_serve(token)
+
+        assert served is not None
+        assert served.read_bytes() == WEBP_BYTES
+
+    @pytest.mark.parametrize("body", [JPEG_BYTES, PNG_BYTES], ids=["jpeg", "png"])
+    def test_it_stores_webp_alone(self, covers_dir, body):
+        """Only `uploads.normalise_image`'s encoding lands, so a caller that
+        skipped it is refused rather than storing the upload's own bytes."""
+        with pytest.raises(cover_store.NotAnImage):
+            cover_store.write_welcome_image(body)
+        assert not list(covers_dir.iterdir())
+
+    def test_its_name_is_within_the_directory_and_no_instance(self, covers_dir):
+        served = cover_store.welcome_image_to_serve(cover_store.write_welcome_image(WEBP_BYTES))
+
+        assert served is not None
+        assert cover_store._within(served)
+        assert cover_store.instance_ids() == set()
+        assert cover_store.files() == [served]
+
+    @pytest.mark.parametrize("token", ["../login_bg", "0123456789ABCDEF", "0123456789abcde", ""])
+    def test_a_string_that_is_not_a_token_is_served_nothing(self, covers_dir, token):
+        (covers_dir / "login_bg.webp").write_bytes(WEBP_BYTES)
+        assert cover_store.welcome_image_to_serve(token) is None
+
+    def test_the_tokens_on_disk_are_the_welcome_files_alone(self, covers_dir):
+        token = cover_store.write_welcome_image(WEBP_BYTES)
+        cover_store.write(7, WEBP_BYTES)
+        cover_store.save_login_background(WEBP_BYTES)
+
+        assert set(cover_store.welcome_tokens()) == {token}
+
+    def test_removing_one_takes_its_file_and_no_other(self, covers_dir):
+        kept, removed = (cover_store.write_welcome_image(WEBP_BYTES) for _ in range(2))
+
+        cover_store.remove_welcome_image(removed)
+
+        assert set(cover_store.welcome_tokens()) == {kept}
+
+
+class TestMeasuringTheDirectory:
+    """`bytes_used` stands for `BYTES_MEASURED_FOR`, so a tab open is not a stat per cover."""
+
+    # Far from any other test's clock: the measure is per process.
+    AT = datetime(2031, 1, 1, 12, 0)
+
+    def test_a_measure_counts_the_cover_files_and_nothing_else(self, covers_dir):
+        (covers_dir / "1.jpg").write_bytes(b"x" * 5)
+        (covers_dir / "notes.txt").write_bytes(b"x" * 7)
+        assert cover_store.bytes_used(self.AT) == 5
+
+    def test_a_measure_stands_within_its_span(self, covers_dir):
+        (covers_dir / "1.jpg").write_bytes(b"x" * 5)
+        first = cover_store.bytes_used(self.AT + timedelta(days=1))
+        (covers_dir / "2.jpg").write_bytes(b"x" * 3)
+        assert cover_store.bytes_used(self.AT + timedelta(days=1, minutes=9)) == first
+
+    def test_a_measure_past_its_span_is_taken_again(self, covers_dir):
+        (covers_dir / "1.jpg").write_bytes(b"x" * 5)
+        cover_store.bytes_used(self.AT + timedelta(days=2))
+        (covers_dir / "2.jpg").write_bytes(b"x" * 3)
+        assert cover_store.bytes_used(self.AT + timedelta(days=2) + cover_store.BYTES_MEASURED_FOR) == 8

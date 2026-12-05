@@ -50,13 +50,13 @@ import {
   useListVerification,
   useVerifyMember,
 } from "../../../api/generated/endpoints/users/users";
-import type {
-  MemberVerificationOut,
-  ResetCodeOut,
-  ResetRequestOut,
-  RestoreResult,
-  Token,
-  UserOut,
+import {
+  type MemberVerificationOut,
+  type ResetCodeOut,
+  type ResetRequestOut,
+  type RestoreResult,
+  type Token,
+  type UserOut,
 } from "../../../api/generated/model";
 import { useInvalidate } from "../../../api/invalidate";
 import { downloadFile } from "../../../api/mutator";

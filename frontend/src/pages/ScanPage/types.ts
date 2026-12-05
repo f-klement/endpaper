@@ -362,6 +362,9 @@ const WHO_WINS: { readonly [Field in keyof BookDraft]-?: FieldSource } = {
   // The catalogue's record replaces the row's, so where it answered it is the
   // origin; a file's `file` survives only a lookup that named no catalogue.
   record_origin: "catalogue first",
+  // Which typed catalogue answered belongs to that answer alone: a row of
+  // its own never names one, and a key beside another origin files as null.
+  record_typed_catalogue: "catalogue alone",
   // The queue's one edit is a subject dropped, and the file's subjects survive
   // the catalogue's record, so the change it records survives with them.
   record_modified_here: "catalogue first",
@@ -611,7 +614,7 @@ export function draftFromMatch(match: BookMatch): BookDraft {
  *   The `calibre_uuid` scheme is not that: its value is read off `metadata.db`,
  *   where `books.uuid` is known to be the record's key, and a label a file
  *   wrote says only what its producer chose to call a value.
- * - The four ISBN spellings. An ISBN belongs in `books.isbn`, and
+ * - The four ISBN spellings. An ISBN belongs in `instances.isbn`, and
  *   `opf.readIsbn` already puts it there having tested its check digit.
  * - `GOODREADS` and `BARNESNOBLE`, for the reason `goodreads` was refused a
  *   scheme member: nothing here reads one.

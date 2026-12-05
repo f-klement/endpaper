@@ -45,7 +45,6 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
   "lib/appleBooks.ts": () => import("../src/lib/appleBooks"),
   "lib/audiobook.ts": () => import("../src/lib/audiobook"),
   "lib/audiobookGroups.ts": () => import("../src/lib/audiobookGroups"),
-  "lib/calibre.ts": () => import("../src/lib/calibre"),
   "lib/calibreFolder.ts": () => import("../src/lib/calibreFolder"),
   "lib/cbz.ts": () => import("../src/lib/cbz"),
   "lib/epub.ts": () => import("../src/lib/epub"),
@@ -58,7 +57,33 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
   "lib/pdf.ts": () => import("../src/lib/pdf"),
   "lib/sqlite.ts": () => import("../src/lib/sqlite"),
   "lib/takeout.ts": () => import("../src/lib/takeout"),
+  "lib/textRecognition.ts": () => import("../src/lib/textRecognition"),
   "lib/zip.ts": () => import("../src/lib/zip"),
+  "pages/AppearancePage/index.ts": () => import("../src/pages/AppearancePage"),
+  "pages/AuthorsPage/index.ts": () => import("../src/pages/AuthorsPage"),
+  "pages/BookDetail/index.ts": () => import("../src/pages/BookDetail"),
+  "pages/CollectionsPage/index.ts": () =>
+    import("../src/pages/CollectionsPage"),
+  "pages/DeskPage/index.ts": () => import("../src/pages/DeskPage"),
+  "pages/DuplicatesPage/index.ts": () => import("../src/pages/DuplicatesPage"),
+  "pages/FirstRunPage/index.ts": () => import("../src/pages/FirstRunPage"),
+  "pages/LoansPage/index.ts": () => import("../src/pages/LoansPage"),
+  "pages/MaintainPage/index.ts": () => import("../src/pages/MaintainPage"),
+  "pages/OverduePage/index.ts": () => import("../src/pages/OverduePage"),
+  "pages/PatronsPage/index.ts": () => import("../src/pages/PatronsPage"),
+  "pages/QuotesPage/index.ts": () => import("../src/pages/QuotesPage"),
+  "pages/ScanPage/index.ts": () => import("../src/pages/ScanPage"),
+  "pages/SeriesPage/index.ts": () => import("../src/pages/SeriesPage"),
+  "pages/SettingsPage/index.ts": () => import("../src/pages/SettingsPage"),
+  "pages/StationPage/index.ts": () => import("../src/pages/StationPage"),
+  "pages/StatsPage/index.ts": () => import("../src/pages/StatsPage"),
+  "pages/StocktakePage/index.ts": () => import("../src/pages/StocktakePage"),
+  "pages/StocktakePage/FileHere/index.ts": () =>
+    import("../src/pages/StocktakePage/FileHere"),
+  "pages/TrashPage/index.ts": () => import("../src/pages/TrashPage"),
+  "pages/VisitPage/index.ts": () => import("../src/pages/VisitPage"),
+  "pages/components/BarcodeScanner.tsx": () =>
+    import("../src/pages/components/BarcodeScanner"),
 };
 
 /**
@@ -79,9 +104,17 @@ function resolved(from: string, specifier: string): string | null {
   );
 }
 
-/** What one module imports statically and what it imports lazily. */
-function edgesOf(path: string): { statically: string[]; lazily: string[] } {
+/**
+ * What one module imports statically and what it imports lazily, and the
+ * packages it imports statically, by specifier.
+ */
+function edgesOf(path: string): {
+  statically: string[];
+  lazily: string[];
+  packages: string[];
+} {
   const statically: string[] = [];
+  const packages: string[] = [];
   const lazily: string[] = [];
   const ast = parseAst(sourceText(path), {
     lang: path.endsWith(".tsx") ? "tsx" : "ts",
@@ -95,8 +128,10 @@ function edgesOf(path: string): { statically: string[]; lazily: string[] } {
         node.exportKind !== "type")
     ) {
       if (source?.type !== "Literal") return;
-      const target = resolved(path, String(source.value));
+      const specifier = String(source.value);
+      const target = resolved(path, specifier);
       if (target !== null) statically.push(target);
+      else if (!specifier.startsWith(".")) packages.push(specifier);
       return;
     }
     if (node.type !== "ImportExpression") return;
@@ -113,7 +148,7 @@ function edgesOf(path: string): { statically: string[]; lazily: string[] } {
     }
     lazily.push(target);
   });
-  return { statically, lazily };
+  return { statically, lazily, packages };
 }
 
 /** Every module `path` can reach through an `import()`, by any route, sorted. */
@@ -147,4 +182,23 @@ export async function loadLazyImportsOf(path: string): Promise<void> {
   await Promise.all(
     lazyImportsOf(path).flatMap((module) => LOADERS[module]?.() ?? []),
   );
+}
+
+/**
+ * Every module `path` reaches through static edges alone, itself included,
+ * each with the packages it imports statically. From `main.tsx` that is the
+ * first load: what the browser fetches before the page can run. A type only
+ * import is erased, so it is no edge.
+ */
+export function staticallyReached(path: string): Map<string, string[]> {
+  const reached = new Map<string, string[]>();
+  const pending = [path];
+  while (pending.length > 0) {
+    const module = pending.pop()!;
+    if (reached.has(module)) continue;
+    const { statically, packages } = edgesOf(module);
+    reached.set(module, packages);
+    pending.push(...statically);
+  }
+  return reached;
 }

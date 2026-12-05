@@ -40,8 +40,9 @@ from tests.helpers import (
     JPEG_BYTES,
     NOT_AN_IMAGE,
     PNG_BYTES,
-    WEBP_BYTES,
     VirtualClock,
+    logged_values,
+    rendered_records,
 )
 
 TREE_GUARDS = {
@@ -590,15 +591,15 @@ class TestNoOtherModuleDecidesWhetherACoverIsLocal:
         )
 
     #: How many times `covers.py` itself may read the constant: the two
-    #: classifiers and the one builder.
+    #: classifiers, the one builder and `held_by`, which parses a held URL.
     #:
-    #: **Recomputed rather than stated.** The class docstring above says three,
-    #: and a sentence is what a fourth reader walks past: measured, `local_url`
+    #: **Recomputed rather than stated.** The class docstring above says four,
+    #: and a sentence is what a fifth reader walks past: measured, `local_url`
     #: spelling the prefix itself instead of going through `stored_url` changes
     #: no answer anywhere and no test named it.
-    READERS_INSIDE_COVERS: Final = 3
+    READERS_INSIDE_COVERS: Final = 4
 
-    def test_covers_itself_reads_it_three_times(self):
+    def test_covers_itself_reads_it_four_times(self):
         source = (BACKEND / "covers.py").read_text()
         loads = [
             node.lineno
@@ -924,7 +925,7 @@ class TestStoring:
         """The book is already saved, so a full disk costs its cover and not
         the add: counted as a failed download rather than raised."""
 
-        def full(book_id, data):
+        def full(instance_id, data):
             raise OSError(28, "No space left on device")
 
         monkeypatch.setattr(cover_store, "write", full)
@@ -933,7 +934,7 @@ class TestStoring:
             assert covers.store(7, covers.open_library_url(ENGLISH)) is None
 
         assert covers.outcome_counts()[covers.CoverOutcome.DOWNLOAD_FAILED.value] == 1
-        assert "Could not write the cover for book 7" in caplog.text
+        assert "Could not write the cover for instance 7" in caplog.text
 
     def test_the_name_comes_from_the_bytes_not_the_url(self, covers_dir):
         """The URL is a third party's. `portal.dnb.de/opac/mvb/cover?isbn=` has
@@ -964,106 +965,158 @@ class TestStoring:
         assert (covers_dir / "7.jpg").exists()
 
 
+#: A cover URL as a member may supply one: the path and query are theirs, so
+#: either may carry anything, a key included.
+CARRYING_A_KEY = covers.open_library_url(ENGLISH) + "&key=s3cr3tv4lue"
+
+#: The bare names a log line in `covers` writes, each cleared as holding no URL.
+WRITTEN_BARE: Final = frozenset(
+    {
+        "isbn",
+        "instance_id",
+        "outcome",
+        "reason",
+        "encoding",
+        "error",
+        "response.status_code",
+        "MAX_REDIRECTS",
+        "MAX_COVER_BYTES",
+    }
+)
+
+
+class TestTheLogNamesAHostNeverAUrl:
+    def test_a_refused_download_writes_its_event_with_the_host_and_status(self):
+        with rendered_records() as records, respx.mock(assert_all_called=False) as mock:
+            mock.get(url__startswith=AT_OPEN_LIBRARY).mock(return_value=httpx.Response(503))
+            assert covers.download(CARRYING_A_KEY) is None
+
+        (failed,) = [record for record in records if record["event"] == "cover_download.failed"]
+        assert (failed["host"], failed["reason"], failed["status"]) == (
+            "covers.openlibrary.org",
+            "status",
+            503,
+        )
+        assert "s3cr3tv4lue" not in str(records)
+        assert ENGLISH not in failed["message"]
+
+    def test_a_failure_whose_error_quotes_the_url_writes_only_the_error_type(self):
+        quoting = httpx.ConnectError(f"could not reach {CARRYING_A_KEY}")
+        with rendered_records() as records, respx.mock(assert_all_called=False) as mock:
+            mock.get(url__startswith=AT_OPEN_LIBRARY).mock(side_effect=quoting)
+            assert covers.download(CARRYING_A_KEY) is None
+
+        (failed,) = [record for record in records if record["event"] == "cover_download.failed"]
+        assert (failed["reason"], failed["error_type"]) == ("error", "ConnectError")
+        assert "s3cr3tv4lue" not in str(records)
+
+    def test_a_stored_cover_names_its_host_and_instance(self, covers_dir):
+        with rendered_records() as records, respx.mock(assert_all_called=False) as mock:
+            mock.get(url__startswith=AT_OPEN_LIBRARY).mock(return_value=image())
+            assert covers.store(7, CARRYING_A_KEY) == "/covers/7.jpg"
+
+        (stored,) = [record for record in records if record["event"] == "cover.stored"]
+        assert (stored["host"], stored["instance_id"]) == ("covers.openlibrary.org", 7)
+        assert "s3cr3tv4lue" not in str(records)
+
+    def test_a_resolution_names_its_outcome_and_the_host_it_kept(self):
+        with rendered_records() as records, respx.mock(assert_all_called=False) as mock:
+            mock.get(url__startswith=AT_OPEN_LIBRARY).mock(return_value=image())
+            assert await_resolve(ENGLISH, CARRYING_A_KEY) == CARRYING_A_KEY
+
+        (ended,) = [record for record in records if record["event"] == "cover_resolution.succeeded"]
+        assert (ended["isbn"], ended["outcome"], ended["host"]) == (
+            ENGLISH,
+            "verified",
+            "covers.openlibrary.org",
+        )
+        assert "s3cr3tv4lue" not in str(records)
+
+    async def test_a_resolution_that_kept_no_cover_is_its_own_event(self):
+        with rendered_records() as records, respx.mock(assert_all_called=False) as mock:
+            mock.get(url__startswith=AT_OPEN_LIBRARY).mock(return_value=httpx.Response(404))
+            mock.get(url__startswith=AT_DNB).mock(return_value=httpx.Response(404))
+            assert await covers.resolve(ENGLISH) is None
+
+        (failed,) = [record for record in records if record["event"] == "cover_resolution.failed"]
+        assert (failed["isbn"], failed["reason"]) == (ENGLISH, "no_candidate")
+
+    def test_a_url_whose_path_reads_as_its_host_is_logged_as_unknown(self):
+        """`urlsplit` ends the host only at a slash, so after a backslash the path is the host."""
+        with rendered_records() as records, respx.mock():
+            assert covers.download("https://covers.openlibrary.org\\PATHMARKER/x.jpg") is None
+
+        (failed,) = [record for record in records if record["event"] == "cover_download.failed"]
+        assert (failed["host"], failed["reason"]) == ("unknown", "unlisted")
+        assert "PATHMARKER" not in str(records)
+
+    @pytest.mark.parametrize("value", logged_values(covers), ids=lambda value: f"{value.site} {value.source}")
+    def test_a_log_line_writes_a_url_only_through_its_host(self, value):
+        """A URL passed raw is a bare name, so every bare name a line writes is one cleared
+        as holding no URL. A computed value passes, `logs.host(hop)` as `str(hop)` would."""
+        assert not value.bare or value.source in WRITTEN_BARE
+
+    def test_every_name_cleared_for_the_log_is_one_a_line_writes(self):
+        """Anti vacuity: the scan reaches the lines, and the clearance holds nothing stale."""
+        assert {value.source for value in logged_values(covers) if value.bare} == WRITTEN_BARE
+
+
 class TestWhatIsOnDisk:
     """The URL a stored file is served at, which is this module's half.
 
-    **Finding the file is `cover_store`'s and is tested there.** This class held
-    three assertions on `stored_path` and `stored_ids`, which were re-exports of
-    `cover_store.path_of` and `book_ids` and are gone: a test of a forwarding
-    function is a test of forwarding. `tests/test_cover_store.py::
-    TestFindingWhatIsStored` covers the lookups, the login background not being
-    a book among them.
+    **Finding the file is `cover_store`'s and is tested there.**
+    `tests/test_cover_store.py::TestFindingWhatIsStored` covers the lookups,
+    the login background not being an instance among them.
     """
 
-    def test_it_builds_a_url_for_whatever_format_is_there(self, covers_dir):
-        (covers_dir / "7.webp").write_bytes(WEBP_BYTES)
-
-        assert covers.local_url_for(7) == "/covers/7.webp"
-
     def test_a_file_the_store_names_itself_has_a_url_too(self):
-        """The login background is stored under a name rather than a book id,
-        and `local_url` cannot answer for it. Its router asks this instead of
-        spelling the prefix a third time."""
+        """The login background is stored under a name rather than an instance
+        id, and `local_url` cannot answer for it. Its router asks this instead
+        of spelling the prefix a third time."""
         assert covers.stored_url("login_bg.png") == "/covers/login_bg.png"
-
-    def test_a_book_with_no_file_has_no_url(self, covers_dir):
-        assert covers.local_url_for(7) is None
-
-    def test_the_url_is_stable_when_a_book_holds_two_formats(self, covers_dir, monkeypatch):
-        """`ALLOWED_IMAGE_EXTENSIONS` is a frozenset and its iteration order is
-        not stable between processes, and a book can hold two formats: an upload
-        sweeps the losers and `backup.restore` deliberately does not.
-
-        **`merge_books` compares against this, not against the path**, which is
-        why the URL needs its own arm: `cover_store.path_of`'s stability is
-        pinned in that module's tests, and a stable path with an unstable URL
-        would make a merge decide differently on two runs.
-
-        Stability, not a winner: the order is arbitrary and being the same order
-        twice is the whole requirement.
-        """
-        (covers_dir / "7.jpg").write_bytes(JPEG_BYTES)
-        (covers_dir / "7.png").write_bytes(PNG_BYTES)
-
-        seen = set()
-        for order in (["jpg", "png", "webp", "jpeg"], ["webp", "png", "jpeg", "jpg"]):
-            monkeypatch.setattr(cover_store, "ALLOWED_IMAGE_EXTENSIONS", order)
-            seen.add(covers.local_url_for(7))
-
-        # `None not in`, because a lookup that stopped finding anything returns
-        # {None}, which is the most stable answer there is.
-        assert None not in seen
-        assert len(seen) == 1
 
     def test_forgetting_removes_every_format(self, covers_dir):
         """Where SQLite can still issue an id again (one freed before revision
         0850786d1753, or on a downgraded database), a leftover file is the next
-        book's cover."""
+        instance's cover."""
         (covers_dir / "7.jpg").write_bytes(JPEG_BYTES)
         (covers_dir / "7.png").write_bytes(PNG_BYTES)
 
         cover_store.remove(7)
 
-        assert cover_store.book_ids() == set()
+        assert cover_store.instance_ids() == set()
 
-    def test_adopting_moves_a_cover_to_another_book(self, covers_dir):
-        """A merge lets the keeper absorb the loser's `cover_url`, which names a
-        file about to be deleted with the loser."""
-        (covers_dir / "9.jpg").write_bytes(JPEG_BYTES)
 
-        assert covers.adopt(4, 9) == "/covers/4.jpg"
-        assert cover_store.book_ids() == {4}
+class TestWhichInstanceAUrlNames:
+    """`held_by`, which a merge reads to learn whether the cover it chose is a
+    losing instance's file. A wrong None leaves the keeper's row naming a file
+    the losing instance's sweep removes."""
 
-    def test_adopting_a_cover_that_is_not_there_answers_none(self, covers_dir):
-        assert covers.adopt(4, 9) is None
+    def test_a_versioned_url_names_its_instance(self):
+        assert covers.held_by(covers.replaced_url(9, "jpg")) == 9
 
-    def test_the_adoption_url_is_known_before_anything_moves(self, covers_dir):
-        """The half a merge needs before it commits. It has to answer what the
-        row will say without writing the file the row will name, or the move
-        sits inside a transaction that can still roll back."""
-        (covers_dir / "9.jpg").write_bytes(JPEG_BYTES)
+    def test_a_further_image_names_no_instance(self):
+        assert covers.held_by(covers.image_slot_url(4, 2, "jpg")) is None
 
-        assert covers.adoption_url(4, 9) == "/covers/4.jpg"
-        assert cover_store.book_ids() == {9}
+    def test_a_remote_url_names_no_instance(self):
+        assert covers.held_by("https://covers.openlibrary.org/b/id/9-L.jpg") is None
 
-    def test_the_adoption_url_agrees_with_what_adopting_produces(self, covers_dir):
-        """Two spellings of one answer, which is a thing that drifts. A merge
-        commits the first and performs the second, so a disagreement is a row
-        pointing at a file nobody wrote.
 
-        Pins the code paths at one instant, and deliberately not the gap
-        between the two reads: a cover replaced on the loser mid-merge is a
-        real, narrow window that `adoption_url`'s docstring states and the
-        backfill repairs. A test cannot close it and should not imply it has.
-        """
-        (covers_dir / "9.png").write_bytes(PNG_BYTES)
+class TestTheUrlACopyShows:
+    """`for_item`: the stored form names the instance and a member sees the
+    copy's (owner, Q225). The route reads the id as a copy's, so a URL left
+    naming the instance serves whichever copy holds that id."""
 
-        planned = covers.adoption_url(4, 9)
+    def test_a_held_cover_is_named_for_the_copy_and_keeps_its_version(self):
+        assert covers.for_item("/covers/9.jpg?v=0a1b2c3d", 12) == "/covers/12.jpg?v=0a1b2c3d"
 
-        assert planned == covers.adopt(4, 9)
+    def test_an_unversioned_held_cover_gains_no_version(self):
+        assert covers.for_item("/covers/9.png", 12) == "/covers/12.png"
 
-    def test_there_is_no_adoption_url_without_a_file(self, covers_dir):
-        assert covers.adoption_url(4, 9) is None
+    def test_a_remote_url_and_a_further_image_are_left_as_they_are(self):
+        image = covers.image_slot_url(4, 2, "jpg")
+        assert covers.for_item(image, 12) == image
+        assert covers.for_item("https://x.test/9.jpg", 12) == "https://x.test/9.jpg"
 
 
 class TestResolveAndStore:
@@ -1710,7 +1763,7 @@ class TestNoCoverRequestIsMadeOutsideTheDoor:
         adds tomorrow.
 
         What it cannot see is `_client` being pointed at
-        `fetch.catalogue_client`, which drops the pin while leaving every other
+        the shipped door, `fetch.admit(fetch.Door.SHIPPED)`, which drops the pin while leaving every other
         bound in place. `TestWhereAListedHostAnswers` is that arm.
         """
         source = (BACKEND / "covers.py").read_text()

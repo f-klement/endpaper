@@ -320,3 +320,24 @@
     @apply hover:border-paper-300 dark:hover:border-paper-700;
   }
 }
+
+/* A page that holds something meant for paper alone, such as a patron's invite
+   slip, prints that and nothing else. Visibility rather than display, because
+   the slip sits inside the app's tree (a dialog drawn in the top layer is still
+   a descendant of #root), and hiding an ancestor with display would hide it
+   too. Without this rule the patron record behind the dialog, address and
+   loans included, prints onto the slip the patron takes home. */
+@media print {
+  body:has([data-print-alone]) * {
+    visibility: hidden;
+  }
+  body:has([data-print-alone]) [data-print-alone],
+  body:has([data-print-alone]) [data-print-alone] * {
+    visibility: visible;
+  }
+  body:has([data-print-alone]) [data-print-alone] {
+    position: fixed;
+    inset: 0 auto auto 0;
+    width: 100%;
+  }
+}

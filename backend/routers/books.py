@@ -3,14 +3,18 @@ exports, tags, custom fields, notes, series and authors.
 """
 
 import asyncio
+import contextlib
 import csv
 import html
 import io
 import logging
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from concurrent.futures import Future, wait
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import partial
+from itertools import groupby
+from operator import attrgetter
 from typing import Annotated, Any, Final, Literal, NamedTuple, NoReturn, Protocol, cast
 
 from fastapi import (
@@ -23,23 +27,30 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
-from sqlalchemy import func, nullslast, or_
+from sqlalchemy import func, nullslast, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query as RowQuery
 from sqlalchemy.orm import Session, joinedload
 
+import accession
+import added
 import authority
 import book_columns
 import catalogue
 import catalogue_access
+import circulation
 import cover_store
 import covers
 import custom_fields
 import ddc
 import deadline
+import digital_loans
 import downloads
 import evidence
+import fees
 import file_references
 import folding
 import google_books
@@ -50,9 +61,15 @@ import koreader_highlights
 import lending
 import marc
 import metadata
+import open_access
+import openurl
+import pending_headings
 import recognition
 import settings_store
-from auth import require_admin
+import tallies
+import vocabularies
+import vocabulary_copy
+from auth import enrolled_station, require_admin, station_route
 from authors import AUTHOR_NAME_MAX, MATCHERS, MatcherName
 from authorship import (
     AuthorNotFound,
@@ -62,13 +79,15 @@ from authorship import (
     RecordedAssertions,
 )
 from categories import join_categories
-from classifications import add_headings, bounded_headings
-from database import on_commit
+from classifications import add_headings, bounded_headings, unknown_schemes
+from database import Base, hold_book_ceilings, hold_instances, on_commit, on_rollback
 from dependencies import (
+    BookForAdmin,
     BookForOwner,
     BookForRead,
     BookForWrite,
     BookInTrash,
+    BookToLose,
     CurrentUser,
     DbSession,
     DivisionList,
@@ -84,16 +103,24 @@ from dependencies import headings as parse_headings
 from enums import (
     EXPORT_MEDIA_TYPES,
     AuthorityScheme,
+    AuthoritySupplier,
     BookFormat,
     BookIdentifierScheme,
+    BookOrigin,
     BookSort,
     BulkAction,
+    CatalogueSource,
+    CollectionAccess,
     ExportFormat,
+    HeadingUse,
+    LabelKind,
     LendingWillingness,
+    LinkRelationship,
     Locale,
     OwnershipStatus,
     ReadStatus,
     TagCategory,
+    WithdrawalReason,
 )
 from errors import a_lost_race_answers_409
 from fields import Fields
@@ -103,34 +130,48 @@ from logvalues import clipped
 from models import (
     AUTHOR_KEY_MAX,
     AUTHOR_LINE_MAX,
+    CLASSIFICATION_SCHEME_CODE_MAX,
     DIGITAL_REFERENCE_PATH_MAX,
     ISBN_MAX,
     LOCATION_MAX,
+    MAX_COVER_IMAGES_PER_BOOK,
+    MAX_ONLINE_LINKS_PER_BOOK,
     MAX_SERIES_INDEX,
     QUOTE_TEXT_MAX,
     SERIES_NAME_MAX,
     TITLE_MAX,
+    VOCABULARY_LABEL_MAX,
     AccessRequest,
     AuthorIdentifier,
     Book,
     BookIdentifier,
+    Classification,
+    Collection,
+    CoverImage,
     CustomField,
     DigitalReference,
     Highlight,
+    Instance,
     Note,
+    OnlineLink,
+    PendingHeading,
     Quote,
     ReadingProgress,
     Tag,
     User,
     book_tags,
-    copy_group_token,
+    children_of_instances,
+    harvested_is_nobodys_and_public,
     highlight_visible_to,
     note_visible_to,
 )
+from open_access import OpenAccessError
 from ratelimit import (
     authority_limiter,
     cover_backfill_limiter,
     export_limiter,
+    heading_suggest_limiter,
+    metadata_limiter,
 )
 from reading import Reading, Records
 from refusals import refuses
@@ -168,15 +209,19 @@ from schemas import (
     BulkRequest,
     BulkResult,
     ClassificationFacets,
+    ClassificationIn,
+    ClassificationOut,
     CollectionAssign,
     ConfirmedIdentifierOut,
     CopyCreate,
     CoverBackfillOut,
+    CoverImageOut,
     CustomFieldCreate,
     CustomFieldOut,
     CustomFieldRename,
     CustomFieldValueOut,
     CustomFieldValueUpdate,
+    DeskCopyOut,
     DigitalReferenceIn,
     DigitalReferenceOut,
     DivisionFacetOut,
@@ -194,6 +239,7 @@ from schemas import (
     LocationOut,
     MergeRequest,
     MissingDigitalReferenceOut,
+    NarrowableCatalogue,
     NoteCreate,
     NoteOut,
     OwnershipUpdate,
@@ -207,19 +253,23 @@ from schemas import (
     QuoteWithBookOut,
     RefusedAssertionOut,
     SeriesOut,
+    SuggestingVocabularyOut,
     SweepIn,
     SweepOut,
     TagCreate,
     TagOut,
 )
 from schemas.common import one_line
-from serialisation import book_to_out, books_to_out, suggested_tag_ids
+from schemas.desk import SCAN_MAX
+from schemas.open_access import LibraryLinkOut, OpenAccessAcceptIn, OpenAccessOfferOut, OpenCopyOut
+from serialisation import book_to_out, books_to_out, desk_copies, suggested_tag_ids
 from shelf import (
     BookFilters,
     Loading,
     Shelf,
+    described_beyond_its_adder,
+    describes_beyond_its_adder,
     order_for,
-    whole_table_for_uniqueness,
 )
 from shelving import Shelving
 from tags import MAX_TAGS_PER_BOOK, Mint, Naming, Vocabulary, attach
@@ -234,6 +284,7 @@ router = APIRouter(prefix="/api/books", tags=["books"])
 
 
 @router.get("/tags", response_model=list[TagOut])
+@station_route
 def list_tags(db: DbSession, current_user: CurrentUser) -> list[TagOut]:
     """The curated vocabulary plus the invented tags this member can already see.
 
@@ -687,12 +738,60 @@ def delete_custom_field(
     logger.info("Deleted custom field %r and %d value(s) under it", name, removed)
 
 
+#: The per request narrowing, as the lookup and the search take it.
+#:
+#: **Bounded by the roster's size**, so a query string repeating one name cannot
+#: grow the set the server builds from it. Absent asks the standing plan, and
+#: there is no empty value to send: the narrowed constructors refuse an empty set.
+_Only = Annotated[
+    list[CatalogueSource] | None,
+    Query(
+        max_length=len(CatalogueSource),
+        description=(
+            "Library mode only. Ask only these catalogues, for this request and no other. "
+            "Each must be one this Library asks for this kind of request, or the request is refused."
+        ),
+    ),
+]
+
+
+@router.get("/lookup/catalogues", response_model=list[NarrowableCatalogue])
+@refuses(403)
+@station_route
+def list_narrowable_catalogues(db: DbSession, current_user: CurrentUser) -> list[NarrowableCatalogue]:
+    """The catalogues a cataloguer may narrow one lookup or search to.
+
+    **Library mode only, refused with the narrowing's own 403**, because a
+    household is never offered the narrowing and this list exists to offer it.
+    Read off the plan in force rather than the stored one, so a source with no
+    key is not offered: naming it would be refused.
+
+    Declared before `/{book_id}`, like `/export`.
+    """
+    if not settings_store.library_mode(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=catalogue_access.NARROWING_NEEDS_LIBRARY_MODE,
+        )
+    plan = settings_store.catalogue_sources(db)
+    lookups = frozenset(plan.lookup_chain)
+    searches = frozenset(plan.searched_harder)
+    return [
+        NarrowableCatalogue(
+            source=source, answers_lookup=source in lookups, answers_search=source in searches
+        )
+        for source in plan.asked
+    ]
+
+
 @router.get("/lookup", response_model=BookLookup)
-@refuses(404)
+@refuses(403, 404)
+@station_route
 async def lookup_isbn(
     db: DbSession,
     current_user: CurrentUser,
     isbn: Annotated[str, Query(min_length=10, max_length=ISBN_MAX)],
+    only: _Only = None,
 ) -> BookLookup:
     # Validated before either upstream is called: a misread barcode would
     # otherwise cost two network round trips to learn nothing.
@@ -708,7 +807,13 @@ async def lookup_isbn(
             detail="Not a valid ISBN. Check the digits and try again.",
         )
 
-    enquiry = catalogue_access.Enquiry.for_a_member_request(db, member=current_user.username)
+    # Narrowed only when asked, and the narrowed door refuses a name outside the
+    # plan in force rather than dropping it: see `catalogue_access._narrowed_access`.
+    enquiry = (
+        catalogue_access.Enquiry.for_a_narrowed_lookup(db, member=current_user.username, only=frozenset(only))
+        if only
+        else catalogue_access.Enquiry.for_a_member_request(db, member=current_user.username)
+    )
     result = await enquiry.lookup(canonical)
     if not result.found:
         raise _lookup_failure(result)
@@ -812,6 +917,7 @@ def _lookup_failure(result: metadata.Lookup) -> HTTPException:
 
 
 @router.get("/already-held", response_model=AlreadyHeldOut)
+@station_route
 def already_held(
     db: DbSession,
     current_user: CurrentUser,
@@ -822,8 +928,8 @@ def already_held(
     """Whether the member already has the record they are about to save.
 
     Asked by `recognition.Source.LOOKUP`, which reads the member's shelf alone:
-    a Book held where they cannot see it answers as nothing here, though the
-    save itself still refuses on its ISBN. The bounds are `BookCreate`'s, so a
+    a Book held where they cannot see it answers as nothing here, as it does
+    on the save, which makes the member their own Book. The bounds are `BookCreate`'s, so a
     title is compared as it would be stored.
     """
     index = recognition.Index.build(db, current_user.id, recognition.Source.LOOKUP)
@@ -837,7 +943,62 @@ def already_held(
     return AlreadyHeldOut(match=None, book_ids=[])
 
 
+@router.get("/accession/{code}", response_model=BookOut)
+@refuses(404)
+def get_book_by_accession(code: str, db: DbSession, current_user: CurrentUser) -> BookOut:
+    """The copy whose label carries this accession number.
+
+    What a scanned label resolves through, so it answers what `GET /{book_id}`
+    answers: **404 for a copy the caller may not see**, private to somebody
+    else or in the trash, never 403, since a 403 would confirm the label
+    exists. A string that is not an accession number at all, a mistyped check
+    digit included, is 400, the house status for a refused value: that says
+    nothing about any Book.
+
+    Declared before `/{book_id}`, which would otherwise take `accession` as an id.
+    """
+    if not accession.is_accession(code):
+        raise HTTPException(status_code=400, detail="Not an accession number")
+    book = Shelf.seen_by(db, current_user.id).labelled(code).first(load=Loading.SERIALISED)
+    if book is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+    return book_to_out(book, current_user, db)
+
+
+@router.get("/scanned", response_model=list[DeskCopyOut])
+def get_scanned_copies(
+    db: DbSession,
+    current_user: CurrentUser,
+    code: Annotated[
+        str, Query(min_length=1, max_length=SCAN_MAX, description="A scanned label or ISBN, as read")
+    ],
+) -> list[DeskCopyOut]:
+    """The copies a scanned label or ISBN names, for maintenance to open.
+
+    The desk's resolution, `circulation.copies`, so it reads through the Shelf,
+    but answering every copy the code names, whatever its ownership and whether
+    physical or digital: a record is corrected whatever its status. **A code
+    naming nothing this member may see answers the empty list**, as a code
+    nobody holds does, so
+    the answer never confirms that a private copy exists. An unreadable code is
+    400, which says nothing about any Book.
+
+    Not a station route: record editing is a member's (owner, 2026-11-26).
+    Declared before `/{book_id}`, which would otherwise take `scanned` as an id.
+    """
+    try:
+        found = circulation.copies(Shelf.seen_by(db, current_user.id), code, lendable=False).copies
+    except circulation.UnreadableCode as unreadable:
+        raise HTTPException(
+            status_code=400,
+            detail="That code is no accession number, ISBN or existing number a copy could carry.",
+        ) from unreadable
+    return desk_copies(found, db, datetime.now(UTC).replace(tzinfo=None))
+
+
 @router.get("/search", response_model=BookSearchOut)
+@refuses(403)
+@station_route
 async def search_books(
     db: DbSession,
     current_user: CurrentUser,
@@ -856,6 +1017,7 @@ async def search_books(
             )
         ),
     ] = False,
+    only: _Only = None,
 ) -> BookSearchOut:
     """Free-text search, for adding a book nobody can scan.
 
@@ -885,9 +1047,16 @@ async def search_books(
     # `lang` is the reader's own language, so a German library searching a
     # German title gets the German printing first. It breaks ties only: an
     # English title still returns the English book.
-    found = await catalogue_access.Enquiry.for_a_member_request(
-        db, member=current_user.username
-    ).title_search(q, limit=limit, prefer_language=lang, harder=harder)
+    #
+    # `only` narrows this search alone, as on the lookup above.
+    enquiry = (
+        catalogue_access.Enquiry.for_a_narrowed_title_search(
+            db, member=current_user.username, only=frozenset(only)
+        )
+        if only
+        else catalogue_access.Enquiry.for_a_member_request(db, member=current_user.username)
+    )
+    found = await enquiry.title_search(q, limit=limit, prefer_language=lang, harder=harder)
 
     # Both read off what the fan out did rather than off `harder`, which is only
     # what the reader wanted: a harder search runs the ordinary one when the two
@@ -919,11 +1088,12 @@ _EXPORT_EXTENSIONS: Final[dict[ExportFormat, str]] = {ExportFormat.MARCXML: "xml
 def _export_pages(db: Session, viewer_id: int, load: Loading) -> Iterator[list[Book]]:
     """This viewer's whole shelf, in pages a writer can serialise and drop.
 
-    **Every arm of `export_books` walks the shelf through this**, so the peak
-    is one page of rows whatever format was asked for, and everything below
-    is a guarantee every arm holds rather than the MARCXML arm's.
+    **Every item arm of `export_books` walks the shelf through this**, so the
+    peak is one page of rows whatever format was asked for. The MARCXML arm
+    writes a record per instance and walks instances in `_marcxml_pages`, in
+    the same shape and keeping every guarantee below.
     `tests/routers/test_books.py::TestNoExportArmResolvesMoreBooksThanAPage`
-    drives every member of `ExportFormat` against it.
+    drives every member of `ExportFormat` against both.
 
     **Every page is a fresh `Shelf.seen_by`**, so the privacy rule is applied
     by construction on each one rather than once on a list that is then sliced.
@@ -1021,42 +1191,113 @@ def _export_pages(db: Session, viewer_id: int, load: Loading) -> Iterator[list[B
         after = cursor
 
 
-def _marcxml_pages(db: Session, viewer_id: int) -> Iterator[list[Book]]:
-    """The walk the MARCXML arm hands to `marc.stream`, bound to its loading.
+def _marcxml_pages(db: Session, viewer_id: int) -> Iterator[list[marc.InstanceRecord]]:
+    """The walk the MARCXML arm hands to `marc.stream`: one record per instance.
 
-    **What this function decides is `Loading.PUBLISHED`**; the walk itself is
-    `_export_pages` and every arm shares it. **So the guarantees this arm
-    relies on are not this arm's**: the paging, the key it resumes on and the
-    privacy rule all belong to `_export_pages`, and the classes covering them
-    cover the CSV, txt and html arms too. Retiring MARCXML means deleting this
-    function, not that walk.
+    **Its own walk, not `_export_pages`**, because a record is an instance and
+    the other arms' row is an item. It keeps that walk's shape and what it
+    measured: a fresh `Shelf.seen_by` a page, an immutable key to resume on (the
+    instance id here), no count, and a short page ending it. The classes covering
+    `_export_pages` reach this arm too, since they drive every `ExportFormat`.
 
-    **"The privacy rule re-applied per page" is what this sentence used to
-    say, and it named the wrong thing as the guarantee.** What makes the export
-    private is `Shelf.seen_by`, whose predicate rides in each page's own SQL and
-    is carried by any narrowing of it; the per page rebuild is about the
-    statement rather than about the viewer, and `_export_pages` measured that.
-    A reviewer reading the old wording judges a change to that loop on privacy,
-    which is the wrong axis.
+    **A page is `marc.EXPORT_PAGE_RECORDS` items in instance order**, and a full
+    one may cut its last instance's items short, so that instance is read again
+    whole before the page is handed on and the walk resumes after it. That read
+    is one more statement a full page, and its rows grow with the copies of one
+    title, which are a handful. **No `Shelf.select` for the instance ids**:
+    `tests/routers/test_books.py::TestNoExportArmResolvesMoreBooksThanAPage`
+    refuses an export arm a query door, since rows it hands back are outside
+    every count there.
 
-    It also keeps a name of its own rather than being `_export_pages` called
-    at the route, because the tests that drive the walk alone and the one that
-    watches the route hand it over unstarted both reach it by this name.
+    **Privacy is the Shelf's on both statements**, so a record carries only the
+    items the requester sees, and an instance none of whose items they see is
+    never read. An instance whose last item left the shelf between the two
+    statements writes no record, and a page left with none is not handed on:
+    `marc.stream` would write an empty chunk for it.
 
-    **`Loading.PUBLISHED` rather than `EXPORTED`**, and the name is about the
-    payload rather than the audience: it is the one option that eagerly loads
-    `classifications`, which is the half of a MARC record that makes it worth
-    exchanging, and it omits `added_by` and `collection`, which are household
-    facts a catalogue record does not carry. Reading them lazily instead would
-    be one statement per book, and it would be a lazy load firing after the
-    response had begun.
+    **`Loading.PUBLISHED`**: the one option that eagerly loads
+    `classifications`, the half of a MARC record that makes it worth
+    exchanging, and it omits `added_by` and `collection`, household facts a
+    catalogue record does not carry. Reading them lazily would be a statement
+    per item after the response had begun. It also loads `tags`, which
+    `marc.py` never reads: one statement a page doing nothing, and narrowing it
+    is another member of `shelf.Loading`.
 
-    **`PUBLISHED` also loads `tags`, which `marc.py` never reads**, so that is
-    one statement a page doing nothing. Stated rather than fixed: the narrower
-    option would be another member of `shelf.Loading`, and that enum is not
-    this change's to extend.
+    It keeps a name of its own because the tests driving the walk alone and the
+    one watching the route hand it over unstarted reach it by this name.
     """
-    return _export_pages(db, viewer_id, Loading.PUBLISHED)
+    after: int | None = None
+    while True:
+        # Read once per page into a local: both uses below have to be the same
+        # number, and a full page read as short ends the walk early.
+        size = marc.EXPORT_PAGE_RECORDS
+        items = _items_after(db, viewer_id, after, size)
+        if not items:
+            return
+        short = len(items) < size
+        # Read before the page is handed over, for `_export_pages`'s reason.
+        after = items[-1].instance_id
+        if not short:
+            items = _with_the_last_instance_whole(db, viewer_id, items)
+        if records := _instance_records(items):
+            yield records
+        if short:
+            return
+
+
+def _items_after(db: Session, viewer_id: int, after: int | None, size: int) -> list[Book]:
+    """Up to `size` items this viewer sees, in instance order, past instance `after`."""
+    shelf = Shelf.seen_by(db, viewer_id)
+    # Narrowed only once there is an instance to resume after, for
+    # `_export_pages`'s reason: a sentinel would rely on the key never reaching it.
+    if after is not None:
+        shelf = shelf.where(Book.instance_id > after)
+    return shelf.limited(size, Book.instance_id.asc(), Book.id.asc(), load=Loading.PUBLISHED)
+
+
+def _with_the_last_instance_whole(db: Session, viewer_id: int, items: list[Book]) -> list[Book]:
+    """A full page with its last instance's items read again, every one this
+    viewer sees, since the page's limit may have cut them short."""
+    last = items[-1].instance_id
+    shelf = Shelf.seen_by(db, viewer_id).where(Book.instance_id == last)
+    whole = shelf.all(Book.id.asc(), load=Loading.PUBLISHED)
+    return [item for item in items if item.instance_id != last] + whole
+
+
+def _instance_records(items: list[Book]) -> list[marc.InstanceRecord]:
+    """Items ordered by instance, as one record per instance with each item held a holding.
+
+    **The holdings are built here and not in `marc.py`**, which never reads a
+    copy column off a Book: `marc.Holding` says why. The record's description is
+    read off its first item, since every item of an instance reads the same.
+
+    **`001` is the first item's id, never the instance's** (Q224): both walks
+    order an instance's items by id, so it is the lowest one the requester sees.
+    An instance id can equal another title's item id, and a migrated instance's
+    can name another member's private copy.
+
+    **A withdrawn or lost item is no holding**: a library migrating its
+    catalogue out would otherwise carry stock it no longer has into the next
+    system as held. Its title is still described, as the listing still shows it.
+    """
+    return [
+        marc.InstanceRecord(
+            book=group[0],
+            control_number=group[0].id,
+            holdings=tuple(
+                marc.Holding(
+                    item.id,
+                    shelving_location=item.location,
+                    piece_designation=item.accession,
+                    nonpublic_note=item.existing_number,
+                )
+                for item in group
+                if item.ownership not in (OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST)
+            ),
+        )
+        for _, grouped in groupby(items, key=attrgetter("instance_id"))
+        for group in [list(grouped)]
+    ]
 
 
 #: What the export's 200 promises, and it is one media type per format.
@@ -1202,12 +1443,13 @@ def export_books(
             )
         return StreamingResponse(
             # **Paged, and the page is what bounds this route.** The shelf
-            # is never in memory whole: `_export_pages` fetches
-            # `marc.EXPORT_PAGE_RECORDS` rows at a time and `marc.stream`
+            # is never in memory whole: `_marcxml_pages` fetches
+            # `marc.EXPORT_PAGE_RECORDS` items at a time and `marc.stream`
             # writes one page of XML at a time, so the peak is a page of each
-            # at any shelf size. The library in library mode is the instance
-            # with the most books, and this arm used to materialise every one
-            # of them for an ordinary account. Every arm below walks the same
+            # at any shelf size. The library in library mode is the deployment
+            # with the most books, and an ordinary account reaches this arm, so
+            # materialising every one of them is the case to avoid. Every arm
+            # below walks the same
             # pages: none is gated by library mode, so an ordinary account
             # reaches them, which made them the worse case. What
             # this constant is, and what refusing and truncating would each
@@ -1252,7 +1494,7 @@ def _csv_chunks(db: Session, viewer_id: int) -> Iterator[str]:
     # **Streaming buys the bound with a truncation, and the exporting member
     # induces it with no privilege.** The status line goes out before page
     # one, so a failure at page k is a 200 that ends early. `database is
-    # locked` mid walk truncates where it used to 500: it takes a write held
+    # locked` mid walk truncates rather than answering 500: it takes a write held
     # past `database.py`'s five second `busy_timeout`, which that module names
     # as an import, a restore or emptying the trash, so an import in one tab
     # beside an export in another is the reproduction. The MARCXML arm
@@ -1290,6 +1532,7 @@ def _csv_chunks(db: Session, viewer_id: int) -> Iterator[str]:
             "Purchase Currency",
             "Purchased On",
             "Purchased From",
+            "Acquisition",
         ]
     )
     yield _drain(buffer)
@@ -1311,11 +1554,10 @@ def _csv_chunks(db: Session, viewer_id: int) -> Iterator[str]:
             rating, read_on = _reading_cells(statuses, book.id)
 
             # **Every cell goes through `_csv_safe`, with no exceptions and no
-            # list of them.** Eight used to be exempt on the argument that
-            # their column's type or validator makes a leading `=` impossible,
-            # and two things were wrong with it. `purchase_currency` was not
-            # actually one of those columns and shipped a live formula. And the
-            # argument names the validator at the **API**, where
+            # list of them.** Exempting a column because its type or validator
+            # makes a leading `=` impossible fails in two ways. First, a list of
+            # such columns can hold one that is not, which ships a live formula.
+            # Second, the argument names the validator at the **API**, where
             # `backup._parse_row` inserts a restored archive through Core: it
             # coerces the temporal columns and nothing else, and SQLite is
             # dynamically typed, so `books.year` will hold `=cmd|'/c calc'!A1`
@@ -1336,7 +1578,7 @@ def _csv_chunks(db: Session, viewer_id: int) -> Iterator[str]:
                     _csv_safe(book.isbn),
                     # The same expression as the column before it, and the
                     # column earns its place as a **label** rather than as
-                    # data. `books.isbn` holds an ISBN-13 on every path that
+                    # data. `instances.isbn` holds an ISBN-13 on every path that
                     # validates, so a receiving tool that maps a bare `ISBN`
                     # column onto its ISBN-10 slot now has one that says which
                     # form it got. It is a claim about the cell rather than a
@@ -1368,6 +1610,7 @@ def _csv_chunks(db: Session, viewer_id: int) -> Iterator[str]:
                     _csv_safe(book.purchase_currency),
                     _csv_safe(book.purchased_at.isoformat() if book.purchased_at else ""),
                     _csv_safe(book.purchase_source),
+                    _csv_safe(book.acquisition),
                 ]
             )
         yield _drain(buffer)
@@ -1478,6 +1721,15 @@ def _html_chunks(db: Session, viewer_id: int) -> Iterator[str]:
     shelf and leaves out the prices, descriptions, tags and bookkeeping a
     spreadsheet wants.
     The rows are the other formats' rows, from the same `_export_pages` walk.
+
+    **No covers, by either route.** One by URL is either this server's
+    `/covers/` route, behind sign in and out of reach of the person handed
+    the file, or a third party's, which would learn who opened the page;
+    the page's own policy refuses both. One embedded as data is up to
+    `covers.MAX_COVER_BYTES` a book, a third more as base64, so a thousand
+    books could reach gigabytes. `TestTheHtmlExport` refuses `src` and the
+    other fetching attributes it lists, so an `<img>` cover fails it; a CSS
+    `url()` is left to the policy.
 
     The head is yielded before the first page, so an empty shelf still
     downloads a page that opens, with its headings and no rows.
@@ -1641,6 +1893,7 @@ def _price_column(minor: int | None) -> str:
 
 
 @router.get("", response_model=Page[BookOut])
+@refuses(403)
 def list_books(
     db: DbSession,
     current_user: CurrentUser,
@@ -1676,8 +1929,21 @@ def list_books(
     unfiled: Annotated[bool, Query(description="Only books in no collection at all")] = False,
     unrated: Annotated[bool, Query(description="Only books you have not rated")] = False,
     discuss: Annotated[bool, Query(description="Only books somebody has offered to talk about")] = False,
+    origin: Annotated[
+        BookOrigin | None,
+        Query(description="Library mode only. Only the books a harvest created, or only every other"),
+    ] = None,
+    harvest: Annotated[
+        int | None,
+        # Bounded above for the reason `collection_id` is.
+        Query(ge=1, le=MAX_ROW_ID, description="Library mode only. Only the books this harvest run created"),
+    ] = None,
     classification: HeadingList = None,
     ddc_division: Annotated[DivisionList, Query(alias="ddc")] = None,
+    no_label: Annotated[
+        LabelKind | None,
+        Query(description="Only owned copies nobody has confirmed a label of this kind printed for"),
+    ] = None,
     sort: Annotated[BookSort, Query()] = BookSort.TITLE_ASC,
 ) -> Page[BookOut]:
     # Two parameters rather than a magic id for "none", and refused together
@@ -1694,6 +1960,17 @@ def list_books(
         raise HTTPException(
             status_code=400,
             detail="Ask for one collection or for the unfiled books, not both.",
+        )
+
+    # **Refused rather than ignored outside library mode**, as the MARC export
+    # and the catalogue narrowing are: a harvest is a library mode feature, and
+    # a filter answered with the whole shelf is a 200 that lies. One settings
+    # read, paid only by a request that names either filter, so the listing's
+    # statement count is unchanged for everybody else.
+    if (origin is not None or harvest is not None) and not settings_store.library_mode(db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Filtering by harvest is a library mode feature.",
         )
 
     # The author name is resolved to ids **here**, not on the shelf: deciding
@@ -1723,8 +2000,11 @@ def list_books(
         unfiled=unfiled,
         unrated=unrated,
         discuss=discuss,
+        origin=origin,
+        harvest_id=harvest,
         headings=parse_headings(classification),
         ddc_divisions=parse_divisions(ddc_division),
+        no_label=no_label,
     )
 
     books, total = (
@@ -1761,7 +2041,7 @@ def _store_cover(book: Book) -> bool:
     # Already held here: the URL points at this app and there is a file behind
     # it. The file test is not paranoia, it is what stops the column and the
     # directory drifting apart without anybody noticing.
-    if covers.is_local(book.cover_url) and cover_store.path_of(book.id) is not None:
+    if covers.is_local(book.cover_url) and cover_store.path_of(book.instance_id) is not None:
         return False
 
     # Budgeted, because every caller of this is a request with a person waiting
@@ -1769,16 +2049,16 @@ def _store_cover(book: Book) -> bool:
     # restated here: `covers.resolve_and_store`'s own note is the one place that
     # number lives, and the version of this comment that carried a second copy
     # went stale the day the walk grew a per hop wall clock bound.
-    before = cover_store.on_disk(book.id)
+    before = cover_store.on_disk(book.instance_id)
     resolved = covers.resolve_and_store(
-        book.id, book.isbn, book.cover_url, budget=covers.INTERACTIVE_BUDGET_SECONDS
+        book.instance_id, book.isbn, book.cover_url, budget=covers.INTERACTIVE_BUDGET_SECONDS
     )
     # Before the equality test below: a file written under the name the row
     # already holds is settled all the same, so its sweep runs where the
     # caller commits. The session is the Book's own, because every caller
     # commits through it and none of them is handed one here.
     if (db := Session.object_session(book)) is not None:
-        covers.settle(db, book.id, resolved, before)
+        covers.settle(db, book.instance_id, resolved, before)
     if resolved is None or resolved == book.cover_url:
         return False
     book.cover_url = resolved
@@ -1828,12 +2108,41 @@ def _checked_collection(db: Session, collection_id: int | None, viewer_id: int) 
     return collection_id
 
 
+def _refuse_unknown_schemes(headings: list[ClassificationIn], db: Session) -> None:
+    """A 422 naming each posted heading whose scheme has no row.
+
+    **Refused rather than dropped**, unlike a heading in a record
+    (`classifications._quoting_a_scheme`): a member named this scheme, and a
+    typo or a wrong case (`DDC`) is the ordinary way to name one that does not
+    exist. A drop answered 201 with the heading silently gone. The neighbouring
+    Dewey check in `ClassificationIn` refuses with 422 for the same reason.
+    Shaped like the validation error it would have been while the scheme was
+    a closed enum, so a client reads it the same way.
+    """
+    unknown = unknown_schemes(headings, db)
+    if unknown:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("body", "classifications", index, "scheme"),
+                    "msg": f"Value error, no classification scheme has the code {headings[index].scheme!r}.",
+                    "input": headings[index].scheme,
+                }
+                for index in unknown
+            ]
+        )
+
+
 def _create_book(payload: BookCreate, current_user: User, db: Session, conflict: str) -> BookOut:
+    # First, while nothing has been flushed: see the function.
+    _refuse_unknown_schemes(payload.classifications, db)
     # Before the ISBN question below, which purges trashed rows to free the
     # number, so a bad collection id is refused before any purge is flushed. The
     # other order would lose nothing: the purge is flushed and not committed, so
     # a refusal rolls it back with the request.
     _checked_collection(db, payload.collection_id, current_user.id)
+    _refuse_marked_filing(db, payload.collection_id, [], current_user)
 
     # Which Book this record already is, asked by `recognition`, one key at a
     # time and narrowed to this record's keys. The Calibre uuid and the store
@@ -1844,11 +2153,13 @@ def _create_book(payload: BookCreate, current_user: User, db: Session, conflict:
     # hidden or trashed holder answers as no Book rather than disclosing it.
     _refuse_a_record_already_held(db, current_user.id, payload.identifiers)
 
-    # The ISBN is asked across the whole table: it is unique there, invisible
-    # rows included, so a filtered check would miss the row that is actually
-    # going to collide and turn a 409 into a 500. `recognition` compares every
-    # stored spelling, so a row written before canonicalisation as an ISBN-10
-    # is found too.
+    # The ISBN is asked of the Books the caller can see: one ISBN is one Book
+    # among them, and no index refuses a second holder (owner, Q212 narrowed
+    # by Q222), so this door is the only refusal of a visible duplicate. A
+    # holder the caller cannot see refuses nothing: the caller gets their own
+    # Book, and nothing in the answer says another exists. `recognition`
+    # compares every stored spelling, so a row written before
+    # canonicalisation as an ISBN-10 is found too.
     _free_the_isbn(db, payload.isbn, current_user, conflict)
 
     fields = payload.model_dump()
@@ -1856,13 +2167,17 @@ def _create_book(payload: BookCreate, current_user: User, db: Session, conflict:
     # refusal in `schemas/book.py` are the same object: a field added to the body
     # that the constructor cannot take stops every test run there rather than
     # failing the first create. Two cells because the reasons differ.
-    # `Book.classifications` is a relationship, so handing it a list of plain
-    # dicts raises rather than building rows, and the validated models on
+    # `Book.classifications` is a property over its instance's relationship, so
+    # handing it a list of plain dicts raises rather than building rows, and the validated models on
     # `payload` are what the rows are written from. `categories` IS a column, and
     # is popped because its stored shape is one joined string: the constructor
     # would take the list and the INSERT would fail on it.
     for name in POPPED_BEFORE_THE_CONSTRUCTOR:
         fields.pop(name, None)
+    # The client's key, kept only where it names a typed catalogue held here and
+    # the origin is that one: the foreign key would otherwise refuse a removed
+    # one with a 500.
+    fields["record_typed_catalogue"] = added.named(db, payload.record_origin, payload.record_typed_catalogue)
     book = Book(
         **fields,
         # Paired with the pop deliberately. A pop with no write is a 201 that
@@ -1881,15 +2196,22 @@ def _create_book(payload: BookCreate, current_user: User, db: Session, conflict:
     # arrived without the identifier its import read cannot be told apart
     # afterwards from one whose store carried none.
     add_identifiers(book, payload.identifiers, db)
-    # This commit runs the purged holders' cover removals, which is why it
-    # comes before `_store_cover`. At head neither engine gives a deleted Book's
-    # id to a new one. Should `books` ever lose `AUTOINCREMENT`, the new book
-    # can take a purged id, and storing its cover before this commit would have
-    # the removal delete it.
+    # Numbered in the same transaction, so a copy is never seen without the
+    # number it was added with (owner, Q43). The flush gives the row the id the
+    # number is minted from.
+    db.flush()
+    book.take_accession()
+    tallies.count_holding(db, book, None, datetime.now(UTC).replace(tzinfo=None))
+    # This commit runs the cover removals of the instances the purged holders
+    # took with them, which is why it comes before `_store_cover`. At head
+    # neither engine gives a deleted instance's id to a new one. Should
+    # `instances` ever lose `AUTOINCREMENT`, the new instance can take a purged
+    # id, and storing its cover before this commit would have the removal
+    # delete it.
     db.commit()
     db.refresh(book)
 
-    # After the commit, because the cover is stored under the book's id and the
+    # After the commit, because the cover is stored under the instance's id and the
     # id does not exist until the row does. A failed fetch is not a failed add:
     # `store_cover` returns the remote URL, or leaves the book without one.
     if _store_cover(book):
@@ -1909,17 +2231,18 @@ def _refuse_a_record_already_held(db: Session, user_id: int, identifiers: list[B
             case recognition.Seen(book_id=book_id):
                 _refuse(message, book_id)
             case recognition.Tied():
-                # Two Books outside one copy group: the client acts on the id
+                # Two Books of two instances: the client acts on the id
                 # a 409 names, so naming either would pick between them.
                 _refuse(message, None)
 
 
 def _free_the_isbn(db: Session, isbn: str | None, current_user: User, conflict: str) -> None:
-    """Refuse with 409 a create whose ISBN a Book holds, or purge the caller's trashed holders of it."""
+    """Refuse with 409 a create whose ISBN a Book the caller can see holds, or
+    purge the caller's trashed holders of it."""
     match recognition.recognise_one(db, current_user.id, recognition.Source.ADD, isbn=isbn):
         case recognition.Seen(book_id=book_id):
             _refuse(conflict, book_id)
-        case recognition.Tied() | recognition.Hidden():
+        case recognition.Tied():
             _refuse(conflict, None)
         case recognition.InTrash(book_ids=book_ids):
             # **Mis-scan, delete, re-scan is the most common delete in this
@@ -1937,27 +2260,24 @@ def _free_the_isbn(db: Session, isbn: str | None, current_user: User, conflict: 
             # `_purgeable_by`, the rule both purge routes ask too, here without
             # the admin's exception for a Book nobody added: that exception is
             # for deleting such a Book on purpose, and an add is not a request
-            # to delete anything. Somebody
-            # else's trashed private Book never reaches this arm: it answers
-            # `Hidden` and keeps its 409.
+            # to delete anything. Somebody else's trashed private Book never
+            # reaches this arm: it is not in the caller's trash view, so it
+            # refuses nothing and stays where it is (owner, Q222).
             #
-            # **Every holder, not the first one.** Copies made it possible for
-            # several rows to hold one ISBN, and freeing only the first was
-            # wrong in two different ways, both measured through the API: a
-            # trashed group of two answered **500** (the survivor's token was
-            # cleared as the group shrank and it re-entered the partial index
-            # just as the insert reclaimed the ISBN), and a trashed group of
-            # three answered **201** beside the two that still held the ISBN.
-            # Decided in full before anything is destroyed, which the answer
-            # being one value makes structural.
+            # **Every holder, not the first one.** Several items, or the split
+            # instances of an all private copy group (owner, Q209), hold one
+            # ISBN, and freeing only the first lands the new Book beside the
+            # rest still holding it, which no index refuses. Decided in full
+            # before anything is destroyed, which the answer being one value
+            # makes structural.
             holders = Shelf.trashed_by(db, current_user.id).where(Book.id.in_(book_ids)).all()
             if not all(_purgeable_by(holder, current_user, deliberate=False) for holder in holders):
                 _refuse_in_trash()
             for holder in holders:
                 _purge(holder, db)
             # Flushed, not committed: `_create_book` owns the transaction and
-            # commits once. Without this the DELETEs are still pending when the
-            # INSERT runs and the unique ISBN index rejects it.
+            # commits once. Flushed so the holders and the instances the sweep
+            # empties are gone before the new Book is written.
             db.flush()
 
 
@@ -1980,26 +2300,19 @@ def _refuse(message: str, book_id: int | None) -> NoReturn:
     **Only for the one Book the caller can see that this record is**: the
     callers pass an id for a `Seen` answer and `None` for the others. That is
     this router's match, not a property of `recognition`: `Tied` still carries
-    the ids of two Books outside one copy group, and naming the lower one would
-    have the client land files on, or copy, whichever was added first. `Hidden`
-    carries no id to pass. The ISBN question deliberately sees every row, private ones
-    included, so naming the holder unconditionally would turn a 409 into a way
-    to confirm that a particular member owns a particular book, which is
-    exactly what `is_private` promises it will not do.
+    the ids of two Books of two instances, and naming the lower one would
+    have the client land files on, or copy, whichever was added first.
 
-    **What is withheld is the id, and nothing else is.** The two bodies are
-    different shapes, a string against an object, so a string body tells the
-    caller the holder is hidden from them or the record is a tie, and an object
-    body that it is one Book they can see. The door has a third shape, which
+    **Every holder these refusals answer is one the caller can see**: a holder
+    they cannot see refuses nothing (owner, Q222), so no 409 says that a Book
+    is kept private from them. The two bodies are different shapes, a string
+    against an object: a string body says the record is a tie, and an object
+    body that it is one Book. The door has a third shape, which
     `_refuse_in_trash` raises: an object with a `code` and no `book_id`, for
-    holders the caller sees only in the trash, one of them not the caller's own.
-    That is not a leak to close: the 409
-    itself already says this
-    ISBN is held by some row, whatever the body carries, and the only way to
-    stop it saying so is to create the book and break the unique index. So the
-    promise here is the narrow one, and `tests/routers/test_books.py::
-    TestTheDuplicateConflictPointsAtTheBook` reads the body rather than the
-    message, because a test on the message passes under either rule.
+    holders the caller sees only in the trash, one of them not the caller's
+    own. `tests/routers/test_books.py::TestTheDuplicateConflictPointsAtTheBook`
+    reads the body rather than the message, because a test on the message
+    passes under either rule.
     """
     # `book_id` is what the client offers two actions on: opening the book it
     # already has (a mis-scan, the common case) and adding another copy of it
@@ -2027,8 +2340,8 @@ def _refuse_in_trash() -> NoReturn:
     is in `Shelf.trashed_by`, which the caller already lists with its title.
     On this door `book_id` means a Book on the caller's shelf that this record
     already is, and both clients act on it: they land the record's files on
-    it and offer a copy of it. A trashed Book is neither, and a copy group may
-    put several in the trash at once.
+    it and offer a copy of it. A trashed Book is neither, and the copies of one
+    instance may put several in the trash at once.
     """
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
@@ -2044,14 +2357,30 @@ def _refuse_in_trash() -> NoReturn:
 
 
 @router.post("", response_model=BookOut, status_code=status.HTTP_201_CREATED)
+@refuses(403)
 def add_book(payload: BookCreate, db: DbSession, current_user: CurrentUser) -> BookOut:
     return _create_book(payload, current_user, db, "Book with this ISBN already exists")
 
 
 @router.post("/scan", response_model=BookOut, status_code=status.HTTP_201_CREATED)
-def scan_add(payload: BookCreate, db: DbSession, current_user: CurrentUser) -> BookOut:
+@refuses(403)
+@station_route
+def scan_add(
+    payload: BookCreate,
+    db: DbSession,
+    current_user: CurrentUser,
+    # unbounded ok: set by `get_current_user` from a station row, never by the caller.
+    station: Annotated[int | None, Depends(enrolled_station)],
+) -> BookOut:
     """Confirm-add after an ISBN lookup. Same as POST /api/books, named for the
-    scan flow so the client's intent is visible in logs and metrics."""
+    scan flow so the client's intent is visible in logs and metrics.
+
+    **On a joined station the Book is public whatever the body asks.** A
+    private row is visible only to `added_by_user_id`, so one created at a
+    shared shelf device is a record that has quietly disappeared (ticket 33).
+    """
+    if station is not None:
+        payload = payload.model_copy(update={"is_private": False})
     return _create_book(payload, current_user, db, "Book with this ISBN already in catalog")
 
 
@@ -2063,6 +2392,7 @@ def scan_add(payload: BookCreate, db: DbSession, current_user: CurrentUser) -> B
 
 
 @router.post("/bulk", response_model=BulkResult)
+@refuses(403)
 def bulk_action(
     payload: BulkRequest,
     db: DbSession,
@@ -2089,7 +2419,17 @@ def bulk_action(
     # them in the response would disclose which of the two it was.
     skipped = len(requested) - len(books)
 
+    # Every instance of the selection in one statement, before the handler:
+    # an autoflush between two Books would otherwise hold each instance in its
+    # own flush, and two runs are not the one lock order
+    # (`database.hold_book_ceilings`).
+    hold_instances(db, book_ids=[book.id for book in books])
+    # A local rebound rather than a helper returning the handler: the refusal walk
+    # (`tests/test_refusals.py`) reads a local's assignments and a subscripted
+    # table, never a call's return value, so a helper hid every handler's 403.
     handler = _BULK_HANDLERS[payload.action]
+    if payload.action == BulkAction.SET_OWNERSHIP:
+        handler = partial(_bulk_set_ownership, reason=payload.withdrawal_reason)
     updated, unchanged = handler(db, books, payload.value, current_user)
 
     db.commit()
@@ -2145,21 +2485,42 @@ def _bulk_set_status(
 
 
 def _bulk_set_ownership(
-    db: Session, books: list[Book], value: str | int | None, current_user: User
+    db: Session,
+    books: list[Book],
+    value: str | int | None,
+    current_user: User,
+    reason: WithdrawalReason | None = None,
 ) -> tuple[int, int]:
     try:
         new_ownership = OwnershipStatus(str(value))
     except ValueError:
         raise HTTPException(status_code=400, detail=f"{value!r} is not an ownership status") from None
-
-    updated = unchanged = 0
+    # Before any copy is written, so a refused selection changes nothing.
     for book in books:
-        if book.ownership == new_ownership:
+        _refuse_lost_by_verb(book, new_ownership)
+
+    # A copy that is out stays as it is, counted unchanged, for `set_ownership`'s
+    # reason; a 409 would refuse the whole selection over one copy.
+    out = Loans.open_on(db, [book.id for book in books]) if new_ownership == OwnershipStatus.WITHDRAWN else {}
+    updated = unchanged = 0
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for book in books:
+        if book.id in out or _already(book, new_ownership, reason):
             unchanged += 1
         else:
-            book.ownership = new_ownership
+            before, withdrawn_at = book.ownership, book.withdrawn_at
+            _edit_ownership(db, book, new_ownership, reason, now)
+            tallies.count_holding(db, book, before, now, withdrawn_at=withdrawn_at)
             updated += 1
     return updated, unchanged
+
+
+def _already(book: Book, ownership: OwnershipStatus, reason: WithdrawalReason | None) -> bool:
+    """Whether `book` is already what the bulk action asks: its ownership, and
+    the reason where one is given. A reason for a copy already withdrawn is
+    applied, as `set_ownership` applies it, rather than dropped; the tally keeps
+    the reason given at the withdrawal (`tallies.count_holding`)."""
+    return book.ownership == ownership and reason in (None, book.withdrawal_reason)
 
 
 def _bulk_set_location(
@@ -2200,6 +2561,8 @@ def _bulk_set_collection(
             raise HTTPException(status_code=400, detail="A collection id is required") from None
         _checked_collection(db, new_collection, current_user.id)
 
+    _refuse_marked_filing(db, new_collection, books, current_user)
+    _refuse_filing_a_loan_restricted(db, new_collection, books)
     updated = unchanged = 0
     for book in books:
         if book.collection_id == new_collection:
@@ -2210,6 +2573,84 @@ def _bulk_set_collection(
     return updated, unchanged
 
 
+def _refuse_filing_a_loan_restricted(db: Session, collection_id: int | None, books: list[Book]) -> None:
+    """Refuse filing a copy that is out on loan into a restricted collection, with a 409.
+
+    For `routers/collections._refuse_hiding_a_loan`'s reason, one door over:
+    the filing takes the copy out of every member's sight, its borrower's and
+    its lender's loan lists included. A merge carries no open loan
+    (`_merge_parties`), so it needs none of this. Only an admin reaches a
+    restricted id here: `_checked_collection` refuses one to a member.
+    `Loans.open_on` has no viewer and needs none, since every Book was
+    resolved through the Shelf.
+    """
+    if collection_id is None:
+        return
+    shelf = db.get(Collection, collection_id)
+    if shelf is None or shelf.access != CollectionAccess.RESTRICTED:
+        return
+    if Loans.open_on(db, [book.id for book in books]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A copy out on loan is not filed on a restricted shelf. File it once it is back.",
+        )
+
+
+#: The `detail` of the 403 a non admin meets filing a copy into a marked
+#: collection, at every door: the book doors here, and a stocktake's walk,
+#: which files through `bulk_action` (owner, Q263 and Q266 of ticket 824). A
+#: string, not a coded mapping: a declared 403 sends `Refusal`, whose detail
+#: is one (`tests/test_refusals.py`).
+FILING_INTO_A_MARKED_COLLECTION: Final = "Only an admin files a copy into a marked collection."
+
+
+def _refuse_marked_filing(
+    db: Session, collection_id: int | None, books: list[Book], current_user: User
+) -> None:
+    """403 for a non admin filing a copy into a marked collection, or out of an approval one.
+
+    Into: a reserved, approval or reading room shelf changes how the library
+    handles the copy, which is an admin's call at every door (owner, Q263 and
+    Q266 of ticket 824); a restricted one never resolves for a member
+    (`_checked_collection`). Out of: an approval one only (Q92), since
+    otherwise the approval is one refile away, a member unfiling the copy and
+    lending it unasked. `books` are the copies being moved, and none for a new
+    copy; a copy already where it is going moves nothing and is let through.
+    """
+    if current_user.is_admin:
+        return
+    moved = [book for book in books if book.collection_id != collection_id]
+    if books and not moved:
+        return
+    _refuse_into_a_marked(db, collection_id)
+    _refuse_out_of_approval(db, moved)
+
+
+def _refuse_into_a_marked(db: Session, collection_id: int | None) -> None:
+    """The 403 when `collection_id` names a shelf that is not open."""
+    if collection_id is not None and db.scalar(
+        select(Collection.id).where(
+            Collection.id == collection_id, Collection.access != CollectionAccess.OPEN
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=FILING_INTO_A_MARKED_COLLECTION,
+        )
+
+
+def _refuse_out_of_approval(db: Session, moved: list[Book]) -> None:
+    """403 when a copy in `moved` leaves an approval shelf (owner, Q92 of ticket 824)."""
+    left = {book.collection_id for book in moved} - {None}
+    if left and db.scalar(
+        select(Collection.id).where(Collection.id.in_(left), Collection.access == CollectionAccess.APPROVAL)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an admin takes a copy out of an approval collection.",
+        )
+
+
 def _bulk_delete(
     db: Session, books: list[Book], value: str | int | None, current_user: User
 ) -> tuple[int, int]:
@@ -2217,10 +2658,40 @@ def _bulk_delete(
 
     Bulk is where an accident is most expensive: this is the verb that runs
     against a few hundred selected rows at once.
+
+    A copy that is out stays as it is (`_trash`), counted unchanged; a 409
+    would refuse the whole selection over one copy.
     """
+    stayed = len(_trash(db, books))
+    return len(books) - stayed, stayed
+
+
+def _bulk_assign_accession(
+    db: Session, books: list[Book], value: str | int | None, current_user: User
+) -> tuple[int, int]:
+    """Give each owned copy in the selection an accession number. `value` is unused.
+
+    For rows that came to be owned some way `Book.take_accession` does not
+    see. A row it leaves alone (not owned, already numbered, past what a code
+    can carry, or minting a number another row carries) is counted unchanged,
+    the bucket `_bulk_add_tag` already uses for a refusal: `BulkResult` has
+    three and a fourth is a response shape change.
+
+    **Each number is flushed in its own savepoint**, so the unique index
+    refuses a number a merge moved onto another row (`folding._take_the_losers_label`)
+    for that copy alone rather than as a 500 for the whole selection. The
+    upgrade `e830f2c6b9a3` skips such a copy the same way.
+    """
+    numbered = 0
     for book in books:
-        _trash(book, db)
-    return len(books), 0
+        try:
+            with db.begin_nested():
+                took = book.take_accession()
+                db.flush()
+        except IntegrityError:
+            continue
+        numbered += took
+    return numbered, len(books) - numbered
 
 
 def _require_tag(db: Session, value: str | int | None, viewer_id: int) -> Tag:
@@ -2338,6 +2809,7 @@ _BULK_HANDLERS: dict[BulkAction, _BulkHandler] = _dispatch_table(
         BulkAction.SET_LOCATION: _bulk_set_location,
         BulkAction.SET_COLLECTION: _bulk_set_collection,
         BulkAction.DELETE: _bulk_delete,
+        BulkAction.ASSIGN_ACCESSION: _bulk_assign_accession,
     },
     set(BulkAction),
 )
@@ -2396,14 +2868,14 @@ def list_series(db: DbSession, current_user: CurrentUser) -> list[SeriesOut]:
         # Bounding the three request bodies is not enough on its own and that
         # is the reason this line exists rather than trusting them.
         # `backup.restore` inserts through Core, where neither pydantic nor a
-        # `@validates` runs, and an instance upgraded from a release before
+        # `@validates` runs, and a deployment upgraded from a release before
         # 2026-09-03 carries whatever its enrichment route stored before that
         # route was bounded. Truncating rather than refusing keeps the gaps a
         # member can act on and drops only the part of the range no API path
         # could have produced.
         #
         # One test for "nothing numbered" rather than two: a ceiling of 0 makes
-        # the range empty, which is the answer the second arm used to return.
+        # the range empty, which is the answer a second arm would return.
         ceiling = min(max(held), MAX_SERIES_INDEX) if held else 0
         missing = sorted(set(range(1, ceiling + 1)) - held)
         result.append(SeriesOut(name=name, book_count=counts[name], missing_indexes=missing))
@@ -2422,9 +2894,9 @@ def list_series(db: DbSession, current_user: CurrentUser) -> list[SeriesOut]:
 # data: see `models.AuthorAlias` and `docs/decisions.md`.
 #
 # Everything below is a thin call into `authorship.py`, which owns both halves of
-# author identity: the pure rules in `authors.py` and the queries and writes that
-# used to sit here. The 404-not-403 rule is the one thing these handlers still
-# do themselves, because it is an HTTP answer rather than a rule about names.
+# author identity: the pure rules in `authors.py` and the queries and writes. The
+# 404-not-403 rule is the one thing these handlers do themselves, because it is an
+# HTTP answer rather than a rule about names.
 
 
 def _author_not_found() -> HTTPException:
@@ -2703,9 +3175,9 @@ async def author_authority(
     number, or failing both a confirmed ORCID iD, that number is a key: it
     resolves to exactly one record, and the spelling on it is the suggestion
     this feature exists to offer. Where it holds none, the author's name is put
-    to a name search of the GND and the LCNAF, the GND's people first, and of
-    ORCID only where both find nobody. A name is not a key. Two people are
-    spelled `Stevenson, Robert Louis` in the GND.
+    to a name search of the GND and the LCNAF, the GND's people first, and in
+    library mode of ORCID where both find nobody. A name is not a key. Two
+    people are spelled `Stevenson, Robert Louis` in the GND.
 
     **`q` steers that search and forces it.** Without it the query is the
     author's own display name, which is exactly wrong when the shelf spells
@@ -2748,11 +3220,15 @@ async def author_authority(
     # into them, and `fetch.get_once` gives every call its own budget when it is
     # passed none. `authority.DEADLINE_SECONDS` carries the measurement.
     deadline = authority.deadline_from_now()
+    # ORCID by name in library mode only: outside it nearly every hit is a
+    # researcher sharing a novelist's name. A stored ORCID iD below is a key
+    # and is resolved in either mode. `authority.search` has the measurement.
+    ask_orcid = settings_store.library_mode(db)
     try:
         if q is not None:
             # A retyped name is a search whatever is stored: the member is
             # saying the shelf spelling is not the one to look up.
-            found = await authority.search(q, deadline=deadline)
+            found = await authority.search(q, deadline=deadline, ask_orcid=ask_orcid)
         elif stored:
             # Which stored numbers are asked, and of which file, is
             # `resolve_stored`'s: a number the file no longer holds answers
@@ -2761,7 +3237,9 @@ async def author_authority(
                 [(row.scheme, row.identifier) for row in stored], deadline=deadline
             )
         else:
-            found = await authority.search(authorship.display_name(author), deadline=deadline)
+            found = await authority.search(
+                authorship.display_name(author), deadline=deadline, ask_orcid=ask_orcid
+            )
     except authority.AuthorityUnavailable:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2786,11 +3264,45 @@ def _identifier_out(row: AuthorIdentifier, spelling: str) -> AuthorIdentifierOut
         scheme=row.scheme,
         identifier=row.identifier,
         provenance=row.provenance,
+        asserted_by=row.asserted_by,
+        checked_by=row.checked_by,
     )
 
 
-async def _cross_references_for(identifier: str) -> dict[AuthorityScheme, str]:
-    """What the confirmed GND record says this person is called elsewhere.
+async def _checked_by_the_gnd(
+    authorship: Authorship, row: AuthorIdentifier
+) -> dict[AuthorityScheme, authority.SuppliedIdentifier]:
+    """The cross references a confirmed GND number's record carries, with the
+    confirmed row recorded as checked by lobid where lobid's record for that
+    number names the author.
+
+    **After the commit, not before it**, so the 409 for a retype stays free of
+    outbound requests.
+
+    **Naming the author, not holding the number.** The member picked the
+    number from a lobid search, so lobid holding it says nothing; a wrong but
+    existing number is held too. Unchecked, the row stays where the admin
+    recheck finds it.
+
+    **An unchecked record's cross references go unchecked too.** Wikidata and
+    the BNP corroborate the record lobid returned, so where that record names
+    somebody else their check vouches for that person, not this author. Kept
+    rather than dropped, beside the unchecked GND row where the recheck finds
+    them; keeping their check would file "two files agree" under the wrong
+    author.
+    """
+    checked, references = await _cross_references_for(row.identifier, row.author_key)
+    if not checked:
+        return {scheme: found.unchecked() for scheme, found in references.items()}
+    authorship.record_check(row, AuthoritySupplier.LOBID)
+    return references
+
+
+async def _cross_references_for(
+    identifier: str, key: str
+) -> tuple[bool, dict[AuthorityScheme, authority.SuppliedIdentifier]]:
+    """Whether lobid's record for this GND number names the spelling under
+    `key`, and what that record says this person is called elsewhere.
 
     **Resolved by the server, never read off the request body**, so a caller
     cannot name a record it did not confirm.
@@ -2803,19 +3315,26 @@ async def _cross_references_for(identifier: str) -> dict[AuthorityScheme, str]:
     collision, which would silently prefer the fetched one.
 
     **Never raises, and an empty mapping is an ordinary answer**, because a
-    person with no other names is not an error.
+    person with no other names is not an error. lobid unreachable answers
+    False, as a number it does not hold does: neither has been checked.
+
+    **Only the record lobid returns as this number's own counts.** A retired
+    number can resolve to its successor, and that is not lobid naming the
+    value the member confirmed.
     """
     deadline = authority.deadline_from_now()
     try:
         candidate = await authority.resolve(identifier, deadline=deadline)
     except authority.AuthorityUnavailable:
         logger.info("Could not resolve a confirmed identifier for its cross references")
-        return {}
+        return False, {}
     if candidate is None:
-        return {}
-    return authority.cross_references(candidate) | await authority.national_identifiers(
+        return False, {}
+    references = authority.cross_references(candidate) | await authority.national_identifiers(
         candidate, deadline=deadline
     )
+    checked = candidate.identifier == identifier and authority.names_the_spelling(candidate, key)
+    return checked, references
 
 
 @router.post(
@@ -2838,12 +3357,15 @@ async def confirm_author_identifier(
     request is well formed and the state refuses it.
 
     **Confirming a GND number stores the cross references that came with it**,
-    and the six national numbers, which cost the extra requests. A confirmation
-    is up to eight outbound calls, which is why it is a deliberate action rather
+    and the six national numbers, which cost the extra requests; a Portuguese
+    one is kept only where the BNP's record names the person. A confirmation
+    is up to nine outbound calls, which is why it is a deliberate action rather
     than something a lookup does on the way past.
 
     **The cross references only for `gnd`.** An LCNAF or ORCID record is
-    stored as confirmed and nothing else is read from it.
+    stored as confirmed and nothing else is read from it. A GND number whose
+    lobid record names the author is recorded as checked by lobid; any other
+    confirmation is the member's word, unchecked.
 
     **A cross reference colliding with a stored value is reported, not raised.**
     The confirmation is already committed, so failing here would report a write
@@ -2869,9 +3391,7 @@ async def confirm_author_identifier(
             detail="That spelling already carries a different identifier. Remove it first.",
         ) from None
 
-    references = (
-        await _cross_references_for(payload.identifier) if payload.scheme is AuthorityScheme.GND else {}
-    )
+    references = await _checked_by_the_gnd(authorship, row) if payload.scheme is AuthorityScheme.GND else {}
     recorded = RecordedAssertions(stored=[], refused=[])
     if references:
         try:
@@ -2930,21 +3450,46 @@ def forget_author_identifier(identifier_id: RowId, db: DbSession, current_user: 
 
 
 @router.get("/locations", response_model=list[LocationOut])
+@station_route
 def list_locations(db: DbSession, current_user: CurrentUser) -> list[LocationOut]:
     """The distinct shelf locations in use, most-populated first.
 
     Doubles as the autocomplete source for the location field. Free text with
     no suggestions turns into six spellings of "living room" within a week.
+    An admin's carries how many copies at each stand on a reserved or a
+    restricted shelf, for the stocktake picker (owner, Q264 of ticket 824).
     """
     rows = (
         Shelf.seen_by(db, current_user.id)
-        .select(Book.location, func.count(Book.id))
+        .select(Book.location, func.count(Book.id), *_marked_counts(current_user))
+        .outerjoin(Collection, Book.collection)
         .filter(Book.location.isnot(None), Book.location != "")
         .group_by(Book.location)
         .order_by(func.count(Book.id).desc(), Book.location)
         .all()
     )
-    return [LocationOut(name=name, book_count=count) for name, count in rows]
+    return [_location(*row) for row in rows]
+
+
+def _marked_counts(user: User) -> tuple[Any, ...]:
+    """The reserved and restricted counts `list_locations` groups, for an admin; none for anybody else.
+
+    **Admins only** (owner, Q264 of ticket 824): a location marked as holding
+    restricted copies tells its reader those copies exist. Read off the live
+    row, as `Shelving` reads it, so a demotion drops the counts at once.
+    """
+    if not user.is_admin:
+        return ()
+    return tuple(
+        func.count(Book.id).filter(Collection.access == mark.value)
+        for mark in (CollectionAccess.RESERVED, CollectionAccess.RESTRICTED)
+    )
+
+
+def _location(
+    name: str, count: int, reserved: int | None = None, restricted: int | None = None
+) -> LocationOut:
+    return LocationOut(name=name, book_count=count, reserved=reserved, restricted=restricted)
 
 
 @router.get("/classifications", response_model=ClassificationFacets)
@@ -3000,15 +3545,14 @@ def list_classifications(db: DbSession, current_user: CurrentUser) -> Classifica
 #
 # "Is this the same **book**", which is a different question from "is this the
 # same **person**" above: these share `authors.author_key` as a normalisation
-# and nothing else, and nothing here reads or writes `author_aliases`. They sat
-# under the Authors header until the author logic moved to `authorship.py` and
-# left the header describing 361 lines it no longer covered.
+# and nothing else, and nothing here reads or writes `author_aliases`. Author
+# identity is `authorship.py`'s.
 
 
 class _DuplicateRow(NamedTuple):
     """One catalogue row as this route reads it, and the whole of what it reads.
 
-    Four columns for the grouping (`id`, `title`, `author`, `copy_group`),
+    Four columns for the grouping (`id`, `title`, `author`, `instance_id`),
     five more for the card, and the adder, for whether the card may offer the
     row as a merge's loser. Nothing here is an ORM `Book`, and that is the
     point rather than tidiness: once no entity survives the scan, no attribute
@@ -3019,7 +3563,7 @@ class _DuplicateRow(NamedTuple):
     id: int
     title: str
     author: str | None
-    copy_group: str | None
+    instance_id: int
     format: BookFormat | None
     publisher: str | None
     year: int | None
@@ -3033,15 +3577,15 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     """Books that look like the same work under different ids.
 
     Matched on normalised title plus author, NOT on ISBN. An accidental exact
-    repeat is already refused by `uq_books_isbn_single_copy`, so the case left
+    repeat is already refused at the add door, so the case left
     to catch is the one it cannot see: a hardback and a paperback are the same
     book and two legitimately different ISBNs.
 
     **A deliberate copy is not a duplicate, and this is where the two are told
-    apart.** Two paperbacks of one title are two rows sharing a `copy_group`
+    apart.** Two paperbacks of one title are two items of one instance
     and would otherwise be the strongest match this endpoint can produce: same
     title, same author, same everything. Offering them for merge would invite
-    somebody to destroy a book they own, so each group is collapsed to one row
+    somebody to destroy a book they own, so each instance is collapsed to one row
     before the grouping runs. What survives is what the collapse could not
     explain, which is exactly the accidental case.
 
@@ -3063,10 +3607,9 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     # to hydrate the whole visible shelf and then put every duplicate in it
     # through `books_to_out`, for a row the card reads seven fields of.
     #
-    # What that cost is deliberately not repeated here: it is stated once, in
-    # `books_to_out`, where a test reads it back out of the docstring and
-    # measures against it. This comment used to carry its own copy of that
-    # figure and it went stale with nothing failing anywhere.
+    # The cost is stated once, in `books_to_out`'s docstring, where a test reads
+    # it back and measures against it; a copy here would go stale with nothing
+    # failing.
     #
     # `Shelf.select` rather than a bare query, and not as a formality: it
     # rebuilds from `seen_by`'s own criteria tuple, so this projection and the
@@ -3076,14 +3619,14 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     rows = [
         _DuplicateRow(*row)
         for row in cast(
-            "list[tuple[int, str, str | None, str | None, BookFormat | None, "
+            "list[tuple[int, str, str | None, int, BookFormat | None, "
             "str | None, int | None, str | None, str | None, int | None]]",
             Shelf.seen_by(db, current_user.id)
             .select(
                 Book.id,
                 Book.title,
                 Book.author,
-                Book.copy_group,
+                Book.instance_id,
                 Book.format,
                 Book.publisher,
                 Book.year,
@@ -3096,7 +3639,7 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     ]
 
     groups: dict[str, list[_DuplicateRow]] = {}
-    for row in _one_per_copy_group(rows):
+    for row in _one_per_instance(rows):
         groups.setdefault(_duplicate_key(row), []).append(row)
 
     # **`len(members) > 1` counts visible rows and is the whole privacy rule of
@@ -3115,19 +3658,27 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     # off the rows the card renders, since those are the only ones a keep can
     # send.
     #
-    # **So the cap keeps the viewer's own rows first.** Cut in id order, a
-    # group over the cap whose first rows were all other members' would be
-    # left out although the viewer could merge it. The kept rows go back into
-    # id order so the card's order does not depend on whose rows they are.
-    # An admin may merge away every row, so an admin's cut is plain id order.
+    # **So the cap keeps the rows the viewer may merge away first.** Cut in id
+    # order, a group over the cap whose first rows were all other members' or
+    # out on loan would be left out although the viewer could merge it. The
+    # kept rows go back into id order so the card's order does not depend on
+    # whose rows they are.
+    #
+    # **A copy out on loan is never offered as a loser** (owner, Q229): the
+    # card leaves a row out of the merge it sends unless `may_merge_away`, so
+    # a lent copy counted mergeable there would refuse the whole merge with
+    # `COPY_ON_LOAN`, and a group with two lent copies could never fold a third
+    # from the page. One `Loans.open_on` over every grouped row, which reads
+    # `loans` and leaves the scan's one statement over `books` alone.
+    paired = {key: members for key, members in sorted(groups.items()) if len(members) > 1}
+    out = frozenset(Loans.open_on(db, [row.id for members in paired.values() for row in members]))
     duplicated = [
         (
             key,
-            [_duplicate_member(row, current_user) for row in _rendered(members, current_user)],
+            [_duplicate_member(row, current_user, out) for row in _rendered(members, current_user, out)],
             len(members),
         )
-        for key, members in sorted(groups.items())
-        if len(members) > 1
+        for key, members in paired.items()
     ]
     workable = [group for group in duplicated if any(member.may_merge_away for member in group[1])]
 
@@ -3147,25 +3698,32 @@ def list_duplicates(db: DbSession, current_user: CurrentUser) -> DuplicateReport
     return DuplicateReport(groups=shown, total_groups=len(workable))
 
 
-def _rendered(members: list[_DuplicateRow], viewer: User) -> list[_DuplicateRow]:
+def _rendered(members: list[_DuplicateRow], viewer: User, out: frozenset[int]) -> list[_DuplicateRow]:
     """The rows of one group the card renders, in id order: at most
     `MERGE_BOOKS_MAX`, chosen from the rows the viewer may merge away first.
 
     `sorted` is stable, so between two reads of the same shelf the cut falls
     on the same rows.
     """
-    own_first = sorted(members, key=lambda row: not owns_or_administers(row.added_by_user_id, viewer))
-    return sorted(own_first[:MERGE_BOOKS_MAX], key=lambda row: row.id)
+    mergeable_first = sorted(members, key=lambda row: not _may_merge_away(row, viewer, out))
+    return sorted(mergeable_first[:MERGE_BOOKS_MAX], key=lambda row: row.id)
 
 
-def _duplicate_member(row: _DuplicateRow, viewer: User) -> DuplicateMember:
-    """The card's view of one row. `author`, `copy_group` and the adder stay
+def _may_merge_away(row: _DuplicateRow, viewer: User, out: frozenset[int]) -> bool:
+    """Whether `merge_books` would take the row as a loser: the viewer added
+    it or administers, and it is not among `out`, the copies on loan."""
+    return owns_or_administers(row.added_by_user_id, viewer) and row.id not in out
+
+
+def _duplicate_member(row: _DuplicateRow, viewer: User, out: frozenset[int]) -> DuplicateMember:
+    """The card's view of one row. `author`, `instance_id` and the adder stay
     behind.
 
-    The author is the half of the key the group already carries, and the copy
-    group token is a fact about another member's copies. The adder is answered
-    as the one thing the card needs of it, whether `merge_books` would take the
-    row as a loser, so the rule is not spelled a second time in the client.
+    The author is the half of the key the group already carries, and the
+    instance is a fact about another member's copies. The adder and the loan
+    are answered as the one thing the card needs of them, whether
+    `merge_books` would take the row as a loser, so the rule is not spelled a
+    second time in the client; `on_loan` says which of the two refusals it is.
     """
     return DuplicateMember(
         id=row.id,
@@ -3175,31 +3733,30 @@ def _duplicate_member(row: _DuplicateRow, viewer: User) -> DuplicateMember:
         year=row.year,
         isbn=row.isbn,
         cover_url=row.cover_url,
-        may_merge_away=owns_or_administers(row.added_by_user_id, viewer),
+        may_merge_away=_may_merge_away(row, viewer, out),
+        on_loan=row.id in out,
     )
 
 
-def _one_per_copy_group(rows: list[_DuplicateRow]) -> list[_DuplicateRow]:
-    """One row per set of deliberate copies, and every ungrouped row as it is.
+def _one_per_instance(rows: list[_DuplicateRow]) -> list[_DuplicateRow]:
+    """One row per instance: its copies are deliberate, never duplicates.
 
-    The representative is the lowest id in the group, which is stable between
-    two reads of the same shelf. Nothing else depends on which one it is: a
-    group that survives the collapse alone is dropped from the result, and a
-    group that lands beside a genuine duplicate is being offered as a book, not
-    as a copy.
+    The representative is the lowest id the viewer sees of it, which is stable
+    between two reads of the same shelf. Nothing else depends on which one it
+    is: an instance that survives the collapse alone is dropped from the
+    result, and one that lands beside a genuine duplicate is being offered as a
+    book, not as a copy.
 
     The id order it leaves behind is the order the member cap cuts at, first
     among the rows the viewer may merge away and then among the rest, so which
     members a group over the cap shows is stable between two reads.
     """
-    seen: set[str] = set()
+    seen: set[int] = set()
     kept: list[_DuplicateRow] = []
     for row in sorted(rows, key=lambda candidate: candidate.id):
-        if row.copy_group is not None:
-            if row.copy_group in seen:
-                continue
-            seen.add(row.copy_group)
-        kept.append(row)
+        if row.instance_id not in seen:
+            seen.add(row.instance_id)
+            kept.append(row)
     return kept
 
 
@@ -3216,7 +3773,7 @@ def _duplicate_key(row: _DuplicateRow) -> str:
 
 
 @router.post("/merge", response_model=BookOut)
-@refuses(404)
+@refuses(403, 404)
 def merge_books(
     payload: MergeRequest,
     db: DbSession,
@@ -3224,9 +3781,13 @@ def merge_books(
 ) -> BookOut:
     """Fold several catalogue entries into one.
 
-    The survivor absorbs anything the others have and it lacks: a cover, an
-    ISBN, a page count. It never overwrites a value it already holds, on the
+    The survivor absorbs anything the others have and it lacks, such as a
+    cover or a page count. It never overwrites a value of its own copy, on the
     same principle as enrichment, since the kept row is the one a person chose.
+    The description its instance shares, the ISBN included, is the widest
+    audience's, as `folding` says: a gap fills only from the same or a wider
+    audience, and a private loser's ISBN the survivor does not take is kept as
+    a private note for its adder.
 
     Tags, notes, quotes, highlights, loans and reading statuses are repointed rather than
     dropped. A status collision (both rows read by the same person) keeps the
@@ -3237,30 +3798,42 @@ def merge_books(
     unless the caller is an admin; one that is not refuses the whole merge
     with 409, before anything moves. The survivor may be anybody's: it loses
     nothing, since it never overwrites a value it holds.
+
+    **A copy out on loan is never merged away** (owner, Q229): a loser that is
+    out refuses the merge with 409 `code: copy_on_loan`, before anything moves,
+    and so does one lent while the merge was under way. The survivor may be
+    out, so the lent copy is the one to keep. No merge therefore carries an
+    open loan, so none files a lent copy on a restricted shelf.
+    An unfiled survivor is never filed on a restricted shelf by a loser.
+
+    A survivor that would be claimed twice, put aside for two live pickups or
+    for one while on loan, is refused with 409 carrying `code: held_twice`, and
+    nothing is merged.
     """
     keeper, losers = _merge_parties(payload, db, current_user)
+    loser_ids = [loser.id for loser in losers]
 
     # Absorbing the columns and moving every child row is `folding.fold`, which
-    # is also where the flushes and the ISBN release ordering live. What stays
-    # here is this transaction's own business: the covers on disk, the copy
-    # group tokens, and when the commit happens.
+    # is also where the flushes and the accession release ordering live. What
+    # stays here is this transaction's own business: the covers on disk and
+    # when the commit happens.
     #
-    # **A writer holding a loser can deadlock with the merge**, which holds its
-    # keeper and then deletes the loser, and Postgres then aborts one of the
-    # two. Aborted, the merge has written nothing: every write is before this
-    # commit, and the cover files move only after it.
-    with a_lost_race_answers_409(db, _MET_ANOTHER_CHANGE):
-        folding.fold(db, keeper, losers)
+    # **A writer holding a loser can deadlock with the merge**, which holds
+    # every Book it touches in one lock order, and Postgres then aborts one of
+    # the two; and another merge can delete one of those Books while this one
+    # waits for it, which `fold` raises as `MetAnotherChange`. Either way the
+    # merge has written nothing: every write is before this commit, a cover
+    # file written for the keeper goes with a rollback, and a losing one is
+    # unlinked only after it.
+    with (
+        a_lost_race_answers_409(db, _MET_ANOTHER_CHANGE),
+        _held_twice_answers_409(db),
+        _a_loser_lent_meanwhile_answers_409(db, loser_ids),
+    ):
+        losing = folding.fold(db, keeper, losers)
 
-        # Read before the loop: `db.expire(loser)` below would make each of
-        # these a fresh SELECT, and after the delete there is nothing left to
-        # read them from at all.
-        shrinking_groups = {loser.copy_group for loser in losers} - {None}
-
-        cover_files = _MergeCovers(keeper)
+        _carry_the_cover(db, keeper, losing)
         for loser in losers:
-            cover_files.plan(loser)
-
             # Expire before deleting. The repointing above moved rows out from
             # under the loser, but its loaded relationship collections still
             # list them, and the delete cascade walks those collections rather
@@ -3270,18 +3843,6 @@ def merge_books(
             db.expire(loser)
             db.delete(loser)
 
-        # Merging two rows that were copies of each other is a member saying
-        # they were never two objects. That can leave one row wearing a group
-        # token, which would keep its ISBN out of the unique index for no
-        # reason. Flushed first, or the rows being counted still include the
-        # ones just deleted.
-        if shrinking_groups:
-            db.flush()
-            for token in shrinking_groups:
-                _normalise_copy_group(token, db)
-
-        db.commit()
-    if cover_files.settle():
         db.commit()
 
     db.refresh(keeper)
@@ -3317,82 +3878,141 @@ def _merge_parties(payload: MergeRequest, db: Session, current_user: User) -> tu
             status_code=status.HTTP_409_CONFLICT,
             detail="Only the member who added a book, or an admin, may merge it into another.",
         )
+    # A loser that is out is refused (owner, Q229), as withdrawing it is; the
+    # keeper may be out. Without it a lent loser's loan lands on another copy,
+    # and two lent copies break `uq_loans_one_open_per_book` at the flush
+    # (`folding._carry_loans`). It also keeps an open loan off a keeper on a
+    # restricted shelf, which is never out itself, so the merge needs no
+    # `_refuse_filing_a_loan_restricted`.
+    _refuse_a_copy_on_loan(db, losers, _MERGING_A_COPY_ON_LOAN)
+    # A merge folds a loser off its shelf into the keeper on the keeper's, so one
+    # onto a marked shelf, or off an approval one, is an admin's, as a refile is.
+    for copy in losers:
+        _refuse_marked_filing(db, keeper.collection_id, [copy], current_user)
+    _refuse_the_shelf_the_keeper_takes(db, keeper, losers, current_user)
     return keeper, losers
 
 
-#: The 409 for a merge Postgres aborted to break a deadlock.
+def _refuse_the_shelf_the_keeper_takes(
+    db: Session, keeper: Book, losers: list[Book], current_user: User
+) -> None:
+    """Refuse a merge filing an unfiled keeper on a loser's marked shelf, as a refile is refused.
+
+    `folding._fill_from` gives an unfiled keeper the first loser's shelf that
+    is not restricted. A member is never shown a restricted copy, so for a
+    member that is the first loser's shelf: without this a member files a copy
+    onto a reserved or reading room shelf by merging (owner, Q266 of ticket 824).
+    """
+    taken = next((loser.collection_id for loser in losers if loser.collection_id is not None), None)
+    if keeper.collection_id is None and taken is not None:
+        _refuse_marked_filing(db, taken, [keeper], current_user)
+
+
+#: The 409 for a merge Postgres aborted to break a deadlock, or one that found
+#: a Book another merge deleted.
 _MET_ANOTHER_CHANGE = (
     "Another change to the same books met this merge, and nothing was merged. Merge them again."
 )
 
+#: The 409's message for a merge that would fold away a copy that is out.
+_MERGING_A_COPY_ON_LOAN = "A copy on loan is returned before it is merged into another. Keep it instead."
 
-class _MergeCovers:
-    """The cover files one merge moves: planned before its commit, settled after.
 
-    The keeper may absorb a loser's `cover_url`, which names a file about to be
-    deleted with the loser. Moving the file is what keeps that cover working;
-    everything else a loser held is dead bytes.
+@contextmanager
+def _a_loser_lent_meanwhile_answers_409(db: Session, loser_ids: list[int]) -> Iterator[None]:
+    """Answer the merge's `COPY_ON_LOAN` 409 for a loser lent after its refusal.
 
-    **Two halves because the move has two, and they sit on opposite sides of the
-    commit.** The URL has to be known before it, because it goes into the row,
-    and `covers.adoption_url` answers that from the source file's extension
-    without moving anything. The move waits until after it: a filesystem write
-    no rollback undoes, made inside the transaction, would leave the keeper's
-    row naming a file that had already moved somewhere else on any raise between
-    the loop and the commit, which `_normalise_copy_group`'s flush makes
-    reachable.
+    `_merge_parties` reads the loans before `folding.fold` holds any Book, and
+    that hold does not stop a loan being inserted (`hold_book_ceilings`). A
+    loser lent in between, onto a keeper that is out, fails
+    `uq_loans_one_open_per_book` at the fold's flush: without this a 500 where
+    the route documents a 409. Told from any other integrity error by reading
+    the loans again after the rollback, so no engine's constraint wording is
+    parsed. With the keeper not out, the loan moves onto it and nothing fails.
     """
+    try:
+        yield
+    except IntegrityError as error:
+        db.rollback()
+        if Loans.open_on(db, loser_ids):
+            raise _a_copy_on_loan(_MERGING_A_COPY_ON_LOAN) from error
+        raise
 
-    def __init__(self, keeper: Book) -> None:
-        self._keeper = keeper
-        self._adoptions: list[int] = []
-        self._orphaned: list[int] = []
 
-    def plan(self, loser: Book) -> None:
-        """Point the keeper's row at the file it will own. Moves nothing.
+#: The `detail.code` on the 409 a merge answers when the survivor would be
+#: claimed twice: put aside for two live pickups, or for one while on loan
+#: (`folding.HeldTwice`). The message names neither borrower nor title.
+HELD_TWICE: Final = "held_twice"
 
-        Called for each loser while it is still loaded, before it is deleted.
-        """
-        if self._keeper.cover_url == covers.local_url_for(loser.id):
-            planned = covers.adoption_url(self._keeper.id, loser.id)
-            self._keeper.cover_url = planned
-            if planned is not None:
-                self._adoptions.append(loser.id)
-        self._orphaned.append(loser.id)
 
-    def settle(self) -> bool:
-        """Move the adopted files and sweep the rest. Call after the commit.
+@contextlib.contextmanager
+def _held_twice_answers_409(db: Session) -> Iterator[None]:
+    """Answer 409 `HELD_TWICE` where the fold refuses a copy claimed twice, writing nothing."""
+    try:
+        yield
+    except folding.HeldTwice as error:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Two borrowers claim these copies. Cancel a pickup or return the loan first.",
+                "code": HELD_TWICE,
+            },
+        ) from error
 
-        After it for the reason in `_purge`: a file **moved or unlinked** before
-        it is a loss no rollback undoes. Writing a new one is the other way
-        round on purpose, everywhere in this module; see docs/decisions.md.
 
-        True when the keeper's row changed and the caller has a commit to make.
-        """
-        # Adoptions first, and **their outcome decides the sweep**. `adopt`
-        # answers None when the move failed, and `cover_store.move` is atomic
-        # and re-raises having removed only its own temporary file, so on that
-        # answer the loser's cover is still sitting under the loser's id.
-        # Sweeping it anyway destroys the only copy there is, which for a
-        # hand-uploaded cover means destroying it for good: there is no remote
-        # source, so the backfill has nothing to re-fetch and cannot repair it.
-        kept = {
-            from_book_id
-            for from_book_id in self._adoptions
-            if covers.adopt(self._keeper.id, from_book_id) is None
-        }
-        for book_id in self._orphaned:
-            if book_id not in kept:
-                cover_store.remove(book_id)
+def _carry_the_cover(db: Session, keeper: Book, losing: frozenset[int]) -> None:
+    """Put the cover the fold chose under the keeper's instance, before the commit.
 
-        # The row promised a cover the move did not produce, so it is corrected
-        # rather than left naming a file nobody wrote. This is what the old
-        # pre-commit ordering did with `adopted if adopted else None`, and
-        # losing it was the one thing deferring the move made worse rather than
-        # better.
-        if kept:
-            self._keeper.cover_url = None
-        return bool(kept)
+    `folding` gives the keeper's instance the winning description, the cover
+    included, so a held cover's URL may name a losing instance's file, which
+    goes with that instance when the commit sweeps it
+    (`models._its_cover_goes_with_it`). The bytes are written under the
+    keeper's instance here, a write and not a move: a write before the commit
+    is undone by `settle` and `write_over` on a rollback, where a move would
+    leave the losing instance's row naming a file that left it. Versioned,
+    because the keeper's name may already be in a browser's cache.
+
+    **Only a file of an instance this merge takes is carried.** A held URL is
+    stored under an instance id, so one naming any other instance would copy
+    a cover the caller may not see; it is cleared instead.
+
+    **The keeper's own held cover is versioned again** when the merge takes an
+    instance: a copy of the losing instance moves onto the keeper's, and the URL
+    it shows names the copy (Q225), so without a new version a browser holding
+    that URL keeps showing the losing cover for a week.
+
+    A write that fails clears the cover rather than failing the merge, which
+    is what the move it replaces did; the losing file is then swept, and an
+    uploaded cover is lost with it, logged.
+    """
+    source = covers.held_by(keeper.cover_url)
+    if source is None or not losing:
+        return
+    if source == keeper.instance_id:
+        keeper.cover_url = covers.replaced_url(source, _held_extension(keeper.cover_url))
+        return
+    if source not in losing:
+        logger.warning("A merge's cover named instance %d, which it does not take; cleared", source)
+        keeper.cover_url = None
+        return
+    data = cover_store.cover_bytes(source)
+    try:
+        if data is None:
+            raise FileNotFoundError(f"no file for instance {source}")
+        before = cover_store.on_disk(keeper.instance_id)
+        destination = cover_store.write_over(db, keeper.instance_id, data)
+    except OSError as error:
+        logger.warning("Could not carry the cover of instance %d in a merge: %s", source, error)
+        keeper.cover_url = None
+        return
+    keeper.cover_url = covers.replaced_url(keeper.instance_id, destination.suffix.lstrip("."))
+    covers.settle(db, keeper.instance_id, keeper.cover_url, before)
+
+
+def _held_extension(url: str | None) -> str:
+    """The extension a held cover's URL names, without its version."""
+    return (covers.unversioned(url) or "").rpartition(".")[2]
 
 
 # ── Covers ────────────────────────────────────────────────────────────────────
@@ -3559,13 +4179,14 @@ def backfill_covers(
     cover_backfill_limiter.check(current_user.username)
 
     # One directory read for the whole library, rather than a `stat` per book.
-    # A book "has a cover here" when there is a file behind its id, not when its
-    # `cover_url` says so: trusting the column is what would let the database
-    # and the directory drift apart quietly, and it is also what would stop this
-    # being safe to run twice.
-    on_disk = cover_store.book_ids()
+    # A book "has a cover here" when there is a file behind its instance's id,
+    # not when its `cover_url` says so: trusting the column is what would let
+    # the database and the directory drift apart quietly, and it is also what
+    # would stop this being safe to run twice. **One item per instance**: two
+    # items of one instance in a wave would write the one file twice.
+    on_disk = cover_store.instance_ids()
     catalogue = Shelf.seen_by(db, current_user.id).where(Book.id > after_id).all(Book.id.asc())
-    candidates = [book for book in catalogue if book.id not in on_disk]
+    candidates = _one_item_per_instance(book for book in catalogue if book.instance_id not in on_disk)
     batch = candidates[:MAX_BACKFILL_BOOKS]
 
     ends = deadline.in_(COVER_BACKFILL_DEADLINE_SECONDS)
@@ -3622,6 +4243,17 @@ def backfill_covers(
     )
 
 
+def _one_item_per_instance(books: Iterable[Book]) -> list[Book]:
+    """The first of `books` for each instance, in order: the cover is the instance's."""
+    seen: set[int] = set()
+    kept: list[Book] = []
+    for book in books:
+        if book.instance_id not in seen:
+            seen.add(book.instance_id)
+            kept.append(book)
+    return kept
+
+
 def _record_cover(db: Session, book: Book, url: str | None) -> _Cover:
     """Fold one cover backfill answer into its Book, and name the outcome it counts as."""
     if url is None:
@@ -3648,7 +4280,7 @@ def _record_cover(db: Session, book: Book, url: str | None) -> _Cover:
         # another request's write since the candidate read stays the
         # concurrency `cover_store.settle` lets through, wherever `before`
         # is taken.
-        covers.settle(db, book.id, url, frozenset())
+        covers.settle(db, book.instance_id, url, frozenset())
         return "stored"
     # Resolved to a remote URL this server could not download. Counted
     # separately from "no image service has one": with no egress every book
@@ -3700,7 +4332,7 @@ def _walk_cover_waves(db: Session, batch: list[Book], ends: float) -> tuple[list
         #
         # A deadline on the **request** loses the answers already in hand: the
         # fetches that finished have written their files, so abandoning their
-        # results leaves a cover behind a book id with the row still naming the
+        # results leaves a cover behind an instance id with the row still naming the
         # remote URL it could not download, and nothing makes that book a
         # candidate again to repair it.
         #
@@ -3757,7 +4389,7 @@ def _submit_cover_wave(batch: list[Book], at: int) -> tuple[list[tuple[int, Book
                 book,
                 covers.FETCHES_AT_ONCE.submit(
                     covers.resolve_and_store,
-                    book.id,
+                    book.instance_id,
                     book.isbn,
                     book.cover_url,
                     budget=COVER_BACKFILL_BUDGET_SECONDS,
@@ -3780,17 +4412,16 @@ def _submit_cover_wave(batch: list[Book], at: int) -> tuple[list[tuple[int, Book
 #: `fetch.TIMEOUT_SECONDS`, so this constant alone would put the worst case at
 #: **90s**.
 #:
-#: **It no longer does, and this figure is no longer what keeps the route inside
-#: the minute.** `IDENTIFIER_BACKFILL_DEADLINE_SECONDS` bounds the run's life at
-#: 40s whatever the fifty is, so the arithmetic above is now what the fifty would
-#: cost unbounded rather than what a run costs. The fifty survives as what a
-#: press examines at most, which is the presses a member pays, and the paragraph
-#: below is the number to argue with.
+#: **This figure is not what keeps the route inside the minute.**
+#: `IDENTIFIER_BACKFILL_DEADLINE_SECONDS` bounds the run's life at 40s whatever
+#: the fifty is, so the arithmetic above is what the fifty would cost unbounded.
+#: The fifty is what a press examines at most, which sets the presses a member
+#: pays, and the paragraph below is the number to argue with.
 #:
-#: **Deliberately not compared with the cover backfill's hundred**, and an
-#: earlier version of this paragraph was: "six at a time against a six second
-#: timeout, so a hundred books is at worst 100s". That figure does not exist. One
-#: cover book is up to three candidate checks plus a download rather than one
+#: **Deliberately not compared with the cover backfill's hundred.** "Six at a
+#: time against a six second timeout, so a hundred books is at worst 100s" is a
+#: figure that does not exist. One cover book is up to three candidate checks
+#: plus a download rather than one
 #: request, which is why that route's per book ceiling is its own constant,
 #: `COVER_BACKFILL_BUDGET_SECONDS`, rather than a request's timeout. The two routes
 #: differ in the work per book, not in the timeout, so the hundred is not evidence
@@ -3807,9 +4438,9 @@ MAX_IDENTIFIER_BACKFILL: Final = 50
 #: library, so an unbounded gather would open a socket per book and get this
 #: deployment's address refused. The binding reason is memory:
 #: `fetch.MAX_RESPONSE_BYTES` prices the pod at sixteen concurrent 2 MiB
-#: responses, and `metadata.search` already spends eight of them, so a backfill
-#: that ran ten at a time could put a search over the ceiling that constant
-#: computes.
+#: responses, and `metadata.search` already spends one per member of
+#: `sources.SEARCH_SOURCES`, so a backfill wider than the room a search leaves
+#: could put that search over the ceiling that constant computes.
 #:
 #: **`covers.MAX_CONCURRENT_FETCHES` is also six and that is not evidence**, on
 #: the ground `MAX_IDENTIFIER_BACKFILL` states four lines above: that route is
@@ -3823,21 +4454,22 @@ IDENTIFIER_BACKFILL_CONCURRENCY: Final = 6
 #: **Built here rather than in the handler body, which is the defect this
 #: replaces.** The ceiling it defends belongs to the pod:
 #: `fetch.MAX_RESPONSE_BYTES` prices sixteen concurrent responses and
-#: `metadata.search` spends eight of them **per fan out, not per pod**: the
-#: default path admits four fan outs per member, `ratelimit.METADATA_LIMIT`'s 60 a
-#: minute over `metadata.SEARCH_DEADLINE_SECONDS`' 4.0s, so 32 responses can be
-#: live on that path alone. So this bound leaves room for one fan out and **does
-#: not keep the pod under the sixteen**, which is the search path's own question
-#: and has its own ticket. A semaphore built per call
+#: `metadata.search` spends one per search source **per fan out, not per pod**:
+#: the default path admits four fan outs per member, `ratelimit.METADATA_LIMIT`'s
+#: 60 a minute over `metadata.SEARCH_DEADLINE_SECONDS`' 4.0s, so four fan outs'
+#: responses can be live on that path alone. So this bound leaves room for one
+#: fan out and **does not keep the pod under the sixteen**, which is the search
+#: path's own question and has its own ticket. A semaphore built per call
 #: bounds one call and enforces nothing about the pod, so nine runs of six
 #: inside this route's own rate limit put 54 sockets, and **54, plus a search's
-#: eight**, at that constant's own retention figure is about 1.99 GB of parse
-#: against a pod `fetch.py` records being OOMKilled at 1.8 GB once already.
-#: **The eight is load bearing and was left out of that sentence once**: 54 alone
-#: is 1.73 GB, which is under the 1.8, so what carries the conclusion is the
-#: sockets a search is already holding rather than this route's own. `metadata._HARDER_AT_ONCE` is the
-#: same placement for the same reason and states the pool's fifteen this does
-#: not restate.
+#: own fan out**, at that constant's own retention figure was about 1.99 GB of
+#: parse when a search asked eight, against a pod `fetch.py` records being
+#: OOMKilled at 1.8 GB once already. **The search's share is load bearing and
+#: was left out of that sentence once**: 54 alone is 1.73 GB, which is under the
+#: 1.8, so what carries the conclusion is the sockets a search is already holding
+#: rather than this route's own. `metadata._HARDER_AT_ONCE` is the same placement
+#: for the same reason and states the pool's fifteen, which `database.POOL_SIZE`
+#: and `POOL_OVERFLOW` set, where this does not restate it.
 #:
 #: **Process wide is pod wide only because the pod runs one process.** The image
 #: gives uvicorn no `--workers`, so under one this is the pod's bound and under
@@ -3886,9 +4518,9 @@ _BACKFILL_LOOKUPS_AT_ONCE: Final = asyncio.Semaphore(IDENTIFIER_BACKFILL_CONCURR
 #: bounds the adversarial case. The class goes only by not holding the session
 #: across the fan out, which is larger than one sitting.
 #:
-#: **Not sized against `QueuePool`'s 30.0s `pool_timeout`, which is the
+#: **Not sized against the pool's 30s `database.POOL_TIMEOUT_SECONDS`, which is the
 #: comparison the next reader reaches for**, because the honest handler bound is
-#: this plus `fetch.TIMEOUT_SECONDS`, 40s, and that is longer. `pool_timeout` is
+#: this plus `fetch.TIMEOUT_SECONDS`, 40s, and that is longer. The pool's timeout is
 #: a waiter's patience once the pool is empty, not a permitted hold: at 4 of
 #: fifteen per member nothing waits, and where occupancy does empty the pool no
 #: value of this constant saves it.
@@ -3994,7 +4626,8 @@ async def backfill_from_identifiers(
     request on one would be the bill for nothing that
     `sources.Plan.lookup_together` refuses. No volume recorded, because that
     column is what this writes, so a book it has filled in stops being a
-    candidate and this is safe to run twice.
+    candidate and this is safe to run twice. Nor a private copy whose shared
+    description reaches another member, which no bulk door writes.
 
     It fills gaps and nothing a Member must choose: categories and the series
     stay empty here, as they do for `POST /{id}/enrich`, because nobody picked
@@ -4026,16 +4659,20 @@ async def backfill_from_identifiers(
     # both behind the constructor. Holding one of these means the answer was yes.
     google = catalogue_access.GoogleVolumes.for_a_batch_backfill(db, member=current_user.username)
 
-    # `Book.identifiers.any(...)` is a correlated EXISTS over `books` rather
-    # than a second table in the FROM, which is what `Shelf.where` admits: a
-    # clause naming another table would compile to a cartesian product. It
+    # `Instance.identifiers.any(...)` is a correlated EXISTS over the
+    # `instances` the Shelf already joins rather than a second table in the
+    # FROM, which is what `Shelf.where` admits: a clause naming another table
+    # would compile to a cartesian product. It
     # narrows the candidate set in SQL so `remaining` is a count of books this
-    # route can actually do something with.
+    # route can actually do something with. A private copy whose description
+    # another member's copy shares takes no volume's text (owner, Q207 and
+    # Q208), so `described_beyond_its_adder` leaves it out the same way.
     shelf = Shelf.seen_by(db, current_user.id).where(
         Book.id > after_id,
         Book.isbn.is_(None),
         Book.google_books_id.is_(None),
-        Book.identifiers.any(BookIdentifier.scheme == BookIdentifierScheme.GOOGLE_BOOKS),
+        Instance.identifiers.any(BookIdentifier.scheme == BookIdentifierScheme.GOOGLE_BOOKS),
+        ~described_beyond_its_adder(),
     )
     # Paged rather than fetched whole: `total` is every candidate past the
     # cursor and the page is this batch, from one query each, where reading them
@@ -4352,30 +4989,43 @@ def _fill_identifier_wave(
 # and each is somewhere a naive soft delete goes wrong.
 
 
-def _trash(book: Book, db: Session) -> None:
-    """Stamp the deletion, and close any loan that was open on it.
+def _trash(db: Session, books: list[Book]) -> list[Book]:
+    """Stamp the deletion of each of `books` not out, and end any loan of its
+    file. Answers the copies left where they were because they are out.
 
-    The loan has to go with it. A trashed book leaves the loans list, which is
-    deliberate, but the loan row stayed open and `PUT /api/loans/{id}/return`
-    404s on a book nobody can see, so the borrower still had it and there was
-    no way left to record it coming back. Closing it is the honest end: the
-    book has left the catalogue, so the app is no longer tracking who has it.
+    **A copy that is out is never trashed** (owner, Q229): lent, or put aside
+    for a reader by a live pickup, which is out too (Q100), so a patron's
+    request is never cancelled by a bulk delete nobody aimed at it. The rule is here
+    because this is the one writer of `deleted_at`: a caller cannot skip it,
+    only choose how to say so (`delete_book` with a 409, `_bulk_delete` by
+    counting it unchanged). A trashed Book leaves the loans list and
+    `PUT /api/loans/{id}/return` 404s on it, so an open loan left on it could
+    never come back, and closing it would return the patron's copy unseen and
+    uncharged. One `lending.unavailable_on` for the whole selection.
 
     **Does not commit.** The caller does, once. Committing here made a bulk
     delete of 500 books 1001 statements and 2.08 seconds, because each commit
     expires the session and forces the next book to be re-selected, and it made
     the operation non-atomic: a crash halfway left half the selection deleted.
     """
+    out = lending.unavailable_on(db, [book.id for book in books], datetime.now(UTC).replace(tzinfo=None))
+    for book in books:
+        if book.id not in out:
+            _stamp_the_trash(db, book)
+    return [book for book in books if book.id in out]
+
+
+def _stamp_the_trash(db: Session, book: Book) -> None:
+    """Stamp one Book not out as trashed, and end any loan of its file."""
     if book.deleted_at is not None:
         return
 
     now = datetime.now(UTC).replace(tzinfo=None)
     book.deleted_at = now
-    # The Book is resolved and authorised by the caller, which is the scope
-    # `Loans.open_on` is for. One statement, and none at all for a Book that
-    # was never out.
-    for loan in Loans.open_on(db, [book.id]).values():
-        lending.close(loan, now)
+    tallies.count_trashed(db, book, now)
+    # A loan of its file ends: left running, it could not be given back, and a
+    # restore would bring it back active. Ending one charges nothing.
+    digital_loans.end_all(db, book.id, now)
 
 
 def _purgeable_by(book: Book, user: User, *, deliberate: bool) -> bool:
@@ -4404,20 +5054,17 @@ def _purgeable_by(book: Book, user: User, *, deliberate: bool) -> bool:
 
 
 def _purge(book: Book, db: Session) -> None:
-    """Delete a trashed book for good, and its cover files once the caller's
-    transaction commits.
+    """Delete a trashed book for good, and its further images' files once the
+    caller's transaction commits.
 
-    The cover is the part a soft delete leaves behind, and it is the standing
-    cost of holding covers on disk rather than in the row. Files are named by
-    book id, so the next book to take that id inherits somebody else's cover.
-    An id deleted at head is never issued again. The one id SQLite can still
-    issue once is one purged or merged away before revision 0850786d1753 that
-    was above every surviving id, trashed rows included. A database downgraded
-    below it gives an insert `max(rowid) + 1` again, which hands out a freed id
-    whenever it was above every survivor. A file left behind is dead bytes
-    either way. `_trash` deliberately does **not** do this: a trashed
-    book can be restored, and restoring one to a placeholder would be a delete
-    that half happened.
+    The files are the part a soft delete leaves behind, and they are the
+    standing cost of holding images on disk rather than in a row. **The shelf
+    cover is not this function's**: it is named by the instance, and goes with
+    the instance when the flush deletes its last item
+    (`models._its_cover_goes_with_it`). Removing `<book id>.<ext>` here would
+    delete the cover of whichever instance holds that number. `_trash`
+    deliberately removes nothing: a trashed book can be restored, and restoring
+    one to a placeholder would be a delete that half happened.
 
     **The unlink waits for the commit, through `on_commit`.** This function
     used to do it itself, first thing, which made a file loss
@@ -4434,18 +5081,17 @@ def _purge(book: Book, db: Session) -> None:
     **Does not commit**, for that reason: emptying a trash of 500 books was
     3801 statements and 3.6 seconds of re-selecting.
     """
-    book_id = book.id
-    token = book.copy_group
+    # Read before the delete, which cascades the rows away. The cascade loads
+    # this collection to delete it anyway, so naming the files costs nothing
+    # the delete did not already spend.
+    slots = [image.id for image in book.cover_images]
+    # Before the delete, whose cascade would take the loans uncounted: the
+    # monthly figures outlive the Book (`models.CirculationMonth`).
+    lending.count_out(db, book)
     db.delete(book)
     # A partial rather than a lambda, so a failure's log line names the id.
-    on_commit(db, partial(cover_store.remove, book_id))
-
-    # Only when this row was one of several copies, which almost none are. The
-    # flush is what makes the count in `_normalise_copy_group` see the delete,
-    # and paying for it on every purge would put those 3801 statements back.
-    if token is not None:
-        db.flush()
-        _normalise_copy_group(token, db)
+    for image_id in slots:
+        on_commit(db, partial(cover_store.remove_image_slot, image_id))
 
 
 @router.get("/trash", response_model=Page[BookOut])
@@ -4512,14 +5158,9 @@ def list_quotes(
     exists to avoid.
     """
     # `count(Book.id)`, not `count(Quote.id)`. The two are identical here: an
-    # inner join, and `Book.id` is a primary key that is never null.
-    #
-    # The spelling used to be load bearing. `TestEveryBookQueryIsFiltered`
-    # recognised a book query by the arguments to `query()`, so `count(Quote.id)`
-    # put this statement outside the guard entirely, and dropping its filter was
-    # measured to produce no offender. That guard is gone, and both halves below
-    # are rooted at the shelf instead, so nothing now depends on which column is
-    # counted. Left alone because a count of visible books is what this is.
+    # inner join, and `Book.id` is a primary key that is never null. Both halves
+    # below are rooted at the shelf, so nothing depends on which column is
+    # counted.
     shelf = Shelf.seen_by(db, current_user.id)
 
     total = shelf.select(func.count(Book.id)).join(Quote, Quote.book_id == Book.id).scalar() or 0
@@ -4687,6 +5328,7 @@ def list_missing_digital_references(
 
 
 @router.get("/digital-references", response_model=Page[DigitalReferenceOut])
+@station_route
 def list_digital_references_under_root(
     # No NUL, the body's rule (`schemas.digital._a_path_without_a_null`) for a
     # value that meets no model: a 422 rather than the 500 a NUL in a text
@@ -4737,6 +5379,7 @@ def list_digital_references_under_root(
 
 
 @router.post("/digital-references/sweep", response_model=SweepOut)
+@station_route
 def sweep_digital_references(
     payload: SweepIn,
     db: DbSession,
@@ -4777,6 +5420,7 @@ def sweep_digital_references(
 
 
 @router.post("/file-holders", response_model=list[HoldersOut])
+@station_route
 def find_file_holders(
     payload: HoldersIn,
     db: DbSession,
@@ -4817,28 +5461,28 @@ def get_book(book: BookForRead, db: DbSession, current_user: CurrentUser) -> Boo
 #
 # A library that holds two paperbacks of one title owns two objects, and every
 # per-object fact in `books` (location, condition, what was paid, who has it)
-# is already written per row. So a copy is a second row, joined to the first by
-# a shared `copy_group`.
+# is already written per row. So a copy is a second item of the first one's
+# instance.
 #
-# That token is the whole distinction between a copy and a duplicate. Two rows
-# with no group that name the same book are an accident, refused by
-# `uq_books_isbn_single_copy` and offered to `/duplicates` to merge. Two rows
-# sharing a group are a deliberate statement by somebody who pressed a button
-# that said "add another copy", and neither the index nor the duplicate finder
+# The instance is the whole distinction between a copy and a duplicate. Two
+# instances that name the same book are an accident, refused by the add door
+# (`_free_the_isbn`) and offered to `/duplicates` to merge. Two items of one
+# instance are a deliberate statement by somebody who pressed a button that
+# said "add another copy", and neither the door nor the duplicate finder
 # touches them.
 
-#: Facts about the **work**, which every copy of it shares, and where the record
-#: describing it came from, which is the same record. Taken from the book
-#: being copied rather than accepted from the caller: a payload that can restate
+#: The facts about the **work** a copy's item holds itself, beside the instance
+#: it shares with the book it copies, which carries the rest of the description
+#: and where the record came from. Taken from the book being copied rather
+#: than accepted from the caller: a payload that can restate
 #: them is a payload that can disagree with them, and two rows claiming to be
 #: copies of each other while naming different books is a state nothing else in
 #: this app knows how to render.
 #:
 #: Which columns those are is `book_columns`', not this route's: a tuple written
 #: out here would relate to `Book` through nothing, and that module refuses to
-#: import when a column of `books` is classified nowhere. `cover_url` is absent
-#: there too and handled separately here, because a cover this app holds is a
-#: file named by book id: see the note in the handler.
+#: import when a column of `books` is classified nowhere. `cover_url` arrives
+#: with the instance, as the rest of the description does.
 #:
 #: **A local name rather than the import at the call site**, because
 #: `enums.BookIdentifierScheme.GOOGLE_BOOKS` names this one in prose and that
@@ -4848,6 +5492,7 @@ _WORK_FIELDS: Final = book_columns.COPIED_FROM_THE_BOOK
 
 
 @router.get("/{book_id}/copies", response_model=list[BookOut])
+@station_route
 def list_copies(book: BookForRead, db: DbSession, current_user: CurrentUser) -> list[BookOut]:
     """Every copy of this title the caller may see, this one included.
 
@@ -4859,18 +5504,17 @@ def list_copies(book: BookForRead, db: DbSession, current_user: CurrentUser) -> 
     in the data model and this does not invent one; it is the order that stays
     the same between two reads.
     """
-    if book.copy_group is None:
-        return [book_to_out(book, current_user, db)]
-
     copies = (
         Shelf.seen_by(db, current_user.id)
-        .where(Book.copy_group == book.copy_group)
+        .where(Book.instance_id == book.instance_id)
         .all(Book.id.asc(), load=Loading.SERIALISED)
     )
     return books_to_out(copies, current_user, db)
 
 
 @router.post("/{book_id}/copies", response_model=BookOut, status_code=status.HTTP_201_CREATED)
+@refuses(403)
+@station_route
 def add_copy(
     payload: CopyCreate,
     book: BookForWrite,
@@ -4895,15 +5539,19 @@ def add_copy(
     re-picking six of them for a second paperback is exactly the friction this
     feature exists to remove.
     """
+    # A station never reaches a private Book here: its Shelf leaves one out
+    # (`shelf.join_station`), so `book_for_write` answers 404. The copy would
+    # inherit the privacy, a station may not create a private Book
+    # (`scan_add`), and making it public would disclose this one.
     _checked_collection(db, payload.collection_id, current_user.id)
-
-    if book.copy_group is None:
-        book.copy_group = copy_group_token()
+    _refuse_marked_filing(db, payload.collection_id, [], current_user)
 
     copy = Book(
+        # The same instance, never a copy of its description: an edit of the
+        # title from either item is then an edit of both.
+        instance=book.instance,
         **{field: getattr(book, field) for field in _WORK_FIELDS},
         **payload.model_dump(),
-        copy_group=book.copy_group,
         is_private=book.is_private,
         added_by_user_id=current_user.id,
         # Somebody adding a copy is holding it, which is the same reason
@@ -4912,78 +5560,24 @@ def add_copy(
     )
     copy.tags = list(book.tags)
     db.add(copy)
+    # For `_create_book`'s reason: numbered in the transaction that adds it.
+    db.flush()
+    copy.take_accession()
+    tallies.count_holding(db, copy, None, datetime.now(UTC).replace(tzinfo=None))
     db.commit()
     db.refresh(copy)
 
-    # After the insert, because a stored cover is a file named by the book's
-    # id and the id does not exist until the row does. The file is **copied,
-    # not shared**: `cover_store.remove` deletes by id, so two rows pointing at one
-    # file would mean purging either copy blanks the other's cover.
-    if covers.is_local(book.cover_url):
-        before = cover_store.on_disk(copy.id)
-        copied = covers.duplicate(copy.id, book.id)
-        if copied is not None:
-            copy.cover_url = copied
-            covers.settle(db, copy.id, copied, before)
-            db.commit()
-            db.refresh(copy)
-    else:
-        # A remote URL, or none at all. Either way this is the same work every
-        # other add path does: resolve the best cover available and hold it.
-        copy.cover_url = book.cover_url
-        if _store_cover(copy):
-            db.commit()
-            db.refresh(copy)
-
+    # The copy shares its instance's cover, a held file included, so nothing
+    # is copied. A remote URL or none is resolved and held here as every
+    # other add path does, under the instance's name, for both items at once.
+    if _store_cover(copy):
+        db.commit()
+        db.refresh(copy)
     return book_to_out(copy, current_user, db)
 
 
-def _normalise_copy_group(token: str | None, db: Session) -> None:
-    """Clear a copy group that has shrunk back to a single row.
-
-    Called after rows are destroyed, never after they are trashed: a trashed
-    copy can be restored, and a group cleared underneath it would leave two
-    rows that used to be copies of each other with no token and the same ISBN,
-    which is precisely what `uq_books_isbn_single_copy` refuses. The restore
-    would fail, on a button that has nothing to do with copies.
-
-    Clearing matters because the token is what suspends the unique index for
-    that ISBN. A group of one is a book like any other and should be exclusive
-    again.
-
-    **Refuses to clear when another ungrouped row already holds the ISBN.**
-    Nothing in the app can produce that state (`_create_book` answers 409 on
-    any row with the ISBN, grouped or not), but a hand-edited or restored
-    database can, and the cost of being wrong is an IntegrityError raised from
-    inside somebody's delete.
-    """
-    if token is None:
-        return
-    # `whole_table_for_uniqueness`, not a shelf: this is the uniqueness rule,
-    # which spans the whole table. A group counted per member would clear a
-    # token another member's private copy still needs, and the index does not
-    # care who can see a row.
-    remaining = whole_table_for_uniqueness(db).filter(Book.copy_group == token).all()
-    if len(remaining) != 1:
-        return
-    survivor = remaining[0]
-    if survivor.isbn is not None:
-        # Same rule, same reason as above.
-        clash = (
-            whole_table_for_uniqueness(db, Book.id)
-            .filter(
-                Book.isbn == survivor.isbn,
-                Book.copy_group.is_(None),
-                Book.id != survivor.id,
-            )
-            .first()
-        )
-        if clash is not None:
-            return
-    survivor.copy_group = None
-
-
 @router.patch("/{book_id}/collection", response_model=BookOut)
+@refuses(403)
 def set_collection(
     payload: CollectionAssign,
     book: BookForWrite,
@@ -4995,16 +5589,34 @@ def set_collection(
     `BookForWrite`, not `BookForOwner`. A collection is shelving, and a public
     book is a shared shelf that any member may curate, exactly like its tags
     and its location. Privacy is the one thing reserved to the owner, and this
-    is deliberately not that: filing a book changes nothing about who can see
-    it.
+    is deliberately not that: filing a book into an open collection changes
+    nothing about who can see it. Filing into a restricted one does, and only
+    an admin is told such a collection exists (`_checked_collection`), so only
+    an admin files there. Filing into any other marked one, or out of an
+    approval one, is an admin's too (`_refuse_marked_filing`), since the mark
+    decides how the library lends the copy.
 
     **Per book row, so per copy.** Filing one paperback does not file the
     other, which is the point of two rows: see `models.Book.collection_id`.
     """
-    book.collection_id = _checked_collection(db, payload.collection_id, current_user.id)
+    collection_id = _checked_collection(db, payload.collection_id, current_user.id)
+    _refuse_filing_a_loan_restricted(db, collection_id, [book])
+    _refuse_marked_filing(db, collection_id, [book], current_user)
+    book.collection_id = collection_id
     db.commit()
     db.refresh(book)
     return book_to_out(book, current_user, db)
+
+
+#: Why a harvested Book stays public: the 409 `set_privacy` answers.
+_HARVESTED_STAYS_PUBLIC: Final = (
+    "A harvested book belongs to nobody, so it cannot be made private: nobody could see it. "
+    "Move it to the trash instead if it should not be shown."
+)
+
+#: The `detail.code` on the 409 a member meets making private a copy on an
+#: approval shelf, which `set_privacy` says why it refuses.
+APPROVAL_COPY_STAYS_PUBLIC: Final = "approval_copy_stays_public"
 
 
 @router.patch("/{book_id}/privacy", response_model=BookOut)
@@ -5014,6 +5626,31 @@ def set_privacy(
     db: DbSession,
     current_user: CurrentUser,
 ) -> BookOut:
+    """Make a Book private or public.
+
+    **A harvested Book cannot be made private, and the refusal is a 409 here
+    rather than the database's.** It has no adder, so private it would be seen
+    by nobody, the admin who pressed the switch included, and
+    `ck_books_harvested_is_nobodys_and_public` refuses the row: without this
+    check that refusal surfaces as a 500. Only an admin reaches a harvested Book
+    through `BookForOwner`, so the refusal says what to do instead.
+
+    **A member may not make private a copy on an approval shelf** (owner, Q163
+    of ticket 824), a 409 with `APPROVAL_COPY_STAYS_PUBLIC`: no admin sees a
+    private copy, so `lending.needs_approval` exempts one, and the approval
+    would otherwise be one toggle away for its adder. Making one public again
+    is never refused.
+    """
+    if not harvested_is_nobodys_and_public(book.harvest_id, book.added_by_user_id, payload.is_private):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_HARVESTED_STAYS_PUBLIC)
+    if payload.is_private and not current_user.is_admin and lending.needs_approval(book):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "A copy on an approval shelf stays public: ask an admin to refile it first.",
+                "code": APPROVAL_COPY_STAYS_PUBLIC,
+            },
+        )
     book.is_private = payload.is_private
     db.commit()
     db.refresh(book)
@@ -5031,8 +5668,16 @@ def delete_book(book: BookForWrite, db: DbSession) -> None:
     deleted and offers no way to put it back.
 
     The status code is unchanged at 204, so nothing calling this has to know.
+
+    **Trashing a copy that is out is a 409** carrying `code: copy_on_loan`
+    (owner, Q229), as withdrawing one is: the patron still has it, or it is
+    put aside for one, and a trashed Book's loan can be neither returned nor
+    charged. Return it, or close its pickup, first.
     """
-    _trash(book, db)
+    if _trash(db, [book]):
+        raise _a_copy_on_loan(
+            "A copy on loan or put aside for a reader stays out of the trash till it is back."
+        )
     db.commit()
 
 
@@ -5040,12 +5685,14 @@ def delete_book(book: BookForWrite, db: DbSession) -> None:
 def restore_book(book: BookInTrash, db: DbSession, current_user: CurrentUser) -> BookOut:
     """Put a trashed book back on the shelf.
 
-    Everything comes back with it: tags, notes, quotes, loans and every
-    member's reading status, because none of it ever left. That is the
+    Everything comes back with it: tags, notes, quotes, its loan history and
+    every member's reading status, because none of it ever left. That is the
     difference between this and re-adding the book by hand, and it is the whole
-    point.
+    point. No loan of the copy was open, since a copy that is out is refused
+    the trash; a loan of its file ended at the trash and stays ended.
     """
-    book.deleted_at = None
+    trashed_at, book.deleted_at = book.deleted_at, None
+    tallies.count_restored(db, book, trashed_at, datetime.now(UTC).replace(tzinfo=None))
     db.commit()
     db.refresh(book)
     return book_to_out(book, current_user, db)
@@ -5200,6 +5847,7 @@ def delete_progress(
 
 
 @router.post("/{book_id}/tags", response_model=BookOut)
+@station_route
 def add_book_tag_by_name(
     payload: TagCreate,
     book: BookForWrite,
@@ -5260,16 +5908,17 @@ def add_book_tag_by_name(
 
 @router.post("/{book_id}/tags/{tag_id}", response_model=BookOut)
 @refuses(404)
+@station_route
 def add_book_tag(
     tag_id: RowId,
     book: BookForWrite,
     db: DbSession,
     current_user: CurrentUser,
 ) -> BookOut:
-    # **The name confirmation this route used to be.** `book_to_out` returns
-    # the Book with its tags, so attaching a guessed id to a Book you own
-    # handed back the name of a Tag whose every Book was hidden from you: a
-    # stronger channel than the list ever was, because it answers for a chosen
+    # **This route would confirm a name.** `book_to_out` returns the Book with
+    # its tags, so attaching a guessed id to a Book you own would hand back the
+    # name of a Tag whose every Book is hidden from you: a stronger channel
+    # than the list, because it answers for a chosen
     # id rather than dumping the table. `tags.Vocabulary.resolve` collapses
     # that into the 404 an unused id already gets, at the same cost.
     tag = Vocabulary.seen_by(db, current_user.id).resolve(tag_id)
@@ -5405,6 +6054,7 @@ def set_custom_field(
 
 
 @router.post("/{book_id}/cover", response_model=BookOut)
+@station_route
 async def upload_cover(
     book: BookForWrite,
     db: DbSession,
@@ -5416,18 +6066,366 @@ async def upload_cover(
     # refusal. What the file is called, and that the other formats of this book
     # go with it, are `cover_store`'s.
     data = await read_image_upload(file)
-    before = cover_store.on_disk(book.id)
-    destination = cover_store.write(book.id, data)
-    book.cover_url = covers.local_url(book.id, destination.suffix.lstrip("."))
+    # Held before the file is written, because a swap writes the same name
+    # under the same lock (`_held_for_a_swap`). Taken at the commit's UPDATE
+    # instead, the two wrote over each other and each settled against a
+    # `before` the other had changed, so one row could name a file the other
+    # swept.
+    _hold_the_book(db, book)
+    # Before the write, unlike the other doors: the file is the instance's,
+    # and a 409's rollback does not put back bytes written over its name.
+    _refuse_a_description_beyond_its_adder(db, book, book_columns.WORK_COVER)
+    before = cover_store.on_disk(book.instance_id)
+    destination = cover_store.write(book.instance_id, data)
+    # Versioned, because the same format writes the same name and a browser
+    # would otherwise show the old image for a week (`covers.replaced_url`).
+    book.cover_url = covers.replaced_url(book.instance_id, destination.suffix.lstrip("."))
     # The other formats go once the row names the new file, and the new file
     # goes if it never does. `cover_store.settle` says what each half stops.
-    covers.settle(db, book.id, book.cover_url, before)
+    covers.settle(db, book.instance_id, book.cover_url, before)
     db.commit()
     db.refresh(book)
     return book_to_out(book, current_user, db)
 
 
+# ── Further cover images ──────────────────────────────────────────────────────
+#
+# A back cover, a spine, a dust jacket variant: images of the book a member
+# keeps beside the shelf cover, as evidence of which edition they hold.
+# `models.CoverImage` says why the shelf cover stays the instance's `cover_url` and why a
+# file is named by its row. Read through `Book.cover_images` only, since the
+# rows carry no member and the book is their whole privacy.
+
+
+def _hold_the_book(db: Session, book: Book) -> None:
+    """`hold_book_ceilings` for a route writing one Book's cover files, or 404.
+
+    **404 where a merge deleted the Book while this waited for it**, the
+    answer the route's own dependency gives the second send, raised before
+    anything is written. Going on wrote a file under an instance the merge
+    had swept, which nothing then removed, and answered 500 at the stale
+    UPDATE or the foreign key.
+
+    **The Book's instance is read again after the hold**, since a merge may have
+    moved the Book onto the keeper's while this waited: the file is written
+    under the `instance_id` read here, and the one loaded before names an
+    instance the merge swept.
+    """
+    if not hold_book_ceilings(db, book.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
+    db.expire(book, ["instance_id", "instance"])
+
+
+#: The `detail.code` on the 409 when an upload would put the Book past
+#: `MAX_COVER_IMAGES_PER_BOOK`.
+COVER_IMAGE_CEILING: Final = "cover_image_ceiling"
+
+
+def _cover_image(book: Book, image_id: int) -> CoverImage:
+    """One of this book's further images, or 404 as if it did not exist.
+
+    Through the book's own collection, so an image id belonging to another
+    book, visible or not, is the same 404 as one that was never issued.
+    """
+    image = next((held for held in book.cover_images if held.id == image_id), None)
+    if image is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
+    return image
+
+
+def _keep_cover_image(db: Session, book: Book, data: bytes) -> CoverImage:
+    """Add a row for `data` and write its file, tied to `db`'s transaction.
+
+    The row first, because the file is named by its id. The file goes if the
+    row never commits, by name, which `cover_store.remove_image_slot` says is
+    safe for a slot where it is not for a shelf cover. Raises `NotAnImage` and
+    `OSError` as `cover_store.write_image_slot` does.
+    """
+    image = CoverImage(book_id=book.id, extension=cover_store.extension_of(data))
+    db.add(image)
+    db.flush()
+    on_rollback(db, partial(cover_store.remove_image_slot, image.id))
+    cover_store.write_image_slot(image.id, data)
+    return image
+
+
+@router.get("/{book_id}/cover-images", response_model=list[CoverImageOut])
+def list_cover_images(book: BookForRead) -> list[CoverImage]:
+    """The further images kept of this book, oldest first. Not the shelf cover.
+
+    **Served here rather than on `BookOut`**, like notes: no listing shows
+    them, and putting them on every card would cost every page a query.
+    `BookForRead` is the whole privacy check, as it is for quotes.
+    """
+    return list(book.cover_images)
+
+
+@router.post(
+    "/{book_id}/cover-images",
+    response_model=list[CoverImageOut],
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_cover_image(
+    book: BookForWrite,
+    db: DbSession,
+    file: Annotated[UploadFile, File()],
+) -> list[CoverImage]:
+    """Keep one more image of this book. Answers with the whole list.
+
+    The bounds of the shelf cover's upload, through the same reader: 413 past
+    the size cap and 400 for anything but a JPEG, PNG or WebP image.
+
+    **409 `cover_image_ceiling` past `MAX_COVER_IMAGES_PER_BOOK`**, counted
+    after the insert and under the lock a merge onto the book takes, the rule
+    the file reference ceiling keeps, so two uploads at once cannot both pass.
+    A refused upload's file goes with its rollback.
+    """
+    data = await read_image_upload(file)
+    _hold_the_book(db, book)
+    _keep_cover_image(db, book, data)
+    db.refresh(book, ["cover_images"])
+    if len(book.cover_images) > MAX_COVER_IMAGES_PER_BOOK:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": f"This book already keeps {MAX_COVER_IMAGES_PER_BOOK} further images",
+                "code": COVER_IMAGE_CEILING,
+            },
+        )
+    db.commit()
+    db.refresh(book, ["cover_images"])
+    return list(book.cover_images)
+
+
+@router.delete("/{book_id}/cover-images/{image_id}", status_code=status.HTTP_204_NO_CONTENT)
+@refuses(404)
+def delete_cover_image(image_id: RowId, book: BookForWrite, db: DbSession) -> None:
+    """Let one further image go. The file goes once the delete commits."""
+    image = _cover_image(book, image_id)
+    db.delete(image)
+    on_commit(db, partial(cover_store.remove_image_slot, image.id))
+    db.commit()
+
+
+@router.put("/{book_id}/cover-images/{image_id}/shelf", response_model=BookOut)
+@refuses(404)
+def shelve_cover_image(
+    image_id: RowId,
+    book: BookForWrite,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> BookOut:
+    """Make one further image the cover the shelf shows. A swap, not a copy.
+
+    The image becomes the book's stored cover, written through the same store
+    door an upload is, and its row goes. **The cover it replaces becomes a
+    further image in its place**, so the count is unchanged and nothing a
+    member kept is lost. A cover that is only a catalogue's link, with no file
+    behind it, is let go rather than kept: a slot holds a file, and refreshing
+    the metadata asks the catalogue for it again. Answers with the book.
+    """
+    image = _held_for_a_swap(db, book, image_id)
+    # Before anything is written, for `upload_cover`'s reason.
+    _refuse_a_description_beyond_its_adder(db, book, book_columns.WORK_COVER)
+    data = cover_store.image_slot_bytes(image.id, image.extension)
+    if data is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
+    _demote_the_shelf_cover(db, book)
+    before = cover_store.on_disk(book.instance_id)
+    # `write_over` rather than `write`: a rollback puts the old cover back,
+    # since the further image it was copied to goes with the same rollback.
+    destination = cover_store.write_over(db, book.instance_id, data)
+    book.cover_url = covers.replaced_url(book.instance_id, destination.suffix.lstrip("."))
+    # `upload_cover`'s settle, for its reason: the other formats go once the
+    # row names the new file, and the new file goes if it never does.
+    covers.settle(db, book.instance_id, book.cover_url, before)
+    db.delete(image)
+    on_commit(db, partial(cover_store.remove_image_slot, image.id))
+    db.commit()
+    db.refresh(book)
+    return book_to_out(book, current_user, db)
+
+
+def _held_for_a_swap(db: Session, book: Book, image_id: int) -> CoverImage:
+    """The image to shelve, read under the lock both cover uploads and a merge take.
+
+    Without the lock, two swaps on one book each demoted the same old cover and
+    the last write won, so one chosen image survived nowhere; and a swap on a
+    book a merge was carrying away deleted a row the merge had just moved.
+    **`cover_url` is expired after it**, on the instance that holds it,
+    because `BookForWrite` loaded it before: on Postgres a shelf cover
+    uploaded meanwhile was read as the remote link it replaced, so it was not
+    demoted and the write went over it. SQLite cannot show this, since its
+    stale snapshot fails the first write. Those two attributes and not the
+    whole book, so nothing here reloads the row itself: a book a merge deleted
+    meanwhile is `_hold_the_book`'s 404.
+    """
+    _hold_the_book(db, book)
+    db.expire(book.instance, ["cover_url"])
+    db.expire(book, ["cover_images"])
+    return _cover_image(book, image_id)
+
+
+def _demote_the_shelf_cover(db: Session, book: Book) -> None:
+    """Keep the book's stored cover as a further image, before it is replaced.
+
+    Nothing when the cover is not a file this app holds: a remote link names
+    no bytes to keep, which is the one loss `shelve_cover_image` records.
+    """
+    if not covers.is_local(book.cover_url):
+        return
+    data = cover_store.cover_bytes(book.instance_id)
+    if data is not None:
+        _keep_cover_image(db, book, data)
+
+
 # ── Metadata refresh ──────────────────────────────────────────────────────────
+
+
+@router.get("/{book_id}/pending-headings", response_model=list[ClassificationOut])
+def list_pending_headings(book: BookForAdmin) -> list[ClassificationOut]:
+    """The headings a harvest raised on this Book and nobody has settled.
+
+    Admin only, as the harvest is: 404 for a Book the caller cannot see, then
+    403 for a member. Empty for a Book no harvest raised any on, and for one
+    whose set was confirmed or discarded. `models.PendingHeading` says why a
+    harvest suggests rather than writes.
+    """
+    return [ClassificationOut.model_validate(row) for row in pending_headings.pending_on(book)]
+
+
+@router.post("/{book_id}/pending-headings/confirm", response_model=BookOut)
+def confirm_pending_headings(book: BookForAdmin, db: DbSession, current_user: CurrentUser) -> BookOut:
+    """Write the Book's whole pending set as its headings, and answer the Book.
+
+    The whole set, as selecting a picker row confirms a whole record (ADR
+    0006). A heading past the ceiling, or under a scheme deleted since, is
+    dropped as a catalogue's is. Confirming an empty set changes nothing.
+
+    **A 409, with nothing written, from a private item whose instance reaches
+    beyond its adder** (`_refuse_a_description_beyond_its_adder`): the set and
+    the headings belong to every item of the instance.
+    """
+    settled = [PendingHeading.__tablename__] if pending_headings.pending_on(book) else []
+    pending_headings.confirm(book, db)
+    _refuse_a_description_beyond_its_adder(db, book, settled)
+    db.commit()
+    db.refresh(book)
+    return book_to_out(book, current_user, db)
+
+
+@router.post("/{book_id}/pending-headings/discard", status_code=status.HTTP_204_NO_CONTENT)
+def discard_pending_headings(book: BookForAdmin, db: DbSession) -> None:
+    """Drop the Book's whole pending set without writing it.
+
+    Remembered: a later harvest of the same record does not raise these
+    headings again, while one the record newly carries is raised. Refused as
+    `confirm_pending_headings` is.
+    """
+    if pending_headings.discard(book):
+        _refuse_a_description_beyond_its_adder(db, book, [PendingHeading.__tablename__])
+    db.commit()
+
+
+# ── Headings from a vocabulary ───────────────────────────────────────────────
+
+
+@router.get("/{book_id}/headings/vocabularies", response_model=list[SuggestingVocabularyOut])
+def list_suggesting_vocabularies(book: BookForWrite, db: DbSession) -> list[SuggestingVocabularyOut]:
+    """The vocabularies this Book's heading field offers headings from.
+
+    Those with a local copy loaded, and **none while the setting is not in
+    force**: library mode off, or `headings_from_vocabulary` switched off. An
+    empty list is how a client knows to draw no field, so it is an answer
+    rather than a refusal.
+    """
+    if not settings_store.headings_from_vocabulary(db):
+        return []
+    suggestible = vocabulary_copy.suggestible(db)
+    return [SuggestingVocabularyOut(scheme=scheme.id, name=scheme.name) for scheme in suggestible]
+
+
+@router.get("/{book_id}/headings/suggest", response_model=list[ClassificationOut])
+@refuses(403)
+def suggest_headings(
+    book: BookForWrite,
+    db: DbSession,
+    current_user: CurrentUser,
+    scheme: Annotated[str, Query(min_length=1, max_length=CLASSIFICATION_SCHEME_CODE_MAX)],
+    q: Annotated[str, Query(min_length=vocabulary_copy.SUGGEST_MIN, max_length=VOCABULARY_LABEL_MAX)],
+    use: HeadingUse = HeadingUse.SUBJECT,
+) -> list[ClassificationOut]:
+    """Headings from `scheme`'s local copy with a label beginning with `q`, as
+    the heading field offers them while a cataloguer types.
+
+    **The local copy only**, never a vocabulary service, so a keystroke costs
+    this server and nobody else. Bounded three ways: `q` of at least
+    `SUGGEST_MIN` characters, at most `SUGGEST_MAX` headings, and
+    `ratelimit.HEADING_SUGGEST_LIMIT` per member.
+
+    `use` is the field's own, MARC 21 authority `008/14` to `16`: a heading the
+    copies cannot serve as it is never offered. Empty for a vocabulary with no
+    copy loaded; 403 while the setting is not in force.
+
+    **Each heading is the row a pick writes**, already in the form an import of
+    it writes (`vocabularies.classification_row`), so a pick posts it back
+    unchanged and lands on the row an imported record of the same heading
+    holds, rather than beside it under the copy's `$0` spelling.
+    """
+    _require_headings_from_vocabulary(db)
+    heading_suggest_limiter.check(current_user.username)
+    # Folded by row, since two entries can make one: an LCSH heading and a
+    # subdivision record of the same string are both that string.
+    rows = dict.fromkeys(
+        vocabularies.classification_row(scheme, heading.identifier, heading.label)
+        for heading in vocabulary_copy.suggest(db, scheme, q, use)
+    )
+    return [ClassificationOut(scheme=scheme, number=number, label=label) for number, label in rows]
+
+
+@router.post("/{book_id}/headings", response_model=BookOut)
+@refuses(403)
+def add_heading(
+    payload: ClassificationIn, book: BookForWrite, db: DbSession, current_user: CurrentUser
+) -> BookOut:
+    """Add the heading a Member picked on this Book's heading field, and answer the Book.
+
+    **Not checked against a copy**: the setting filters what the field offers
+    and refuses nothing here, as `docs/decisions.md` records for #135, until a
+    batch matcher can mark a heading no copy holds rather than refuse it. A
+    heading the Book carries already, or one past the ceiling, changes nothing;
+    a scheme with no row is a 422. 403 while the setting is not in force, since
+    the field this serves is not drawn then. A 409 where the heading would reach
+    a copy beyond a private item's adder (`_refuse_a_description_beyond_its_adder`).
+    """
+    _require_headings_from_vocabulary(db)
+    if unknown_schemes([payload], db):
+        raise RequestValidationError(
+            [
+                {
+                    "type": "value_error",
+                    "loc": ("body", "scheme"),
+                    "msg": f"Value error, no classification scheme has the code {payload.scheme!r}.",
+                    "input": payload.scheme,
+                }
+            ]
+        )
+    if evidence.confirm_picked_heading(book, payload, db):
+        _refuse_a_description_beyond_its_adder(db, book, [Classification.__tablename__])
+        db.commit()
+        db.refresh(book)
+    return book_to_out(book, current_user, db)
+
+
+def _require_headings_from_vocabulary(db: Session) -> None:
+    """Refuse a heading field route while the setting is not in force.
+
+    403 rather than 404 for the reason `routers.imports._require_library_mode`
+    gives: the caller is a signed in member and library mode is public.
+    """
+    if not settings_store.headings_from_vocabulary(db):
+        raise HTTPException(status_code=403, detail="Headings from a vocabulary are not offered here.")
 
 
 @router.put("/{book_id}/refresh", response_model=BookOut)
@@ -5463,7 +6461,8 @@ async def refresh_metadata(book: BookForWrite, db: DbSession, current_user: Curr
     # Asked before the write: a member's upload is never fetched over, and
     # whether the record's cover replaced the stored one is the policy's.
     uploaded = covers.is_local(book.cover_url)
-    evidence.apply_record(book, record, evidence.Policy.REFRESH)
+    changed = evidence.apply_record(book, record, evidence.Policy.REFRESH)
+    _refuse_a_description_beyond_its_adder(db, book, changed)
     if not uploaded:
         # `to_thread` rather than a direct call: this handler is a coroutine, and
         # `resolve_and_store` runs its own event loop.
@@ -5608,7 +6607,7 @@ def delete_note(
 # `list_progress`, which returns only the caller's own rows, because a reading
 # log is a diary about a person and a quote is about the book.
 #
-# **This is no longer the same rule as notes**, which now carry `is_private`.
+# **This is not the same rule as notes**, which carry `is_private`.
 # The line between them is what the row holds: a note is the member's own words
 # and a quote is a transcription of the book's. `docs/decisions.md` records both.
 
@@ -6026,6 +7025,7 @@ FILE_HELD_ELSEWHERE: Final = "file_held_elsewhere"
 
 
 @router.post("/{book_id}/digital-references", response_model=DigitalReferenceOut)
+@station_route
 def report_digital_reference(
     payload: DigitalReferenceIn,
     book: BookForWrite,
@@ -6166,7 +7166,7 @@ def _book_identifier_for(book: Book, identifier_id: int, db: Session) -> BookIde
         db.query(BookIdentifier)
         .filter(
             BookIdentifier.id == identifier_id,
-            BookIdentifier.book_id == book.id,
+            BookIdentifier.instance_id == book.instance_id,
         )
         .first()
     )
@@ -6198,9 +7198,10 @@ def forget_book_identifier(
     **Unlike the author route, nothing re-asserts this one**, and the summary
     line says exactly that much because a client generates its own prose from
     it. An author's identifier is written again by the next catalogue record
-    the server fetches. `add_identifiers` is reached only from `_create_book`,
-    which both adding routes share and which always builds a new Book, so what
-    re-importing the store file could offer is a Book rather than the row.
+    the server fetches. `add_identifiers` is reached from `_create_book`, which
+    both adding routes share and which always builds a new Book, so what
+    re-importing the store file could offer is a Book rather than the row; and
+    from the open access accept, which writes a DOI back only when a member asks.
 
     **Whether it offers one at all is conditional, and `models.BookIdentifier`
     is where the condition lives.** Not restated here: a second copy of the
@@ -6210,9 +7211,12 @@ def forget_book_identifier(
     and its digital references and is not a softer one here: the row carries no
     Member of its own, so its permission is the book's entirely. A book the
     caller cannot see is **404**, identical to one that is not there, and so is
-    an identifier belonging to a different book.
+    an identifier belonging to a different book. The row is the instance's, so
+    a private item whose instance reaches beyond its adder is refused with a
+    409 (`_refuse_a_description_beyond_its_adder`).
     """
     db.delete(_book_identifier_for(book, identifier_id, db))
+    _refuse_a_description_beyond_its_adder(db, book, [BookIdentifier.__tablename__])
     db.commit()
 
 
@@ -6235,7 +7239,8 @@ def forget_online_link(
     who may import a MARC file can add links to a book they may see, so one who
     may write the book can take one off. Importing the record again puts it
     back. Whoever may write the book; a book the caller cannot see is 404, and
-    so is a link belonging to a different book.
+    so is a link belonging to a different book. Refused with a 409 as
+    `forget_book_identifier` is, since the link is the instance's.
 
     **Looked up in the book's own links**, one load of at most eight rows,
     rather than by a query on the link id, so the pairing with this book is the
@@ -6245,7 +7250,208 @@ def forget_online_link(
     if link is None:
         raise HTTPException(status_code=404, detail="Link not found")
     book.online_links.remove(link)
+    _refuse_a_description_beyond_its_adder(db, book, [OnlineLink.__tablename__])
     db.commit()
+
+
+# ── Open access ───────────────────────────────────────────────────────────────
+
+
+@router.get("/{book_id}/open-access", response_model=OpenAccessOfferOut)
+async def offer_open_access(
+    book: BookForWrite, db: DbSession, current_user: CurrentUser
+) -> OpenAccessOfferOut:
+    """A free legal online copy of this book, and its DOI, found for a member to accept.
+
+    **Nothing is stored**: an offer is this response, never a row (owner,
+    Q208), and `POST` here is what keeps it. The DOI is the one the Book
+    carries, or the one Crossref registers for its ISBN; the copy is the best
+    one Unpaywall knows of that DOI, asked only while an admin has set the
+    contact address Unpaywall requires (`copy_asked`).
+
+    **Whoever may write the book**, the rule its links and identifiers keep,
+    so a private book is asked about only by its own member. Only the ISBN,
+    then the DOI, leave this server (`open_access`), and only on this request:
+    a book with neither asks nobody and spends nothing of the member's
+    lookup budget. **503** where either service fails to answer.
+    """
+    found = await _look_up_open_access(book, db, current_user)
+    return OpenAccessOfferOut(
+        doi=found.doi,
+        doi_stored=found.doi is not None and _carries_doi(book, found.doi),
+        open_copy=None
+        if found.copy is None
+        else OpenCopyOut.model_validate(found.copy, from_attributes=True),
+        link_stored=found.copy is not None and _carries_link(book, found.copy.url),
+        copy_asked=found.copy_asked,
+    )
+
+
+@router.post("/{book_id}/open-access", response_model=BookOut)
+async def accept_open_access(
+    payload: OpenAccessAcceptIn,
+    book: BookForWrite,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> BookOut:
+    """Keep the offer's DOI as an identifier, its copy as a link, or both.
+
+    **Asked again rather than taken from the request**, so what is stored is
+    what Crossref and Unpaywall answered and never a value a client sent: the
+    payload names the halves, `OpenAccessAcceptIn`. A half the services no
+    longer answer, or one the book already carries, adds nothing.
+
+    The DOI goes through `identifiers.add_identifiers` and its per Book cap;
+    the link is a `version` relation with no label, under the per Book cap of
+    eight, as a MARC import's are. Both are the instance's, so a private item
+    whose instance reaches beyond its adder is refused with a 409 and nothing
+    written (`_refuse_a_description_beyond_its_adder`), and **404** where a
+    merge deleted the Book while this waited for its hold.
+    """
+    found = await _look_up_open_access(book, db, current_user)
+    doi = found.doi if payload.doi else None
+    url = found.copy.url if payload.link and found.copy is not None else None
+    _keep_or_404(book, doi, url, db)
+    return book_to_out(book, current_user, db)
+
+
+def _keep_or_404(book: Book, doi: str | None, url: str | None, db: Session) -> None:
+    """`keep_open_access`, a Book a merge deleted while it waited answered as 404."""
+    if keep_open_access(book, doi, url, db) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
+
+
+def keep_open_access(book: Book, doi: str | None, url: str | None, db: Session) -> bool | None:
+    """Write the DOI and the link the Book lacks, and commit. Answers whether anything was written.
+
+    **The one writer of an accepted offer**, for a member's accept above and
+    an admin's accept from a run (`routers/open_access.py`): each hands it the
+    values the services answered, never a client's. Raises the 409 of
+    `_refuse_a_description_beyond_its_adder`, with nothing written. **None
+    where a merge deleted the Book while this waited**, so each caller answers
+    it in its own terms: the member's accept as 404, the run's as not kept.
+
+    **Every answer ends the transaction**, a commit or a rollback: where a
+    half landed between the load and the hold, nothing is written but the
+    Book is still held, and the run's accept going on to the next Book would
+    hold two in the client's order, which `database.hold_book_ceilings` says
+    deadlocks against a merge holding them the other way.
+    """
+    changed = _keep_open_access(book, doi, url, db)
+    if not changed:
+        db.rollback()
+        return None if changed is None else False
+    _refuse_a_description_beyond_its_adder(db, book, changed)
+    db.commit()
+    db.refresh(book)
+    return True
+
+
+async def _look_up_open_access(book: Book, db: Session, member: User) -> open_access.Offer:
+    """The Book's DOI and its best free copy, a service's failure answered as 503.
+
+    **The limiter after the local answer**, as `Enquiry.for_a_member_request`
+    puts its own refusals first: a book with no DOI and no ISBN asks nobody,
+    so it spends nothing.
+    """
+    email = settings_store.open_access_email(db)
+    stored = _stored_doi(book)
+    if stored is None and not book.isbn:
+        return open_access.Offer(doi=None, copy=None, copy_asked=False)
+    metadata_limiter.check(member.username)
+    return await _ask_open_access(book, stored, email)
+
+
+def _stored_doi(book: Book) -> str | None:
+    """The DOI the Book already carries, which `_look_up_open_access` sends rather than asking Crossref."""
+    return next((row.value for row in book.identifiers if row.scheme == BookIdentifierScheme.DOI), None)
+
+
+async def _ask_open_access(book: Book, stored: str | None, email: str) -> open_access.Offer:
+    """`open_access.offer` for this Book, a service's failure answered as 503."""
+    try:
+        return await open_access.offer(book.isbn or "", stored, email)
+    except OpenAccessError as failure:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(failure)) from None
+
+
+def _carries_doi(book: Book, doi: str) -> bool:
+    """Whether the Book already holds `doi` as an identifier."""
+    return any(row.scheme == BookIdentifierScheme.DOI and row.value == doi for row in book.identifiers)
+
+
+def _carries_a_doi(book: Book) -> bool:
+    """Whether the Book holds any DOI at all, as `_open_access_to_add` asks."""
+    return any(row.scheme == BookIdentifierScheme.DOI for row in book.identifiers)
+
+
+def _carries_link(book: Book, url: str) -> bool:
+    """Whether the Book already holds `url` as an online link."""
+    return any(row.url == url for row in book.online_links)
+
+
+def _open_access_to_add(book: Book, doi: str | None, url: str | None) -> tuple[str | None, str | None]:
+    """The DOI and the link `_keep_open_access` would add to the Book as loaded.
+
+    **The one place that says whether a row is added**, `importing._links_to_add`'s
+    rule: the check before the hold and the write after it both read this. A
+    link past the per Book cap is not added; the DOI's cap is `add_identifiers`'.
+    **No DOI beside one the Book already carries**, whatever its value: a merge
+    landing a different DOI while this waited for the hold would otherwise
+    leave the Book with two.
+    """
+    new_doi = doi if doi is not None and not _carries_a_doi(book) else None
+    room = len(book.online_links) < MAX_ONLINE_LINKS_PER_BOOK
+    new_url = url if url is not None and room and not _carries_link(book, url) else None
+    return new_doi, new_url
+
+
+def _keep_open_access(book: Book, doi: str | None, url: str | None, db: Session) -> list[str] | None:
+    """Add the DOI and the link the Book lacks. Answers the tables it wrote.
+
+    **Counted under `database.hold_book_ceilings`**, for `importing._keep_links`'
+    reason: a merge may be carrying rows onto this Book, and counted beside it
+    the Book lands past a cap. So the rows are read again after the hold, and
+    the hold is taken only where the loaded rows show one this would add,
+    since it holds the Book against every edit until the commit. **None where a
+    merge deleted the Book while this waited**, before anything is written.
+    """
+    if _open_access_to_add(book, doi, url) == (None, None):
+        return []
+    if not hold_book_ceilings(db, book.id):
+        return None
+    db.refresh(book, ["instance_id", "instance"])
+    db.refresh(book.instance, ["online_links", "identifiers"])
+    new_doi, new_url = _open_access_to_add(book, doi, url)
+    changed: list[str] = []
+    if new_doi is not None and add_identifiers(
+        book, [BookIdentifierIn(scheme=BookIdentifierScheme.DOI, value=new_doi)], db
+    ):
+        changed.append(BookIdentifier.__tablename__)
+    if new_url is not None:
+        book.online_links.append(OnlineLink(url=new_url, label=None, relation=LinkRelationship.VERSION))
+        changed.append(OnlineLink.__tablename__)
+    return changed
+
+
+# ── Library link ──────────────────────────────────────────────────────────────
+
+
+@router.get("/{book_id}/library-link", response_model=LibraryLinkOut)
+def read_library_link(book: BookForRead, db: DbSession) -> LibraryLinkOut:
+    """This book's "find it at my library" link, an OpenURL to the library's link resolver.
+
+    **Null while no admin has set a resolver**, and the page then shows no
+    link. **Whoever may read the book**, since the link carries only its
+    title, ISBN and DOI, which the book page shows that reader already; a book
+    the caller cannot see is 404. Nothing leaves this server: the link is
+    followed, or not, by the member's browser.
+    """
+    base = settings_store.link_resolver_url(db)
+    if not base:
+        return LibraryLinkOut()
+    doi = _stored_doi(book)
+    return LibraryLinkOut(url=openurl.library_link(base, title=book.title, isbn=book.isbn, doi=doi))
 
 
 # ── Enrichment ────────────────────────────────────────────────────────────────
@@ -6268,8 +7474,8 @@ async def enrich_book(
     without that middle step it is matched by its title, which is the weakest
     instrument here. **Which
     catalogues either of those asks is the library's own provider list**, set
-    in Settings: the roster holds eighteen lookup sources that answer an ISBN and
-    eight search sources that answer a title, the leading pair is asked together
+    in Settings: the roster holds lookup sources that answer an ISBN and search
+    sources that answer a title, the leading pair is asked together
     and the rest one at a time, and a source switched off is not asked on either
     path. Google Books answers only when its own section is on and a key is in
     force, so a library missing either asks one fewer on each path.
@@ -6329,6 +7535,7 @@ async def enrich_book(
         updated = evidence.apply_own_volume(book, found, own_volume, policy)
     else:
         updated = evidence.apply_record(book, found, policy)
+    _refuse_a_description_beyond_its_adder(db, book, updated)
     if updated:
         # `to_thread` because this handler is a coroutine. See refresh_metadata.
         await asyncio.to_thread(_store_cover, book)
@@ -6456,6 +7663,7 @@ def apply_enrichment(
     that confirmation, so they write none of them, but for the volume id a
     lookup by the book's own id found and that carries it.
     """
+    _refuse_unknown_schemes(payload.classifications, db)
     # The body goes in whole. `evidence.confirm` reads the twelve names it
     # writes off the `BookMatch`, so `source` and `suggested_tag_ids` are
     # excluded by it never naming them, and a field added to the schema cannot
@@ -6467,6 +7675,7 @@ def apply_enrichment(
         db,
         evidence.Policy.OVERWRITE if overwrite else evidence.Policy.FILL_GAPS,
     )
+    _refuse_a_description_beyond_its_adder(db, book, updated)
     if updated:
         _store_cover(book)
         db.commit()
@@ -6504,6 +7713,29 @@ async def enrichment_candidates(
     return _match_rows(matches, all_tags=None)
 
 
+#: The `code` on the 409 refusing a copy that is out: withdrawing it, trashing
+#: it or merging it away. `COPY_ON_LOAN` in the frontend's `lib/refusals.ts`.
+COPY_ON_LOAN: Final = "copy_on_loan"
+
+
+def _refuse_a_copy_on_loan(db: Session, books: list[Book], message: str) -> None:
+    """409 with `COPY_ON_LOAN` when any of `books` has an open loan.
+
+    The caller resolved and authorised every Book, the scope `Loans.open_on`
+    is for.
+    """
+    if Loans.open_on(db, [book.id for book in books]):
+        raise _a_copy_on_loan(message)
+
+
+def _a_copy_on_loan(message: str) -> HTTPException:
+    """The 409 with `COPY_ON_LOAN`, for a caller that found the copy out itself."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"message": message, "code": COPY_ON_LOAN},
+    )
+
+
 @router.patch("/{book_id}/ownership", response_model=BookOut)
 def set_ownership(
     payload: OwnershipUpdate,
@@ -6511,7 +7743,136 @@ def set_ownership(
     db: DbSession,
     current_user: CurrentUser,
 ) -> BookOut:
-    book.ownership = payload.ownership
+    """Say whether this copy is on the shelf.
+
+    **Withdrawing a copy that is out is a 409** carrying `code: copy_on_loan`:
+    the desk reads only owned copies, so a withdrawn copy on loan could no
+    longer be scanned back in. Return it first.
+
+    **Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,
+    save withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit
+    racing a declare, a mark or a find is the 409 `_edit_ownership` answers.
+    """
+    _refuse_lost_by_verb(book, payload.ownership)
+    if payload.ownership == OwnershipStatus.WITHDRAWN:
+        _refuse_a_copy_on_loan(db, [book], "A copy on loan is returned before it is withdrawn.")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    before, withdrawn_at = book.ownership, book.withdrawn_at
+    _edit_ownership(db, book, payload.ownership, payload.withdrawal_reason, now)
+    tallies.count_holding(db, book, before, now, withdrawn_at=withdrawn_at)
+    db.commit()
+    db.refresh(book)
+    return book_to_out(book, current_user, db)
+
+
+#: The `code` on the 409 an ownership edit or the bulk ownership verb answers
+#: when it would set or clear `lost` (ticket 844).
+LOST_BY_VERB: Final = "lost_by_verb"
+#: The `code` on the 409 marking a copy lost answers when it is not on the shelf.
+NOT_ON_THE_SHELF: Final = "not_on_the_shelf"
+#: The `code` on the 409 finding a copy answers when it is not lost.
+NOT_LOST: Final = "not_lost"
+#: The `code` on the 409 an ownership edit answers when the copy moved since it was read.
+OWNERSHIP_MOVED: Final = "ownership_moved"
+
+
+def _edit_ownership(
+    db: Session, book: Book, to: OwnershipStatus, reason: WithdrawalReason | None, at: datetime
+) -> None:
+    """Write an ownership edit by `lending.edit_ownership`, or 409 `ownership_moved`.
+
+    **Conditional on what `_refuse_lost_by_verb` read**, so a declare, a mark
+    or a find committing between the read and the write is not overwritten,
+    which would set or clear lost past its verbs (ticket 844).
+    """
+    try:
+        lending.edit_ownership(db, book, to, reason, at)
+    except lending.OwnershipMoved as moved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This copy changed while it was being edited.", "code": OWNERSHIP_MOVED},
+        ) from moved
+
+
+def _refuse_lost_by_verb(book: Book, wanted: OwnershipStatus) -> None:
+    """409 `lost_by_verb` when an ownership edit would make this copy lost, or
+    make a lost copy anything but withdrawn.
+
+    **Lost moves only through declare, mark and found** (ticket 844), the
+    verbs that will move the money: an edit that set or cleared it could charge
+    nobody for a lost copy or strand the refund a found one is due. Withdrawing
+    a lost copy is allowed, since the library has decided it is gone for good,
+    and nothing is refunded for it.
+    """
+    if wanted == OwnershipStatus.LOST or (
+        book.ownership == OwnershipStatus.LOST and wanted != OwnershipStatus.WITHDRAWN
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "A copy is marked lost or found by its own action, not by an ownership edit.",
+                "code": LOST_BY_VERB,
+            },
+        )
+
+
+def _refuse_unless_on_the_shelf(book: Book) -> None:
+    """Raise `lending.OwnershipMoved` unless this copy was read owned: only a copy on the shelf is lost."""
+    if book.ownership != OwnershipStatus.OWNED:
+        raise lending.OwnershipMoved(f"book {book.id} is {book.ownership}, not on the shelf")
+
+
+@router.post("/{book_id}/lost", response_model=BookOut)
+def mark_lost(book: BookToLose, db: DbSession, current_user: CurrentUser) -> BookOut:
+    """Mark a copy on the shelf lost: one a stocktake could not find, with no loan to declare.
+
+    **Only an owned copy with no open loan**: a copy that is out is lost by
+    declaring its loan lost, which closes the loan with it, so this answers
+    409 `copy_on_loan`; any other ownership answers 409 `not_on_the_shelf`.
+    Charges nobody, since no patron had it. A copy that moved since it was
+    read, a second mark among them, answers the same `not_on_the_shelf`.
+    """
+    if Loans.open_on(db, [book.id]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "A copy on loan is lost by declaring its loan lost.", "code": COPY_ON_LOAN},
+        )
+    try:
+        _refuse_unless_on_the_shelf(book)
+        lending.lose(db, book)
+    except lending.OwnershipMoved as moved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Only a copy on the shelf can be marked lost.", "code": NOT_ON_THE_SHELF},
+        ) from moved
+    db.commit()
+    db.refresh(book)
+    return book_to_out(book, current_user, db)
+
+
+@router.post("/{book_id}/found", response_model=BookOut)
+def mark_found(book: BookToLose, db: DbSession, current_user: CurrentUser) -> BookOut:
+    """Put a lost copy back on the shelf, as owned. 409 `not_lost` for any other copy.
+
+    A lost loan on it stays lost: the loan closed when it was declared, and
+    finding the copy does not reopen it. A desk return scan finds a copy the
+    same way. Conditional on lost in the write (`lending.find`), so of two
+    finds of one copy, here or at the desk, the second answers `not_lost`.
+    Its replacement is settled as found, and what was paid on it shows as a
+    refund due in the patron's Fees box (`fees.found`).
+    A found copy a patron waits for is put aside for them, as at the desk
+    (`lending.capture`, ticket 843).
+    """
+    try:
+        lending.find(db, book)
+    except lending.OwnershipMoved as moved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Only a lost copy can be found.", "code": NOT_LOST},
+        ) from moved
+    now = datetime.now(UTC).replace(tzinfo=None)
+    fees.found(db, book, current_user, now)
+    lending.capture(db, book, now, library_today=circulation.library_today(db, now))
     db.commit()
     db.refresh(book)
     return book_to_out(book, current_user, db)
@@ -6561,6 +7922,98 @@ def set_discuss(
     return book_to_out(book, current_user, db)
 
 
+#: What a private item's edit is refused for when it would reach somebody else:
+#: the instance's text, its shelf cover, and every table hanging off the
+#: instance beside its items (headings, pending headings, identifiers, links),
+#: which a door names in `changed` by its table name. Derived from the schema,
+#: so a table moved onto `instances` is refused at every door that reports it
+#: without an edit here. The cover is an image rather than text, but an upload
+#: from a private item would show that member's image to every sibling's
+#: audience all the same. Not the provenance pair: it only follows a change of
+#: this text (`evidence.touched`, a refresh's origin), so an item's own ISBN
+#: edit, which flips the flag, is not refused.
+_SHARED_TEXT: Final = (
+    frozenset(book_columns.INSTANCE_TEXT)
+    | frozenset(book_columns.WORK_COVER)
+    | frozenset(
+        table.name for table in children_of_instances(Base.metadata) if table.name != Book.__tablename__
+    )
+)
+
+#: The `code` of that refusal, for a client to word it in the reader's
+#: language; `DESCRIPTION_SHARED` in the frontend's `BookDetail/hooks.ts`.
+DESCRIPTION_SHARED: Final = "description_shared"
+
+
+def _refuse_a_description_beyond_its_adder(db: Session, book: Book, changed: Iterable[str]) -> None:
+    """A 409, with nothing written, where `changed` reaches a sibling the editor may not write for.
+
+    **The owner's rule (2026-11-23)**: an edit of the shared description from a
+    private item goes through only when every item of its instance is private
+    and was added by the same member (`shelf.describes_beyond_its_adder`). Each
+    door that writes the description from a member's request calls this after
+    its write and before its commit, so the rollback discards the whole request,
+    headings and all. Asked after the write because only the write knows what
+    changed: a refresh that matches the stored record changes nothing and is not
+    refused. The two cover doors ask before their write instead, because a
+    file written over the instance's name is not put back by the rollback.
+    `changed` names columns, and the table a door wrote rows of where
+    the rows hang off the instance (`_SHARED_TEXT`). **One call site for the
+    question**: `test_shelf` counts it.
+    """
+    if _SHARED_TEXT.isdisjoint(changed) or not describes_beyond_its_adder(db, book):
+        return
+    db.rollback()
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "message": (
+                "This private copy shares its description with a copy somebody else can see."
+                " Edit the description from a public copy, where there is one,"
+                " or edit only this copy's own fields."
+            ),
+            "code": DESCRIPTION_SHARED,
+        },
+    )
+
+
+#: The `code` of the 409 refusing an existing number another copy carries, so
+#: the client words it; `EXISTING_NUMBER_TAKEN` in the frontend's `BookDetail/hooks.ts`.
+EXISTING_NUMBER_TAKEN: Final = "existing_number_taken"
+
+
+def _refuse_a_taken_existing_number(db: Session, changed: Iterable[str]) -> None:
+    """A 409, with nothing written, where the existing number just set is another copy's.
+
+    **Asked of the unique index by a flush rather than by a query**, because a
+    query for the number would read every Book past the Shelf, and the index
+    holds over trashed and private copies too: two copies of one library never
+    share a number, whoever can see them (ticket 830). The answer says only
+    that the number is taken, never which copy carries it. Flushed only when
+    the number changed, so the other fields of the request, which the body
+    validated, are the one other thing this flush writes.
+    """
+    if "existing_number" not in changed:
+        return
+    try:
+        db.flush()
+    except IntegrityError as taken:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Another copy already carries this existing number.",
+                "code": EXISTING_NUMBER_TAKEN,
+            },
+        ) from taken
+
+
+def _count_a_new_condition(db: Session, book: Book, before: dict[str, Any], changed: list[str]) -> None:
+    """Count the copy damaged where this edit marked it so (`tallies.count_condition`)."""
+    if "condition" in changed:
+        tallies.count_condition(db, book, before["condition"], datetime.now(UTC).replace(tzinfo=None))
+
+
 @router.patch("/{book_id}", response_model=BookOut)
 def update_book_details(
     payload: BookDetailsUpdate,
@@ -6584,6 +8037,13 @@ def update_book_details(
     enrich cannot empty the column because the merge skips an empty incoming
     value. Before this the only removal was deleting the book, and the column
     is served to readers with no account.
+
+    **A 409, with nothing written, where a private copy's edit of the shared
+    description would reach a copy somebody else can see**: the description
+    belongs to every copy of the book (`docs/data-model.md`).
+
+    **A 409 likewise where the existing number set is another copy's**
+    (`_refuse_a_taken_existing_number`), asked before anything else can flush.
     """
     fields = payload.model_dump(exclude_unset=True)
     # The loop rather than one `pop` per name, for the reason `_create_book`
@@ -6602,6 +8062,7 @@ def update_book_details(
     for field, value in fields.items():
         setattr(book, field, value)
     changed = [field for field in fields if getattr(book, field) != before[field]]
+    _refuse_a_taken_existing_number(db, changed)
 
     # Paired with the pop deliberately, exactly as at the create door: a pop
     # with no write is a 200 that accepted a field and stored nothing, which is
@@ -6614,7 +8075,9 @@ def update_book_details(
             changed.append("categories")
         book.categories = joined
 
+    _refuse_a_description_beyond_its_adder(db, book, changed)
     evidence.touched(book, changed)
+    _count_a_new_condition(db, book, before, changed)
     db.commit()
     db.refresh(book)
     return book_to_out(book, current_user, db)

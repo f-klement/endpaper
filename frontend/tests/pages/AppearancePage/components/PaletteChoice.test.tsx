@@ -4,6 +4,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
+import { Locale } from "../../../../src/api/generated/model";
 import PaletteChoice from "../../../../src/pages/AppearancePage/components/PaletteChoice";
 import { PALETTES } from "../../../../src/theme";
 import { renderLocalised } from "../../../utils";
@@ -41,5 +42,18 @@ describe("PaletteChoice", () => {
       .click(screen.getByRole("button", { name: /Rose Pine/ }));
 
     expect(document.documentElement.dataset.theme).toBe("rosepine");
+  });
+
+  it("translates a house palette's name and leaves a port's alone", () => {
+    // A house palette's name is a word, so it translates; a port's is a title
+    // and stays as upstream wrote it.
+    renderLocalised(<PaletteChoice />, { locale: Locale.de });
+
+    expect(
+      screen.getByRole("button", { name: /Smaragdgrün/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Rose Pine/ }),
+    ).toBeInTheDocument();
   });
 });

@@ -20,4 +20,8 @@ export const OverdueSender = {
   webhook: "webhook",
   email: "email",
   telegram: "telegram",
+  patron_mail: "patron_mail",
+  pickup_ready: "pickup_ready",
+  pickup_lapsing: "pickup_lapsing",
+  due_soon: "due_soon",
 } as const;

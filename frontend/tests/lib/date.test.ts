@@ -30,10 +30,14 @@ import { Locale } from "../../src/api/generated/model";
 import {
   clockTime,
   endOfDayInstant,
+  hourMinute,
   longMonthDate,
   monthLabel,
   numericDate,
   shortMonthDate,
+  timeAgo,
+  wallClock,
+  weekdayName,
 } from "../../src/lib/date";
 import { endOfDay } from "../factories";
 
@@ -234,6 +238,33 @@ describe("clockTime", () => {
       "4:35:07 AM",
     );
     expect(clockTime("2026-08-19T14:05:07Z", Locale.de)).toBe("04:35:07");
+  });
+});
+
+describe("hourMinute", () => {
+  it("renders the hour and minute of an instant where the suite is, with no seconds", () => {
+    expect(
+      normalisedSpaces(hourMinute("2026-08-19T14:05:07Z", Locale.en)),
+    ).toBe("4:35 AM");
+    expect(hourMinute("2026-08-19T14:05:07Z", Locale.de)).toBe("4:35");
+  });
+});
+
+describe("wallClock", () => {
+  it("renders an opening time as each locale reads one, with no zone applied", () => {
+    expect(normalisedSpaces(wallClock("14:05", Locale.en))).toBe("2:05 PM");
+    expect(wallClock("09:30", Locale.de)).toBe("9:30");
+  });
+
+  it("answers nothing for a reading that is not HH:MM", () => {
+    expect(wallClock("9:30", Locale.en)).toBe("");
+  });
+});
+
+describe("weekdayName", () => {
+  it("names the week Monday first, per locale", () => {
+    expect(weekdayName(0, Locale.en)).toBe("Monday");
+    expect(weekdayName(6, Locale.de)).toBe("Sonntag");
   });
 });
 
@@ -446,5 +477,23 @@ describe("every format", () => {
     ] as const) {
       expect(render(argument, Locale.en)).not.toBe(render(argument, Locale.de));
     }
+  });
+});
+
+describe("timeAgo", () => {
+  const NOW = Date.parse("2026-08-19T14:00:00Z");
+
+  it("words a span in its coarsest whole unit", () => {
+    expect(timeAgo("2026-08-19T10:59:00Z", NOW, Locale.en)).toBe("3 hours ago");
+  });
+
+  it("words it in German for a German reader", () => {
+    expect(timeAgo("2026-08-19T13:58:00Z", NOW, Locale.de)).toBe(
+      "vor 2 Minuten",
+    );
+  });
+
+  it("reads an instant after now as now", () => {
+    expect(timeAgo("2026-08-19T14:02:00Z", NOW, Locale.en)).toBe("now");
   });
 });

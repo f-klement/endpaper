@@ -309,8 +309,7 @@ describe("CalibreImport", () => {
   });
 
   it("lists a duplicate naming no book in its own words, not as any duplicate", () => {
-    // A tie and a holder hidden from this member answer alike, so the row
-    // claims neither.
+    // A tie names neither Book, so the row claims neither.
     renderCard({
       result: outcome({
         added: 0,
@@ -319,9 +318,7 @@ describe("CalibreImport", () => {
     });
 
     expect(
-      screen.getByText(
-        "Dune · already in the catalogue as more than one book, or as one you cannot see",
-      ),
+      screen.getByText("Dune · already in the catalogue as more than one book"),
     ).toBeInTheDocument();
   });
 

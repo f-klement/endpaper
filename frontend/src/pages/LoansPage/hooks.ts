@@ -1,15 +1,21 @@
 import { useState } from "react";
 
 import {
+  useListLoanRequests,
   useListLoans,
   useMyOverdue,
 } from "../../api/generated/endpoints/loans/loans";
 import type {
   LoanOut,
+  LoanRequestOut,
   MyOverdueOut,
   PageLoanOut,
 } from "../../api/generated/model";
-import { useLoanReturn } from "../hooks";
+import {
+  useLoanRequestDecisions,
+  useLoanReturn,
+  type UseLoanRequestDecisionsResult,
+} from "../hooks";
 
 /** Rows per request. The list is read top-down, so a page is generous. */
 export const PAGE_SIZE = 50;
@@ -93,4 +99,28 @@ export function useLoans(): UseLoansResult {
 /** The overdue count the nudge shows: none while the in app channel is off. */
 function overdueCount(answer: MyOverdueOut | undefined): number {
   return answer?.enabled ? (answer.count ?? 0) : 0;
+}
+
+export interface UseLoanRequestQueueResult extends UseLoanRequestDecisionsResult {
+  /** The requests still waiting for an answer, newest first. */
+  requests: LoanRequestOut[];
+}
+
+/**
+ * The approval queue: the pending requests to lend a copy on an approval
+ * shelf, which an admin answers here and a member withdraws their own.
+ *
+ * **Read for every viewer**, and the server answers a member with their own
+ * alone. The book page reads a copy's requests only while it is on an
+ * approval shelf, so a request filed at the desk, or one whose copy an admin
+ * refiled since, is withdrawn from here.
+ */
+export function useLoanRequestQueue(): UseLoanRequestQueueResult {
+  const pending = useListLoanRequests({ pending: true });
+  const decisions = useLoanRequestDecisions();
+  return {
+    ...decisions,
+    requests: pending.data ?? [],
+    error: pending.error ?? decisions.error,
+  };
 }

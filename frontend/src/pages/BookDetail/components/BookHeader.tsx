@@ -6,7 +6,7 @@ import { errorText } from "../../../components/ErrorState";
 import { useTranslation, type Translate } from "../../../i18n";
 import { searchUrl } from "../../../lib/goodreads";
 import { CoverImage } from "../../components";
-import { originLabel } from "../../types";
+import { memberOriginText } from "../../types";
 import IdentifierChips from "./IdentifierChips";
 import { Button, Icon } from "../../../components";
 
@@ -16,6 +16,8 @@ interface BookHeaderProps {
   refreshError: unknown;
   /** Rendered only when an admin has switched the Goodreads links on. */
   showGoodreadsLink: boolean;
+  /** The library's OpenURL for this book, or null while no resolver is set. */
+  libraryLink: string | null;
   onBack: () => void;
   onUploadCover: (file: File) => void;
   onRefreshMetadata: () => void;
@@ -211,7 +213,8 @@ function RecordProvenance({ book }: { book: BookOut }) {
         );
   return (
     <p className="text-xs text-paper-600 mt-2 dark:text-paper-400">
-      {t("origin.label")}: {t(originLabel(book.record_origin))}.{" "}
+      {t("origin.label")}:{" "}
+      {memberOriginText(book.record_origin, book.record_catalogue_label, t)}.{" "}
       {t("origin.modified.label")}: {modified}.
     </p>
   );
@@ -252,6 +255,7 @@ function HeaderActions({
   isRefreshing,
   refreshError,
   showGoodreadsLink,
+  libraryLink,
   onRefreshMetadata,
 }: Pick<
   BookHeaderProps,
@@ -259,6 +263,7 @@ function HeaderActions({
   | "isRefreshing"
   | "refreshError"
   | "showGoodreadsLink"
+  | "libraryLink"
   | "onRefreshMetadata"
 >) {
   const { t } = useTranslation();
@@ -290,6 +295,8 @@ function HeaderActions({
             {t("goodreads.lookup")}
           </a>
         )}
+
+        <LibraryLink url={libraryLink} />
       </div>
 
       {refreshError != null && (
@@ -301,12 +308,39 @@ function HeaderActions({
   );
 }
 
+/**
+ * "Find it at my library": the book's OpenURL to the library's link resolver.
+ *
+ * Nothing while no resolver is set. **Drawn only for an http or https
+ * address**, though the server refuses any other at the setting's write and
+ * again where it reads it: a `javascript:` target here runs in the member's
+ * session, so the page does not take the server's word alone.
+ */
+function LibraryLink({ url }: { url: string | null }) {
+  const { t } = useTranslation();
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      // As the Goodreads link: the resolver has no business knowing which page
+      // linked to it.
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-1 text-xs text-paper-600 underline-offset-2 transition-colors hover:text-paper-900 hover:underline dark:text-paper-400 dark:hover:text-paper-100"
+    >
+      <Icon name="link" aria-hidden="true" className="h-3.5 w-3.5" />
+      {t("book.libraryLink")}
+    </a>
+  );
+}
+
 /** Cover, title, metadata chips and the refresh control. */
 export default function BookHeader({
   book,
   isRefreshing,
   refreshError,
   showGoodreadsLink,
+  libraryLink,
   onBack,
   onUploadCover,
   onRefreshMetadata,
@@ -351,6 +385,7 @@ export default function BookHeader({
           isRefreshing={isRefreshing}
           refreshError={refreshError}
           showGoodreadsLink={showGoodreadsLink}
+          libraryLink={libraryLink}
           onRefreshMetadata={onRefreshMetadata}
         />
       </div>

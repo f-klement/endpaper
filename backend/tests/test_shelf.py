@@ -143,12 +143,28 @@ caught would prove nothing about the new one. What is *still* not caught:
   digest, and now this. **The count of those functions is not repeated here**,
   and this line said two against a `shelf.py` that names three: the list is
   what this sentence is for, the number has one home, and a copy of it reds on
-  nothing. One method does it, `Loans.open_on`, which takes Book
-  ids and no viewer because every caller resolved its Books through the Shelf
-  or through `dependencies.py` first. `Loans.for_a_channel` is **not** the
-  second: it goes through `Shelf.seen_by_the_public`, which is a stricter
-  predicate than `visible_to` with no ownership arm at all, so a request routed
-  through it by mistake sees less rather than more.
+  nothing. Nine functions do it. `Loans.open_on` takes Book ids and no viewer
+  because every caller resolved its Books through the Shelf or through
+  `dependencies.py` first; `unavailable_on` and `live_pickups_on` read, and
+  `store_lapses` writes, pickups by ids for the same reason.
+  `open_loans_held_by` and `count_closed_before` read
+  the whole table through the private `_whole_table`, and
+  `prune_closed_before` and `count_out` delete through `_delete_counting`, for
+  the desk's per patron limit, for retention and for a purge: each counts or
+  deletes, behind an admin, the ticker or a purge, and returns no row to a
+  reader, so a loan over another member's private Book is counted without
+  being shown. A private Book's deleted loans leave nothing in
+  `circulation_months`, which the prune tells apart through
+  `shelf.private_among`, and a public one's leave its id, and its title only
+  once a purge has taken it.
+  `lending.patron_loan_history` reads one patron's loans through `_whole_table` and returns
+  rows with no Book: the staff record titles each through the viewer's Shelf
+  and shows an untitled row for a copy that Shelf drops (Q132). `loans` sits
+  outside the fourth pass, so this sentence is the only thing that lists them.
+  `Loans.for_a_channel` is **not** the second: it goes through
+  `Shelf.seen_by_the_public`, which is a stricter predicate than `visible_to`
+  with no ownership arm at all, so a request routed through it by mistake sees
+  less rather than more.
 
   The cost is stated rather than left to be found. Before the door, a viewerless
   Loan query was a statement somebody had to justify at its call site; behind
@@ -292,8 +308,10 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import contains_eager
 
+import classification_schemes
 import ddc
 import filing
+import lending
 import models
 import shelf as shelf_module
 
@@ -301,16 +319,35 @@ import shelf as shelf_module
 # which re-exports it. mypy refuses an implicit re-export and is right to:
 # the two would drift the day `models` stopped importing it.
 from database import Base
-from enums import BookSort, ClassificationScheme, ReadStatus, TagCategory
+from enums import (
+    BookFormat,
+    BookSort,
+    ClassificationScheme,
+    FeeKind,
+    HoldSource,
+    LabelKind,
+    OwnershipStatus,
+    PickupSource,
+    ReadStatus,
+    TagCategory,
+)
 from models import (
     Book,
     Classification,
     Collection,
+    Fee,
+    Harvest,
+    Hold,
+    Loan,
+    LoanRequest,
+    Patron,
+    Pickup,
     Tag,
     User,
     UserBook,
     book_tags,
     children_of_books,
+    children_of_instances,
 )
 from shelf import (
     _MULTI_COLUMN_ORDERS,
@@ -321,9 +358,11 @@ from shelf import (
     Shelf,
     _division_key,
     _looks_like_a_notation,
+    join_station,
     order_for,
     rereading_filtered_rows,
-    whole_table_for_uniqueness,
+    titles_awaited_by,
+    titles_lent_or_held_for,
 )
 from tests.bindings import SourceNames, assignments
 from tests.corpus import application_sources
@@ -402,8 +441,12 @@ INDIRECT_READERS = {"backup.py"}
 #: red and no record. An inclusion list is one of the four tells this repository
 #: names; `_parameterised_reads` states the rule and this states the classification.
 #:
-#: Five, and they are five different things, which is why a person says which:
+#: Nine, and they are nine different things, which is why a person says which:
 #:
+#: * `analytics.py` hands `query` DEV1's sums, each a `case` over a clause
+#:   `_device_steps` builds from `Station` columns alone and passes back as a
+#:   local. `stations` names no Book, and every copy figure in the module
+#:   starts at the Shelf, through `_for_the_reader`.
 #: * `backup.py` reads every row of every table through `select(*columns)`,
 #:   on purpose: it is the archive, `INDIRECT_READERS` says why it is
 #:   unfiltered, and `test_the_backup_is_the_third_way_past_a_viewer_and_says_so`
@@ -418,10 +461,21 @@ INDIRECT_READERS = {"backup.py"}
 #:   what each narrowing call is handed, and `READ_ROOTS` there carries the
 #:   count that makes a new read somebody's decision, which is the half a shape
 #:   rule cannot do.
+#: * `lending.py` hands `select` the count of `earlier`, an `aliased(Hold)`
+#:   bound in `positions`, and that count beside `Hold.id`. The table is fixed
+#:   at import; only the spelling is indirect, and `holds` names its patron and
+#:   is read only for a title a door resolved through the Shelf, so it is
+#:   outside `BOOK_OWNED_TABLES`.
 #: * `serialisation.py` calls `db.query(entity)` where `entity` is an
 #:   `aliased(ReadingProgress, ...)` bound two lines above. The table is fixed
 #:   at import; only the spelling is indirect, and `reading_progress` carries a
 #:   member of its own so it is outside `BOOK_OWNED_TABLES` anyway.
+#: * `harvest.py` reads the Book ids a bulk statement on a harvested table
+#:   touches, through the column of that table naming a Book, to move their
+#:   OAI-PMH datestamps, private Books included, since a datestamp is never
+#:   served for a Book the Shelf does not show. It returns no row to any caller,
+#:   and which ids get a tombstone, the one thing it publishes, it asks
+#:   `Shelf.seen_by_the_public` before and after the write.
 #: * `targets.py` calls `z3950.query(...)`, which is a Z39.50 client and not a
 #:   `Session`. `_builds_a_query` matches `query` on any receiver on purpose,
 #:   and its docstring says why, so a naming coincidence lands here rather than
@@ -431,10 +485,28 @@ INDIRECT_READERS = {"backup.py"}
 #:   `disclosure.Carrier`. What bounds it is the type, which names one id column
 #:   per member, and the caller count in
 #:   `test_the_named_ways_past_a_viewer_have_the_callers_they_claim`.
+#: * `fees.py` sums a patron's settlements through a `case` bound a line above
+#:   the select, and reads the fee log as a UNION ALL subquery whose columns a
+#:   helper is handed. Every table those statements read is `fees`,
+#:   `fee_settlements`, `receipts`, `fee_rules` or `card_fee_rules`, none of
+#:   them book owned, and a fee names its loan by id only: the bill asks
+#:   `Loans.seen_by` and the Shelf for anything about a Book.
 #:
 #: `test_a_parameterised_reader_is_genuinely_invisible_to_this_pass` is what
 #: stops an entry outliving the gap it describes.
-PARAMETERISED_READERS = frozenset({"backup.py", "folding.py", "serialisation.py", "shelf.py", "targets.py"})
+PARAMETERISED_READERS = frozenset(
+    {
+        "analytics.py",
+        "backup.py",
+        "fees.py",
+        "folding.py",
+        "harvest.py",
+        "lending.py",
+        "serialisation.py",
+        "shelf.py",
+        "targets.py",
+    }
+)
 
 #: The entity the first three passes guard.
 _BOOK = frozenset({"Book"})
@@ -462,16 +534,18 @@ def _child_names(metadata: MetaData) -> set[str]:
 BOOK_CHILDREN = frozenset(
     {
         "access_requests",
-        "book_identifiers",
         "book_tags",
-        "classifications",
+        "cover_images",
         "custom_field_values",
+        "digital_copies",
+        "digital_loans",
         "digital_references",
         "highlights",
         "kosync_documents",
+        "loan_requests",
         "loans",
         "notes",
-        "online_links",
+        "pickups",
         "quotes",
         "reading_progress",
         "readwise_books",
@@ -515,22 +589,36 @@ BOOK_CHILDREN = frozenset(
 #: is exactly the counter-example above, so a reference that is a claim about a
 #: household's shelf would have looked, to a computed rule, like a row scoped to
 #: the Member who filed it. Its privacy is the Book's entirely.
-#: `book_identifiers` is the fifth and was classified by hand like the rest. A
-#: row says what a store calls a Book and carries no member: which store the
-#: file came from is not stored, and `models.BookIdentifier` says why. So there
-#: is nothing on a row to scope it by and its privacy is the Book's entirely.
-#: `online_links` is the sixth, for the same reason: what a catalogue said is
-#: online, carrying no member (`models.OnlineLink`).
+#: `cover_images` is the fifth: an image of the object, carrying no member
+#: (`models.CoverImage`). `digital_copies` is the sixth: a lendable file of
+#: the copy. Its `attested_by_user_id` is provenance no query consults
+#: (`models.DigitalCopy`). The headings, identifiers, links and pending
+#: headings describe the edition, so they are `DESCRIBING_TABLES`.
 BOOK_OWNED_TABLES = frozenset(
     {
-        "book_identifiers",
         "book_tags",
-        "classifications",
+        "cover_images",
         "custom_field_values",
+        "digital_copies",
         "digital_references",
-        "online_links",
     }
 )
+
+
+#: Every child of `instances`, pinned for `BOOK_CHILDREN`'s reason.
+INSTANCE_CHILDREN = frozenset(
+    {"book_identifiers", "books", "classifications", "holds", "online_links", "pending_headings"}
+)
+
+#: The tables whose rows describe an item and have no viewer of their own: the
+#: instance itself, and every child of one except `books`, which carries the
+#: viewer. **Guarded by the same fourth pass as `BOOK_OWNED_TABLES`**: an
+#: instance is visible only through an item somebody may see, so a read of the
+#: table that does not go through `Shelf` publishes every private item's
+#: description (`models.Instance`). **Not `holds`**, which describes nothing:
+#: a patron waiting, read only through `lending`, whose doors resolve the
+#: title from a copy through the Shelf (`models.Hold`).
+DESCRIBING_TABLES = frozenset({"instances"} | (INSTANCE_CHILDREN - {"books", "holds"}))
 
 
 def _book_owned_entities() -> tuple[frozenset[str], frozenset[str]]:
@@ -547,7 +635,7 @@ def _book_owned_entities() -> tuple[frozenset[str], frozenset[str]]:
     `test_every_book_owned_table_has_a_name_this_rule_can_look_for` asserts the
     mapping is total instead.
     """
-    remaining = set(BOOK_OWNED_TABLES)
+    remaining = set(BOOK_OWNED_TABLES | DESCRIBING_TABLES)
     names = set()
 
     def take(name: str, table: Table) -> None:
@@ -582,131 +670,269 @@ BOOK_OWNED, UNNAMEABLE_BOOK_OWNED = _book_owned_entities()
 ARCHIVE_TABLES_DECLARATION: Final = (
     "_TABLES: tuple[tuple[str, Any, Table], ...] = tuple( (name, model, Base.metadata.tables[name]) for "
     'name, model in ( ("users", User), ("tags", Tag), # The library\'s own field definitions. No foreign '
-    "key of its own, so it # could sit anywhere before the values that reference it; here beside # `tags`, "
-    "which is the other library wide vocabulary. Deliberately # absent from `_REQUIRED_TABLES`: an archive "
-    "taken before custom fields # existed restores with none, which is the state it was written in. "
-    '("custom_fields", CustomField), # Before books, which carry a foreign key into it. Absent from # '
-    "`_REQUIRED_TABLES` on purpose: an archive taken before collections # existed restores with none, which "
-    'is exactly the state it was # written in. ("collections", Collection), ("books", Book), # Straight '
-    "after the books they hang off, and deliberately absent from # `_REQUIRED_TABLES`: an archive taken "
-    "before classifications existed # restores with none, which is the state it was written in. "
-    '("classifications", Classification), # After both parents, `books` above and `custom_fields` further '
-    "up. The # values are the half of the feature a member typed by hand, so an # archive that carried the "
-    "definitions and not these would restore a # library with every field defined and every one of them "
-    "empty, which # is the shape of failure `author_aliases` had. Absent from # `_REQUIRED_TABLES` for the "
-    'same reason as the definitions. ("custom_field_values", CustomFieldValue), ("user_books", UserBook), # '
-    "After user_books, which is the other per-member table, and before # loans purely to keep the reading "
-    "rows together. Both parents # (users, books) are already inserted by this point, which is the # only "
-    'ordering this tuple actually constrains. ("reading_progress", ReadingProgress), # Where each member\'s '
-    "devices last were, after both parents. Absent from # `_REQUIRED_TABLES`, like every table added after "
-    '`FORMAT_VERSION` 1. ("kosync_documents", KosyncDocument), # Which Book each of a member\'s Readwise '
-    "books is, after both parents. # Absent from `_REQUIRED_TABLES`, like every table added after # "
-    '`FORMAT_VERSION` 1. ("readwise_books", ReadwiseBook), ("loans", Loan), # After the loans it replaces '
-    "for a digital copy. Both parents are # inserted by here. Absent from `_REQUIRED_TABLES` for the reason "
-    '# `quotes` is: an older archive restores with no requests. ("access_requests", AccessRequest), '
-    '("notes", Note), # After notes, which it is shaped after and has no relationship with. # Deliberately '
-    "absent from `_REQUIRED_TABLES`: an archive taken before # quotes existed restores with none, which is "
-    'the state it was written # in. ("quotes", Quote), # After the quotes it sits beside; both parents are '
+    "key of its own, so it # could sit anywhere before the values that reference it; here beside # "
+    "`tags`, which is the other library wide vocabulary. Deliberately # absent from `_REQUIRED_TABLES`: "
+    "an archive taken before custom fields # existed restores with none, which is the state it was "
+    'written in. ("custom_fields", CustomField), # Before books, which carry a foreign key into it. '
+    "Absent from # `_REQUIRED_TABLES` on purpose: an archive taken before collections # existed restores "
+    'with none, which is exactly the state it was # written in. ("collections", Collection), # Before '
+    "books, which carry a foreign key into it, and after users, # whom a run names. Absent from "
+    "`_REQUIRED_TABLES`: an archive taken # before harvests existed restores with none. "
+    '("harvests", Harvest), # The catalogue roster as rows. No foreign key of its own, and before # '
+    "`instances`, whose `record_typed_catalogue` names a typed row (owner, # Q219): inserted after "
+    "them, every instance naming one is refused. # # **Carried since the day the table was created.** # "
+    "`main.seed_catalogue_targets` refills the seeded rows on the next # start, so losing those costs no "
+    "lookup; a typed row an admin added # exists nowhere else, and an archive is supposed to hold the "
+    "library. # # Absent from `_REQUIRED_TABLES`: an archive written before it restores # with none, "
+    'which is the state it was written in. ("catalogue_targets", CatalogueTarget), '
+    "# Before books, each of which names its instance. Absent from # "
+    "`_REQUIRED_TABLES`; an archive taken before the split carries none, # and "
+    "`_convert_a_pre_split_archive` builds them from its books. ("
+    '"instances", Instance), ("books", Book), # Before the headings, which carry a foreign key into it. '
+    "Absent from # `_REQUIRED_TABLES`, "
+    "and an archive taken before it existed still # restores its headings: "
+    "`classification_schemes.restorable` supplies # the rows they quote. "
+    '("classification_schemes", ClassificationSchemeRow), # Straight after the books they hang off, '
+    "and deliberately absent from # `_REQUIRED_TABLES`: "
+    "an archive taken before classifications existed # restores with none, which is the state it was "
+    'written in. ("classifications", Classification), # After both parents, `books` above and '
+    "`custom_fields` further up. The # values are the half of the feature a member typed by hand, so an "
+    "# archive that carried the definitions and not these would restore a # library with every field "
+    "defined and every one of them empty, which # is the shape of failure `author_aliases` had. Absent "
+    'from # `_REQUIRED_TABLES` for the same reason as the definitions. ("custom_field_values", '
+    'CustomFieldValue), ("user_books", UserBook), # After user_books, which is the other per-member '
+    "table, and before # loans purely to keep the reading rows together. Both parents # (users, books) "
+    "are already inserted by this point, which is the # only ordering this tuple actually constrains. "
+    '("reading_progress", ReadingProgress), # Where each member\'s devices last were, after both parents. '
+    "Absent from # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
+    '("kosync_documents", KosyncDocument), # Which Book each of a member\'s Readwise books is, after both '
+    "parents. # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. "
+    '("readwise_books", ReadwiseBook), # Before the loans, which carry a foreign key into it. The '
+    "archive is # the one place a patron's record leaves the database, and it is admin # only like the "
+    "patron routes. Absent from `_REQUIRED_TABLES`: an # archive taken before patrons existed restores "
+    "with none. # Before `patrons`, whose `category_id` points at it. Absent from # "
+    "`_REQUIRED_TABLES`: an archive taken before categories restores with # every patron "
+    'uncategorised. ("patron_categories", PatronCategory), ("patrons", Patron), '
+    "# The overdue rules, current and superseded, after both their parents. # Absent from "
+    "`_REQUIRED_TABLES`: an archive taken before them restores # with no rule, so nothing is "
+    'charged. ("fee_rules", FeeRule), '
+    "# The yearly card fee rules, current and superseded, after both their # parents. Absent from "
+    "`_REQUIRED_TABLES`: an archive taken before them # restores with no card fee rule, so no card fee "
+    'is charged. ("card_fee_rules", CardFeeRule), '
+    "# Card numbers given up when a card was replaced. No foreign key and no # patron, so anywhere; "
+    "beside `patrons` because the minter reads both. # Carried so a restore still refuses a replaced "
+    "card at the desk. Absent # from `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
+    '("withdrawn_card_numbers", WithdrawnCardNumber), '
+    "# A patron's own sign in and the codes the desk handed them, after both # `patrons` and `users`. "
+    "**Carried rather than dropped**, for # `password_reset_requests`' reason: an archive already holds "
+    "every # password hash in the library, so a bcrypt hash discloses nothing new, # and a restore that "
+    "emptied these would sign every patron out of an # account the desk then has to open again. A code's "
+    "digest is keyed with # `SECRET_KEY`, which no archive carries (`patron_access.code_digest`), # so it "
+    "cannot be searched offline; a restore under the same key keeps # each invite live until its own "
+    "date, and under another key ends it. # Absent from `_REQUIRED_TABLES`, like every table added after "
+    '# `FORMAT_VERSION` 1. ("patron_accounts", PatronAccount), '
+    '("patron_codes", PatronCode), '
+    "# A patron signed in, and the counts that rest and hold a name, after # `patron_accounts`. "
+    "Carried for the same reason: a restore ends every # session by the epoch already "
+    "(`auth.patron_claims`), and one that # emptied the counts would lift every hold. "
+    '("patron_sessions", PatronSession), ("patron_sign_in_failures", PatronSignInFailure), '
+    "# What staff wrote about a patron, after `patrons` and `users`. Carried, for # the reason the record "
+    "is: a note is part of it, and the admin's export # of a patron reads it (Q133). Absent from "
+    "`_REQUIRED_TABLES`, like every # table added after `FORMAT_VERSION` 1. "
+    '("patron_notes", PatronNote), '
+    '("loans", Loan), '
+    "# One charge to one patron, after `loans`, `patrons`, both rule tables # and `users`, all of which "
+    "it names. Absent from `_REQUIRED_TABLES`: an # archive taken before fees restores with none owed. "
+    '("fees", Fee), '
+    "# One payment, then each part of a fee settled, after `fees` and # `patrons`, which they name. "
+    "Absent from `_REQUIRED_TABLES`: an archive # taken before them restores every fee owed in full. "
+    '("receipts", Receipt), ("fee_settlements", FeeSettlement), '
+    "# Money given back on a fee, after `fees`, `patrons` and `users`, which # it names. Absent from "
+    "`_REQUIRED_TABLES`: an archive taken before it # restores every found copy's payment "
+    "as due back in full. "
+    '("refunds", Refund), '
+    "# The desk's loan terms, which nothing references, after # `patron_categories`, which a category's "
+    "own terms name. Absent from # `_REQUIRED_TABLES`: an archive taken before it existed restores "
+    "with # no row, which reads as `circulation.DEFAULT_RULE`. "
+    '("loan_rules", LoanRule), '
+    "# What deleted loans left, keyed on a Book id with no foreign key, so # anywhere after `books`. "
+    "Absent from `_REQUIRED_TABLES`: an archive # taken before it existed restores with no counts. "
+    '("circulation_months", CirculationMonth), # The library statistics\' event counts, which name '
+    "no row of any other # table, so anywhere. Absent from `_REQUIRED_TABLES`: an archive taken # "
+    "before they existed restores with no counts, and counting resumes at # the restore, which "
+    '`_resume_the_count` writes as the epoch. ("tally_months", TallyMonth), ("tally_days", TallyDay), '
+    '("tally_hours", TallyHour), '
+    "# The years each patron borrowed in, after `patrons`, which it names. # Absent from "
+    "`_REQUIRED_TABLES`: an archive taken before it restores # with no year. A whole year reads "
+    "`borrower_years` wherever the # tallies' epoch is before it, so an archive carrying that epoch and "
+    "no # years reads that year short and whole; with no epoch it reads the # loans kept, partial past "
+    'them. ("borrower_years", BorrowerYear), '
+    "# The month end snapshots and their ledger: no foreign keys, so # anywhere. Absent from "
+    "`_REQUIRED_TABLES`: an archive taken before # them restores with no history, and the next tick "
+    "takes the month # just ended. The ledger travels with the rows it vouches for, or a # restored "
+    'month would be taken twice. ("snapshot_months", SnapshotMonth), ("stock_months", StockMonth), '
+    '("register_months", RegisterMonth), ("hours_months", HoursMonth), ("balance_months", BalanceMonth), '
+    "# After the loans it replaces for a digital "
+    "copy. Both parents are # inserted by here. Absent from `_REQUIRED_TABLES` for the reason # `quotes` "
+    'is: an older archive restores with no requests. ("access_requests", AccessRequest), # '
+    "After the loans and the patrons a request names. Absent from # `_REQUIRED_TABLES` for the reason "
+    '`quotes` is: an older archive restores # with no requests. ("loan_requests", LoanRequest), '
+    "# After the loan requests and the loans a pickup names. Absent from # `_REQUIRED_TABLES` for the "
+    'reason `quotes` is: an older archive # restores with no copy put aside. ("pickups", Pickup), '
+    "# After the pickups one names, the instances and the patrons. Absent from # `_REQUIRED_TABLES` for "
+    'the reason `quotes` is: an older archive # restores with nobody waiting. ("holds", Hold), ("notes", '
+    "Note), # After notes, which it is shaped after and has no relationship with. # Deliberately absent "
+    "from `_REQUIRED_TABLES`: an archive taken before # quotes existed restores with none, which is the "
+    'state it was written # in. ("quotes", Quote), # After the quotes it sits beside; both parents are '
     "inserted by here. # Absent from `_REQUIRED_TABLES` for the reason `quotes` is: an archive # taken "
-    'before highlights existed restores with none. ("highlights", Highlight), # After the highlights whose '
-    "deletions it remembers; its only foreign # key is `users`. An archive that left it out would restore a "
-    "library # whose next import brings back every highlight a member deleted. # Absent from "
-    '`_REQUIRED_TABLES` for the reason `quotes` is. ("deleted_highlights", DeletedHighlight), # After the '
-    "quotes, which it sits beside for the same reason: its only # foreign key is `books`, which is long "
-    "since inserted by here. # # **Uncapped on restore, like every other table here.** # "
-    "`MAX_DIGITAL_REFERENCES_PER_BOOK` binds the two writers that add to a # library; this one reinstates a "
-    "whole database rather than adding to # one, and refusing rows would produce a restore that silently "
-    "differs # from the archive. The same bargain `classifications` records. # # Absent from "
-    "`_REQUIRED_TABLES` for the reason `quotes` is: an archive # taken before this table existed restores "
-    'with no references, which is # the state it was written in. ("digital_references", DigitalReference), '
-    "# Beside the file references, which it hangs off the same parent as and # sits in the same position "
-    "relative to: `books` is long since inserted # by here. A different claim about the same Book: a "
-    "reference says where # a file is and this says what a store calls the edition. # # **Here on the day "
-    "the table was created**, because the identical # omission for `author_aliases` was silent for months "
-    "and cost a restore # that produced perfectly intact books with every merge undone. # "
-    "`test_holds_every_table` reads the manifest against the metadata, so a # table left out of this tuple "
-    "now fails rather than waiting to be # noticed after a restore. # # **Uncapped on restore, like every "
-    "other table here.** # `MAX_IDENTIFIERS_PER_BOOK` binds the two writers that add to a # library; this "
-    "one reinstates a whole database rather than adding to # one, and refusing rows would produce a restore "
-    "that silently differs # from the archive. # # Absent from `_REQUIRED_TABLES` for the reason "
-    "`digital_references` is: # an archive taken before this table existed restores with none, which # is "
-    'the state it was written in. ("book_identifiers", BookIdentifier), # Beside the identifiers, the other '
-    "catalogue fact hanging off a Book. # Absent from `_REQUIRED_TABLES` for their reason: an archive taken "
-    '# before this table existed restores with none. ("online_links", OnlineLink), # The author merge '
-    "decisions. Its only foreign key is `users`, which is # first in this tuple, so it could sit anywhere "
-    "after that; it is here # beside the other tables that hold what members decided rather than # what the "
-    "catalogue says. # # **It was missing until 2026-08-26**, and the symptom was silent: a # restore "
-    "produced a library where every merged author had split back # into its spellings, with the books "
-    "themselves perfectly intact, # because the merges were never written to `books` in the first place. # "
-    'Nothing errored, and `docs/data-model.md` called this "the one stored # table in the feature" the '
-    "whole time. `test_holds_every_table` now # asserts that the archive's **manifest** carries every table "
-    "in the # metadata, so the next one cannot be forgotten the same way. The # manifest rather than this "
-    "tuple, because `book_tags` is in the # manifest and deliberately not here: it has no model of its own "
-    "and is # read straight from the table. # # Absent from `_REQUIRED_TABLES` for the reason `quotes` and "
-    "# `classifications` are: an archive written before this restores with # no aliases, which is the state "
-    'it was written in. ("author_aliases", AuthorAlias), # Beside the aliases, which it is keyed the same '
-    "way as and shares its # only foreign key with. A different claim about the same spelling: an # alias "
-    "says who two names mean and this says which record in an # external file one of them is. # # **Here on "
-    "the day the table was created**, because the identical # omission for `author_aliases` was silent for "
-    "months: a restore # produced a library whose books were perfectly intact and whose author # decisions "
-    "had all vanished. `test_holds_every_table` reads the # manifest against the metadata, so a table left "
-    "out of this tuple now # fails rather than waiting to be noticed after a restore. # # Absent from "
-    "`_REQUIRED_TABLES` for the reason `author_aliases` is: an # archive written before this restores with "
-    'none, which is the state it # was written in. ("author_identifiers", AuthorIdentifier), # The '
-    "catalogue roster as rows. No foreign key of its own, so its # position here is free; beside `settings` "
-    "because it is the same kind # of thing, a library wide configuration rather than anybody's data. # # "
-    "**Here on the day the table was created**, for the reason the comment # above gives, and with one "
-    "difference worth stating: nothing reads # these rows at runtime, so losing them costs no lookup. What "
-    "it costs # is #130, which is the ticket that puts them on a screen, and # "
-    "`main.seed_catalogue_targets` refills them on the next start anyway. # The reason to be in this tuple "
-    "regardless is that an archive is # supposed to hold the library, and a row a household has edited is # "
-    "theirs the moment #130 ships. # # Absent from `_REQUIRED_TABLES` for the reason `author_identifiers` "
-    "is: # an archive written before this restores with none, which is the state # it was written in. "
-    '("catalogue_targets", CatalogueTarget), # The sealed catalogue logins, straight after the rows they '
-    "hang off. # No foreign key between them, so the position is free; here because # reading one without "
-    "the other is meaningless. # # **This is the table that makes the archive safe to hand around, and # "
-    "the one that makes a restore onto a new machine incomplete.** The # column holds ciphertext and the "
-    "key is never in the database, so # `endpaper.json` carries a credential nobody can use without a key "
-    "the # archive does not contain. That is the whole design and it is strictly # better than the "
-    "plaintext this feature started as. # # **The same property is the trap on a machine nobody "
-    "administers.** A # restore onto a new laptop, or onto the same one after a reinstall, # brings these "
-    "rows back unreadable unless the person still has the # recovery phrase: the key lives in that "
-    "machine's keychain or in a file # under `DATA_DIR`, and neither travels in the zip. \"Keep your key "
-    'safe" # is not a plan for somebody who double clicked an installer, which is # why the phrase exists '
-    "at all and why the settings screen says this # beside the field rather than only here. `RestoreResult` "
-    "counts these # rows for the reason it counts `author_aliases`: silently restoring # none leaves a "
-    "library whose sources look configured and answer with an # authentication error. # # Absent from "
-    "`_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1: an archive written before this "
-    'restores with none, # which is the state it was written in. ("catalogue_credentials", '
-    "CatalogueCredential), # The household's own OPDS servers, after the credential table their # "
-    "`credential_key` points into. No foreign key in either direction, so # the position is free; here "
-    "because the two are read together. # # **The address is the library's and the login is not in this "
-    "row**, so # this table restores usefully where `catalogue_credentials` restores # unreadable: somebody "
-    "who moves to a new machine gets their servers # back and types the passwords again, which is the same "
-    "bargain the # comment above describes and a better one than losing the addresses # too. # # **An "
-    "orphaned envelope is the failure this ordering does not # prevent**, and it does not need to: an "
-    "archive holding a credential # whose server row is gone leaves a row `credentials.unreadable_sources` "
-    "# reports and `DELETE /api/settings/catalogue-sources/{source}/credential` # removes, which is exactly "
-    "why that route deliberately does not check # the roster. # # Absent from `_REQUIRED_TABLES`, like "
+    'before highlights existed restores with none. ("highlights", Highlight), # After the highlights '
+    "whose deletions it remembers; its only foreign # key is `users`. An archive that left it out would "
+    "restore a library # whose next import brings back every highlight a member deleted. # Absent from "
+    '`_REQUIRED_TABLES` for the reason `quotes` is. ("deleted_highlights", DeletedHighlight), # After '
+    "the quotes, which it sits beside for the same reason: its only # foreign key is `books`, which is "
+    "long since inserted by here. # # **Uncapped on restore, like every other table here.** # "
+    "`MAX_DIGITAL_REFERENCES_PER_BOOK` binds the two writers that add to a # library; this one "
+    "reinstates a whole database rather than adding to # one, and refusing rows would produce a restore "
+    "that silently differs # from the archive. The same bargain `classifications` records. # # Absent "
+    "from `_REQUIRED_TABLES` for the reason `quotes` is: an archive # taken before this table existed "
+    'restores with no references, which is # the state it was written in. ("digital_references", '
+    "DigitalReference), # After the file references, under the same parent, and after `users`, # which "
+    "the attestation names. The store's files are not in the archive: # the operator backs up the store. "
+    'Absent from `_REQUIRED_TABLES` for the # reason `quotes` is. ("digital_copies", DigitalCopy), '
+    "# After `books` and `users`, which it names. A loan's place is read # against the clock, so a "
+    "restored loan past its end is expired with # nothing to run. Absent from `_REQUIRED_TABLES` for the "
+    'reason `quotes` is. ("digital_loans", DigitalLoan), '
+    "# Beside the file references, which it hangs off the same parent as and # sits "
+    "in the same position relative to: `books` is long since inserted # by here. A different claim about "
+    "the same Book: a reference says where # a file is and this says what a store calls the edition. # # "
+    "**Here on the day the table was created**, because the identical # omission for `author_aliases` "
+    "was silent for months and cost a restore # that produced perfectly intact books with every merge "
+    "undone. # `test_holds_every_table` reads the manifest against the metadata, so a # table left out "
+    "of this tuple now fails rather than waiting to be # noticed after a restore. # # **Uncapped on "
+    "restore, like every other table here.** # `MAX_IDENTIFIERS_PER_BOOK` binds the two writers that add "
+    "to a # library; this one reinstates a whole database rather than adding to # one, and refusing rows "
+    "would produce a restore that silently differs # from the archive. # # Absent from "
+    "`_REQUIRED_TABLES` for the reason `digital_references` is: # an archive taken before this table "
+    'existed restores with none, which # is the state it was written in. ("book_identifiers", '
+    "BookIdentifier), # Beside the identifiers, the other catalogue fact hanging off a Book. # Absent "
+    "from `_REQUIRED_TABLES` for their reason: an archive taken # before this table existed restores "
+    'with none. ("online_links", OnlineLink), # The rows naming a book\'s further images. The files ride '
+    "in the # archive's covers beside the shelf covers (`cover_store.files` lists # both), so a restore "
+    "writes each back under the name its row gives. # Absent from `_REQUIRED_TABLES` for the links' "
+    'reason: an archive taken # before this table existed restores with none. ("cover_images", '
+    "CoverImage), # A harvest's suggestions, settled ones included, since those are what # stops the "
+    "next run raising them again. After both parents, `books` # and `harvests`. Absent from "
+    "`_REQUIRED_TABLES` for the links' reason. "
+    '("pending_headings", PendingHeading), # The author merge decisions. Its only foreign key is '
+    "`users`, which is # first in "
+    "this tuple, so it could sit anywhere after that; it is here # beside the other tables that hold "
+    "what members decided rather than # what the catalogue says. # # **It was missing until "
+    "2026-08-26**, and the symptom was silent: a # restore produced a library where every merged author "
+    "had split back # into its spellings, with the books themselves perfectly intact, # because the "
+    "merges were never written to `books` in the first place. # Nothing errored, and "
+    '`docs/data-model.md` called this "the one stored # table in the feature" the whole time. '
+    "`test_holds_every_table` now # asserts that the archive's **manifest** carries every table in the # "
+    "metadata, so the next one cannot be forgotten the same way. The # manifest rather than this tuple, "
+    "because `book_tags` is in the # manifest and deliberately not here: it has no model of its own and "
+    "is # read straight from the table. # # Absent from `_REQUIRED_TABLES` for the reason `quotes` and # "
+    "`classifications` are: an archive written before this restores with # no aliases, which is the "
+    'state it was written in. ("author_aliases", AuthorAlias), # Beside the aliases, which it is keyed '
+    "the same way as and shares its # only foreign key with. A different claim about the same spelling: "
+    "an # alias says who two names mean and this says which record in an # external file one of them is. "
+    "# # **Here on the day the table was created**, because the identical # omission for "
+    "`author_aliases` was silent for months: a restore # produced a library whose books were perfectly "
+    "intact and whose author # decisions had all vanished. `test_holds_every_table` reads the # manifest "
+    "against the metadata, so a table left out of this tuple now # fails rather than waiting to be "
+    "noticed after a restore. # # Absent from `_REQUIRED_TABLES` for the reason `author_aliases` is: an "
+    "# archive written before this restores with none, which is the state it # was written in. "
+    '("author_identifiers", AuthorIdentifier), # A library\'s overlays on seeded sources, and the '
+    "history of every # source configuration change (owner, Q215: carried in the backup). No # foreign "
+    "key on either, so the position is free. Absent from # `_REQUIRED_TABLES`: an archive written before "
+    "them restores with # none, which is the state it was written in. "
+    '("catalogue_target_forks", CatalogueTargetFork), ("catalogue_roster_events", CatalogueRosterEvent), '
+    "# The sealed catalogue logins. No foreign key into the catalogue rows # they hang off, so the "
+    "position is free. # # "
+    "**This is the table that makes the archive safe to hand around, and # the one that makes a restore "
+    "onto a new machine incomplete.** The # column holds ciphertext and the key is never in the "
+    "database, so # `endpaper.json` carries a credential nobody can use without a key the # archive does "
+    "not contain. That is the whole design and it is strictly # better than the plaintext this feature "
+    "started as. # # **The same property is the trap on a machine nobody administers.** A # restore onto "
+    "a new laptop, or onto the same one after a reinstall, # brings these rows back unreadable unless "
+    "the person still has the # recovery phrase: the key lives in that machine's keychain or in a file # "
+    'under `DATA_DIR`, and neither travels in the zip. "Keep your key safe" # is not a plan for somebody '
+    "who double clicked an installer, which is # why the phrase exists at all and why the settings "
+    "screen says this # beside the field rather than only here. `RestoreResult` counts these # rows for "
+    "the reason it counts `author_aliases`: silently restoring # none leaves a library whose sources "
+    "look configured and answer with an # authentication error. # # Absent from `_REQUIRED_TABLES`, like "
     "every table added after # `FORMAT_VERSION` 1: an archive written before this restores with none, # "
-    'which is the state it was written in. ("opds_servers", OpdsServer), # The password reset requests, '
-    "whose only foreign key is `users`, first # in this tuple. Here rather than beside the other per member "
-    "tables # because it is not about the catalogue at all: it is the record of who # approved a member's "
-    "way back into their account, which is the half of # that flow the member reads. # # **Carried rather "
-    "than dropped**, and the pending rows come with it. An # archive already holds every password hash in "
-    "the library, so a hash of # a code that stops working within the hour discloses nothing new, and a # "
-    "restore that silently emptied this table would take away the record a # member is entitled to read "
-    'back. # # **This module is the exception to "only a member starts a reset", and # it is named at every '
-    "site that states the rule.** `restore` writes # these rows through `table.insert()` from the archive, "
-    "so an archive # can carry an approved request. That widens nothing: a restore replaces # every "
-    "password hash in the library in the same transaction, so # whoever can hand one to this route already "
-    "holds every account. # # Absent from `_REQUIRED_TABLES`, like every table added after # "
-    '`FORMAT_VERSION` 1. ("password_reset_requests", PasswordResetRequest), # Members\' own logins '
-    "elsewhere, sealed. Its only foreign key is # `users`. **Carried for `catalogue_credentials`' reason "
-    "and with its # cost**: the archive holds ciphertext and never the key, so a restore # onto a machine "
-    "without that key brings each token back unreadable, # and its member enters it again on their account "
-    "page. Absent from # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
-    '("member_logins", MemberLogin), ("settings", Setting), ) )'
+    'which is the state it was written in. ("catalogue_credentials", CatalogueCredential), # The '
+    "household's own OPDS servers, after the credential table their # `credential_key` points into. No "
+    "foreign key in either direction, so # the position is free; here because the two are read together. "
+    "# # **The address is the library's and the login is not in this row**, so # this table restores "
+    "usefully where `catalogue_credentials` restores # unreadable: somebody who moves to a new machine "
+    "gets their servers # back and types the passwords again, which is the same bargain the # comment "
+    "above describes and a better one than losing the addresses # too. # # **An orphaned envelope is the "
+    "failure this ordering does not # prevent**, and it does not need to: an archive holding a "
+    "credential # whose server row is gone leaves a row `credentials.unreadable_sources` # reports and "
+    "`DELETE /api/settings/catalogue-sources/{source}/credential` # removes, which is exactly why that "
+    "route deliberately does not check # the roster. # # Absent from `_REQUIRED_TABLES`, like every "
+    "table added after # `FORMAT_VERSION` 1: an archive written before this restores with none, # which "
+    'is the state it was written in. ("opds_servers", OpdsServer), # The password reset requests, whose '
+    "only foreign key is `users`, first # in this tuple. Here rather than beside the other per member "
+    "tables # because it is not about the catalogue at all: it is the record of who # approved a "
+    "member's way back into their account, which is the half of # that flow the member reads. # # "
+    "**Carried rather than dropped**, and the pending rows come with it. An # archive already holds "
+    "every password hash in the library, so a hash of # a code that stops working within the hour "
+    "discloses nothing new, and a # restore that silently emptied this table would take away the record "
+    'a # member is entitled to read back. # # **This module is the exception to "only a member starts a '
+    'reset", and # it is named at every site that states the rule.** `restore` writes # these rows '
+    "through `table.insert()` from the archive, so an archive # can carry an approved request. That "
+    "widens nothing: a restore replaces # every password hash in the library in the same transaction, so "
+    "# whoever can hand one to this route already holds every account. # # Absent from "
+    '`_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. ("password_reset_requests", '
+    "PasswordResetRequest), # Joined scanning stations. Foreign keys to `users` only. Carried so # the "
+    "admin's list can name what a restore ended; inert, because the # restore moves the token epoch, "
+    "which kills every station token and # every code still showing (`stations.redeem` refuses an old "
+    "epoch). # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. "
+    '("stations", Station), '
+    "# Devices waiting for an admin to type their code. No foreign key. # Carried for the table's sake "
+    "and inert, as `stations` is: the # restore moves the token epoch, and `stations.waiting` and # "
+    "`stations.answer` refuse an ask from an earlier one. Absent from # `_REQUIRED_TABLES`, like every "
+    'table added after `FORMAT_VERSION` 1. ("device_asks", DeviceAsk), '
+    "# Printers declared on a station. A foreign key to `stations` only, so # after it. Carried so a "
+    "restore keeps what an admin named and loaded; # inert while its station is, which the restore ends "
+    "with the epoch. # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` "
+    '1. ("printers", Printer), '
+    "# The proxies allowed to ask the patron validation door. No foreign # key. Carried with the "
+    "digest of each secret, so a restore keeps every # proxy answering without a new secret in its "
+    "configuration; the digest # opens nothing, since the door compares a presented secret against "
+    "it. # Absent from `_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. "
+    '("validation_callers", ValidationCaller), '
+    "# Stocktakes and the codes scanned during an open one. Foreign keys to # `users`, `collections` and "
+    "to each other, so after `stations` and in # this order. A sighting stores a code, never a book id, "
+    "so nothing # here depends on `books`. Absent from `_REQUIRED_TABLES`, like every # table added "
+    'after `FORMAT_VERSION` 1. ("stocktakes", Stocktake), ("stocktake_sightings", StocktakeSighting), '
+    "# Members' own logins elsewhere, sealed. Its only foreign key is # `users`. "
+    "**Carried for `catalogue_credentials`' reason and with its # cost**: the archive holds ciphertext "
+    "and never the key, so a restore # onto a machine without that key brings each token back "
+    "unreadable, # and its member enters it again on their account page. Absent from # "
+    '`_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. ("member_logins", '
+    "MemberLogin), # The records a harvester was told have gone. No foreign key, by design: # a "
+    "tombstone outlives its Book. Carried so a restore keeps telling a # harvester what it told it "
+    "before, and `harvest.wholesale` adds one for # every record the restore itself takes away. Absent "
+    'from # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. ("oai_tombstones", '
+    "OaiTombstone), "
+    "# The local copy of each subject vocabulary, which could be fetched # again and is carried "
+    "anyway (owner, 2026-11-20): a restore onto a # machine with no route to the DNB or id.loc.gov "
+    "still answers every # lookup, and the copy is the release the library catalogued against # "
+    "rather than whatever the source publishes on the day of the restore. # # **What it costs is "
+    "size**: both vocabularies loaded are of the order # of a million label rows, so "
+    "`vocabulary_labels` is in `_LINES` and is # never held whole. Rows of a load in progress ride "
+    "too, and the next # load of that vocabulary removes them. No foreign key either way, so # the "
+    "position is free. Absent from `_REQUIRED_TABLES`, like every table # added after "
+    '`FORMAT_VERSION` 1. ("vocabulary_copies", '
+    'VocabularyCopy), ("vocabulary_labels", VocabularyLabel), '
+    '("settings", Setting), ) )'
 )
 
 # ── The allowlist, and how to add to it ──────────────────────────────────────
@@ -733,7 +959,7 @@ ARCHIVE_TABLES_DECLARATION: Final = (
 # |---|---|---|
 # | 1 | any chain rooted at `Shelf.select()` | no join at all: `FROM books, classifications` |
 # | 2 | ...that also joins the table | `join(Classification, Tag.id == Book.id)` |
-# | 3 | ...whose onclause names `Book` | `join(Classification, Classification.book_id == Tag.id)` |
+# | 3 | ...whose onclause names `Book` | `join(Classification, Classification.instance_id == Tag.id)` |
 # | 4 | ...and names the entity too | `join(Classification, Classification.id == Book.id)` |
 # | 5 | ...and names its foreign key | `!=`, `>`, `or_(...)` and three more |
 #
@@ -858,12 +1084,99 @@ ARCHIVE_TABLES_DECLARATION: Final = (
 # Keyed by module, one entry per statement, and the count comes from `len()` so
 # a reason and a count cannot drift apart.
 BOOK_OWNED_READERS = {
+    "analytics.py": [
+        (
+            'return ( ("unnumbered", Book.accession.is_(None) & Book.existing_number.is_(None)), '
+            '("unlabelled", spine.is_(None)), ("unclassified", ~Instance.classifications.any()), '
+            '("unshelved", func.coalesce(func.trim(Book.location), "") == ""), )',
+            "builds the processing backlog's clauses, which `_processing_backlog` reads only through "
+            "`_stock`, the library's shelf, so a private Book is not on it. Each clause is summed to one "
+            "count of copies; no heading, number or other value of `classifications` leaves it.",
+        ),
+        (
+            "on_a_carrier = Instance.classifications.any(Classification.kind == HeadingKind.CARRIER)",
+            "builds `_physical`'s clause, whether a copy's title cites a carrier heading, which "
+            "`_processing_backlog` reads only through `_stock`, the library's shelf, so a private Book "
+            "is not on it. It narrows a count; no heading leaves it.",
+        ),
+        (
+            'return ( ("isbn", _blank(Instance.isbn)), ("author", _blank(Instance.author)), '
+            '("year", Instance.year.is_(None)), ("language", _blank(Instance.language)), '
+            '("cover", _blank(Instance.cover_url)), '
+            '("subject", _blank(Instance.categories) & ~Instance.classifications.any()), '
+            '("description", _blank(Instance.description)), )',
+            "builds CAT1's clauses, which `_missing_fields` reads only through `_stock`, the library's "
+            "shelf less what `_for_the_reader` hides, so a private Book is not on it. Each clause is "
+            "counted to a number of titles; no value of a record leaves it.",
+        ),
+        (
+            "rows = ( _stock(ask) .select(Instance.record_origin, "
+            "func.count(func.distinct(Book.instance_id))) "
+            ".group_by(Instance.record_origin) .all() )",
+            "starts at `_stock`, so it counts only titles a library copy the reader may count holds. The "
+            "origins are a closed enum, folded into CAT2's kinds before they leave; no value typed on a "
+            "record does.",
+        ),
+        (
+            "edited, titles = ( _stock(ask) .select( _titles_where(Instance.record_modified_here.is_(True)), "
+            "func.count(func.distinct(Book.instance_id)), ) .one() )",
+            "starts at `_stock`, so a private Book is not on it, and returns two counts of titles.",
+        ),
+        (
+            "headings, titles = ( _stock(ask) .select( func.count(func.distinct(PendingHeading.id)), "
+            "func.count(func.distinct(PendingHeading.instance_id)), ) "
+            ".join(PendingHeading, PendingHeading.instance_id == Book.instance_id) "
+            ".filter(PendingHeading.settled_at.is_(None)) .one() )",
+            "starts at `_stock` and joins outward to the headings of the titles its copies hold, so a "
+            "heading only a private Book's title carries is not reached. It returns two counts; no "
+            "heading leaves it.",
+        ),
+        (
+            "return or_(Classification.kind.is_(None), Classification.kind != HeadingKind.CARRIER)",
+            "builds CAT7's clause, which `_classification_coverage` reads only inside its two "
+            "statements, each started at `_stock`. It narrows a count; no heading leaves it.",
+        ),
+        (
+            "schemes = ( _stock(ask) .select(Classification.scheme, "
+            "func.count(func.distinct(Book.instance_id))) "
+            ".join(Classification, Classification.instance_id == Book.instance_id) .filter(_classifying()) "
+            ".group_by(Classification.scheme) .order_by(Classification.scheme) .all() )",
+            "publishes scheme codes with a count of titles, the index shape this pass exists for, but "
+            "starts at `_stock` and joins outward from its copies: a scheme only a private Book's title "
+            "is classified under, or for a member one only a restricted copy's is, is not listed.",
+        ),
+        (
+            "anywhere = ( _stock(ask) .select(func.count(func.distinct(Book.instance_id))) "
+            ".filter(Instance.classifications.any(_classifying())) .scalar() )",
+            "starts at `_stock`, so a private Book is not on it, and returns one count of titles.",
+        ),
+        (
+            'return ( ("published_0_4", Instance.year >= year - 4), '
+            '("published_5_9", Instance.year.between(year - 9, year - 5)), '
+            '("published_10_19", Instance.year.between(year - 19, year - 10)), '
+            '("published_20_plus", Instance.year <= year - 20), '
+            '("published_unknown", Instance.year.is_(None)), '
+            '("added_under_1", Book.added_at >= added[0]), '
+            '("added_1_4", (Book.added_at < added[0]) & (Book.added_at >= added[1])), '
+            '("added_5_9", (Book.added_at < added[1]) & (Book.added_at >= added[2])), '
+            '("added_10_plus", Book.added_at < added[2]), )',
+            "builds COL6's clauses, which `_stock_age` reads only through `_stock`, the library's shelf "
+            "less what `_for_the_reader` hides, so a private Book is not on it. Each clause is summed to "
+            "one count of copies; no year leaves it.",
+        ),
+    ],
     "backup.py": [
         (
             ARCHIVE_TABLES_DECLARATION,
             "a declaration, run once at import: the archive's table list, pairing each name with its model "
             "and its `Table`. It reads no row. `build_archive` and `restore` read and write these tables "
             "through the runtime bound columns `INDIRECT_READERS` names, and both are admin only.",
+        ),
+        (
+            "if table.name == Instance.__tablename__: for name in BLANK_IS_NULL: if name in parsed: "
+            "parsed[name] = blank_as_none(parsed[name])",
+            "a comparison of the table being restored with the name of `instances`, to null a blank in the "
+            "archive row in hand. No statement is issued.",
         ),
         (
             'manifest["tables"]["book_tags"] = [dict(row._mapping) for row in '
@@ -875,9 +1188,62 @@ BOOK_OWNED_READERS = {
             "above as the third way past a viewer.",
         ),
         (
+            "described = Base.metadata.tables[Instance.__tablename__]",
+            "names the `instances` table, to clean a pre split archive's book rows by its columns and to "
+            "know which columns move off them. It reads no row.",
+        ),
+        (
+            'for instance in _objects(tables.get("instances") or []): '
+            'instance["isbn"] = isbn_of.get(instance.get("id"))',
+            "a lookup in the uploaded archive, not the database: the restore gives each archived instance "
+            "the ISBN `move_isbn` chose for it. It reads no row of the database, and `restore` is admin "
+            "only.",
+        ),
+        (
+            'tables["cover_images"] = _further_images(tables.get("cover_images") or [], images, renamed)',
+            "a lookup in the uploaded archive, not the database: a pre cover archive's further images, "
+            "with those `move_cover` adds for a losing file whose bytes differ appended. It reads no row "
+            "of the database, and `restore` is admin only.",
+        ),
+        (
+            'for instance in _objects(tables.get("instances") or []): '
+            'instance["cover_url"] = cover_of.get(instance.get("id"))',
+            "a lookup in the uploaded archive, not the database: the restore gives each archived instance "
+            "the cover `move_cover` chose for it. It reads no row of the database, and `restore` is admin "
+            "only.",
+        ),
+        (
+            'if tables.get("instances") or not all(_readable_before_the_split(row) for row in books): '
+            'raise RestoreError( "This backup was taken before copies of a book shared one description, '
+            'and a book" " in it cannot be read: it names an instance, or its id, title, copy group or '
+            'adder" " is not what a backup writes. Nothing was changed." )',
+            "a lookup in the uploaded archive, not the database: whether a pre split archive also carries "
+            "instances, to refuse what the converter cannot read. Nothing is returned but the refusal, and "
+            "`restore` is admin only.",
+        ),
+        (
+            'for instance in _objects(tables.get("instances") or []): '
+            "if not _names_a_typed_catalogue_held(instance, held): "
+            'instance["record_typed_catalogue"] = None',
+            "a lookup in the uploaded archive, not the database: the restore nulls each archived instance's "
+            "typed catalogue that `added.named` would not have stored. It reads no row of the database, and "
+            "`restore` is admin only.",
+        ),
+        (
+            "db.execute(delete(Base.metadata.tables[Instance.__tablename__]).where(Instance.id.in_(orphans)))",
+            "a write: the restore deletes the instances `shelf.instances_no_item_holds` named, those no "
+            "restored item holds. It reads nothing and returns nothing, and `restore` is admin only.",
+        ),
+        (
             "db.execute(delete(book_tags))",
             "a write: a restore empties the association table before it inserts the archive's rows. It "
             "publishes nothing, and `restore` is admin only.",
+        ),
+        (
+            'rows = classification_schemes.restorable(rows, tables.get("classifications") or [])',
+            "a lookup in the uploaded archive, not the database: the restore hands the archive's headings "
+            "to `restorable`, which reads only the scheme code each quotes, to add a row for a code no "
+            "scheme row carries. Nothing is returned to a caller, and `restore` is admin only.",
         ),
         (
             'associations = tables.get("book_tags") or []',
@@ -934,6 +1300,39 @@ BOOK_OWNED_READERS = {
             "the argument and so part of the key**: every row it reads is "
             "deleted or repointed on the spot, so this is a write that reads "
             "its own targets rather than a query with an audience.",
+        ),
+    ],
+    "database.py": [
+        (
+            '_HOLD_THE_INSTANCES: Final = ( "SELECT b.id, i.id FROM instances i '
+            'JOIN books b ON b.instance_id = i.id " '
+            '"WHERE b.id IN :books ORDER BY i.id FOR NO KEY UPDATE OF i" )',
+            "the ceiling lock's first statement: the instances of Books the caller already resolved, "
+            "locked through them. It returns each Book's id and its instance's id, and no column of "
+            "a description.",
+        ),
+        (
+            '_HOLD_INSTANCES: Final = ( "SELECT id FROM instances WHERE id IN :instances " '
+            '"OR id IN (SELECT instance_id FROM books WHERE id IN :books) ORDER BY id FOR NO KEY UPDATE" )',
+            "the instance lock a flush, a stamp, a followed bulk statement and the bulk door take, on "
+            "instance and Book ids their caller already names. It returns instance ids and no column of a "
+            "description.",
+        ),
+    ],
+    "digital_copies.py": [
+        (
+            "query = Shelf.seen_by(db, viewer_id).select(DigitalCopy).join(DigitalCopy, DigitalCopy.book_id "
+            "== Book.id)",
+            "the admin's listing of lendable files, rooted at `Shelf.seen_by` and joined outward from "
+            "`books`, so a file is listed only where its Book is on the viewer's shelf. "
+            "`tests/test_digital_copies.py::TestTheListingIsTheViewersShelf` runs it against another "
+            "member's private Book.",
+        ),
+        (
+            "rows = ( query.options(joinedload(DigitalCopy.attested_by)) .order_by(DigitalCopy.book_id) "
+            ".offset(offset) .limit(limit) .all() )",
+            "pages the Shelf rooted query of the entry above; loading the attesting user and ordering "
+            "narrow nothing and widen nothing.",
         ),
     ],
     "disclosure.py": [
@@ -1063,64 +1462,125 @@ BOOK_OWNED_READERS = {
     ],
     "folding.py": [
         (
-            "TRANSFERS: Final[tuple[_Transfer, ...]] = ( _Transfer(_table(book_tags.name), _union_tags), # "
-            "Two rows for one Book often carry the same DDC number, and # "
-            "`uq_classifications_book_scheme_number` would refuse the second on the # flush. Left out, the "
-            "cascade on the loser's deletion takes them and a # merge silently drops the provenance of the "
-            "row that lost. _Transfer( _table(Classification.__tablename__), _deduplicated( Classification, "
-            "held=lambda book: book.classifications, key=lambda row: "
-            "(ClassificationScheme(row.scheme).value, row.number), ceiling=MAX_CLASSIFICATIONS_PER_BOOK, "
-            "absorb=_absorb_heading, ), ), # Notes carry their own history. A merge repoints every one of "
-            "them whatever # its author or its visibility: a rule that skipped a private note here # would "
-            "not hide it, it would delete it. _Transfer(_table(Note.__tablename__), "
-            "_moves_wholesale(Note)), # Quotes move with the notes, or the cascade destroys passages "
-            "somebody # typed out by hand. Page numbers travel unchanged and may now describe a # different "
-            "printing, which is the standing cost of merging two rows that # were two editions: the "
-            "alternative is refusing the merge. _Transfer(_table(Quote.__tablename__), "
-            "_moves_wholesale(Quote)), # Highlights move whatever their author or sharing, as notes do: a "
-            "rule # that skipped a private one would delete it. Nothing to resolve, because # "
-            "`uq_highlights_member_source_key` does not name the Book. Unlike notes, # each moved one is "
-            "private again: see `_carry_highlights`. _Transfer(_table(Highlight.__tablename__), "
-            "_carry_highlights), # `uq_digital_references_location` would refuse the flush where the keeper "
-            "# and a loser were catalogued from the same file, which is the **likely** # case rather than "
-            "an edge: two rows for one Book are commonly two imports # of one library. A repeat is dropped "
-            "after it gives the survivor what one # more look at that location may write: see "
-            "`file_references.absorb`. _Transfer( _table(DigitalReference.__tablename__), _deduplicated( "
-            "DigitalReference, held=lambda book: book.digital_references, key=lambda row: (row.root_label, "
-            "row.relative_path), ceiling=MAX_DIGITAL_REFERENCES_PER_BOOK, absorb=file_references.absorb, ), "
-            "), # **Only an exact repeat is a duplicate here**, which is the difference from # the headings "
-            "above and the whole reason `uq_book_identifiers_book_scheme_value` # carries the value. Two "
-            "Kindle entries a Member declared the same Book carry # two ASINs and both survive: that is the "
-            "merge saying which editions were # folded together, where keying on the scheme alone would "
-            "have made it an # `IntegrityError` instead of a fact. # # **A loser's `calibre_uuid` row is "
-            "dropped like any other at the ceiling**, so # a keeper already carrying eight identifiers "
-            "loses the uuid a re-import is # recognised by, and that record would be added once more. Not "
-            "given a # preference, because keeping it means deleting one of the keeper's stored # rows "
-            "instead, which is a loss of a fact too; the drop is logged. _Transfer( "
-            "_table(BookIdentifier.__tablename__), _deduplicated( BookIdentifier, held=lambda book: "
-            "book.identifiers, key=lambda row: (BookIdentifierScheme(row.scheme).value, row.value), "
-            "ceiling=MAX_IDENTIFIERS_PER_BOOK, ), ), # Two rows for one Book imported from one MARC file "
-            "carry the same links, # and `uq_online_links_book_url` would refuse the flush. A repeat URL is "
-            "# dropped; its text and relation are the same record's. _Transfer( "
-            "_table(OnlineLink.__tablename__), _deduplicated( OnlineLink, held=lambda book: "
-            "book.online_links, key=lambda row: row.url, ceiling=MAX_ONLINE_LINKS_PER_BOOK, ), ), "
-            "_Transfer(_table(Loan.__tablename__), _carry_loans), # Requests carry no uniqueness, so every "
-            "row travels. Two open requests # from one member can result, which the holder answers like any "
-            "other. _Transfer(_table(AccessRequest.__tablename__), _moves_wholesale(AccessRequest)), # "
-            "Progress carries no uniqueness, so unlike the reading records below there # is nothing to "
-            "resolve: two Members' readings of what turned out to be one # Book are two histories of one "
-            "Book. _Transfer(_table(ReadingProgress.__tablename__), _moves_wholesale(ReadingProgress)), "
-            "_Transfer(_table(reading.RECORDS_TABLE), _carry_reading_records), # A device's document names "
-            "the file, not the Book, so the link follows the # Book that survives and nothing collides: the "
-            "key is the member and the # document, which a merge does not touch. "
-            "_Transfer(_table(KosyncDocument.__tablename__), _moves_wholesale(KosyncDocument)), # Which "
-            "Book a member's Readwise book is follows the Book that survives, # for the KOReader document's "
-            "reason: the key is the member and Readwise's # own book id, which a merge does not touch. "
-            "_Transfer(_table(ReadwiseBook.__tablename__), _moves_wholesale(ReadwiseBook)), "
-            "_Transfer(_table(custom_fields.VALUES_TABLE), _carry_custom_field_values), )",
-            "a declaration, run once at import: the merge policy per child table. It reads no row. Every "
-            "read a policy makes is bounded to the Books being folded, which "
+            "TRANSFERS: Final[tuple[_Transfer, ...]] = ( _Transfer(_table(book_tags.name), _union_tags), # N"
+            "otes carry their own history. A merge repoints every one of them whatever # its author or its v"
+            "isibility: a rule that skipped a private note here # would not hide it, it would delete it. _Tr"
+            "ansfer(_table(Note.__tablename__), _moves_wholesale(Note)), # Quotes move with the notes, or th"
+            "e cascade destroys passages somebody # typed out by hand. Page numbers travel unchanged and may"
+            " now describe a # different printing, which is the standing cost of merging two rows that # wer"
+            "e two editions: the alternative is refusing the merge. _Transfer(_table(Quote.__tablename__), _"
+            "moves_wholesale(Quote)), # Highlights move whatever their author or sharing, as notes do: a rul"
+            "e # that skipped a private one would delete it. Nothing to resolve, because # `uq_highlights_me"
+            "mber_source_key` does not name the Book. Unlike notes, # each moved one is private again: see `"
+            "_carry_highlights`. _Transfer(_table(Highlight.__tablename__), _carry_highlights), # `uq_digita"
+            "l_references_location` would refuse the flush where the keeper # and a loser were catalogued fr"
+            "om the same file, which is the **likely** # case rather than an edge: two rows for one Book are"
+            " commonly two imports # of one library. A repeat is dropped after it gives the survivor what on"
+            "e # more look at that location may write: see `file_references.absorb`. _Transfer( _table(Digit"
+            "alReference.__tablename__), _deduplicated( DigitalReference, held=lambda book: book.digital_ref"
+            "erences, key=lambda row: (row.root_label, row.relative_path), ceiling=MAX_DIGITAL_REFERENCES_PE"
+            "R_BOOK, absorb=file_references.absorb, ), ), # Further images move whole, and no file moves wit"
+            "h them: each is named by # its own row (`cover_store.IMAGE_SLOT_PREFIX`), so repointing the row"
+            " is # the whole carry. **No ceiling, deliberately**: the images are already on # disk, so a mer"
+            "ge adds no bytes, and dropping one would delete a picture a # member took that nothing puts bac"
+            "k. A survivor past # `MAX_COVER_IMAGES_PER_BOOK` takes no upload until one goes. _Transfer(_tab"
+            "le(CoverImage.__tablename__), _moves_wholesale(CoverImage)), _Transfer(_table(Loan.__tablename_"
+            "_), _carry_loans), # Requests carry no uniqueness, so every row travels. Two open requests # fr"
+            "om one member can result, which the holder answers like any other. _Transfer(_table(AccessReque"
+            "st.__tablename__), _moves_wholesale(AccessRequest)), # Loan requests too: a pending one asks fo"
+            "r the copy that survives, and an # admin answers two on it as any two. _Transfer(_table(LoanReq"
+            "uest.__tablename__), _moves_wholesale(LoanRequest)), # Pickups travel, and a survivor that "
+            "would hold two live ones refuses # the merge: `_carry_pickups`. _Transfer(_table(Pickup.__tab"
+            "lename__), _carry_pickups), # Progress carries no uniqueness, so unlik"
+            "e the reading records below there # is nothing to resolve: two Members' readings of what turned"
+            " out to be one # Book are two histories of one Book. _Transfer(_table(ReadingProgress.__tablena"
+            "me__), _moves_wholesale(ReadingProgress)), _Transfer(_table(reading.RECORDS_TABLE), _carry_read"
+            "ing_records), # A device's document names the file, not the Book, so the link follows the # Boo"
+            "k that survives and nothing collides: the key is the member and the # document, which a merge d"
+            "oes not touch. _Transfer(_table(KosyncDocument.__tablename__), _moves_wholesale(KosyncDocument)"
+            "), # Which Book a member's Readwise book is follows the Book that survives, # for the KOReader "
+            "document's reason: the key is the member and Readwise's # own book id, which a merge does not t"
+            "ouch. _Transfer(_table(ReadwiseBook.__tablename__), _moves_wholesale(ReadwiseBook)), _Transfer("
+            "_table(custom_fields.VALUES_TABLE), _carry_custom_field_values), _Transfer(_table(DigitalCopy._"
+            "_tablename__), _carry_digital_copy), # Loans move whole, as the requests do: a merge says two r"
+            "ows were one # Book, so its loans are the survivor's, and a borrower keeps their loan to # its "
+            "end. The survivor may then hold more active loans than its file # lends at once; they run out, "
+            "and `digital_loans.borrow` lends no more # until they do. _Transfer(_table(DigitalLoan.__tablen"
+            "ame__), _moves_wholesale(DigitalLoan)), )",
+            "a declaration, run once at import: the merge policy per child table of `books`. It reads "
+            "no row. Every read a policy makes is bounded to the Books being folded, which "
             "`tests/test_folding.py::TestEveryReadIsBoundedToTheBooksBeingFolded` checks by shape.",
+        ),
+        (
+            "INSTANCE_TRANSFERS: Final[tuple[_Transfer, ...]] = ( # Two copies of one edition oft"
+            "en carry the same DDC number, and # `uq_classifications_instance_scheme_number` woul"
+            "d refuse the second. A # repeat gives the survivor its caption and kind (`_absorb_he"
+            "ading`). _Transfer( _table(Classification.__tablename__), _Describing( _Capped( Clas"
+            "sification, held=lambda book: book.classifications, key=lambda row: (str(row.scheme)"
+            ", row.number), ceiling=MAX_CLASSIFICATIONS_PER_BOOK, absorb=_absorb_heading, ), line"
+            '=lambda row: f"Heading: {row.scheme} {row.number}", ), ), # **Only an exact repeat i'
+            "s a duplicate here**, which is the difference from # the headings above and the whol"
+            "e reason # `uq_book_identifiers_instance_scheme_value` carries the value. Two Kindle"
+            " # entries a Member declared the same Book carry two ASINs and both survive: # that "
+            "is the merge saying which editions were folded together. # # **A loser's `calibre_uu"
+            "id` row is dropped like any other at the # ceiling**, so a keeper already carrying e"
+            "ight identifiers loses the uuid # a re-import is recognised by, and that record woul"
+            "d be added once more. # Not given a preference, because keeping it means deleting on"
+            "e of the # keeper's stored rows instead, which is a loss of a fact too; the drop is "
+            "# logged. _Transfer( _table(BookIdentifier.__tablename__), _Describing( _Capped( Boo"
+            "kIdentifier, held=lambda book: book.identifiers, key=lambda row: (BookIdentifierSche"
+            "me(row.scheme).value, row.value), ceiling=MAX_IDENTIFIERS_PER_BOOK, ), line=lambda r"
+            'ow: f"Identifier: {BookIdentifierScheme(row.scheme).value} {row.value}", ), ), # Two'
+            " copies imported from one MARC file carry the same links, and # `uq_online_links_ins"
+            "tance_url` would refuse the flush. A repeat URL is # dropped; its text and relation "
+            "are the same record's. _Transfer( _table(OnlineLink.__tablename__), _Describing( _Ca"
+            "pped( OnlineLink, held=lambda book: book.online_links, key=lambda row: row.url, ceil"
+            'ing=MAX_ONLINE_LINKS_PER_BOOK, ), line=lambda row: f"Link: {row.url}", ), ), # A har'
+            "vest's suggestions stay with the instance its record raised them on: # see `_left_to"
+            "_the_cascade`. _Transfer(_table(PendingHeading.__tablename__), _left_to_the_cascade)"
+            ", # Before the items follow, while each losing instance still exists. "
+            "_Transfer(_table(Hold.__tablename__), _repoint_holds), "
+            "_Transfer(_table(Book.__tablename__), _repoint_items), )",
+            "a declaration, run once at import: the merge policy per child table of `instances`. It "
+            "reads no row. A describing table's carry reads the instance collections of the keeper "
+            "and of the Books this merge holds, never a table, and copies onto the keeper's instance "
+            "only rows of the winner's audience (`folding._Describing`).",
+        ),
+    ],
+    "harvest.py": [
+        (
+            "_INSTANCES: Final = cast(Table, Instance.__table__)",
+            "the `instances` table object, for the bulk door's read of the instances an UPDATE matches, "
+            "which stamps their items. Schema, not rows: no statement is issued here.",
+        ),
+        (
+            '_DESCRIBED: Final = frozenset(Instance.__table__.c.keys()) - {"id"}',
+            "the names of the instance's columns, read off its schema at import, so a public field held "
+            "there is watched on the `Instance` row. No statement is issued.",
+        ),
+        (
+            "tables = {Book.__tablename__, Instance.__tablename__}",
+            "the names of the tables a bulk statement is followed on, `instances` among them. Names, read "
+            "once by `watched`; no statement is issued.",
+        ),
+        (
+            "relationship = mapper.relationships.get(source) or inspect(Instance).relationships.get(source)",
+            "the mapping a public field names, on `Book` or on its instance, read once by `watched` off "
+            "the schema. No statement is issued.",
+        ),
+    ],
+    "lending.py": [
+        (
+            "RENDERED: Final[tuple[Any, ...]] = ( contains_eager(Loan.book).joinedload(Book.added_by), "
+            "contains_eager(Loan.book).selectinload(Book.tags), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).selectinload(Instance.classifications), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).selectinload(Instance.identifiers), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).selectinload(Instance.online_links), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).joinedload(Instance.typed_catalogue), "
+            "joinedload(Loan.loaned_to), joinedload(Loan.loaned_by), )",
+            "loader options, a declaration run once at import. They load the headings, identifiers, "
+            "links and typed catalogue of the instance of a loan's Book a query already chose, "
+            "and choose no row themselves; `RELATIONSHIP_READERS` names the queries they are handed to.",
         ),
     ],
     "models.py": [
@@ -1133,16 +1593,131 @@ BOOK_OWNED_READERS = {
             "first argument, the position the raw SQL arm reads as a table looked up by name.",
         ),
         (
+            "return getattr(Instance, name)",
+            "the SQL side of a described attribute: `Book.title` in a query compiles to "
+            "`instances.title`. A class attribute, and no statement; every query naming it is built "
+            "on a Shelf, which joins the instance by construction.",
+        ),
+        (
+            'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
+            'name="fk_books_instance_id"), nullable=False, index=True, active_history=True, )',
+            "the column declaration naming the instance an item shares, run once at import. It reads no row.",
+        ),
+        (
             'tags: Mapped[list[Tag]] = relationship("Tag", secondary=book_tags)',
             "the mapping that tells the ORM `Book.tags` runs through the association table. A declaration "
             "and not a query; a load through it starts from a `Book` somebody already resolved, which is "
             "the relationship attribute blind spot the module docstring names.",
         ),
+        (
+            "BOOK_COLUMNS: Final[dict[str, Column[Any]]] = { **{name: column for name, column in "
+            'cast(Table, Instance.__table__).c.items() if name != "id"}, **dict(cast(Table, '
+            "Book.__table__).c.items()), }",
+            "the columns of a Book by name, read off both tables' schema at import. No statement is issued.",
+        ),
+        (
+            'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
+            'name="fk_holds_instance_id", ondelete="CASCADE"), nullable=False )',
+            "the column declaration naming the title a hold waits for, run once at import. It reads no row.",
+        ),
+        (
+            'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
+            'name="fk_classifications_instance_id", ondelete="CASCADE"), nullable=False, '
+            "active_history=True, )",
+            "the column declaration naming the instance a heading describes, run once at import. It "
+            "reads no row.",
+        ),
+        (
+            'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
+            'name="fk_pending_headings_instance_id", ondelete="CASCADE"), nullable=False, )',
+            "the column declaration naming the instance a suggested heading waits on, run once at "
+            "import. It reads no row.",
+        ),
+        (
+            'event.listen(Classification, "before_insert", _file_the_numbers)',
+            "registers the hook that files a heading as it is flushed, run once at import. It reads no "
+            "Book: the hook reads the one row being written and the scheme table's codes and rules.",
+        ),
+        (
+            'event.listen(Classification, "before_update", _file_the_numbers)',
+            "the same hook for an update of a heading's scheme or number, registered once at import.",
+        ),
+        (
+            "if table == Classification.__tablename__ and (state.is_update or state.is_delete or "
+            "state.is_insert): return _a_bulk_heading_write(state)",
+            "compares the table name of a bulk statement somebody else built and runs it; it builds no "
+            "query of its own.",
+        ),
+        (
+            "matched = select(Classification.instance_id)",
+            "the instances a bulk heading write matches, read with that statement's own WHERE, so the "
+            "spine stamps of their items clear. The ids go to one UPDATE of `books` and are returned to "
+            "nobody, private Books included by design: a stale spine is stale whoever may see it.",
+        ),
+        (
+            'return matched.where(Classification.id.in_([row["id"] for row in parameters]))',
+            "the same instances, for the ORM's bulk update by primary key, which names its headings by id "
+            "in its parameter rows and carries no WHERE. The ids go to the same UPDATE of `books`.",
+        ),
+        (
+            'event.listen(Classification, "after_insert", _a_heading_added_or_removed)',
+            "registers the spine stamp clear for a heading added, once at import. The hook reads the "
+            "row being written and returns nothing.",
+        ),
+        (
+            'event.listen(Classification, "after_delete", _a_heading_added_or_removed)',
+            "the same hook for a heading removed, registered once at import.",
+        ),
+        (
+            'event.listen(Classification, "after_update", _a_heading_changed)',
+            "the same clear for a heading renumbered or moved, registered once at import.",
+        ),
+        (
+            'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
+            'name="fk_book_identifiers_instance_id", ondelete="CASCADE"), nullable=False, )',
+            "the column declaration naming the instance an identifier describes, run once at import. "
+            "It reads no row.",
+        ),
+        (
+            'instance_id: Mapped[int] = mapped_column( Integer, ForeignKey("instances.id", '
+            'name="fk_online_links_instance_id", ondelete="CASCADE"), nullable=False, )',
+            "the column declaration naming the instance a link describes, run once at import. It reads "
+            "no row.",
+        ),
+        (
+            "emptied = session.get(Instance, instance_id)",
+            "the orphan sweep, deleting an instance `shelf.instances_still_held` answered no item holds. "
+            "An identity map lookup by an id the flush's own items named; nothing is returned to anybody.",
+        ),
+        (
+            "state.session.execute(delete(Instance).where(Instance.id.in_(orphans)))",
+            "the same sweep after a bulk DELETE on `books`, of the ids `shelf.instances_no_item_holds` "
+            "answered. A DELETE of rows no item describes any longer; it returns nothing.",
+        ),
+    ],
+    "reader_feed.py": [
+        (
+            "return Shelf.seen_by(db, member_id).where( "
+            "Book.digital_copy.has(DigitalCopy.rights_basis.is_not(None)), "
+            "Book.ownership != OwnershipStatus.WITHDRAWN, "
+            "~Book.collection.has(Shelving.access == CollectionAccess.RESTRICTED), )",
+            "the reader feed's lendable shelf: `Shelf.seen_by` the member, narrowed by an EXISTS on "
+            "each Book's own file. It returns Books, and a correlated `has` can only narrow the "
+            "shelf it filters. `tests/routers/test_reader_apps.py` runs it against another "
+            "member's private Book.",
+        ),
+        (
+            "rows = db.query(DigitalCopy).filter(DigitalCopy.book_id.in_(book_ids)).all() "
+            "if book_ids else []",
+            "the files of Books the caller already resolved: the lendable page's Books off the "
+            "member's Shelf, or a loan's Book off `digital_loans.held_by`, which is rooted at it. "
+            "Keyed by those ids, so it reads no file of a Book the member cannot see.",
+        ),
     ],
     "recognition.py": [
         (
             "carrying = ( shelf.select(BookIdentifier.value, BookIdentifier.scheme, Book.id) "
-            ".join(BookIdentifier, BookIdentifier.book_id == Book.id) "
+            ".join(BookIdentifier, BookIdentifier.instance_id == Book.instance_id) "
             ".filter(BookIdentifier.scheme.in_(ladder.schemes)) )",
             "which Book a record carrying a store identifier or a Calibre uuid is, "
             "for one member alone. `shelf` is `Shelf.seen_by` the member and the "
@@ -1168,8 +1743,8 @@ BOOK_OWNED_READERS = {
         (
             "shelf = Shelf.seen_by(db, current_user.id).where( Book.id > after_id, "
             "Book.isbn.is_(None), Book.google_books_id.is_(None), "
-            "Book.identifiers.any(BookIdentifier.scheme == "
-            "BookIdentifierScheme.GOOGLE_BOOKS), )",
+            "Instance.identifiers.any(BookIdentifier.scheme == "
+            "BookIdentifierScheme.GOOGLE_BOOKS), ~described_beyond_its_adder(), )",
             "narrows the identifier backfill to Books carrying a store "
             "identifier, as a correlated EXISTS inside `Shelf.where` rather "
             "than a query of its own: the FROM is the Shelf's filtered `books` "
@@ -1177,7 +1752,9 @@ BOOK_OWNED_READERS = {
             "the candidate set by construction. It returns no identifier and "
             "counts none; what it publishes is a count of the caller's own "
             "Books, through `Shelf.page`, which is the shelf-wide total every "
-            "paginated route here already answers with.",
+            "paginated route here already answers with. "
+            "`described_beyond_its_adder` is a second correlated EXISTS, over "
+            "`books` alone, answering a boolean per candidate.",
         ),
         (
             "flagged = DigitalReference.missing_since.isnot(None)",
@@ -1235,14 +1812,59 @@ BOOK_OWNED_READERS = {
             "missing listing's rule for the same table, and paginated.",
         ),
         (
+            "settled = [PendingHeading.__tablename__] if pending_headings.pending_on(book) else []",
+            "names the pending headings table for the refusal below when the resolved Book had a set "
+            "pending. A table name in a list, read off the model: no statement is issued.",
+        ),
+        (
+            "_refuse_a_description_beyond_its_adder(db, book, [PendingHeading.__tablename__])",
+            "hands the refusal the table a discard settled, for the one Book the dependency resolved. "
+            "The refusal reads that Book's instance and its items, never another Book's rows.",
+        ),
+        (
+            "_refuse_a_description_beyond_its_adder(db, book, [Classification.__tablename__])",
+            "the same refusal after a picked heading is confirmed on the resolved Book: a table name, "
+            "and a read of that Book's own instance.",
+        ),
+        (
             "identifier = ( db.query(BookIdentifier) .filter( BookIdentifier.id == identifier_id, "
-            "BookIdentifier.book_id == book.id, ) .first() )",
+            "BookIdentifier.instance_id == book.instance_id, ) .first() )",
             "reads one store identifier so the route can remove it. Narrowed "
             "to a `Book` the dependency resolved **as well as** to the id, for "
             "the reason the digital reference entry above gives: without the "
             "pairing, an identifier id belonging to another Book would be "
             "reachable through a Book the caller does hold. The row it feeds "
             "is deleted and never serialised.",
+        ),
+        (
+            "_refuse_a_description_beyond_its_adder(db, book, [BookIdentifier.__tablename__])",
+            "the same refusal after an identifier of the resolved Book is deleted: a table name, and a "
+            "read of that Book's own instance.",
+        ),
+        (
+            "_refuse_a_description_beyond_its_adder(db, book, [OnlineLink.__tablename__])",
+            "the same refusal after a link of the resolved Book is removed: a table name, and a read of "
+            "that Book's own instance.",
+        ),
+        (
+            "changed.append(BookIdentifier.__tablename__)",
+            "names the identifiers table for the refusal after an open access DOI is added to the "
+            "resolved Book. A table name in a list, read off the model: no statement is issued.",
+        ),
+        (
+            "changed.append(OnlineLink.__tablename__)",
+            "names the links table for the same refusal after an open access link is added to the "
+            "resolved Book. A table name in a list: no statement is issued.",
+        ),
+    ],
+    "routers/open_access.py": [
+        (
+            "has_a_doi = ( db.query(BookIdentifier.id) .filter( "
+            "BookIdentifier.instance_id == Book.instance_id, "
+            "BookIdentifier.scheme == BookIdentifierScheme.DOI, ) .exists() )",
+            "builds `_books_to_ask`'s clause, correlated to `Book.instance_id`, which that function reads "
+            "only inside `Shelf.seen_by(db, admin.id)`, so a Book the admin may not see is never asked "
+            "about. It narrows which Books are asked; no DOI leaves it.",
         ),
     ],
     "routers/stats.py": [
@@ -1264,6 +1886,34 @@ BOOK_OWNED_READERS = {
             "filtered `books` and the join is on `book_tags.book_id == books.id`.",
         ),
     ],
+    "serialisation.py": [
+        (
+            "rereading_filtered_rows(db, book_ids).options( selectinload(Book.tags), "
+            "defaultload(Book.instance).selectinload(Instance.classifications), "
+            "defaultload(Book.instance).selectinload(Instance.identifiers), # The ninth, for "
+            "`identifiers`' reason; `MAX_ONLINE_LINKS_PER_BOOK` # bounds the rows. "
+            "defaultload(Book.instance).selectinload(Instance.online_links), # The label "
+            "`BookOut.record_catalogue_label` reads. Joined into the # statement above rather than a "
+            "statement of its own, so a page costs the # same however many typed catalogues it names; left "
+            "lazy, each distinct # one is a SELECT. "
+            "defaultload(Book.instance).joinedload(Instance.typed_catalogue), ).all()",
+            "loads the headings, identifiers, links and typed catalogue of the instances of Books a Shelf "
+            "query already chose for this page: `rereading_filtered_rows` re-reads exactly those `book_ids`, "
+            "so the loaders reach only the instances of rows the viewer may see.",
+        ),
+    ],
+    "sru.py": [
+        (
+            "links, books = ( Shelf.seen_by_the_public(db) .select(func.count(book_tags.c.tag_id), "
+            "func.count(distinct(Book.id))) .outerjoin(book_tags, book_tags.c.book_id == Book.id) .one() )",
+            "Tags per book on the public shelf, which the SRU subject charge publishes in a refusal. "
+            "**Correct, and reported anyway**"
+            ": written through `Shelf.seen_by_the_public().select()`, the FROM is the filtered `books` "
+            "and the join is on `book_tags.book_id == books.id`, so a private or trashed Book adds no "
+            "link. Run against a public Book with one tag and a private one with fifty: "
+            "`tests/test_sru.py::TestTheSubjectChargeFollowsTagsPerBook` answers one.",
+        ),
+    ],
 }
 
 
@@ -1273,6 +1923,68 @@ BOOK_OWNED_READERS = {
 #: came from. Keyed on the qualified name of the enclosing scope and the call,
 #: in line order; `_whole_book_calls` says why the qualified name is needed.
 WHOLE_BOOK_READERS: Final = {
+    "analytics.py": [
+        (
+            "_on_loan: lending.lent_now(Book)",
+            "the entity as a column namespace: `lent_now` builds a clause over it, whether an open loan "
+            "holds it, which narrows `_stock`, the copies this reader may count, to one count. No "
+            "statement is issued by the call and no Book leaves it.",
+        ),
+        (
+            "_fees_accruing: lending.open_loan_on(Book)",
+            "the entity as a column namespace: `open_loan_on` builds a clause over it, the join to its "
+            "open loan, which narrows `_library`, the copies this reader may count, to the loans whose "
+            "fees accrue. No statement is issued by the call and no Book leaves it.",
+        ),
+    ],
+    "harvest.py": [
+        (
+            ": cast(Table, Book.__table__)",
+            "the `books` table object, for the harvest's own UPDATE of the datestamp column. Schema, not "
+            "rows: no statement is issued.",
+        ),
+        (
+            "watched: inspect(Book)",
+            "the mapper, for the names of the columns and relationships `PublicBookOut` reads. No "
+            "statement is issued.",
+        ),
+        (
+            "watched: _public_attributes(Book)",
+            "the mapper again, for the attribute names of the `books` columns the public shelf reads. "
+            "Schema, not rows: no statement is issued.",
+        ),
+        (
+            "_write_the_stamp: identity_key(Book, book_id)",
+            "an identity map lookup for a Book this session already holds, to move its datestamp on the "
+            "object. It issues no SQL and hands the Book to nobody.",
+        ),
+        (
+            "_settle: identity_key(Book, book_id)",
+            "the same lookup, to expire the datestamp of a Book back on the public shelf. No SQL.",
+        ),
+    ],
+    "models.py": [
+        (
+            ": cast(Table, Book.__table__)",
+            "the `books` table object, for `BOOK_COLUMNS` to name its columns. Schema, not rows: no "
+            "statement is issued.",
+        ),
+        (
+            "_forget_the_spines: cast(Table, Book.__table__)",
+            "the `books` table object, for one UPDATE clearing the spine stamp of the items of the "
+            "instances a heading write named. It returns no row and hands no Book to anybody.",
+        ),
+        (
+            "_forget_the_spines: identity_key(Book, book_id)",
+            "an identity map lookup for a Book that UPDATE just cleared, to give the object the cleared "
+            "stamp as loaded. It issues no SQL and hands the Book to nobody.",
+        ),
+        (
+            ": event.listen(Book, 'before_update', _an_item_repointed)",
+            "registers the hook that clears a repointed item's spine stamp, once at import. The hook "
+            "writes the row being flushed and reads nothing.",
+        ),
+    ],
     "importing.py": [
         (
             "Import._apply_one: self._db.get_one(Book, book_id)",
@@ -1289,7 +2001,27 @@ WHOLE_BOOK_READERS: Final = {
             "the same load for an OPDS entry, off the same `Seen` answer and the same Shelf scoped index.",
         ),
     ],
+    "lending.py": [
+        (
+            "_move: update(Book)",
+            "the one conditional write of a copy's ownership, keyed on the id of a Book its caller already "
+            "holds: one `book_to_lose` or `book_for_write` resolved through `book_for_read`, a loan's own "
+            "copy off `Loans.seen_by`, a desk scan's copy off `Shelf.seen_by`, or a bulk selection off the "
+            "Shelf. It returns a row count and no row, then refreshes that same object, so it chooses no "
+            "Book and hands none to anybody.",
+        ),
+        (
+            "_on_tab: out_now(Book, now)",
+            "a clause, not a read: the fetch inbox filters by it inside `inbox` and `inbox_counts`, whose "
+            "statements start from the caller's `Shelf.select`, so it narrows rows the Shelf already chose.",
+        ),
+    ],
     "notifications.py": [
+        (
+            "due_for_patrons: db.query(Loan).join(Book, Loan.book_id == Book.id)",
+            "the same join, for the patron notice's own selection; `JOIN_CALLERS` again. Private Books "
+            "reach it by design (owner, 2026-11-22): each patron is mailed their own loans.",
+        ),
         (
             "count_private_overdue: db.query(Loan).join(Book, Loan.book_id == Book.id)",
             "a join, not a by key read: `JOIN_CALLERS` carries the reason this module reaches `books`.",
@@ -1297,6 +2029,17 @@ WHOLE_BOOK_READERS: Final = {
         (
             "count_overdue: db.query(Loan).join(Book, Loan.book_id == Book.id)",
             "the same join, for the count over every Book; `JOIN_CALLERS` again.",
+        ),
+        (
+            "_put_aside_for_patrons: db.query(Pickup).join(Book, Pickup.book_id == Book.id)",
+            "the same join, the root of the ready and lapsing notices (ticket 845); `JOIN_CALLERS` again. "
+            "Private Books reach it by the patron notice's ruling: each patron is mailed the copies put "
+            "aside for them.",
+        ),
+        (
+            "due_soon_for_patrons: db.query(Loan).join(Book, Loan.book_id == Book.id)",
+            "the same join, for the due soon notice (ticket 845); `JOIN_CALLERS` again. Private Books "
+            "reach it by the patron notice's ruling: each patron is mailed their own loans.",
         ),
     ],
 }
@@ -1310,19 +2053,66 @@ WHOLE_BOOK_READERS: Final = {
 #: is the shape these rules exist for. Keyed on the whole statement, in line
 #: order, as `BOOK_OWNED_READERS` is; `_raw_sql_naming` says which strings count.
 BOOKS_SQL_READERS: Final = {
-    "database.py": [
+    "backup.py": [
         (
-            'db.execute( text("SELECT id FROM books WHERE id = :book FOR NO KEY UPDATE"), '
-            '{"book": book_id}, )',
-            "a row lock on one Book the caller already resolved, taken by id on Postgres. It returns the id "
-            "it was handed and nothing else.",
+            'books = tables.get("books") or []',
+            "a lookup in the uploaded archive, not the database: the restore reads the archived book rows "
+            "to convert an archive taken before the split. They are the restore's own input, and `restore` "
+            "is admin only.",
+        ),
+        (
+            'books = tables.get("books") or []',
+            "a lookup in the uploaded archive, not the database: the restore reads the archived book rows "
+            "to move the ISBN of an archive taken before revision e5d608a3183d. They are the restore's own "
+            "input, and `restore` is admin only.",
+        ),
+        (
+            'books = tables.get("books") or []',
+            "a lookup in the uploaded archive, not the database: the restore reads the archived book rows "
+            "to move the headings, identifiers and links of an archive taken before revision fa51feae1ebc. "
+            "They are the restore's own input, and `restore` is admin only.",
+        ),
+        (
+            'books = tables.get("books") or []',
+            "a lookup in the uploaded archive, not the database: the restore reads the archived book rows "
+            "to move the cover of an archive taken before revision d2f18f1aa623. They are the restore's "
+            "own input, and `restore` is admin only.",
         ),
     ],
-    "models.py": [
+    "harvest.py": [
         (
-            'books = metadata.tables.get("books")',
-            "the `books` table object out of a `MetaData`, for `children_of_books` to compare foreign keys "
-            "against. Schema, not rows: no statement is issued.",
+            "_SQLITE_COUNTER_ROW: Final = ( \"INSERT INTO sqlite_sequence (name, seq) SELECT 'books', 0 \" "
+            "\"WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'books')\" )",
+            "the row SQLite keeps the Book id counter in, added after a restore where missing. It reads "
+            "no Book.",
+        ),
+        (
+            '_RAISE_THE_COUNTER: Final = { "sqlite": "UPDATE sqlite_sequence SET seq = MAX(seq, :highest) '
+            "WHERE name = 'books'\", \"postgresql\": ( \"SELECT setval(pg_get_serial_sequence('books', "
+            '\'id\'), GREATEST(:highest, " "(SELECT COALESCE(MAX(id), 0) FROM books), " '
+            "\"COALESCE(pg_sequence_last_value(pg_get_serial_sequence('books', 'id')::regclass), 0)))\" ), }",
+            "raises the Book id counter past every tombstone after a restore; on Postgres it reads the "
+            "highest Book id, a number and no row's data.",
+        ),
+    ],
+    "database.py": [
+        (
+            '_THE_ITEMS: Final = "SELECT id, instance_id FROM books WHERE id IN :books ORDER BY id"',
+            "Books the caller already resolved, read by id under the ceiling lock to answer whether they "
+            "are still there and on which instance. It returns their ids and instance ids and nothing else.",
+        ),
+        (
+            '_HOLD_THE_INSTANCES: Final = ( "SELECT b.id, i.id FROM instances i '
+            'JOIN books b ON b.instance_id = i.id " '
+            '"WHERE b.id IN :books ORDER BY i.id FOR NO KEY UPDATE OF i" )',
+            "the same Books' instances, reached through them to lock the instances' rows on Postgres. It "
+            "returns the ids and nothing else.",
+        ),
+        (
+            '_HOLD_INSTANCES: Final = ( "SELECT id FROM instances WHERE id IN :instances " '
+            '"OR id IN (SELECT instance_id FROM books WHERE id IN :books) ORDER BY id FOR NO KEY UPDATE" )',
+            "the instances of Books a writer already names, read in a subquery to lock the instances' "
+            "rows on Postgres. It returns instance ids and nothing else.",
         ),
     ],
     "schema.py": [
@@ -1345,6 +2135,23 @@ BOOKS_SQL_READERS: Final = {
 #: statement, in line order, as `BOOK_OWNED_READERS` is. `JOIN_CALLERS` is not
 #: excluded: a module wide exemption would hide every later statement there.
 RELATIONSHIP_READERS: Final = {
+    "digital_loans.py": [
+        (
+            "loading: tuple[Any, ...] = (joinedload(DigitalLoan.book), joinedload(DigitalLoan.borrower))",
+            "loader options in `page`, applied to a query `held_by` or `seen_by_staff` already rooted at "
+            "`Shelf.seen_by`. They say how to load the Book of each loan that query chose, and choose no "
+            "row themselves.",
+        ),
+    ],
+    "harvest.py": [
+        (
+            "return {book.id for row in session.deleted if isinstance(row, CollectionRow) "
+            "for book in row.books}",
+            "the ids of the Books a deleted collection holds, read before the flush unfiles them, and "
+            "only asked of `Shelf.seen_by_the_public` before and after it (`_public_ids`), so no row "
+            "or column of one leaves. The flush loads the same collection to unfile them.",
+        ),
+    ],
     "importing.py": [
         (
             "book = _settle_one( index.books.recognise(title=row.title, author=row.author, isbn=row.isbn), "
@@ -1362,12 +2169,13 @@ RELATIONSHIP_READERS: Final = {
     ],
     "lending.py": [
         (
-            "RENDERED: Final[tuple[Any, ...]] = ( joinedload(Loan.book).joinedload(Book.added_by), "
-            "joinedload(Loan.book).selectinload(Book.tags), "
-            "joinedload(Loan.book).selectinload(Book.classifications), "
-            "joinedload(Loan.book).selectinload(Book.identifiers), "
-            "joinedload(Loan.book).selectinload(Book.online_links), joinedload(Loan.loaned_to), "
-            "joinedload(Loan.loaned_by), )",
+            "RENDERED: Final[tuple[Any, ...]] = ( contains_eager(Loan.book).joinedload(Book.added_by), "
+            "contains_eager(Loan.book).selectinload(Book.tags), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).selectinload(Instance.classifications), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).selectinload(Instance.identifiers), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).selectinload(Instance.online_links), "
+            "contains_eager(Loan.book).contains_eager(Book.instance).joinedload(Instance.typed_catalogue), "
+            "joinedload(Loan.loaned_to), joinedload(Loan.loaned_by), )",
             "loader options, a declaration run once at import. They say how to load the Book of a loan "
             "a query already chose, and choose no row themselves. `Loans` applies them to a query it "
             "has already scoped, and `routers/loans.py` to the viewer scoped overdue query; a query "
@@ -1378,10 +2186,39 @@ RELATIONSHIP_READERS: Final = {
         (
             "return ( lending.Loans.for_a_channel(db) .overdue(now) .as_query() "
             ".options(joinedload(Loan.book), joinedload(Loan.loaned_to)) "
-            ".filter((Loan.notified_at.is_(None)) | (Loan.notified_at < cutoff)) "
+            ".filter(_not_chased_since(Loan.notified_at, now, days)) "
             ".order_by(Loan.due_at, Loan.id) .all() )",
             "a loader option on a query `Loans.for_a_channel` already scoped to the public shelf. It "
             "says how to load the Book of each overdue loan and chooses no row itself.",
+        ),
+        (
+            "return ( db.query(Loan) .join(Book, Loan.book_id == Book.id) "
+            ".options(joinedload(Loan.book), joinedload(Loan.loaned_to_patron)) "
+            ".filter( *overdue_clauses(now), Loan.loaned_to_patron_id.isnot(None), "
+            "Loan.in_building.is_(False), "
+            "_not_chased_since(Loan.patron_notified_at, now, days), ) "
+            ".order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id) .all() )",
+            "a loader option on the patron notice's own selection, whose rows the join above chose. It "
+            "says how to load the Book of each loan a patron holds and chooses no row itself.",
+        ),
+        (
+            "return ( db.query(Pickup) .join(Book, Pickup.book_id == Book.id) "
+            ".options(joinedload(Pickup.book)) "
+            ".filter(Pickup.loaned_to_patron_id.isnot(None), Book.deleted_at.is_(None)) )",
+            "a loader option on the pickup notices' own root, whose rows the join above chose and "
+            "`lending.ready_on_the_counter` and `lending.lapsing_on_the_counter` only narrow. It says "
+            "how to load the Book of each copy put aside for a patron and chooses no row itself.",
+        ),
+        (
+            "return ( db.query(Loan) .join(Book, Loan.book_id == Book.id) "
+            ".options(joinedload(Loan.book)) "
+            ".filter( *_open_loan_clauses(), Loan.due_at > now, "
+            "Loan.due_at <= now + timedelta(days=days), "
+            "Loan.loaned_to_patron_id.isnot(None), Loan.in_building.is_(False), "
+            "Loan.due_soon_notified_at.is_(None) | (Loan.renewed_at > Loan.due_soon_notified_at), ) "
+            ".order_by(Loan.loaned_to_patron_id, Loan.due_at, Loan.id) .all() )",
+            "a loader option on the due soon notice's own selection, whose rows the join above chose. "
+            "It says how to load the Book of each loan a patron holds and chooses no row itself.",
         ),
     ],
     "schemas/book.py": [
@@ -2175,7 +3012,7 @@ def _not_a_mention(tree: ast.Module) -> set[int]:
     An annotation, the callee of any call, and the type a type test is handed
     when `_names_types` says it only names one.
     `Mapped[list[Classification]]` and `-> Classification` describe a type,
-    `Classification(book_id=...)` builds a row in memory, and
+    `Classification(instance_id=...)` builds a row in memory, and
     `isinstance(row, Classification)` answers a bool: none reaches a table.
     The callee is skipped for every call and not only a constructor, so
     `Classification.__table__.select()` is still reported, through the
@@ -3339,7 +4176,7 @@ class TestTheShelfIsTheOnlyWayIn:
             "from models import Classification, Tag\n"
             "def f(shelf):\n"
             "    return (shelf.select(Classification.number)\n"
-            "        .join(Classification, Classification.book_id == Tag.id).all())\n"
+            "        .join(Classification, Classification.instance_id == Tag.instance_id).all())\n"
         ),
         # Round 11 also. A narrowing clause reads the table as surely as the
         # SELECT list does, one value at a time, and `.like` enumerates.
@@ -3390,7 +4227,7 @@ class TestTheShelfIsTheOnlyWayIn:
             "def f(shelf):\n"
             "    return (shelf.select(\n"
             "        func.coalesce(CustomFieldValue.value, Classification.label))\n"
-            "        .join(Classification, Classification.book_id == Book.id).all())\n"
+            "        .join(Classification, Classification.instance_id == Book.instance_id).all())\n"
         ),
         # Raw SQL, in the three spellings the first raw arm missed, and the two
         # names for a table that are not its entity: the name constant
@@ -3489,7 +4326,7 @@ class TestTheShelfIsTheOnlyWayIn:
             "def f(db, uid):\n"
             "    return (Shelf.seen_by(db, uid)\n"
             "        .select(Classification.number, func.count(Book.id))\n"
-            "        .join(Classification, Classification.book_id == Book.id)\n"
+            "        .join(Classification, Classification.instance_id == Book.instance_id)\n"
             "        .group_by(Classification.number).all())\n"
         )
         assert _book_owned_offences(stats), "a correct index stopped being reported"
@@ -3630,6 +4467,17 @@ class TestTheShelfIsTheOnlyWayIn:
             f"{sorted(BOOK_OWNED_TABLES - BOOK_CHILDREN)}"
         )
 
+    def test_every_child_of_instances_is_classified(self):
+        """`test_every_child_of_books_is_classified` for the instance: a table
+        that gains a foreign key to `instances` is asked about once, so it
+        cannot default to unguarded."""
+        derived = {table.name for table in children_of_instances(Base.metadata)}
+        assert derived == INSTANCE_CHILDREN, (
+            "A table gained or lost a foreign key to `instances`. Add it to "
+            "INSTANCE_CHILDREN; DESCRIBING_TABLES then guards it unless it "
+            f"carries a viewer of its own: {sorted(derived ^ INSTANCE_CHILDREN)}"
+        )
+
     def test_every_parameterised_reader_is_classified(self):
         """The direction an inclusion list is blind in: the set going short.
 
@@ -3712,9 +4560,13 @@ class TestTheShelfIsTheOnlyWayIn:
         assert set(BOOK_OWNED) == {
             "BookIdentifier",
             "Classification",
+            "CoverImage",
             "CustomFieldValue",
+            "DigitalCopy",
             "DigitalReference",
+            "Instance",
             "OnlineLink",
+            "PendingHeading",
             "book_tags",
         }, (
             "The guarded entities no longer match BOOK_OWNED_TABLES. If a table "
@@ -4136,28 +4988,44 @@ class TestTheShelfIsTheOnlyWayIn:
         without saying so here is not.
         """
         calls: dict[str, list[str]] = {
-            "whole_table_for_uniqueness": [],
             "rereading_filtered_rows": [],
             "entries_any_book_carries": [],
+            "private_among": [],
+            "still_stored": [],
+            "instances_still_held": [],
+            "instances_no_item_holds": [],
+            "describes_beyond_its_adder": [],
+            "described_beyond_its_adder": [],
+            "items_follow": [],
+            "standings_of": [],
+            "at_the_desk": [],
+            "lent_from": [],
+            "lent_to_patron": [],
+            "held_for_patron": [],
+            "charged_to_patron": [],
+            "of_the_library": [],
+            "trashed_of_the_library": [],
+            "titles_lent_or_held_for": [],
+            "titles_awaited_by": [],
         }
         for name, source in application_sources().items():
             if name == "shelf.py":
                 continue
             tree = ast.parse(source)
             for node in ast.walk(tree):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in calls:
-                    calls[node.func.id].append(f"{name}:{node.lineno}")
+                # Both spellings: `harvest.py` already does `import shelf`, so
+                # `shelf.private_among(...)` is as ordinary a call as the bare one.
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+                if isinstance(func, ast.Name | ast.Attribute) and called in calls:
+                    calls[called].append(f"{name}:{node.lineno}")
 
         # **Call sites, not modules.** A set of module names does not count
-        # anything: two of the three uniqueness calls are already in
-        # `routers/books.py`, so a fourth added there would leave the set
-        # unchanged and pass green, which is exactly the quiet growth the
-        # deleted exemption counter existed to prevent.
-        #
-        # **Three, and every recognition holds one of them between them.**
-        # The importers and the add door reach the whole table through
-        # `recognition.Index`, so a new importer or door is not a fourth.
-        assert len(calls["whole_table_for_uniqueness"]) == 3, calls
+        # anything: a second call added in a module already listed would
+        # leave the set unchanged and pass green, which is exactly the quiet
+        # growth the deleted exemption counter existed to prevent.
         assert len(calls["rereading_filtered_rows"]) == 1, calls
         # **One, and it is the arm that keeps the third way past a viewer
         # narrow.** It answers whether a vocabulary entry has anything to
@@ -4166,6 +5034,87 @@ class TestTheShelfIsTheOnlyWayIn:
         # nothing about how many hidden Books carry one crosses the boundary. A
         # second caller is a decision about that boundary rather than an edit.
         assert len(calls["entries_any_book_carries"]) == 1, calls
+        # **One: the retention prune**, which has no viewer and must tell a
+        # private Book from a public one in the bin as well as on the shelf,
+        # since only a private Book's loans are counted nowhere (owner, 2026-11-23). Ids in,
+        # the private subset out, so it names nothing the caller did not hold.
+        assert len(calls["private_among"]) == 1, calls
+        # **One: a closed stocktake's report in `routers/stocktakes.py`**, which
+        # keeps its starter's own copy once it is gone for good and drops it
+        # while it stands on a restricted shelf. Ids in, the stored subset out.
+        assert len(calls["still_stored"]) == 1, calls
+        # **One: the orphan sweep in `models.py`**, which must count another
+        # member's private item as holding an instance, or it would delete
+        # that item's description. Ids in, the held ids out.
+        assert len(calls["instances_still_held"]) == 1, calls
+        # **Two: the same sweep after a bulk DELETE on `books`, and the
+        # restore's own sweep in `backup.py`**, whose inserts no listener sees.
+        # Each names no item, so each asks for every instance no item holds.
+        assert len(calls["instances_no_item_holds"]) == 2, calls
+        # **Two: the refusal of a private item's description edit**, in
+        # `routers/books.py`, which every door writing the description from a
+        # member's request shares; and the importers' skip of it in
+        # `importing.py`, which every gap fill of a matched Book shares. A
+        # boolean out, so nothing about a sibling the editor cannot see leaves.
+        assert len(calls["describes_beyond_its_adder"]) == 2, calls
+        # **One: the identifier backfill in `routers/books.py`**, the clause
+        # form of the boolean above, which leaves such a private item out of
+        # its candidates in SQL. It is a correlated EXISTS over other members'
+        # items, so a second caller is a second way past a viewer.
+        assert len(calls["described_beyond_its_adder"]) == 1, calls
+        # **One: the merge's repoint in `folding.py`**, which moves another
+        # member's private copy of the losing book with it. Ids in, nothing out,
+        # and the audience rule is inside it.
+        assert len(calls["items_follow"]) == 1, calls
+        # **One: the merge's census in `folding.py`**, which ranks each
+        # description by every item that shows it. Ids and flags out, never a
+        # title.
+        assert len(calls["standings_of"]) == 1, calls
+        # **One: a station's desk return in `routers/loans.py`**, which takes
+        # back a private copy the member lent and nothing else past the
+        # station (owner, Q10 of ticket 26). Every other station door reads the
+        # member's private Books as absent, so a second caller is a station
+        # reading one again.
+        assert len(calls["at_the_desk"]) == 1, calls
+        # **One: marking a shelf restricted in `routers/collections.py`**, which
+        # must see a loan of a copy no Shelf would show the admin marking it, a
+        # member's private one included. A boolean out, never an id or a count.
+        assert len(calls["lent_from"]) == 1, calls
+        # **Four: `Loans.lent_to_patron` in `lending.py` over the Shelf's, and
+        # its three callers in `routers/patron.py`, the card, the renewal and
+        # the late loans on the patron's own fees.**
+        # Both share the name, so the attribute match counts the wrapper and
+        # the Shelf together. Each takes the patron id from `_signed_in` alone,
+        # never from the request, since the shelf carries private and trashed
+        # copies with no member viewer. A caller handed an id from a path or a
+        # body would read another patron's loans.
+        assert len(calls["lent_to_patron"]) == 4, calls
+        # **Two: `analytics._library`, which takes the restricted copies off for
+        # a member, and `snapshots._take_stock`**,
+        # which writes no reader's figure and marks each cell `restricted` so a
+        # member's reading can leave it out. Counts out: the shelf refuses
+        # every method handing out a Book (`TestTheLibrarysShelf`), so another
+        # caller is a reader skipping the member's narrowing.
+        assert len(calls["of_the_library"]) == 2, calls
+        assert len(calls["trashed_of_the_library"]) == 1, calls
+        # **One: the admin's export of a patron in `routers/patrons.py`** (owner,
+        # Q234), which titles the patron's own loans whoever owns the copy. A
+        # second caller is a private title shown somewhere else.
+        assert len(calls["titles_lent_or_held_for"]) == 1, calls
+        # **One: the same export**, which titles the patron's own holds by the
+        # same reasoning. A second caller is a private title shown elsewhere.
+        assert len(calls["titles_awaited_by"]) == 1, calls
+        # **One: `lending.awaited_by`, the patron's own Waiting list**, which
+        # reads the holds of the session's patron alone and takes the id from
+        # `routers/patron._signed_in`, as `lent_to_patron`'s callers do. The
+        # shelf carries private and trashed copies with no member viewer, so a
+        # second caller is a title named past the public catalogue elsewhere.
+        assert len(calls["held_for_patron"]) == 1, calls
+        # **One: `routers/patron._titles_charged`, the patron's own fees**, which
+        # narrows the join to the session's patron again. The shelf carries
+        # private and trashed copies with no member viewer, so a second caller
+        # is a title named past the public catalogue elsewhere.
+        assert len(calls["charged_to_patron"]) == 1, calls
 
 
 class TestWhoSeesWhat:
@@ -4210,6 +5159,295 @@ class TestWhoSeesWhat:
         db.commit()
 
         assert Shelf.trashed_by(db, other.id).count() == 1
+
+
+def _lent(db, book: Book, patron: Patron, lender: User) -> None:
+    db.add(book)
+    db.flush()
+    db.add(Loan(book_id=book.id, loaned_to_patron_id=patron.id, loaned_by_user_id=lender.id))
+
+
+class TestTheTitlesLentToOrHeldForAPatron:
+    """`titles_lent_or_held_for`: a patron's loans, pickups and requests, titled past every Shelf (Q238)."""
+
+    def test_a_private_book_the_patron_borrowed_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        diary = Book(title="A diary", added_by_user_id=user.id, is_private=True)
+        _lent(db, diary, patron, user)
+        db.commit()
+
+        assert titles_lent_or_held_for(db, patron.id) == {diary.id: "A diary"}
+
+    def test_no_other_patrons_private_book_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        other = Patron(card_number="C2", surname="Roe")
+        db.add_all([patron, other])
+        _lent(db, Book(title="Their diary", added_by_user_id=user.id, is_private=True), other, user)
+        db.add(Book(title="Never lent", added_by_user_id=user.id, is_private=True))
+        db.commit()
+
+        assert titles_lent_or_held_for(db, patron.id) == {}
+
+    def test_a_private_book_put_aside_for_the_patron_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        diary = Book(title="A diary", added_by_user_id=user.id, is_private=True)
+        db.add(diary)
+        db.flush()
+        db.add(Pickup(book_id=diary.id, loaned_to_patron_id=patron.id, source=PickupSource.DESK))
+        db.commit()
+
+        assert titles_lent_or_held_for(db, patron.id) == {diary.id: "A diary"}
+
+    def test_no_private_book_put_aside_for_another_patron_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        other = Patron(card_number="C2", surname="Roe")
+        db.add_all([patron, other])
+        diary = Book(title="Their diary", added_by_user_id=user.id, is_private=True)
+        db.add(diary)
+        db.flush()
+        db.add(Pickup(book_id=diary.id, loaned_to_patron_id=other.id, source=PickupSource.DESK))
+        db.commit()
+
+        assert titles_lent_or_held_for(db, patron.id) == {}
+
+    def test_a_private_book_asked_for_the_patron_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        diary = Book(title="A diary", added_by_user_id=user.id, is_private=True)
+        db.add(diary)
+        db.flush()
+        db.add(LoanRequest(book_id=diary.id, requested_by_user_id=user.id, loaned_to_patron_id=patron.id))
+        db.commit()
+
+        assert titles_lent_or_held_for(db, patron.id) == {diary.id: "A diary"}
+
+    def test_no_private_book_asked_for_another_patron_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        other = Patron(card_number="C2", surname="Roe")
+        db.add_all([patron, other])
+        diary = Book(title="Their diary", added_by_user_id=user.id, is_private=True)
+        db.add(diary)
+        db.flush()
+        db.add(LoanRequest(book_id=diary.id, requested_by_user_id=user.id, loaned_to_patron_id=other.id))
+        db.commit()
+
+        assert titles_lent_or_held_for(db, patron.id) == {}
+
+
+def _awaited(db, book: Book, patron: Patron) -> None:
+    db.add(book)
+    db.flush()
+    db.add(Hold(instance_id=book.instance_id, patron_id=patron.id, source=HoldSource.PATRON))
+
+
+class TestTheTitlesAPatronWaitedFor:
+    """`titles_awaited_by`: the patron's own holds titled past every Shelf (Q234)."""
+
+    def test_a_private_title_the_patron_waited_for_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        diary = Book(title="A diary", added_by_user_id=user.id, is_private=True)
+        _awaited(db, diary, patron)
+        db.commit()
+
+        assert titles_awaited_by(db, patron.id) == {diary.instance_id: "A diary"}
+
+    def test_no_title_another_patron_waited_for_is_titled(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        other = Patron(card_number="C2", surname="Roe")
+        db.add_all([patron, other])
+        _awaited(db, Book(title="Their diary", added_by_user_id=user.id, is_private=True), other)
+        db.commit()
+
+        assert titles_awaited_by(db, patron.id) == {}
+
+
+def _charged(db, book: Book, patron: Patron, lender: User) -> None:
+    """A loan of `book` to `patron`, and a hand charge on it."""
+    db.add(book)
+    db.flush()
+    loan = Loan(book_id=book.id, loaned_to_patron_id=patron.id, loaned_by_user_id=lender.id)
+    db.add(loan)
+    db.flush()
+    db.add(
+        Fee(
+            patron_id=patron.id,
+            loan_id=loan.id,
+            kind=FeeKind.MANUAL,
+            currency="EUR",
+            amount_minor=100,
+            reason="Torn cover",
+            charged_at=datetime.now(UTC).replace(tzinfo=None),
+        )
+    )
+
+
+class TestTheCopiesAPatronWasChargedFor:
+    """`Shelf.charged_to_patron`: the copies the patron's own fees are for (ticket 831)."""
+
+    def test_two_patrons_charged_on_different_copies_each_see_only_their_own(self, db, user):
+        anna = Patron(card_number="C1", surname="Lee")
+        ben = Patron(card_number="C2", surname="Roe")
+        db.add_all([anna, ben])
+        _charged(db, Book(title="Anna's", added_by_user_id=user.id, is_private=True), anna, user)
+        _charged(db, Book(title="Ben's", added_by_user_id=user.id, is_private=True), ben, user)
+        db.commit()
+
+        seen = {
+            patron.surname: [title for (title,) in Shelf.charged_to_patron(db, patron.id).select(Book.title)]
+            for patron in (anna, ben)
+        }
+
+        assert seen == {"Lee": ["Anna's"], "Roe": ["Ben's"]}
+
+    def test_a_copy_lent_to_the_patron_with_no_fee_on_it_is_not_on_the_shelf(self, db, user):
+        patron = Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        _lent(db, Book(title="Paid for nothing", added_by_user_id=user.id), patron, user)
+        db.commit()
+
+        assert Shelf.charged_to_patron(db, patron.id).count() == 0
+
+
+class TestTheLibrarysShelf:
+    """`Shelf.of_the_library` and its trashed twin: what a library statistic counts."""
+
+    def test_a_members_private_book_is_not_the_librarys(self, db, user):
+        db.add(Book(title="Mine", added_by_user_id=user.id, is_private=True))
+        db.commit()
+
+        assert Shelf.of_the_library(db).count() == 0
+
+    def test_a_copy_on_a_restricted_shelf_is_the_librarys_and_not_the_publics(self, db, user):
+        archive = Collection(name="Archive", name_folded="archive", access="restricted")
+        db.add(archive)
+        db.flush()
+        db.add(Book(title="Kept back", added_by_user_id=user.id, collection_id=archive.id))
+        db.commit()
+
+        assert Shelf.of_the_library(db).count() == 1
+        assert Shelf.seen_by_the_public(db).count() == 0
+
+    def test_a_trashed_copy_is_in_the_librarys_trash_and_not_on_its_shelf(self, db, user):
+        db.add(_trashed(title="Gone", added_by_user_id=user.id, is_private=False))
+        db.commit()
+
+        assert Shelf.of_the_library(db).count() == 0
+        assert Shelf.trashed_of_the_library(db).count() == 1
+
+    def test_a_trashed_private_book_is_in_neither(self, db, user):
+        db.add(_trashed(title="Gone and mine", added_by_user_id=user.id, is_private=True))
+        db.commit()
+
+        assert Shelf.trashed_of_the_library(db).count() == 0
+
+    def test_the_librarys_shelf_refuses_a_per_member_narrowing(self, db):
+        with pytest.raises(ValueError, match="no viewer"):
+            Shelf.of_the_library(db).matching(BookFilters(status=ReadStatus.READ))
+
+    @pytest.mark.parametrize(
+        "hand_out",
+        [
+            lambda shelf: shelf.all(),
+            lambda shelf: shelf.limited(1, Book.id),
+            lambda shelf: shelf.first(),
+            lambda shelf: shelf.page(0, 1, Book.id),
+        ],
+        ids=["all", "limited", "first", "page"],
+    )
+    def test_the_librarys_shelf_hands_out_no_book(self, db, hand_out):
+        with pytest.raises(ValueError, match="counts and nothing else"):
+            hand_out(Shelf.of_the_library(db).where(Book.id > 0))
+
+    def test_the_librarys_trash_hands_out_no_book(self, db):
+        with pytest.raises(ValueError, match="counts and nothing else"):
+            Shelf.trashed_of_the_library(db).all()
+
+    def test_the_public_shelf_still_hands_out_books(self, db, user):
+        db.add(Book(title="Public", added_by_user_id=user.id, is_private=False))
+        db.commit()
+
+        assert len(Shelf.seen_by_the_public(db).all()) == 1
+
+
+class TestAJoinedStationsSessionLeavesItsMembersPrivateBooksOut:
+    """`join_station` narrows every Shelf built on that Session, so no call site has to ask."""
+
+    def test_its_private_book_is_off_the_shelf(self, db, user):
+        db.add(Book(title="Private", added_by_user_id=user.id, is_private=True))
+        db.add(Book(title="Public", added_by_user_id=user.id, is_private=False))
+        db.commit()
+        join_station(db, 1)
+
+        assert Shelf.seen_by(db, user.id).count() == 1
+
+    def test_its_private_book_is_out_of_the_trash(self, db, user):
+        db.add(_trashed(title="Gone", added_by_user_id=user.id, is_private=True))
+        db.commit()
+        join_station(db, 1)
+
+        assert Shelf.trashed_by(db, user.id).count() == 0
+
+    def test_the_desk_reads_past_it(self, db, user):
+        db.add(Book(title="Private", added_by_user_id=user.id, is_private=True))
+        db.commit()
+        join_station(db, 1)
+
+        assert Shelf.at_the_desk(db, user.id).count() == 1
+
+
+def _harvested(db, **fields) -> Book:
+    """A Book a harvest run created: no adder, public, pointing at the run."""
+    run = Harvest(base_url="http://catalogue.home.example/oai", metadata_prefix="marcxml")
+    db.add(run)
+    db.flush()
+    return Book(harvest_id=run.id, added_by_user_id=None, is_private=False, **fields)
+
+
+class TestAHarvestedBookIsEverybodys:
+    """A harvested Book has no adder and is never private, so every shelf holds
+    it. Hidden from anybody, it would be a record nobody can reach, the admin
+    who ran the harvest included."""
+
+    def test_a_harvested_book_is_on_every_members_shelf(self, db, user, other):
+        db.add(_harvested(db, title="Harvested"))
+        db.commit()
+
+        assert (Shelf.seen_by(db, user.id).count(), Shelf.seen_by(db, other.id).count()) == (1, 1)
+
+    def test_a_harvested_book_is_on_the_public_shelf(self, db, user):
+        db.add(_harvested(db, title="Harvested"))
+        db.commit()
+
+        assert Shelf.seen_by_the_public(db).count() == 1
+
+    def test_a_trashed_harvested_book_is_in_every_members_trash(self, db, user, other):
+        harvested = _harvested(db, title="Gone")
+        harvested.deleted_at = datetime.now(UTC).replace(tzinfo=None)
+        db.add(harvested)
+        db.commit()
+
+        assert (Shelf.trashed_by(db, user.id).count(), Shelf.trashed_by(db, other.id).count()) == (1, 1)
+
+    def test_a_private_book_beside_a_harvest_stays_its_owners_alone(self, db, user, other):
+        """The reverse direction: a harvest in the library widens nothing that
+        is not harvested."""
+        db.add(_harvested(db, title="Harvested"))
+        db.add(Book(title="Private", added_by_user_id=user.id, is_private=True))
+        db.commit()
+
+        assert [book.title for book in Shelf.seen_by(db, other.id).all()] == ["Harvested"]
+        assert [book.title for book in Shelf.seen_by_the_public(db).all()] == ["Harvested"]
+
+    def test_a_harvested_book_cannot_be_stored_private(self, db, user):
+        harvested = _harvested(db, title="Harvested")
+        harvested.is_private = True
+        db.add(harvested)
+
+        with pytest.raises(IntegrityError, match="ck_books_harvested_is_nobodys_and_public"):
+            db.commit()
 
 
 class TestNarrowing:
@@ -4288,6 +5526,43 @@ class TestNarrowing:
         assert shelf.count() == 2
 
 
+class TestOneRowPerTitle:
+    """`Shelf.one_per_title`, the catalogue's row per title (owner, Q63 of ticket 825)."""
+
+    def test_it_counts_titles_not_copies(self, db, user):
+        first = Book(title="One", added_by_user_id=user.id)
+        db.add(first)
+        db.commit()
+        db.add_all(
+            [
+                Book(instance=first.instance, added_by_user_id=user.id),
+                Book(title="Two", added_by_user_id=user.id),
+            ]
+        )
+        db.commit()
+        assert Shelf.seen_by_the_public(db).one_per_title().count() == 2
+
+    def test_a_private_copy_with_the_lowest_id_is_never_the_public_row(self, db, user):
+        private = Book(title="Twice", added_by_user_id=user.id, is_private=True)
+        db.add(private)
+        db.commit()
+        public = Book(instance=private.instance, added_by_user_id=user.id)
+        db.add(public)
+        db.commit()
+        assert [book.id for book in Shelf.seen_by_the_public(db).one_per_title().all()] == [public.id]
+
+    def test_a_held_copy_is_the_row_before_a_lower_id_one_the_library_gave_away(self, db, user):
+        withdrawn = Book(title="Kept", added_by_user_id=user.id, ownership=OwnershipStatus.WITHDRAWN)
+        db.add(withdrawn)
+        db.commit()
+        held = Book(instance=withdrawn.instance, added_by_user_id=user.id)
+        wished = Book(title="Wished", added_by_user_id=user.id, ownership=OwnershipStatus.NOT_OWNED)
+        db.add_all([held, wished])
+        db.commit()
+        rows = {book.id for book in Shelf.seen_by_the_public(db).one_per_title().all()}
+        assert rows == {held.id, wished.id}
+
+
 class TestFilters:
     def test_unfiled_and_a_collection_are_separate_questions(self, db, user, shelved):
         db.add_all(
@@ -4301,6 +5576,34 @@ class TestFilters:
         shelf = Shelf.seen_by(db, user.id)
         assert shelf.matching(BookFilters(unfiled=True)).count() == 1
         assert shelf.matching(BookFilters(collection_id=shelved.id)).count() == 1
+
+    def test_no_label_lists_the_owned_copies_without_that_kinds_stamp(self, db, user):
+        """The other kind's stamp does not count, and a copy not owned is never
+        listed, since no label door prints for it."""
+        printed = datetime(2026, 11, 27)
+        db.add_all(
+            [
+                Book(title="Bare", added_by_user_id=user.id),
+                Book(title="Item only", item_label_printed_at=printed, added_by_user_id=user.id),
+                Book(title="Spined", spine_label_printed_at=printed, added_by_user_id=user.id),
+                Book(title="Wanted", ownership=OwnershipStatus.NOT_OWNED, added_by_user_id=user.id),
+            ]
+        )
+        db.commit()
+
+        listed = Shelf.seen_by(db, user.id).matching(BookFilters(no_label=LabelKind.SPINE)).all()
+
+        assert sorted(book.title for book in listed) == ["Bare", "Item only"]
+
+    def test_no_item_label_lists_an_owned_copy_with_no_number_yet(self, db, user):
+        """Listed on purpose: it needs a number and then a label, and the print
+        dialog offers to assign the number."""
+        db.add(Book(title="Unnumbered", added_by_user_id=user.id))
+        db.commit()
+
+        listed = Shelf.seen_by(db, user.id).matching(BookFilters(no_label=LabelKind.ITEM)).all()
+
+        assert [book.title for book in listed] == ["Unnumbered"]
 
     def test_the_text_search_covers_title_author_and_isbn(self, db, user):
         db.add_all(
@@ -4660,6 +5963,40 @@ class TestStatementCost:
         read()
         assert len(self._count(db, read)) == 4
 
+    def test_labelled_loading_costs_two_statements(self, db, user):
+        """The rows, then one `selectinload` for every copy's class numbers.
+        Every book's numbers are read, for the reason the published test gives."""
+        db.add_all(Book(title=f"Book {n}", added_by_user_id=user.id) for n in range(5))
+        db.commit()
+        viewer_id = user.id
+
+        def read():
+            db.expunge_all()
+            books = Shelf.seen_by(db, viewer_id).all(Book.id.asc(), load=Loading.LABELLED)
+            assert len(books) == 5
+            assert all(book.classifications == [] for book in books)
+
+        read()
+        assert len(self._count(db, read)) == 2
+
+    def test_physical_loading_costs_two_statements(self, db, user):
+        """The rows, and one for the digital references of all of them, which
+        `lending.is_requested_not_lent` reads per audiobook. Every book is read,
+        so a dropped option pays back one per book."""
+        db.add_all(
+            Book(title=f"Book {n}", added_by_user_id=user.id, format=BookFormat.AUDIOBOOK) for n in range(5)
+        )
+        db.commit()
+        viewer_id = user.id
+
+        def read():
+            db.expunge_all()
+            books = Shelf.seen_by(db, viewer_id).all(Book.id.asc(), load=Loading.PHYSICAL)
+            assert [lending.is_requested_not_lent(book) for book in books] == [False] * 5
+
+        read()
+        assert len(self._count(db, read)) == 2
+
     def test_nothing_loading_costs_one_statement(self, db, user):
         """The first member, pinned through `all()` rather than only through
         `count()`, so all three costs the enum states are measured."""
@@ -4934,33 +6271,6 @@ class TestTheAnchoringFixesDirectionNotPresence:
 
 
 class TestTheNamedWaysPastTheShelf:
-    def test_uniqueness_sees_a_book_the_caller_cannot(self, db, user, other):
-        """The ISBN is unique across the whole table, so a clash with somebody
-        else's Private Book is still a clash. A filtered check would miss the
-        row that collides and turn a 409 into a 500."""
-        db.add(
-            Book(
-                title="Private",
-                isbn="9780000000019",
-                added_by_user_id=user.id,
-                is_private=True,
-            )
-        )
-        db.commit()
-
-        assert Shelf.seen_by(db, other.id).count() == 0
-        taken = whole_table_for_uniqueness(db, Book.isbn).filter(Book.isbn.isnot(None)).all()
-        assert [isbn for (isbn,) in taken] == ["9780000000019"]
-
-    def test_uniqueness_sees_a_trashed_book(self, db, user):
-        """The trap soft deletion introduces: a number is held by a Book in the
-        bin until that Book is purged."""
-        db.add(_trashed(title="Trashed", isbn="9780000000019", added_by_user_id=user.id))
-        db.commit()
-
-        held = whole_table_for_uniqueness(db).filter(Book.isbn == "9780000000019").count()
-        assert held == 1
-
     def test_rereading_takes_ids_and_not_criteria(self, db, user):
         """It cannot quietly become a way to read the table: the only thing it
         accepts is a set of ids the caller already holds."""
@@ -5221,6 +6531,20 @@ class TestThePublicShelfHasNoOwnershipArm:
         assert "is_private" in sql
         assert "deleted_at" in sql
 
+    def test_the_public_query_applies_the_restricted_arm_with_no_admin_branch(self, db):
+        """Ticket 824: a copy on a restricted shelf is never public, whoever
+        asks, so the arm is present and the admin test beside it in
+        `visible_to` is not."""
+        sql = _sql_after_the_projection(Shelf.seen_by_the_public(db)._query)
+        assert "collections.access" in sql
+        assert "is_admin" not in sql
+
+    def test_seen_by_carries_the_restricted_arm_with_its_admin_branch(self, db, user):
+        """The diagonal of the test above: a member's Shelf names both."""
+        sql = _sql_after_the_projection(Shelf.seen_by(db, user.id)._query)
+        assert "collections.access" in sql
+        assert "is_admin" in sql
+
     def test_the_owner_column_survives_neither_the_filter_chain_nor_a_select(self, db):
         """Every narrowing a public caller reaches for, not only the
         constructor. `matching` is the whole filter chain and `select` rebuilds
@@ -5337,13 +6661,13 @@ class TestEverySortHasAnOrdering:
 
         Two vocabularies that cannot derive each other: `BookSort` is the API's
         and a scheme is the catalogue's. Without this assertion
-        `filing.SHELF_SCHEMES` and `orders_a_shelf` were read by nothing in
+        `classification_schemes.SHELF_SCHEMES` and `orders_a_shelf` were read by nothing in
         production, three documents said they were the mechanism, and both
         critic seats found that independently on 2026-09-03. A scheme whose
         rule starts ordering a shelf is now a failing test rather than an order
         no client can ask for.
         """
-        assert set(_SHELF_SORTS.values()) == set(filing.SHELF_SCHEMES)
+        assert set(_SHELF_SORTS.values()) == set(classification_schemes.SHELF_SCHEMES)
 
     def test_a_scheme_that_files_no_shelf_cannot_be_given_a_sort(self):
         """The other half, and the one that is enforced rather than compared.
@@ -5469,7 +6793,7 @@ class TestTheStoredKeyIsTheRulesKey:
         book = Book(title="Filed", added_by_user_id=None)
         db.add(book)
         db.flush()
-        row = Classification(book_id=book.id, scheme=scheme, number=number)
+        row = Classification(instance_id=book.instance_id, scheme=scheme, number=number)
         db.add(row)
         db.flush()
         db.expire(row)
@@ -5477,9 +6801,9 @@ class TestTheStoredKeyIsTheRulesKey:
 
     @pytest.mark.parametrize("scheme", list(ClassificationScheme))
     def test_across_every_scheme_and_the_whole_corpus(self, db, user, scheme):
-        """Parametrised over the enum, so a fifth scheme is covered the day it
-        is added rather than the day somebody remembers this file."""
-        rule = filing.rule_for(scheme)
+        """Parametrised over the enum, so a fifth built in scheme is covered the
+        day it is added rather than the day somebody remembers this file."""
+        rule = filing.FILING_RULES[classification_schemes.BUILT_IN[scheme].filing]
         # Postgres text cannot hold a NUL, so the values carrying one are a
         # question for SQLite alone; `ClassificationIn` refuses them at the door.
         storable = [value for value in CORPUS if "\x00" not in value or db.bind.dialect.name == "sqlite"]
@@ -5498,7 +6822,7 @@ class TestTheStoredKeyIsTheRulesKey:
         book = Book(title="Refiled", added_by_user_id=user.id)
         db.add(book)
         db.flush()
-        row = Classification(book_id=book.id, scheme=ClassificationScheme.LCC, number="BF75")
+        row = Classification(instance_id=book.instance_id, scheme=ClassificationScheme.LCC, number="BF75")
         db.add(row)
         db.flush()
 
@@ -5515,7 +6839,7 @@ class TestTheStoredKeyIsTheRulesKey:
         book = Book(title="Rescheming", added_by_user_id=user.id)
         db.add(book)
         db.flush()
-        row = Classification(book_id=book.id, scheme=ClassificationScheme.GND, number="005.13/3")
+        row = Classification(instance_id=book.instance_id, scheme=ClassificationScheme.GND, number="005.13/3")
         db.add(row)
         db.flush()
         assert row.sort_key == "005.13/3"
@@ -5527,19 +6851,23 @@ class TestTheStoredKeyIsTheRulesKey:
         assert row.sort_key == "005.133"
 
     def test_the_two_columns_may_be_given_in_either_order(self, db, user):
-        """The trap `Tag._drop_the_key_on_a_rename` records: SQLAlchemy assigns
-        constructor kwargs in the order given, so a hook reading a sibling
-        attribute depends on which was assigned first. Whichever of the two is
-        set second recomputes the key with the first already there.
-        """
+        """The trap `Tag._drop_the_key_on_a_rename` records: a hook reading a
+        sibling attribute depends on which constructor kwarg was assigned
+        first. The key is derived at the flush, with both columns set."""
         book = Book(title="Either way", added_by_user_id=user.id)
         db.add(book)
         db.flush()
-        scheme_first = Classification(book_id=book.id, scheme=ClassificationScheme.LCC, number="BF75")
-        number_first = Classification(number="BF75", scheme=ClassificationScheme.LCC, book_id=book.id)
+        scheme_first = Classification(
+            instance_id=book.instance_id, scheme=ClassificationScheme.LCC, number="BF75"
+        )
+        number_first = Classification(
+            number="BF75 .A1", scheme=ClassificationScheme.LCC, instance_id=book.instance_id
+        )
+        db.add_all([scheme_first, number_first])
+        db.flush()
 
-        assert scheme_first.sort_key == number_first.sort_key
         assert scheme_first.sort_key == filing.LIBRARY_OF_CONGRESS.sort_key("BF75")
+        assert number_first.sort_key == filing.LIBRARY_OF_CONGRESS.sort_key("BF75 .A1")
 
     def test_a_writer_that_skips_the_hook_is_refused_rather_than_filed_last(self, db, user):
         """The enforcement, and the reason the column is NOT NULL with no default.
@@ -5556,7 +6884,7 @@ class TestTheStoredKeyIsTheRulesKey:
         with pytest.raises(IntegrityError):
             db.execute(
                 Base.metadata.tables["classifications"].insert(),
-                [{"book_id": book.id, "scheme": "lcc", "number": "BF75"}],
+                [{"instance_id": book.instance_id, "scheme": "lcc", "number": "BF75"}],
             )
 
 
@@ -5573,7 +6901,7 @@ class TestTheShelfOrdersByEachSchemesOwnRule:
         book = Book(title=title, added_by_user_id=user.id)
         db.add(book)
         db.flush()
-        db.add(Classification(book_id=book.id, scheme=scheme, number=number))
+        db.add(Classification(instance_id=book.instance_id, scheme=scheme, number=number))
         return book
 
     def test_a_library_of_congress_shelf_is_in_shelf_order(self, db):
@@ -5656,7 +6984,7 @@ def _book_dependency(annotation) -> str | None:
     """The function inside `Annotated[Book, Depends(f)]`, or None.
 
     Shared by the alias derivation and the chain walk in
-    `TestTheRoutesThisDocstringCounts`, which need the same question answered
+    `TestTheRoutesThatServeTheBookTheyRead`, which need the same question answered
     about a module level assignment and about a parameter annotation. It tests
     for `Book` specifically, so `Annotated[Session, Depends(get_db)]` beside it
     in the same signature is not mistaken for a link in the chain.
@@ -5727,28 +7055,13 @@ def _root_that_fetches(
     return None
 
 
-class TestTheRoutesThisDocstringCounts:
-    """`Loading`'s docstring counts routes, and a count in prose goes stale.
+class TestTheRoutesThatServeTheBookTheyRead:
+    """Which routes reaching `book_for_read` or `book_in_trash` serialise the Book.
 
-    It states that 17 of the 33 routes reaching `book_for_read` or
-    `book_in_trash` do not serialise the Book they read, split 11 that
-    serialise a sub-resource, 5 that answer 204 and serialise nothing, and
-    `add_copy`, which serialises the copy. Those numbers are the evidence for
-    the sentence a reader uses to judge a new `Loading.SERIALISED` call site.
-
-    **Two breakdowns were written before this one and both were wrong**, by
-    two parties deriving them separately: `19` with a split of `16/2`, then
-    `17` with a split of `14/2`, against the tree's `17` and `11/5`. The first
-    counted the enrichment family as three routes when only
-    `enrich/candidates` qualifies; the second filed the note, quote and
-    progress deletes as sub-resource routes when they answer 204 and serialise
-    nothing, exactly like the two book deletes beside them.
-
-    **Each bucket is asserted separately and that is the point.** A guard on
-    the total alone passes when one bucket moves and another moves back, which
-    is what 14/2 and 11/5 are: same total, same everything else, and only the
-    three deletes moved. The first draft of this class made exactly that
-    mistake.
+    `Loading`'s docstring says most of them do not, and this classifies every
+    such route into a bucket: `own`, `copy`, `nothing` or `sub_resource`. The
+    buckets a reader judges a new `Loading.SERIALISED` call site by are named
+    below rather than counted.
 
     **The universe this counts over is derived twice, and both derivations
     replaced an enumeration that a review seat evaded.** They are stated here
@@ -5762,12 +7075,11 @@ class TestTheRoutesThisDocstringCounts:
     * a **dependency** is resolved by following `Depends` through each
       dependency's own signature to whichever link carries
       `load=Loading.SERIALISED`. The first draft held a list of four alias
-      names, and a 34th route on a fifth alias measured 33 against 33.
+      names, and a route on a fifth alias went unclassified.
 
     Both holes were found by attacking rather than by reading, by two seats
     independently, and neither could be caught by any mutation that moves a
-    number inside a universe the guard already sees. Both evasions are kept as
-    mutations, which is why this class is worth more than the count it asserts.
+    number inside a universe the guard already sees.
 
     What it still does not see, named rather than left to be found: a route
     reached through `include_router` on a prefix this repository does not use.
@@ -5832,8 +7144,7 @@ class TestTheRoutesThisDocstringCounts:
         Yields `(name, dependency, bucket)` where bucket is one of `own`,
         `copy`, `nothing` or `sub_resource`. `own` and `copy` are separated
         because `add_copy` calls the serialiser on the **copy**, so a guard
-        asking only "does this call `book_to_out`" files it on the wrong side
-        and 17 comes out as 16.
+        asking only "does this call `book_to_out`" files it on the wrong side.
         """
         import ast
         import pathlib
@@ -5893,31 +7204,8 @@ class TestTheRoutesThisDocstringCounts:
                 out.append((node.name, dependency, bucket))
         return out
 
-    @staticmethod
-    def _stated(pattern: str) -> int:
-        """A number read out of the `Loading` docstring, so prose is the subject."""
-        import re
-
-        match = re.search(pattern, Loading.__doc__ or "")
-        assert match is not None, f"the docstring no longer states {pattern!r}"
-        return int(match.group(1))
-
     def _bucket(self, name: str) -> list[str]:
         return sorted(r[0] for r in self._routes() if r[2] == name)
-
-    def test_the_number_of_routes_on_those_dependencies_is_the_stated_one(self):
-        assert len(self._routes()) == self._stated(r"of the (\d+) routes\*\*")
-
-    def test_the_number_that_do_not_serialise_their_own_book_is_the_stated_one(self):
-        falsifying = [r for r in self._routes() if r[2] != "own"]
-        assert len(falsifying) == self._stated(r"\*\*(\d+) of the \d+ routes\*\*")
-
-    def test_the_sub_resource_count_is_the_stated_one(self):
-        assert len(self._bucket("sub_resource")) == self._stated(r"\*\*(\d+)\*\* serialise a sub-resource")
-
-    def test_the_count_that_serialises_nothing_is_the_stated_one(self):
-        """Asserted apart from the sub-resource count, not summed with it."""
-        assert len(self._bucket("nothing")) == self._stated(r"\*\*(\d+)\*\* answer 204 and serialise nothing")
 
     def test_the_three_sub_resource_deletes_are_counted_as_serialising_nothing(self):
         """The three routes the two review seats put in different buckets.
@@ -5929,11 +7217,11 @@ class TestTheRoutesThisDocstringCounts:
         assert {"delete_note", "delete_quote", "delete_progress"} <= set(nothing)
         assert {"delete_book", "purge_book"} <= set(nothing)
 
-    def test_exactly_one_route_serialises_a_book_other_than_the_one_it_read(self):
-        assert self._bucket("copy") == ["add_copy"]
+    def test_exactly_two_routes_serialise_books_other_than_the_one_they_read(self):
+        assert self._bucket("copy") == ["add_copy", "list_copies"]
 
     def test_the_aliases_are_derived_from_the_fetch_not_from_a_list(self):
-        """The four aliases, and that `BookForCover` is excluded for a reason.
+        """The six aliases, and that `BookForCover` is excluded for a reason.
 
         `book_for_cover` reads the same book by the same rule and fetches with
         no `load=`, so it is the discriminator this derivation turns on. If it
@@ -5948,14 +7236,16 @@ class TestTheRoutesThisDocstringCounts:
             "BookInTrash": "book_in_trash",
             "BookForWrite": "book_for_read",
             "BookForOwner": "book_for_read",
+            "BookForAdmin": "book_for_read",
+            "BookToLose": "book_for_read",
         }
 
     def test_a_new_alias_would_be_counted_without_editing_this_file(self):
         """The evasion the hard-coded map could not see, run against itself.
 
         A fifth alias pointing at a dependency that fetches SERIALISED is
-        resolved by the same walk, so the counts move and the tests above fail
-        rather than going quietly stale. Asserted by deriving from a copy of
+        resolved by the same walk, so its routes are classified without an
+        edit here. Asserted by deriving from a copy of
         `dependencies.py` with one alias appended, because the real file has
         four and a guard proved only on those four is the thing being fixed.
         """
@@ -5973,27 +7263,11 @@ class TestTheRoutesThisDocstringCounts:
         # pass by the walk having been replaced with a list of every alias.
         assert "BookForCover" not in aliases
 
-    def test_the_dependency_docstring_counts_are_the_stated_ones(self):
-        """`dependencies.book_for_read` states its own pair, and the
-        denominator is different: it excludes the two trash routes."""
-        import re
 
-        from dependencies import book_for_read
-
-        stated = re.search(
-            r"\*\*(\d+) of\s+the (\d+)\*\* routes fed from here serialise no Book",
-            " ".join((book_for_read.__doc__ or "").split()),
-        )
-        assert stated is not None, "book_for_read no longer states its counts"
-        mine = [r for r in self._routes() if r[1] == "book_for_read"]
-        silent = [r for r in mine if r[2] in ("nothing", "sub_resource")]
-        assert (len(silent), len(mine)) == (int(stated.group(1)), int(stated.group(2)))
+# ── What may leave the deployment ─────────────────────────────────────────────
 
 
-# ── What may leave the instance ───────────────────────────────────────────────
-
-
-#: The type that says a set of rows may leave the instance.
+#: The type that says a set of rows may leave the deployment.
 _OUTBOUND = frozenset({"Outbound"})
 
 
@@ -6081,7 +7355,7 @@ class TestOnlyTheShelfSaysWhatMayLeave:
         )
         assert offenders == [], (
             f"These statements mint an Outbound outside shelf.py: {offenders}. "
-            "That type means the rows came off a shelf with no viewer, and "
+            "That type means the rows came off the public shelf, and "
             "building one by hand is asserting that rather than proving it. "
             "Ask `Shelf.seen_by_the_public(db).outbound_page(...)` instead, or "
             "bring the reason here the way the named ways past a viewer do."
@@ -6120,20 +7394,21 @@ class TestOnlyTheShelfSaysWhatMayLeave:
             == []
         )
 
-    def test_the_only_shelf_with_no_viewer_is_the_public_one(self, db):
+    def test_the_only_shelf_that_mints_an_outbound_is_the_public_one(self, db):
         """The value the rule above rests on, pinned where the rule cannot see
         it move.
 
-        `Outbound` is worth something only because a shelf with no viewer is a
-        shelf with no ownership arm. That is true of `seen_by_the_public` and of
-        nothing else today, and a second viewerless constructor added tomorrow
-        would widen what may leave the instance without touching a line of the
-        guard above.
+        `Outbound` is worth something only because the shelf minting it has no
+        ownership arm and no restricted copy. That is true of
+        `seen_by_the_public` and of nothing else, and a second constructor
+        allowed to mint one would widen what may leave the deployment without
+        touching a line of the guard above. The library's own shelves have no
+        viewer either and are refused all the same.
 
         **Derived from the class**, so a constructor added and not classified
         fails this rather than passing unnoticed.
         """
-        viewerless = set()
+        minting = set()
         for name in dir(shelf_module.Shelf):
             attribute = inspect.getattr_static(shelf_module.Shelf, name)
             if not isinstance(attribute, classmethod):
@@ -6144,14 +7419,33 @@ class TestOnlyTheShelfSaysWhatMayLeave:
                 if parameters == ["db"]
                 else getattr(shelf_module.Shelf, name)(db, 1)
             )
-            if built._viewer_id is None:
-                viewerless.add(name)
-        assert viewerless == {"seen_by_the_public"}, (
-            f"{sorted(viewerless)} build a Shelf with no viewer. Every one of "
-            "them can mint an Outbound, so every one of them has to apply a "
-            "predicate with no ownership arm, and only `seen_by_the_public` is "
-            "argued to."
+            try:
+                built.outbound_page(0, 0)
+            except ValueError:
+                continue
+            minting.add(name)
+        assert minting == {"seen_by_the_public"}, (
+            f"{sorted(minting)} build a Shelf that mints an Outbound, so every "
+            "one of them has to apply a predicate with no ownership arm and no "
+            "restricted copy, and only `seen_by_the_public` is argued to."
         )
+
+    @pytest.mark.parametrize("root", ["lent_to_patron", "held_for_patron", "charged_to_patron"])
+    def test_a_patrons_shelf_mints_no_outbound_and_reads_no_members_state(self, db, root):
+        """A patron's shelf carries private copies, so it is never a public shelf,
+        and its patron's id is no member's (`shelf.Borrower`)."""
+        shelf = getattr(shelf_module.Shelf, root)(db, 1)
+
+        with pytest.raises(ValueError, match="outbound_page"):
+            shelf.outbound_page(0, 1)
+        with pytest.raises(ValueError, match="no viewer"):
+            shelf.matching(shelf_module.BookFilters(status=ReadStatus.UNREAD)).count()
+
+    def test_a_narrowed_library_shelf_still_refuses_to_mint_one(self, db):
+        """The flag is carried by `where`, or a narrowing would lose it."""
+        narrowed = shelf_module.Shelf.of_the_library(db).where(Book.id > 0)
+        with pytest.raises(ValueError, match="library's own"):
+            narrowed.outbound_page(0, 0)
 
     def test_there_are_constructors_to_classify(self):
         """Anti vacuity for the test above: an empty scan of the class would
@@ -6192,13 +7486,13 @@ class TestOnlyTheShelfCanMintOne:
     def test_a_direct_call_from_another_module_is_refused(self, db, user):
         db.add(Book(title="Not published", added_by_user_id=user.id, is_private=True))
         db.commit()
-        with pytest.raises(TypeError, match="shelf with no viewer"):
+        with pytest.raises(TypeError, match="came off the public shelf"):
             shelf_module.Outbound(books=(db.query(Book).one(),))
 
     def test_dataclasses_replace_is_refused(self, db):
         import dataclasses
 
-        with pytest.raises(TypeError, match="shelf with no viewer"):
+        with pytest.raises(TypeError, match="came off the public shelf"):
             dataclasses.replace(self._an_empty_one(db), books=())
 
     def test_copy_replace_is_refused(self, db):
@@ -6206,12 +7500,12 @@ class TestOnlyTheShelfCanMintOne:
         the security seat drove it."""
         import copy
 
-        with pytest.raises(TypeError, match="shelf with no viewer"):
+        with pytest.raises(TypeError, match="came off the public shelf"):
             copy.replace(self._an_empty_one(db), books=())
 
     def test_reaching_the_class_through_a_value_is_refused(self, db):
         rows = self._an_empty_one(db)
-        with pytest.raises(TypeError, match="shelf with no viewer"):
+        with pytest.raises(TypeError, match="came off the public shelf"):
             type(rows)(books=())
 
 
@@ -6393,12 +7687,18 @@ class TestTheSerialisersThatMayBuildAnOutboundPayload:
     #: for a set of them, with the reason each may.
     #:
     #: **Asserted by equality in both directions.** A door that appears without
-    #: a line here is a payload addressed to somebody this instance cannot name
-    #: and that nobody argued about; a door that disappears is a claim in
+    #: a line here is a payload addressed to somebody this deployment cannot
+    #: name and that nobody argued about; a door that disappears is a claim in
     #: `docs/data-model.md` that has stopped being true.
     OUTBOUND_DOORS: dict[str, str] = {
         "serialisation.py: books_to_public_out takes an Outbound": (
             "the JSON catalogue. Takes no Session and no User, so it structurally cannot ask who is reading"
+        ),
+        "serialisation.py: books_to_catalogue_out takes an Outbound": (
+            "the JSON catalogue in library mode. Builds every record through "
+            "`books_to_public_out` and adds only the location of a held copy, "
+            "read through `held_copies_of`, and only when the caller says library "
+            "mode is on. Takes a Session for those copies and still no User"
         ),
         "sru.py: _records_element takes an Outbound": (
             "the SRU records element. Takes the type rather than looping "
@@ -6409,6 +7709,16 @@ class TestTheSerialisersThatMayBuildAnOutboundPayload:
             "the two published catalogue routes, which is also where the publish switch is read"
         ),
         "sru.py: asks a shelf for one": ("the SRU searchRetrieve response, gated by the same switch"),
+        "serialisation.py: books_to_visit_out takes an Outbound": (
+            "the catalogue in the building. Takes a Session for the copies on the "
+            "shelves, read through the public shelf, and still no User"
+        ),
+        "routers/visit.py: asks a shelf for one": (
+            "the two routes of the catalogue in the building, which is where library mode is read"
+        ),
+        "oai.py: asks a shelf for one": (
+            "the OAI-PMH GetRecord and ListRecords responses, gated by the same switch and its own"
+        ),
     }
 
     @staticmethod
@@ -6430,7 +7740,7 @@ class TestTheSerialisersThatMayBuildAnOutboundPayload:
         assert found == set(self.OUTBOUND_DOORS), (
             f"Added: {sorted(found - set(self.OUTBOUND_DOORS))}. Gone: "
             f"{sorted(set(self.OUTBOUND_DOORS) - found)}. A private Book never "
-            "leaves this instance, and that holds because the payloads "
+            "leaves this deployment, and that holds because the payloads "
             "addressed to a stranger are few enough to name. Add the line with "
             "the reason, or serialise through one that is already there."
         )
@@ -6519,3 +7829,31 @@ class TestTheModulesTheseRulesWalk:
         """Anti vacuity, and it names one module per shape the rules read: the
         seam itself, a router and a module reached only through a join."""
         assert {"shelf.py", "routers/books.py", "notifications.py"} <= set(application_sources())
+
+
+class TestALabelIsFoundOnlyWhereItsCopyIsSeen:
+    """`Shelf.labelled` narrows a shelf rather than looking a code up, so a scan
+    answers what an id in the path answers. The route's half is in
+    `tests/routers/test_books_accession.py`."""
+
+    def test_a_label_finds_its_own_copy_and_no_other(self, db, user):
+        db.add(Book(title="Labelled", added_by_user_id=user.id, accession="200047116"))
+        db.add(Book(title="Other", added_by_user_id=user.id, accession="200000018"))
+        db.commit()
+
+        found = Shelf.seen_by(db, user.id).labelled("200047116").all()
+
+        assert [book.title for book in found] == ["Labelled"]
+
+    def test_a_label_on_somebody_elses_private_copy_is_not_found(self, db, user, other):
+        db.add(Book(title="Private", added_by_user_id=user.id, is_private=True, accession="200047116"))
+        db.commit()
+
+        assert Shelf.seen_by(db, user.id).labelled("200047116").count() == 1
+        assert Shelf.seen_by(db, other.id).labelled("200047116").count() == 0
+
+    def test_a_label_on_a_trashed_copy_is_not_found(self, db, user):
+        db.add(_trashed(title="Gone", added_by_user_id=user.id, is_private=False, accession="200047116"))
+        db.commit()
+
+        assert Shelf.seen_by(db, user.id).labelled("200047116").count() == 0

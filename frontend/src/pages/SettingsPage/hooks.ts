@@ -23,6 +23,7 @@ import {
 } from "../../api/generated/endpoints/settings/settings";
 import type { SettingsOut, SettingsUpdate } from "../../api/generated/model";
 import { ApiError } from "../../api/mutator";
+import { EVERY_CARD_PLAN } from "../hooks";
 
 export interface UseSettingsResult {
   /** Undefined until it loads, and forever for a member who is not an admin. */
@@ -51,6 +52,9 @@ export function useSettings(): UseSettingsResult {
         void queryClient.invalidateQueries({
           queryKey: getGetFeatureFlagsQueryKey(),
         });
+        // The valid until switch is here, and turning it on can make a card
+        // that fitted too wide, so a cached card plan goes too.
+        void queryClient.invalidateQueries({ queryKey: EVERY_CARD_PLAN });
       },
     },
   });

@@ -114,7 +114,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Final
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 from xml.etree import ElementTree
 
 import httpx
@@ -125,7 +125,7 @@ import metadata
 import xml_parse
 from bibliographic import credit_line
 from catalogue import Record
-from credentials import Credential, origin_of
+from credentials import Credential, origin_of, typed_address_host
 from deadline import in_, left
 from decoders import Decoding, Reader
 from models import AUTHOR_LINE_MAX
@@ -259,9 +259,8 @@ def is_fetchable(url: str) -> bool:
     and is a machine on their own network, so there is no list to test against
     and the module docstring says what stands in place of one.
 
-    Refused, in this order: an address that cannot be parsed at all, a scheme
-    that is not http or https, a port that is not a number or is out of range,
-    an address carrying credentials, and an address with no host.
+    **The rule is `credentials.typed_address_host`**, shared with the harvester's
+    repository address, which says what it refuses and in which order.
 
     **The credentials case is the one that matters most here**, for #131's
     reason: an admin reads back what they typed, and
@@ -270,13 +269,6 @@ def is_fetchable(url: str) -> bool:
     login this deployment holds is bound to an origin computed from the same
     string, so a credential would not follow it, but the request would.
 
-    **The parse is inside the `try` and that is not defensive habit**, for
-    `covers.is_fetchable`'s measured reason: `urlsplit` raises on an
-    unterminated IPv6 literal, and `.port` is a lazy property that raises on a
-    port that is not a number or is out of range. A stored
-    `http://host:99999/opds` would otherwise 500 every sync of that row, for
-    good, with nothing naming the cause.
-
     **http is admitted and https is not required.** Every one of these servers
     is reachable over plaintext on a home network and most are configured that
     way. What that costs is stated where it is paid: the login travels in a
@@ -284,21 +276,7 @@ def is_fetchable(url: str) -> bool:
     it over their own LAN in the clear. A downgrade cannot be forced on them,
     because scheme is part of the origin every later hop is compared to.
     """
-    try:
-        parsed = urlsplit(url)
-        port = parsed.port
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https"):
-        return False
-    if parsed.username or parsed.password:
-        return False
-    if port is not None and not 0 < port < 65536:
-        # `urlsplit.port` raises for most of these rather than returning them,
-        # so this arm is the belt: a parser that starts answering instead of
-        # raising must not widen what is admitted.
-        return False
-    return bool(parsed.hostname)
+    return typed_address_host(url) is not None
 
 
 def _text(node: ElementTree.Element | None) -> str | None:
@@ -627,7 +605,7 @@ async def holdings(
     """Walk one acquisition feed and answer what it says the member holds.
 
     **Sequential, deliberately.** `metadata.search` fans out because it asks
-    eight different catalogues one question; this asks one server for page after
+    every search source one question; this asks one server for page after
     page of the same answer, and a fan out would put the household's own server
     under a burst it never asked for while multiplying the peak by the width.
     One page at a time makes the memory peak one page.
@@ -658,11 +636,11 @@ async def holdings(
     seen: set[str] = set()
     target: str | None = base_url
 
-    # **The pinned client, not `fetch.catalogue_client`.** The seeded catalogues
+    # **The pinned client, not the shipped door's client.** The seeded catalogues
     # use that one because their host is a module constant; this address is
     # typed, so the name is resolved once, the address is classified against
     # `fetch.HOUSEHOLD_ADDRESSES`, and the connection is made to that same
-    # address. Swapping this line for `catalogue_client` puts the range refusal
+    # address. Swapping this line for `fetch.admit(fetch.Door.SHIPPED)` puts the range refusal
     # back to nothing while every other bound still reads as present.
     async with fetch.pinned_client(fetch.HOUSEHOLD_ADDRESSES, resolver=resolver) as client:
         while target is not None and not walk.spent():
@@ -675,7 +653,7 @@ async def holdings(
                 # `fetch.get` takes one deadline and treats a supplied one as
                 # the whole budget, so handing it `ends` alone would let a
                 # single page spend the entire sync: the per request bound this
-                # module claims would exist only as `catalogue_client`'s per
+                # module claims would exist only as the shipped client's per
                 # socket operation timeout, which bounds a read and not a
                 # request. Found by a critic reading the bounds table against
                 # `fetch.py:497`.

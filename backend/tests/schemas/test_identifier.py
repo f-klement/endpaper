@@ -106,9 +106,22 @@ class TestTheSchemeIsClosed:
         with pytest.raises(ValidationError):
             BookIdentifierIn(scheme="kobo", value="B00J4YQKHY")
 
-    @pytest.mark.parametrize("scheme", list(BookIdentifierScheme))
-    def test_every_member_is_accepted(self, scheme):
+    @pytest.mark.parametrize("scheme", [s for s in BookIdentifierScheme if s is not BookIdentifierScheme.DOI])
+    def test_every_store_member_is_accepted(self, scheme):
         assert BookIdentifierIn(scheme=scheme, value="B00J4YQKHY").scheme is scheme
+
+
+class TestADoi:
+    def test_a_doi_is_stored_lowercased(self):
+        """The unique index is on the exact characters, and a DOI is not."""
+        assert BookIdentifierIn(scheme="doi", value="10.11647/OBP.0095").value == "10.11647/obp.0095"
+
+    def test_a_value_that_is_not_a_doi_is_refused_under_that_scheme(self):
+        with pytest.raises(ValidationError, match="Not a DOI"):
+            BookIdentifierIn(scheme="doi", value="B00J4YQKHY")
+
+    def test_the_doi_rule_reaches_no_other_scheme(self):
+        assert BookIdentifierIn(scheme="asin", value="10.1/ABC").value == "10.1/ABC"
 
 
 # ── The same rule as a property ───────────────────────────────────────────────
@@ -188,7 +201,7 @@ class TestAnOpaqueTokenIsTrimmedAndThenTakenWhole:
 
     @given(value=_VALUES)
     def test_storing_a_stored_identifier_changes_nothing(self, value):
-        """The failure is `uq_book_identifiers_book_scheme_value`, which is on
+        """The failure is `uq_book_identifiers_instance_scheme_value`, which is on
         the exact characters: a value that normalised to something new on a
         second pass would be a second row for one identifier."""
         stored = _stored(value)

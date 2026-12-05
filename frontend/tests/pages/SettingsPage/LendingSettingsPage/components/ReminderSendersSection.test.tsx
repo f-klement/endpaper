@@ -83,6 +83,63 @@ describe("ReminderSendersSection", () => {
     expect(onSave).toHaveBeenCalledWith({ overdue_mail_enabled: true });
   });
 
+  it("switches the patron email on by itself", () => {
+    const { onSave } = renderSection();
+    fireEvent.click(
+      screen.getByLabelText("Email each patron about their own overdue loans"),
+    );
+    expect(onSave).toHaveBeenCalledWith({ overdue_patron_mail_enabled: true });
+  });
+
+  it("switches the ready mail on by its own field", () => {
+    const { onSave } = renderSection();
+    fireEvent.click(
+      screen.getByLabelText(
+        "Email each patron when a copy put aside for them is ready",
+      ),
+    );
+    expect(onSave).toHaveBeenCalledWith({ pickup_patron_mail_enabled: true });
+  });
+
+  it("saves the days before a copy lapses that its patron is reminded", () => {
+    const { onSave } = renderSection({ pickup_lapsing_lead_days: 1 });
+    fireEvent.change(
+      screen.getByLabelText(
+        "Days before a copy goes back to remind the patron",
+      ),
+      { target: { value: "2" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save days" }));
+    expect(onSave).toHaveBeenCalledWith({ pickup_lapsing_lead_days: 2 });
+  });
+
+  it("switches the due soon mail on by its own field", () => {
+    const { onSave } = renderSection();
+    fireEvent.click(
+      screen.getByLabelText("Email each patron before their loans fall due"),
+    );
+    expect(onSave).toHaveBeenCalledWith({ due_soon_patron_mail_enabled: true });
+  });
+
+  it("saves the days before the due date the patron is emailed", () => {
+    const { onSave } = renderSection({ due_soon_days: 3 });
+    fireEvent.change(
+      screen.getByLabelText("Days before the due date to email the patron"),
+      { target: { value: "5" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save days" }));
+    expect(onSave).toHaveBeenCalledWith({ due_soon_days: 5 });
+  });
+
+  it("offers no save for more days than the server keeps", () => {
+    renderSection({ due_soon_days: 3 });
+    fireEvent.change(
+      screen.getByLabelText("Days before the due date to email the patron"),
+      { target: { value: "31" } },
+    );
+    expect(screen.queryByRole("button", { name: "Save days" })).toBeNull();
+  });
+
   it("switches Telegram on by itself", () => {
     const { onSave } = renderSection();
     fireEvent.click(
@@ -393,6 +450,35 @@ describe("the in app channel", () => {
 
     // The 20th at 09:00 UTC is the 19th where the suite is, pinned in
     // `tests/setup.ts`.
+    expect(
+      screen.getByText(/not working since august 19, 2026/i),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("each patron notice draws its own health line", () => {
+  // Owner, Q253: the ready, the lapsing and the due soon mail each have a
+  // standing record, like the overdue notice above them.
+  it.each([
+    OverdueSender.pickup_ready,
+    OverdueSender.pickup_lapsing,
+    OverdueSender.due_soon,
+  ])("draws the %s record", (sender) => {
+    renderSection(
+      { pickup_patron_mail_enabled: true, due_soon_patron_mail_enabled: true },
+      {
+        [sender]: {
+          sender,
+          sent: false,
+          broken: true,
+          reason: OverdueNotifyReason.no_address,
+          failing_since: "2026-08-20T09:00:00Z",
+          last_run_at: "2026-08-26T09:00:00Z",
+          failures: 3,
+        },
+      },
+    );
+
     expect(
       screen.getByText(/not working since august 19, 2026/i),
     ).toBeInTheDocument();

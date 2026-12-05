@@ -17,6 +17,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 
@@ -29,9 +30,13 @@ import {
   ALREADY_HELD_SETTLE_MS,
   useAlreadyHeldWarning,
   useBookSearch,
+  useNarrowableCatalogues,
+  usePrintedIsbnReader,
   useRapidIntake,
   useScanFlow,
 } from "../../../src/pages/ScanPage/hooks";
+import { createQueryClient } from "../../../src/api/query-client";
+import * as recogniser from "../../doubles/textRecognition";
 import {
   FALLBACK_INTERVAL_MS,
   FALLBACK_STARTS_PER_MINUTE,
@@ -121,6 +126,7 @@ describe("the modules the scan page loads lazily", () => {
         "lib/pdf.ts",
         "lib/sqlite.ts",
         "lib/takeout.ts",
+        "lib/textRecognition.ts",
         "lib/zip.ts",
       ],
       unloadable: [],
@@ -471,6 +477,256 @@ describe("useBookSearch", () => {
   });
 });
 
+/** The query string of the last request to `path`. */
+function queryOf(path: string): URLSearchParams {
+  return new URL(api.lastCall(path)!.url, "http://localhost").searchParams;
+}
+
+/** How many title searches have reached the server so far. */
+function searchesSent(): number {
+  return api.calls.filter((call) => call.url.includes("/api/books/search"))
+    .length;
+}
+
+/** How many ISBN lookups have reached the server so far. */
+function lookupsSent(): number {
+  return api.calls.filter((call) => call.url.includes("/api/books/lookup?"))
+    .length;
+}
+
+/** The DNB and the BnF, both asked on either path. */
+const ROSTER = [
+  { source: "dnb", answers_lookup: true, answers_search: true },
+  { source: "bnf", answers_lookup: true, answers_search: true },
+];
+
+/** Library mode, offering `roster` as the catalogues a request may name. */
+function inLibraryMode(roster: typeof ROSTER = ROSTER) {
+  api.on("/api/settings/features", {
+    body: {
+      google_books_ready: true,
+      goodreads_lookup_enabled: false,
+      default_locale: "en",
+      library_mode: true,
+    },
+  });
+  api.on("/api/books/lookup/catalogues", { body: roster });
+}
+
+/** The search hook, once the roster it ticks from is in. */
+async function renderSearch() {
+  inLibraryMode();
+  const rendered = renderHookWithProviders(() => useBookSearch());
+  await waitFor(() =>
+    expect(rendered.result.current.catalogues).toEqual(["dnb", "bnf"]),
+  );
+  return rendered;
+}
+
+/** The scan flow, once the roster it ticks from is in. */
+async function renderLookup() {
+  inLibraryMode();
+  const rendered = renderHookWithProviders(() => useScanFlow(() => {}, ME));
+  await waitFor(() =>
+    expect(rendered.result.current.lookupCatalogues).toEqual(["dnb", "bnf"]),
+  );
+  return rendered;
+}
+
+describe("narrowing one request to some catalogues", () => {
+  it("narrows the submitted search and no later one", async () => {
+    const { result } = await renderSearch();
+    act(() => result.current.setOnly(["dnb", "bnf"]));
+    act(() => result.current.setQuery("dune"));
+    act(() => result.current.submit());
+    await waitFor(() =>
+      expect(api.lastCall("/api/books/search")).toBeDefined(),
+    );
+    expect(queryOf("/api/books/search").getAll("only")).toEqual(["dnb", "bnf"]);
+
+    act(() => result.current.setQuery("hobbit"));
+    act(() => result.current.submit());
+    await waitFor(() =>
+      expect(queryOf("/api/books/search").get("q")).toBe("hobbit"),
+    );
+    expect(queryOf("/api/books/search").has("only")).toBe(false);
+  });
+
+  it("narrows the next ISBN looked up and no later one", async () => {
+    api.on("/api/books/lookup", {
+      body: { isbn: "9780441013593", title: "Dune", suggested_tag_ids: [] },
+    });
+    const { result } = await renderLookup();
+    act(() => result.current.setLookupOnly(["dnb"]));
+    act(() => result.current.lookup("9780441013593"));
+    await waitFor(() =>
+      expect(api.lastCall("/api/books/lookup?")).toBeDefined(),
+    );
+    expect(queryOf("/api/books/lookup?").getAll("only")).toEqual(["dnb"]);
+
+    act(() => result.current.lookup("9780547928227"));
+    await waitFor(() =>
+      expect(queryOf("/api/books/lookup?").get("isbn")).toBe("9780547928227"),
+    );
+    expect(queryOf("/api/books/lookup?").has("only")).toBe(false);
+  });
+
+  it("sends no request when a box is ticked under an answered search", async () => {
+    const { result } = await renderSearch();
+    act(() => result.current.setQuery("dune"));
+    act(() => result.current.submit());
+    await waitFor(() => expect(result.current.matches).toHaveLength(1));
+    const before = searchesSent();
+
+    act(() => result.current.setOnly(["bnf"]));
+    await aTurn();
+    expect(searchesSent()).toBe(before);
+  });
+
+  it("sends no request when a box is ticked under a failed lookup", async () => {
+    // A failed lookup puts the entry, and so the boxes, back on screen.
+    api.on("/api/books/lookup", {
+      status: 503,
+      body: { detail: "No catalogue answered." },
+    });
+    const { result } = await renderLookup();
+    act(() => result.current.lookup("9780441013593"));
+    await waitFor(() => expect(result.current.lookupError).not.toBeNull());
+    const before = lookupsSent();
+
+    act(() => result.current.setLookupOnly(["bnf"]));
+    await aTurn();
+    expect(lookupsSent()).toBe(before);
+  });
+
+  it("drops a tick for a catalogue the roster no longer offers", async () => {
+    const { result, queryClient } = await renderSearch();
+    act(() => result.current.setOnly(["bnf"]));
+
+    // The admin switched the BnF off, and the roster was asked again.
+    api.on("/api/books/lookup/catalogues", { body: [ROSTER[0]] });
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() => expect(result.current.catalogues).toEqual(["dnb"]));
+    expect(result.current.only).toEqual([]);
+  });
+
+  it("asks for the roster again when a narrowed search is refused", async () => {
+    const { result } = await renderSearch();
+    // Switched off in another tab after this page read the roster.
+    api.on("/api/books/search", {
+      status: 409,
+      body: { detail: "Only catalogues this Library asks can be chosen." },
+    });
+    api.on("/api/books/lookup/catalogues", { body: [ROSTER[0]] });
+    act(() => result.current.setOnly(["bnf"]));
+    act(() => result.current.setQuery("dune"));
+    act(() => result.current.submit());
+
+    await waitFor(() => expect(result.current.catalogues).toEqual(["dnb"]));
+    expect(result.current.narrowingRefused).toBe(true);
+    // Nothing was asked, so nothing is named as having been.
+    expect(result.current.askedOnly).toEqual([]);
+  });
+
+  it("names only the ticked catalogues the server says it asked", async () => {
+    const { result } = await renderSearch();
+    // The BnF was ticked but left to a harder search, as a slow one is.
+    api.on("/api/books/search", {
+      body: { matches: [match()], asked: ["dnb"], unasked: ["bnf"] },
+    });
+    act(() => result.current.setOnly(["dnb", "bnf"]));
+    act(() => result.current.setQuery("dune"));
+    act(() => result.current.submit());
+
+    await waitFor(() => expect(result.current.matches).toHaveLength(1));
+    expect(result.current.askedOnly).toEqual(["dnb"]);
+  });
+
+  it("reads a 409 to a search that was not narrowed as no refused narrowing", async () => {
+    const { result } = await renderSearch();
+    api.on("/api/books/search", {
+      status: 409,
+      body: {
+        detail: "No catalogue this Library asks answers a title search.",
+      },
+    });
+    act(() => result.current.setQuery("dune"));
+    act(() => result.current.submit());
+
+    await waitFor(() => expect(result.current.error).not.toBeNull());
+    expect(result.current.narrowingRefused).toBe(false);
+  });
+
+  it("reads a narrowed search that failed with a 503 as no refused narrowing", async () => {
+    const { result } = await renderSearch();
+    api.on("/api/books/search", {
+      status: 503,
+      body: { detail: "No catalogue answered." },
+    });
+    act(() => result.current.setOnly(["bnf"]));
+    act(() => result.current.setQuery("dune"));
+    act(() => result.current.submit());
+
+    await waitFor(() => expect(result.current.error).not.toBeNull());
+    expect(result.current.narrowingRefused).toBe(false);
+  });
+
+  it("drops the search's ticks when the box is cleared", async () => {
+    const { result } = await renderSearch();
+    act(() => result.current.setOnly(["bnf"]));
+    expect(result.current.only).toEqual(["bnf"]);
+    act(() => result.current.clear());
+    expect(result.current.only).toEqual([]);
+  });
+
+  it("drops the lookup's ticks when the scan is cancelled", async () => {
+    const { result } = await renderLookup();
+    act(() => result.current.setLookupOnly(["bnf"]));
+    expect(result.current.lookupOnly).toEqual(["bnf"]);
+    act(() => result.current.reset());
+    expect(result.current.lookupOnly).toEqual([]);
+  });
+
+  it("names no narrowing above a draft entered by hand", async () => {
+    api.on("/api/books/lookup", {
+      status: 503,
+      body: { detail: "No catalogue answered." },
+    });
+    const { result } = await renderLookup();
+    act(() => result.current.setLookupOnly(["dnb"]));
+    act(() => result.current.lookup("9780441013593"));
+    await waitFor(() => expect(result.current.lookupError).not.toBeNull());
+    expect(result.current.lookupAskedOnly).toEqual(["dnb"]);
+
+    // The draft now comes from the reader, not from the DNB.
+    act(() => result.current.enterByHand());
+    expect(result.current.lookupAskedOnly).toEqual([]);
+  });
+
+  it("asks for the roster again on the next visit, after a settings write", async () => {
+    // The app's own client, whose cache outlives the page and whose default
+    // staleTime is not zero, so the hook's own staleTime is what decides.
+    const queryClient = createQueryClient();
+    inLibraryMode();
+    const first = renderHookWithProviders(() => useNarrowableCatalogues(true), {
+      queryClient,
+    });
+    await waitFor(() =>
+      expect(first.result.current.search).toEqual(["dnb", "bnf"]),
+    );
+    first.unmount();
+
+    // The admin switched the BnF off in Catalogue settings.
+    api.on("/api/books/lookup/catalogues", { body: [ROSTER[0]] });
+    const second = renderHookWithProviders(
+      () => useNarrowableCatalogues(true),
+      { queryClient },
+    );
+    await waitFor(() => expect(second.result.current.search).toEqual(["dnb"]));
+    queryClient.clear();
+  });
+});
+
 describe("useScanFlow.chooseMatch", () => {
   function renderFlow() {
     return renderHookWithProviders(() => useScanFlow(() => {}, ME));
@@ -564,6 +820,46 @@ describe("useScanFlow.chooseMatch", () => {
     expect(result.current.pending.tagIds).toEqual([]);
   });
 });
+
+/**
+ * One zero delay turn inside `act`: a request a tick started has reached the
+ * api by then, since the query starts in the effect the tick's render runs
+ * and its fetch is a chain of promises. No wall clock is waited on.
+ */
+function aTurn() {
+  return act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+}
+
+/**
+ * Hands the paced run's clock to the test, until the test ends.
+ *
+ * **`setTimeout` and `Date` only**, which are what the floor between starts
+ * reads. Waits under it are `vi.waitFor`, which moves the faked clock on 50 ms
+ * per poll and so lets TanStack's `setTimeout(0)` notify through; testing
+ * library's `waitFor` would poll on and never see the hook change.
+ */
+function onAHeldClock() {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
+/** The real `setTimeout`, taken before any test holds the clock. */
+const realSetTimeout = globalThis.setTimeout;
+
+/**
+ * Moves the held clock on by `ms`, then takes one real zero delay turn.
+ *
+ * **The real turn is what an absence check after this stands on**: a request
+ * the last timer woke has reached the api by its end, as under `aTurn`. Without
+ * it the check could read the calls before the woken run had made one, and
+ * pass whatever the run does.
+ */
+async function passTime(ms: number) {
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+  await act(() => new Promise<void>((resolve) => realSetTimeout(resolve, 0)));
+}
 
 describe("useRapidIntake", () => {
   function renderRapid() {
@@ -714,6 +1010,61 @@ describe("useRapidIntake", () => {
     expect(result.current.figures.waiting).toBe(1);
   });
 
+  it("looks a listed ISBN up without a second press, and writes nothing", async () => {
+    api.on("/api/books/lookup", { body: LOOKUP });
+    const { result } = renderRapid();
+
+    act(() => result.current.listIsbns(["9780441013593"]));
+
+    await waitFor(() => expect(result.current.entries[0]?.state).toBe("found"));
+    expect(result.current.entries[0]?.draft?.title).toBe("Dune");
+    await waitFor(() => expect(result.current.isLookingUp).toBe(false));
+    expect(result.current.lookUpProgress).toBeNull();
+    expect(api.lastCall("/api/books/scan")).toBeUndefined();
+  });
+
+  it("asks a list one ISBN at a time at the pace, saying how far it has got", async () => {
+    // The second ISBN is asked only after the floor between starts, so the
+    // figure is caught between the two and the 404 lands as not found.
+    api.on("/api/books/lookup", (url) =>
+      url.includes("9780441013593")
+        ? { body: LOOKUP }
+        : { status: 404, body: { detail: "Not found" } },
+    );
+    const { result } = renderRapid();
+    onAHeldClock();
+
+    act(() => result.current.listIsbns(["9780441013593", "9780306406157"]));
+
+    await vi.waitFor(() =>
+      expect(result.current.entries[0]?.state).toBe("found"),
+    );
+    expect(result.current.entries[1]?.state).toBe("listed");
+    expect(result.current.lookUpProgress).toEqual({ done: 0, total: 2 });
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() =>
+      expect(result.current.entries[1]?.state).toBe("not-found"),
+    );
+    expect(
+      api.calls.filter((call) => call.url.includes("/api/books/lookup")),
+    ).toHaveLength(2);
+  });
+
+  it("does not ask again about a listed ISBN the queue already holds", async () => {
+    api.on("/api/books/lookup", { body: LOOKUP });
+    const { result } = renderRapid();
+    act(() => result.current.capture("9780441013593"));
+    await waitFor(() => expect(result.current.entries[0]?.state).toBe("found"));
+
+    act(() => result.current.listIsbns(["9780441013593"]));
+
+    expect(result.current.entries).toHaveLength(1);
+    expect(result.current.isLookingUp).toBe(false);
+    expect(
+      api.calls.filter((call) => call.url.includes("/api/books/lookup")),
+    ).toHaveLength(1);
+  });
+
   it("writes nothing until the batch is confirmed", async () => {
     api.on("/api/books/lookup", { body: LOOKUP });
     const { result } = renderRapid();
@@ -763,8 +1114,7 @@ describe("useRapidIntake", () => {
   });
 
   it("says a duplicate naming no Book is held unnamed, not the server's sentence", async () => {
-    // A tie and a holder hidden from this member answer alike, so the row
-    // gets the one sentence true of both.
+    // A tie names neither Book, so the row gets the sentence for a tie.
     api.on("/api/books/lookup", { body: LOOKUP });
     api.on("/api/books/scan", {
       status: 409,
@@ -2874,57 +3224,55 @@ describe("useRapidIntake and a file with no usable metadata", () => {
     expect(result.current.figures.waiting).toBe(1);
   });
 
-  it(
-    "leaves a file still being decided out of the batch",
-    async () => {
-      // Adding it would file it under its file name and throw away every record
-      // the catalogue found for it, with nothing said on screen. It stays queued,
-      // for the reason an entry with no draft stays queued.
-      //
-      // **Two files, and the second one is what makes this a test.** With one the
-      // batch has nothing to add, returns before it writes anything, and every
-      // assertion about what was written passes whether the row was excluded or
-      // not. Measured: the mutation that drops the exclusion was not caught until
-      // a row that does get added was put beside it.
-      api.on("/api/books/search", (url) =>
-        url.includes("dispossessed")
-          ? { body: { matches: [MATCH], asked: ["open_library"], unasked: [] } }
-          : { body: { matches: [], asked: ["open_library"], unasked: [] } },
-      );
-      api.on("/api/books/scan", { body: makeBook() });
-      const { result } = renderRapid();
-      act(() =>
-        result.current.pickFiles([
-          new File(["%PDF"], "dispossessed.pdf"),
-          new File(["%PDF"], "Dune.pdf"),
-        ]),
-      );
-      await settled(result);
-      // **Both ends, because one value pins no function.** Asserted only where
-      // it is 1, a constant 1 passes; asserted only where it is 0, a constant 0
-      // does. The diagonal is what makes this a measurement of the predicate
-      // rather than of the moment it was read.
-      expect(result.current.figures.deciding).toBe(0);
+  it("leaves a file still being decided out of the batch", async () => {
+    // Adding it would file it under its file name and throw away every record
+    // the catalogue found for it, with nothing said on screen. It stays queued,
+    // for the reason an entry with no draft stays queued.
+    //
+    // **Two files, and the second one is what makes this a test.** With one the
+    // batch has nothing to add, returns before it writes anything, and every
+    // assertion about what was written passes whether the row was excluded or
+    // not. Measured: the mutation that drops the exclusion was not caught until
+    // a row that does get added was put beside it.
+    api.on("/api/books/search", (url) =>
+      url.includes("dispossessed")
+        ? { body: { matches: [MATCH], asked: ["open_library"], unasked: [] } }
+        : { body: { matches: [], asked: ["open_library"], unasked: [] } },
+    );
+    api.on("/api/books/scan", { body: makeBook() });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([
+        new File(["%PDF"], "dispossessed.pdf"),
+        new File(["%PDF"], "Dune.pdf"),
+      ]),
+    );
+    await settled(result);
+    // **Both ends, because one value pins no function.** Asserted only where
+    // it is 1, a constant 1 passes; asserted only where it is 0, a constant 0
+    // does. The diagonal is what makes this a measurement of the predicate
+    // rather than of the moment it was read.
+    expect(result.current.figures.deciding).toBe(0);
 
-      act(() => result.current.lookUpTheNames());
-      await waitFor(
-        () => expect(result.current.entries[1]?.answered).toBe("nothing"),
-        { timeout: FALLBACK_INTERVAL_MS * 2 },
-      );
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() => expect(searchCalls()).toBe(1));
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() =>
+      expect(result.current.entries[1]?.answered).toBe("nothing"),
+    );
 
-      // The number the queue says this out of, taken from the predicate the
-      // batch excludes rather than from a second one spelled the same way.
-      expect(result.current.figures.deciding).toBe(1);
+    // The number the queue says this out of, taken from the predicate the
+    // batch excludes rather than from a second one spelled the same way.
+    expect(result.current.figures.deciding).toBe(1);
 
-      act(() => result.current.addAll());
+    act(() => result.current.addAll());
 
-      await waitFor(() => expect(result.current.result?.added).toBe(1));
-      expect(result.current.entries).toHaveLength(1);
-      expect(result.current.entries[0]?.state).toBe("choosing");
-      expect(result.current.figures.deciding).toBe(1);
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    await vi.waitFor(() => expect(result.current.result?.added).toBe(1));
+    expect(result.current.entries).toHaveLength(1);
+    expect(result.current.entries[0]?.state).toBe("choosing");
+    expect(result.current.figures.deciding).toBe(1);
+  });
 
   it("offers it again when nothing could be reached", async () => {
     // Nothing was learned, so the file is still worth asking about.
@@ -3014,38 +3362,35 @@ describe("useRapidIntake and a file with no usable metadata", () => {
     expect(result.current.figures.waiting).toBe(0);
   });
 
-  it(
-    "clears every row still being decided in one press",
-    async () => {
-      // The cost the owner's decision was taken against: a folder of 300 files
-      // that matches 250 is 250 presses. **Two rows, because one pins nothing**:
-      // a press that cleared only the row it was given would pass with one.
-      api.on("/api/books/search", {
-        body: { matches: [MATCH], asked: ["open_library"], unasked: [] },
-      });
-      const { result } = renderRapid();
-      act(() =>
-        result.current.pickFiles([
-          new File(["%PDF"], "dispossessed.pdf"),
-          new File(["%PDF"], "Dune.pdf"),
-        ]),
-      );
-      await settled(result);
-      act(() => result.current.lookUpTheNames());
-      await waitFor(() => expect(result.current.figures.deciding).toBe(2), {
-        timeout: FALLBACK_INTERVAL_MS * 2,
-      });
+  it("clears every row still being decided in one press", async () => {
+    // The cost the owner's decision was taken against: a folder of 300 files
+    // that matches 250 is 250 presses. **Two rows, because one pins nothing**:
+    // a press that cleared only the row it was given would pass with one.
+    api.on("/api/books/search", {
+      body: { matches: [MATCH], asked: ["open_library"], unasked: [] },
+    });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([
+        new File(["%PDF"], "dispossessed.pdf"),
+        new File(["%PDF"], "Dune.pdf"),
+      ]),
+    );
+    await settled(result);
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() => expect(searchCalls()).toBe(1));
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() => expect(result.current.figures.deciding).toBe(2));
 
-      act(() => result.current.keepEveryNameForNow());
+    act(() => result.current.keepEveryNameForNow());
 
-      expect(result.current.figures.deciding).toBe(0);
-      expect(result.current.entries.map((entry) => entry.state)).toEqual([
-        "derived",
-        "derived",
-      ]);
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    expect(result.current.figures.deciding).toBe(0);
+    expect(result.current.entries.map((entry) => entry.state)).toEqual([
+      "derived",
+      "derived",
+    ]);
+  });
 
   it("offers a lookup again for a name kept in bulk", async () => {
     // **What makes the press recoverable**, and the whole of the owner's
@@ -3134,41 +3479,38 @@ describe("useRapidIntake and a file with no usable metadata", () => {
     expect(searchCalls()).toBe(1);
   });
 
-  it(
-    "leaves a row answered by hand where it is when the rest are kept in bulk",
-    async () => {
-      // The diagonal the two kinds of kept row have to pass: one press, two rows,
-      // and only one of them moves. Asserted on both, because a press that
-      // touched every derived row would pass on the row it was meant to touch.
-      api.on("/api/books/search", {
-        body: { matches: [MATCH], asked: ["open_library"], unasked: [] },
-      });
-      const { result } = renderRapid();
-      act(() =>
-        result.current.pickFiles([
-          new File(["%PDF"], "dispossessed.pdf"),
-          new File(["%PDF"], "Dune.pdf"),
-        ]),
-      );
-      await settled(result);
-      act(() => result.current.lookUpTheNames());
-      await waitFor(() => expect(result.current.figures.deciding).toBe(2), {
-        timeout: FALLBACK_INTERVAL_MS * 2,
-      });
-      act(() => result.current.keepTheName(result.current.entries[0]!.key));
+  it("leaves a row answered by hand where it is when the rest are kept in bulk", async () => {
+    // The diagonal the two kinds of kept row have to pass: one press, two rows,
+    // and only one of them moves. Asserted on both, because a press that
+    // touched every derived row would pass on the row it was meant to touch.
+    api.on("/api/books/search", {
+      body: { matches: [MATCH], asked: ["open_library"], unasked: [] },
+    });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([
+        new File(["%PDF"], "dispossessed.pdf"),
+        new File(["%PDF"], "Dune.pdf"),
+      ]),
+    );
+    await settled(result);
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() => expect(searchCalls()).toBe(1));
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() => expect(result.current.figures.deciding).toBe(2));
+    act(() => result.current.keepTheName(result.current.entries[0]!.key));
 
-      act(() => result.current.keepEveryNameForNow());
+    act(() => result.current.keepEveryNameForNow());
 
-      expect(result.current.entries[0]).toMatchObject({
-        answered: "records",
-        reason: { kind: "kept-the-name" },
-      });
-      expect(result.current.entries[1]?.answered).toBe("records-for-now");
-      // One of the two, which is the count that says which row came back.
-      expect(result.current.figures.keptForNow).toBe(1);
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    expect(result.current.entries[0]).toMatchObject({
+      answered: "records",
+      reason: { kind: "kept-the-name" },
+    });
+    expect(result.current.entries[1]?.answered).toBe("records-for-now");
+    // One of the two, which is the count that says which row came back.
+    expect(result.current.figures.keptForNow).toBe(1);
+  });
 
   it("takes a name kept in bulk into the batch", async () => {
     // The press is a member clearing a queue so that Add all can run, so a row
@@ -3195,46 +3537,43 @@ describe("useRapidIntake and a file with no usable metadata", () => {
     expect(result.current.entries).toHaveLength(0);
   });
 
-  it(
-    "asks only the kept names on the second pass",
-    async () => {
-      // **A kept row and a waiting row on screen at once**, which is the state no
-      // other test here produces and the one the second press could quietly widen
-      // in: a button that says two and starts a run over everything on the queue
-      // spends a budget priced for one run, under a figure that is not what it
-      // does.
-      api.on("/api/books/search", {
-        body: { matches: [MATCH], asked: ["open_library"], unasked: [] },
-      });
-      const { result } = renderRapid();
-      act(() =>
-        result.current.pickFiles([new File(["%PDF"], "dispossessed.pdf")]),
-      );
-      await settled(result);
-      act(() => result.current.lookUpTheNames());
-      await waitFor(() =>
-        expect(result.current.entries[0]?.state).toBe("choosing"),
-      );
-      act(() => result.current.keepEveryNameForNow());
-      act(() => result.current.pickFiles([new File(["%PDF"], "Dune.pdf")]));
-      await settled(result);
-      expect(result.current.figures.waiting).toBe(1);
-      expect(result.current.figures.keptForNow).toBe(1);
+  it("asks only the kept names on the second pass", async () => {
+    // **A kept row and a waiting row on screen at once**, which is the state no
+    // other test here produces and the one the second press could quietly widen
+    // in: a button that says two and starts a run over everything on the queue
+    // spends a budget priced for one run, under a figure that is not what it
+    // does.
+    api.on("/api/books/search", {
+      body: { matches: [MATCH], asked: ["open_library"], unasked: [] },
+    });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([new File(["%PDF"], "dispossessed.pdf")]),
+    );
+    await settled(result);
+    act(() => result.current.lookUpTheNames());
+    await waitFor(() =>
+      expect(result.current.entries[0]?.state).toBe("choosing"),
+    );
+    act(() => result.current.keepEveryNameForNow());
+    act(() => result.current.pickFiles([new File(["%PDF"], "Dune.pdf")]));
+    await settled(result);
+    expect(result.current.figures.waiting).toBe(1);
+    expect(result.current.figures.keptForNow).toBe(1);
 
-      act(() => result.current.lookUpTheKeptNames());
+    onAHeldClock();
+    act(() => result.current.lookUpTheKeptNames());
 
-      // Run to the end rather than to the first answer: a run that had taken the
-      // second row as well would still be between two calls at that point, and
-      // the count it had not yet spent would read as the count it never spends.
-      await waitFor(() => expect(result.current.isLookingUp).toBe(false), {
-        timeout: FALLBACK_INTERVAL_MS * 2,
-      });
-      expect(searchCalls()).toBe(2);
-      expect(result.current.entries[1]).toMatchObject({ state: "derived" });
-      expect(result.current.entries[1]?.answered).toBeUndefined();
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    // Run to the end rather than to the first answer: a run that had taken the
+    // second row as well would still be between two calls at that point, and
+    // the count it had not yet spent would read as the count it never spends.
+    await vi.waitFor(() => expect(searchCalls()).toBe(2));
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() => expect(result.current.isLookingUp).toBe(false));
+    expect(searchCalls()).toBe(2);
+    expect(result.current.entries[1]).toMatchObject({ state: "derived" });
+    expect(result.current.entries[1]?.answered).toBeUndefined();
+  });
 
   it("takes the kept note off a row it is asking about again", async () => {
     // A row being asked about has no answer and is not standing under its name
@@ -3265,75 +3604,175 @@ describe("useRapidIntake and a file with no usable metadata", () => {
     expect(result.current.figures.keptForNow).toBe(0);
   });
 
-  it(
-    "paces the run rather than asking about every file at once",
-    async () => {
-      // The decision this ticket had to answer. Without a pace the second call
-      // follows the first within a microtask, and three hundred files would
-      // answer 429 to the member's own next barcode.
-      api.on("/api/books/search", {
-        body: { matches: [], asked: ["open_library"], unasked: [] },
-      });
-      const { result } = renderRapid();
-      act(() =>
-        result.current.pickFiles([
-          new File(["a"], "Dune.pdf"),
-          new File(["b"], "Neuromancer.pdf"),
-        ]),
-      );
-      await settled(result);
+  it("paces the run rather than asking about every file at once", async () => {
+    // The decision this ticket had to answer. Without a pace the second call
+    // follows the first within a microtask, and three hundred files would
+    // answer 429 to the member's own next barcode.
+    api.on("/api/books/search", {
+      body: { matches: [], asked: ["open_library"], unasked: [] },
+    });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([
+        new File(["a"], "Dune.pdf"),
+        new File(["b"], "Neuromancer.pdf"),
+      ]),
+    );
+    await settled(result);
 
-      act(() => result.current.lookUpTheNames());
-      await waitFor(() => expect(searchCalls()).toBe(1));
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
-      // A tenth of the interval in, the first has long since answered.
-      expect(searchCalls()).toBe(1);
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() => expect(searchCalls()).toBe(1));
+    await passTime(FALLBACK_INTERVAL_MS / 4);
+    // A quarter of the interval in, the first has long since answered.
+    expect(searchCalls()).toBe(1);
 
-      // And it is a pace rather than a stop.
-      await waitFor(() => expect(searchCalls()).toBe(2), {
-        timeout: FALLBACK_INTERVAL_MS * 2,
-      });
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    // And it is a pace rather than a stop.
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() => expect(searchCalls()).toBe(2));
+  });
 
-  it(
-    "stops the run inside the wait rather than at the end of it",
-    async () => {
-      // **Both halves in one assertion, and neither had a test before.** The
-      // loop reads the flag at its top, so without the flag the run carries on
-      // and a second call lands; without the wait being woken the flag is not
-      // read for a further two seconds, which is longer than a member waits
-      // before pressing again. The timeout below is half an interval, so a stop
-      // that only lands when the gap ends fails it.
-      api.on("/api/books/search", {
-        body: { matches: [], asked: ["open_library"], unasked: [] },
-      });
-      const { result } = renderRapid();
-      act(() =>
-        result.current.pickFiles([
-          new File(["a"], "Dune.pdf"),
-          new File(["b"], "Neuromancer.pdf"),
-          new File(["c"], "Solaris.pdf"),
-        ]),
-      );
-      await settled(result);
+  it("stops the run inside the wait rather than at the end of it", async () => {
+    // **Both halves in one assertion, and neither had a test before.** The
+    // loop reads the flag at its top, so without the flag the run carries on
+    // and a second call lands; without the wait being woken the flag is not
+    // read for a further two seconds, which is longer than a member waits
+    // before pressing again. The clock moves a quarter interval below, so a
+    // stop that only lands when the gap ends fails it.
+    api.on("/api/books/search", {
+      body: { matches: [], asked: ["open_library"], unasked: [] },
+    });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([
+        new File(["a"], "Dune.pdf"),
+        new File(["b"], "Neuromancer.pdf"),
+        new File(["c"], "Solaris.pdf"),
+      ]),
+    );
+    await settled(result);
 
-      act(() => result.current.lookUpTheNames());
-      await waitFor(() => expect(searchCalls()).toBe(1));
-      act(() => result.current.stopLookingUp());
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    // The first answer landing is what puts the run in its wait.
+    await vi.waitFor(() =>
+      expect(result.current.entries[0]?.answered).toBe("nothing"),
+    );
+    act(() => result.current.stopLookingUp());
 
-      await waitFor(() => expect(result.current.isLookingUp).toBe(false), {
-        timeout: FALLBACK_INTERVAL_MS / 2,
-      });
-      expect(searchCalls()).toBe(1);
-      // The two it never reached are still there to be asked about.
-      expect(result.current.figures.waiting).toBe(2);
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    await passTime(FALLBACK_INTERVAL_MS / 4);
+    expect(result.current.isLookingUp).toBe(false);
+    expect(searchCalls()).toBe(1);
+    // The two it never reached are still there to be asked about.
+    expect(result.current.figures.waiting).toBe(2);
+  });
+
+  it("stops a list's run when the page that started it goes", async () => {
+    // Without the stop on unmount the loop walks on over `liveEntries`, which
+    // keeps its last value, and a second call lands an interval later.
+    api.on("/api/books/lookup", { status: 404, body: { detail: "No" } });
+    const { result, unmount } = renderRapid();
+    onAHeldClock();
+    act(() => result.current.listIsbns(["9780441013593", "9780306406157"]));
+    await vi.waitFor(() => expect(lookupCalls()).toBe(1));
+
+    unmount();
+    await passTime(FALLBACK_INTERVAL_MS * 1.5);
+
+    expect(lookupCalls()).toBe(1);
+  });
+
+  it("starts one run for two presses in one tick", async () => {
+    // The guard is a ref because the rendered flag is down for both calls
+    // until the first one's render commits: two runs over disjoint sets would
+    // each ask a row at once.
+    api.on("/api/books/search", {
+      body: { matches: [MATCH], asked: ["open_library"], unasked: [] },
+    });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([new File(["%PDF"], "dispossessed.pdf")]),
+    );
+    await settled(result);
+    act(() => result.current.lookUpTheNames());
+    await waitFor(() =>
+      expect(result.current.entries[0]?.state).toBe("choosing"),
+    );
+    act(() => result.current.keepEveryNameForNow());
+    act(() => result.current.pickFiles([new File(["%PDF"], "Dune.pdf")]));
+    await settled(result);
+
+    act(() => {
+      result.current.lookUpTheNames();
+      result.current.lookUpTheKeptNames();
+    });
+
+    await waitFor(() => expect(result.current.isLookingUp).toBe(false));
+    expect(searchCalls()).toBe(2);
+    expect(result.current.figures.keptForNow).toBe(1);
+  });
+
+  it("holds a list behind a run already going, then looks it up", async () => {
+    api.on("/api/books/search", {
+      body: { matches: [], asked: ["open_library"], unasked: [] },
+    });
+    api.on("/api/books/lookup", { status: 404, body: { detail: "No" } });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([
+        new File(["a"], "Dune.pdf"),
+        new File(["b"], "Solaris.pdf"),
+      ]),
+    );
+    await settled(result);
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() => expect(searchCalls()).toBe(1));
+
+    act(() => result.current.listIsbns(["9780441013593"]));
+
+    expect(lookupCalls()).toBe(0);
+    expect(result.current.entries[2]?.state).toBe("listed");
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() => expect(searchCalls()).toBe(2));
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() =>
+      expect(result.current.entries[2]?.state).toBe("not-found"),
+    );
+    expect(searchCalls()).toBe(2);
+    expect(lookupCalls()).toBe(1);
+  });
+
+  it("leaves a list held behind a run for a press once that run is stopped", async () => {
+    // A stop is a request to stop asking. Without clearing the held list it
+    // would start the moment the run the member stopped had ended.
+    api.on("/api/books/search", {
+      body: { matches: [], asked: ["open_library"], unasked: [] },
+    });
+    api.on("/api/books/lookup", { status: 404, body: { detail: "No" } });
+    const { result } = renderRapid();
+    act(() =>
+      result.current.pickFiles([
+        new File(["a"], "Dune.pdf"),
+        new File(["b"], "Solaris.pdf"),
+      ]),
+    );
+    await settled(result);
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() =>
+      expect(result.current.entries[0]?.answered).toBe("nothing"),
+    );
+    act(() => result.current.listIsbns(["9780441013593"]));
+
+    act(() => result.current.stopLookingUp());
+    await passTime(FALLBACK_INTERVAL_MS * 2);
+
+    expect(result.current.isLookingUp).toBe(false);
+    expect(lookupCalls()).toBe(0);
+    expect(result.current.entries[2]?.state).toBe("listed");
+    expect(result.current.figures.waiting).toBe(2);
+  });
 
   it("says how long the run it is offering would take", async () => {
     const { result } = renderRapid();
@@ -3617,7 +4056,7 @@ describe("useRapidIntake and a file already in the library", () => {
   });
 
   it("takes the holder in the file's own format, as the landing rule does", async () => {
-    // The ebook may sit in a copy group the 409's holder is not in, so asking
+    // The ebook may sit in an instance the 409's holder is not in, so asking
     // the 409's copies could not find it. Asked by the file, it is found
     // wherever it is.
     heldBy(
@@ -3807,43 +4246,38 @@ describe("useRapidIntake and a file that states its ISBN", () => {
     expect(api.lastCall("/api/books/lookup")?.url).toContain("9780441013593");
   });
 
-  it(
-    "asks about one stated ISBN at a time, at the fallback's pace",
-    async () => {
-      // **The metered half of the change.** A folder of five hundred stated
-      // ISBNs is five hundred lookups against the shared limiter, so they go
-      // through the one paced run and never all at once.
-      api.on("/api/books/lookup", (url) => ({
-        body: {
-          isbn: url.includes("9780060512750")
-            ? "9780060512750"
-            : "9780441013593",
-          title: "Dune",
-          suggested_tag_ids: [],
-        },
-      }));
-      const { result } = renderTheIntake();
-      const files = [
-        await statingIsbn("9780441013593", "dune.epub"),
-        await statingIsbn("9780060512750", "other.epub"),
-      ];
-      act(() => result.current.pickFiles(files));
-      await readingDone(result);
+  it("asks about one stated ISBN at a time, at the fallback's pace", async () => {
+    // **The metered half of the change.** A folder of five hundred stated
+    // ISBNs is five hundred lookups against the shared limiter, so they go
+    // through the one paced run and never all at once.
+    api.on("/api/books/lookup", (url) => ({
+      body: {
+        isbn: url.includes("9780060512750") ? "9780060512750" : "9780441013593",
+        title: "Dune",
+        suggested_tag_ids: [],
+      },
+    }));
+    const { result } = renderTheIntake();
+    const files = [
+      await statingIsbn("9780441013593", "dune.epub"),
+      await statingIsbn("9780060512750", "other.epub"),
+    ];
+    act(() => result.current.pickFiles(files));
+    await readingDone(result);
 
-      act(() => result.current.lookUpTheNames());
-      await waitFor(() =>
-        expect(result.current.entries[0]?.state).toBe("found"),
-      );
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() =>
+      expect(result.current.entries[0]?.state).toBe("found"),
+    );
 
-      expect(lookupCalls()).toBe(1);
-      await waitFor(
-        () => expect(result.current.entries[1]?.state).toBe("found"),
-        { timeout: FALLBACK_INTERVAL_MS * 2 },
-      );
-      expect(lookupCalls()).toBe(2);
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    expect(lookupCalls()).toBe(1);
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() =>
+      expect(result.current.entries[1]?.state).toBe("found"),
+    );
+    expect(lookupCalls()).toBe(2);
+  });
 
   it("keeps what the file described when no catalogue knows the ISBN", async () => {
     api.on("/api/books/lookup", { status: 404, body: { detail: "unknown" } });
@@ -4094,33 +4528,29 @@ describe("useRapidIntake and a file that states its ISBN", () => {
     expect(result.current.entries[0]?.draft?.record_modified_here).toBe(true);
   });
 
-  it(
-    "spends no lookup on a row removed while the run is going",
-    async () => {
-      api.on("/api/books/lookup", {
-        body: { isbn: "9780441013593", title: "Dune", suggested_tag_ids: [] },
-      });
-      const { result } = renderTheIntake();
-      const files = [
-        await statingIsbn("9780441013593", "dune.epub"),
-        await statingIsbn("9780060512750", "other.epub"),
-      ];
-      act(() => result.current.pickFiles(files));
-      await readingDone(result);
+  it("spends no lookup on a row removed while the run is going", async () => {
+    api.on("/api/books/lookup", {
+      body: { isbn: "9780441013593", title: "Dune", suggested_tag_ids: [] },
+    });
+    const { result } = renderTheIntake();
+    const files = [
+      await statingIsbn("9780441013593", "dune.epub"),
+      await statingIsbn("9780060512750", "other.epub"),
+    ];
+    act(() => result.current.pickFiles(files));
+    await readingDone(result);
 
-      act(() => result.current.lookUpTheNames());
-      await waitFor(() =>
-        expect(result.current.entries[0]?.state).toBe("found"),
-      );
-      act(() => result.current.remove(result.current.entries[1]!.key));
+    onAHeldClock();
+    act(() => result.current.lookUpTheNames());
+    await vi.waitFor(() =>
+      expect(result.current.entries[0]?.state).toBe("found"),
+    );
+    act(() => result.current.remove(result.current.entries[1]!.key));
 
-      await waitFor(() => expect(result.current.isLookingUp).toBe(false), {
-        timeout: FALLBACK_INTERVAL_MS * 2,
-      });
-      expect(lookupCalls()).toBe(1);
-    },
-    FALLBACK_INTERVAL_MS * 4,
-  );
+    await passTime(FALLBACK_INTERVAL_MS);
+    await vi.waitFor(() => expect(result.current.isLookingUp).toBe(false));
+    expect(lookupCalls()).toBe(1);
+  });
 });
 
 describe("useRapidIntake and a Calibre library folder", () => {
@@ -4470,5 +4900,98 @@ describe("asking whether the draft is already held", () => {
 
     await wait(1);
     expect(titlesAsked()).toEqual(["D", "Dun"]);
+  });
+});
+
+function video() {
+  return document.createElement("video");
+}
+
+/** The printed number reader, rendered and waited on until it is ready. */
+async function openReader() {
+  const rendered = renderHookWithProviders(() => usePrintedIsbnReader());
+  await waitFor(() => expect(rendered.result.current.state.kind).toBe("ready"));
+  return rendered;
+}
+
+describe("usePrintedIsbnReader", () => {
+  const REGION = { left: 0, top: 0, width: 1, height: 1 };
+
+  it("is loading until the engine has opened", () => {
+    recogniser.opening.mockReturnValue(new Promise(() => {}));
+    const { result } = renderHookWithProviders(() => usePrintedIsbnReader());
+    expect(result.current.state.kind).toBe("loading");
+  });
+
+  it("says the reader cannot run when the engine refuses to open", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    recogniser.opening.mockRejectedValue(new Error("no SIMD"));
+    const { result } = renderHookWithProviders(() => usePrintedIsbnReader());
+    await waitFor(() => expect(result.current.state.kind).toBe("unavailable"));
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it("hands back the ISBNs a read found, and looks nothing up", async () => {
+    recogniser.read.mockResolvedValue("ISBN 978-3-16-148410-0\n");
+    const { result } = await openReader();
+    act(() => result.current.read(video(), REGION));
+    await waitFor(() =>
+      expect(result.current.state).toEqual({
+        kind: "read",
+        found: { isbns: ["9783161484100"], misread: [] },
+      }),
+    );
+    expect(api.calls).toEqual([]);
+  });
+
+  it("reads the region it is given", async () => {
+    const { result } = await openReader();
+    const frame = video();
+    act(() => result.current.read(frame, REGION));
+    await waitFor(() => expect(result.current.state.kind).toBe("read"));
+    expect(recogniser.read).toHaveBeenCalledWith(frame, REGION);
+  });
+
+  it("counts a read that failed as nothing read, and offers another", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    recogniser.read.mockRejectedValue(new Error("no frame yet"));
+    const { result } = await openReader();
+    act(() => result.current.read(video(), REGION));
+    await waitFor(() =>
+      expect(result.current.state).toEqual({
+        kind: "read",
+        found: { isbns: [], misread: [] },
+      }),
+    );
+    act(() => result.current.again());
+    expect(result.current.state.kind).toBe("ready");
+  });
+
+  it("closes the engine's worker when the reader closes", async () => {
+    const { unmount } = await openReader();
+    unmount();
+    expect(recogniser.close).toHaveBeenCalledOnce();
+  });
+
+  it("abandons the engine's load when the reader closes before it opens", () => {
+    recogniser.opening.mockReturnValue(new Promise(() => {}));
+    const { unmount } = renderHookWithProviders(() => usePrintedIsbnReader());
+    unmount();
+    return waitFor(() =>
+      expect(recogniser.opening.mock.calls[0]?.[0].aborted).toBe(true),
+    );
+  });
+
+  it("closes an engine that opens after the reader has closed", async () => {
+    let open!: () => void;
+    recogniser.opening.mockReturnValue(
+      new Promise<void>((resolve) => {
+        open = resolve;
+      }),
+    );
+    const { unmount } = renderHookWithProviders(() => usePrintedIsbnReader());
+    unmount();
+    await act(async () => open());
+    await waitFor(() => expect(recogniser.close).toHaveBeenCalledOnce());
   });
 });

@@ -37,10 +37,13 @@ or a tag, it does not belong there.
 src/
 ├── app/                    the shell: routing, providers, top bar
 │   ├── App.tsx             session gate: signed out, every path is the login page
+│   │                       (on an unpublished library, the device doors first;
+│   │                       on a published one, the catalogue; /login keeps the form)
 │   ├── providers.tsx       QueryClientProvider + ErrorBoundary
-│   ├── routes.tsx          the signed-in route table
+│   ├── routes.tsx          the signed-in route table; every page but Home loads lazily
+│   ├── chunkLoads.ts       a chunk that will not load: reload once, then say so
 │   ├── hooks.ts            useExportLibrary
-│   └── components/NavBar.tsx
+│   └── components/         NavBar.tsx, PageBoundary.tsx (the Suspense and the chunk boundary)
 ├── api/
 │   ├── mutator.ts          the ONLY module that calls fetch
 │   ├── query-client.ts     cache and retry defaults
@@ -69,7 +72,7 @@ src/
 │   │                       hooks.ts · components/ · one folder per settings route:
 │   │                       AppearanceSettingsPage/ CatalogueSettingsPage/
 │   │                       LibrarySettingsPage/ LendingSettingsPage/
-│   │                       DataSettingsPage/ AboutSettingsPage/
+│   │                       DataSettingsPage/ DevicesSettingsPage/ AboutSettingsPage/
 │   ├── StatsPage/          index.ts · StatsPage.tsx · hooks.ts · components/
 │   └── errors/             NotFoundPage · ForbiddenPage · ErrorPage + ErrorBoundary
 └── main.tsx
@@ -79,6 +82,12 @@ src/
 
 Each page folder has an `index.ts` that is its **only** public surface. `routes.tsx`
 imports `from "../pages/Home"`, never from `"../pages/Home/components/BookGrid"`.
+
+**One exception, and it is about the first load.** `App.tsx` imports the station's
+`Enrolment` and `StationEnded` from their own modules, because it draws them before a
+session is known, and opens the station's barrel lazily. Taken from the barrel, they would
+bring the station and the scan page into every first load; `tests/firstLoad.test.ts` fails
+on any page outside the first screens that the first load reaches statically.
 
 The same rule applies downward: nothing outside a `hooks.ts` imports from
 `api/generated/endpoints/`. That single indirection is what stops a regeneration rippling
@@ -432,11 +441,18 @@ fought by the address bar.
 
 ## The barcode scanner
 
-`pages/ScanPage/components/BarcodeScanner.tsx` wraps `@zxing/library` and does two
-non-obvious things: it **filters to ISBN shapes** before reporting (Bookland EAN-13 or a
-bare 10-digit ISBN), so pointing the camera at any barcode in the room does not fire a
-lookup; and it **releases the camera** on unmount and whenever it goes inactive, or the
-phone's camera indicator stays lit after navigating away.
+`pages/components/BarcodeScanner.tsx`, shared by the scan page and the circulation desk,
+wraps `@zxing/library` and does two non-obvious things: it **filters to the shapes its
+caller reads** before reporting, so pointing the camera at any barcode in the room does not
+fire a lookup. The scan page reads ISBNs alone (Bookland EAN-13 or a bare 10-digit ISBN);
+the desk passes `reads="labels"` and takes an accession number too. And it **releases the
+camera** on unmount and whenever it goes inactive, or the phone's camera indicator stays lit
+after navigating away.
+
+The pages import the scanner through `pages/components/ScannerShell.tsx`, which loads
+`BarcodeScanner.tsx` only when a camera first opens, so the decoder stays out of every page's
+first load. Nothing in the shell may import `@zxing/library`; `tests/firstLoad.test.ts` fails
+the build if the first load's module graph does.
 
 The camera requires a **secure context**: HTTPS or `localhost`. On a plain-HTTP LAN address
 it fails with a permission error no matter what the member taps.
@@ -499,6 +515,7 @@ sentence saying what is behind the link, and nothing else.
 | `/settings/library` | import, covers, custom fields |
 | `/settings/lending` | overdue reminders, mail and chat senders |
 | `/settings/data` | backup, test accounts |
+| `/settings/devices` | the joined stations and Lecterns, what each reports, their printers |
 | `/settings/about` | about |
 
 The table is `pages/SettingsPage/types.ts` and it is data rather than JSX: the index draws

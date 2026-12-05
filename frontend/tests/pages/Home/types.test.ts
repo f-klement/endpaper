@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import {
   BookFormat,
   BookSort,
+  LabelKind,
   LendingWillingness,
   OwnershipStatus,
   ReadStatus,
@@ -19,6 +20,7 @@ import {
 import {
   DEFAULT_FILTERS,
   LENDING_FILTERS,
+  NO_LABEL_FILTERS,
   SORT_OPTIONS,
   STATUS_FILTERS,
   hasActiveFilters,
@@ -51,6 +53,7 @@ describe("hasActiveFilters", () => {
     ["a series", { series: "Earthsea" }],
     ["a location", { location: "attic" }],
     ["a format", { format: BookFormat.audiobook }],
+    ["a label kind not yet printed", { noLabel: LabelKind.spine }],
     // `toParams` sends any numeric id, zero included, so the view is narrowed
     // whenever it does.
     ["a collection whose id is zero", { collection: 0 }],
@@ -155,5 +158,12 @@ describe("the lending filter", () => {
     for (const willingness of Object.values(LendingWillingness)) {
       expect(values).toContain(willingness);
     }
+  });
+});
+
+describe("the no label yet filter", () => {
+  it("offers every label kind, plus one that narrows nothing", () => {
+    const values = NO_LABEL_FILTERS.map((option) => option.value);
+    expect(values).toEqual([null, ...Object.values(LabelKind)]);
   });
 });

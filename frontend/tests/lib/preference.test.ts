@@ -37,6 +37,9 @@ import { lastLocationPreference } from "../../src/lib/lastLocation";
 import "../../src/lib/carryOver";
 import { savedSearchesPreference } from "../../src/lib/savedSearches";
 import { sectionChoicesPreference } from "../../src/lib/sectionState";
+import { stationPreference } from "../../src/lib/station";
+import { lecternPreference } from "../../src/lib/visit";
+import { signInDoorPreference } from "../../src/lib/signInDoor";
 
 import { whileStorageRefuses } from "../storageRefusal";
 
@@ -62,6 +65,15 @@ const THE_KEYS_IN_READERS_BROWSERS = {
   libraryColumnsCataloguer: "libraryColumns.cataloguer",
   savedSearches: "savedSearches",
   lastLocation: "lastLocation",
+  // The marker a joined scanning station keeps, which every browser joined
+  // since ticket 26 holds: renamed, every joined station forgets it is one.
+  station: "station",
+  // The marker a joined Lectern keeps: renamed, every Lectern forgets it is one
+  // and draws the login form on a public screen.
+  lectern: "lectern",
+  // The sign in door a library's landing opens on: renamed, every staff
+  // browser opens on the doors once more, which costs a tap.
+  signInDoor: "signInDoor",
   carriedPrivacy: "carryOver.private",
   carriedCollection: "carryOver.collection",
   carriedFormat: "carryOver.format",
@@ -102,6 +114,11 @@ describe("the keys a browser already holds", () => {
     );
     expect(lastLocationPreference.key).toBe(
       THE_KEYS_IN_READERS_BROWSERS.lastLocation,
+    );
+    expect(stationPreference.key).toBe(THE_KEYS_IN_READERS_BROWSERS.station);
+    expect(lecternPreference.key).toBe(THE_KEYS_IN_READERS_BROWSERS.lectern);
+    expect(signInDoorPreference.key).toBe(
+      THE_KEYS_IN_READERS_BROWSERS.signInDoor,
     );
   });
 

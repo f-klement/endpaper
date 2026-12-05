@@ -18,11 +18,10 @@ Because "visible" already means *public or mine*, a private book that survives t
 check necessarily belongs to the caller. That is why the write rule needs no separate
 private-book branch.
 
-**This was previously broken.** Before the resolvers existed, only `get_book` and
-`set_privacy` checked anything at all. Every signed-in member could delete, retag,
-re-cover or metadata-refresh **any** book, including another member's private one, and
-could read the notes on it by guessing its id. `backend/tests/test_dependencies.py` is the
-regression suite for exactly that.
+**The resolvers are where the check lives.** A route that skips them lets every
+signed in member delete, retag, re-cover or refresh **any** book, including another
+member's private one, and read the notes on it by guessing its id.
+`backend/tests/test_dependencies.py` is the regression suite for exactly that.
 
 ### Absent and forbidden look the same
 
@@ -42,10 +41,10 @@ It is applied in exactly one module. `backend/shelf.py` is the only place that i
 predicate and the only place that builds a query **naming** `Book`, so a new endpoint gets
 the rule by asking for a shelf rather than by remembering a filter. "Naming" is the load
 bearing word: `backup.py` reads every row of `books` through a loop variable, which no rule
-of this shape can see, and it is covered below rather than by that sentence. Two named functions read
-past a viewer and neither is a general escape: `whole_table_for_uniqueness()`, because the
-ISBN and copy-group constraints span the table and a filtered check would miss the row
-that collides, and `rereading_filtered_rows()`, which takes ids a caller already filtered.
+of this shape can see, and it is covered below rather than by that sentence. One named function reads
+past a viewer and it is no general escape: `rereading_filtered_rows()`, which takes ids a
+caller already filtered. The add door's ISBN rule needs none, because a Book the caller cannot
+see refuses nothing (owner, Q222).
 
 Two modules are deliberately outside it. `notifications.py`: the overdue **digest** runs on
 a schedule for the library and has no viewer, so it partitions on privacy (`is_(False)` for
@@ -76,18 +75,18 @@ The pass reports **every** statement that reads one of those tables and decides 
 about whether the query is scoped. `Shelf.select()` anchors the FROM at the filtered books
 and has never claimed to supply the join condition, so an index written through it with no
 join is a cartesian product: measured against a two-book database, it hands one member the
-classification of another member's private book. Five successive versions of the rule tried
-to recognise a correct join and each was shown to leak by the next review round, while the
-list of statements a person had checked stayed put. So the judgement is a person's, recorded
-once in an allowlist of ten statements across four modules with a reason beside each. Two of
-those ten are correct indexes reported anyway, which is the cost of not guessing.
+classification of another member's private book. Recognising a correct join by rule failed
+five times, each version shown to leak by the next review, while a list of statements a
+person had checked held. So the judgement is a person's, recorded
+once in an allowlist with a reason beside each. Some of its entries are correct indexes
+reported anyway, which is the cost of not guessing.
 
 Which tables are children of `books` is derived from the foreign keys. Which of those
 children have a viewer of their own is pinned by hand, because a foreign key to `users` is
 not the answer: three tables in this schema carry a `created_by_user_id` no query consults,
 and a fourth, `custom_fields`, carries one that is read on purpose. A new child fails a test
 until somebody classifies it, so it cannot default to unguarded. Every read is
-counted, including the two written through the Shelf, so one more statement is a decision
+counted, including those written through the Shelf, so one more statement is a decision
 rather than an edit.
 
 ### A reading record is private in a second, separate way
@@ -166,17 +165,16 @@ it hangs off has already been through the Shelf.
 ### A custom field's name is a member's words, so who may be told it exists is a question
 
 A value is safe because it hangs off a book. A **definition** hangs off nothing: the row
-names at most one member, the one recorded as defining it, and it named none before that
-column existed. So for anybody else nothing in the row says who may be told about it. The
-name is free text somebody typed, and before this it was broadcast to every member on every
-page that drew the field picker.
+names at most one member, the one recorded as defining it. So for anybody else nothing in
+the row says who may be told about it. The name is free text somebody typed, and without a
+rule it would reach every member on every page that draws the field picker.
 
 `backend/disclosure.py` answers it for every vocabulary, and `backend/fields.py` is the custom
 field arm, as `backend/shelving.py` is the collection arm.
 `Fields.seen_by(db, viewer_id).listable()` admits a definition on four arms: a book the
 viewer can see holds a value in it, a book in the viewer's trash does, no book at all does, or
 **this member defined it**. That arm is one of the two things
-`custom_fields.created_by_user_id` was added for: a definer whose only value lands on somebody
+`custom_fields.created_by_user_id` exists for: a definer whose only value lands on somebody
 else's private book fails the other three and loses the field from their own settings page.
 The other is the refusal below. `Fields.addressable(field_id)` is the same predicate
 for an id the caller named, and it answers 404 from the rename and from the value write, which
@@ -206,9 +204,9 @@ What stays open is stated rather than left to be found.
 | refusal at `MAX_CUSTOM_FIELDS` | a member who lists three and is refused at the cap learns twenty-two exist. The oracle is the refusal event, so no wording closes it: a member who never reads this source defines until it fires and subtracts |
 | the ids are consecutive integers | a filtered list reading 1, 2, 5 says rows exist between them |
 | each listed row says whether you may rename it | `CustomFieldOut.renamable` is the answer the rename would give, so a control is drawn only where it works. On the **list** the other two causes cannot arise, so for a member who is not an admin a false flag reads exactly "somebody else defined this". That used to take a rename request and its 403; it is now on every page load. No application log records any of it, and the access log this project's own serving command produces records every request, so what the change removes is the one line that was distinctive: a refusal on a path normal use never produces, carrying the field id, becomes the request every settings page load makes |
-| for an admin, that flag on a **collision** names a hidden field | the admin arm means the author half never refuses, so retyping a name and getting a false flag tells an admin that a field by that exact name exists and every value in it sits on books they cannot see. One request, no write, and the same change of signal as the row above: a distinctive refusal becomes a request indistinguishable from a legitimate define. It took a define and then a rename before. **Nothing bounds the guessing**: no rate limiter on the route, no counter anywhere, so a dictionary of candidate names can be walked at one request each, which is what makes this enumeration rather than one bit about a name somebody already had. For everybody else the two causes collide, which is what keeps it quiet for them |
+| for an admin, that flag on a **collision** names a hidden field | the admin arm means the author half never refuses, so retyping a name and getting a false flag tells an admin that a field by that exact name exists and every value in it sits on books they cannot see. One request, no write, and the same change of signal as the row above: a distinctive refusal becomes a request indistinguishable from a legitimate define. **Nothing bounds the guessing**: no rate limiter on the route, no counter anywhere, so a dictionary of candidate names can be walked at one request each, which is what makes this enumeration rather than one bit about a name somebody already had. For everybody else the two causes collide, which is what keeps it quiet for them |
 
-**The first of those is not a way back, and this section said it was.** Retyping the name gives
+**The first of those is not a way back.** Retyping the name gives
 you the definition and nothing else: `define` writes no value and takes no authorship, so the
 arms answer exactly as before and the next write is still a 404. A loop, not a recovery, which
 is the same pair `backend/shelving.py` records for collections. The way back needs an admin,
@@ -220,7 +218,7 @@ enter it. Everybody else does, and **on the morning of the upgrade that is every
 migration backfills no author, and the arm matches a recorded id rather than a definer in the
 abstract.
 
-The rename's 409 no longer names the field it clashed with, which did leak a hidden name to
+The rename's 409 does not name the field it clashed with, which would leak a hidden name to
 anybody who guessed it.
 
 ### A custom field that holds a link is re-checked on every read
@@ -438,8 +436,8 @@ replaced, so discarding the token is enough.
 
 ### Under proxy auth, a token overrides the header only for a switch
 
-`AUTH_MODE=proxy` ignored tokens entirely until test accounts existed. It cannot now: a
-switched session has to win over the header until it is dropped.
+`AUTH_MODE=proxy` cannot ignore tokens: a switched session has to win over the header until
+it is dropped.
 
 The acceptance is deliberately narrow. `auth._switch_session` takes a token only when the
 account it names is **still** a switch target, so it is not a claim inside the token that
@@ -486,24 +484,23 @@ else, four routes in all. `tests/test_house_rules.py::TestAnAddressIsServedOnlyW
 walks every Pydantic model this app builds and fails if **any** other one puts an address in
 front of a caller, because the rule is worth more than an intention.
 
-It asks pydantic for each model's **wire** names rather than reading Python field names, and
-takes a fixed point over field annotations. Its first version did neither, and a reviewer got
-two evasions past it: `mailbox: str = Field(serialization_alias="email")` on `UserOut`, which
-`from_attributes` fills from `User.email` and FastAPI serialises `by_alias=True`, so every
-book payload would have carried it; and a model with a `MemberEmailOut` field, which carries
-the whole address model and has no address field of its own. Both are caught, along with four
-more spellings of the same two families.
+It asks pydantic for each model's **wire** names rather than reading Python field names,
+and takes a fixed point over field annotations. Without either, two evasions pass: `mailbox:
+str = Field(serialization_alias="email")` on `UserOut`, which `from_attributes` fills from
+`User.email` and FastAPI serialises `by_alias=True`, so every book payload would have carried
+it; and a model with a `MemberEmailOut` field, which carries the whole address model and has
+no address field of its own. Both are caught, along with four more spellings of the same two
+families.
 
 A value arriving from a directory or an upstream header is checked with
 `mailer.looks_like_address` before it is stored, which is the same rule the household
 recipient list passes. It refuses whitespace anywhere, a **trailing** newline included,
 every control and non printing character, and the comma and semicolon that turn one `To`
-header into two. The trailing newline is named because it is the one spelling the rule used
-to accept: it was anchored with `$` under `match`, and `$` matches before a final newline,
-so for a while three docstrings and this paragraph claimed a property the function did not
-have. Nothing exploited it, because four independent `.strip()` calls stood in front of it,
-and a control that holds only because of its callers is not a control. It is `fullmatch`
-plus a Unicode category test now, and `tests/test_mailer.py` pins the newline and the NUL.
+header into two. The trailing newline is named because it is the spelling a pattern anchored
+with `$` under `match` accepts, since `$` matches before a final newline. Four independent
+`.strip()` calls in the callers would hide that, and a control that holds only because of its
+callers is not a control. It is `fullmatch` plus a Unicode category test, and
+`tests/test_mailer.py` pins the newline and the NUL.
 
 It is bounded at `mailer.MAX_ADDRESS` first, because SQLite does not enforce a column
 width: the 2026-08-18 incident was a 4000 character `Remote-User` writing a 4000 character
@@ -513,6 +510,38 @@ Where a directory owns the address the app refuses a write with **409** rather t
 accepting one the next sign in would revert. The log line records that an address was set
 or cleared and never the address itself, for the reason `mailer._deliver` logs a count of
 refused recipients rather than a list.
+
+### In library mode every member staffs the desk, and reads a patron as the desk needs
+
+**Any member signed in, in library mode, registers a patron, finds one, lends to one and
+takes a fee** (Q231, as Q94 opened checkout). There is no desk role: every member is staff
+there. A household gains nothing, since each door is a 404 or a 403 outside library mode.
+What a member can read of a patron's personal data is held to what the desk needs:
+
+| Door | What a member reads |
+|---|---|
+| `POST /api/patron-search` | the names, the card's last four and the expiry; matched by name or by the whole card or its last four, never by email |
+| `POST /api/patron-registrations` | the name, the whole card number and the expiry of the patron just registered, so the card can be handed over; none of the contact details typed |
+| `POST /api/loans/desk/card` | the patron's id and whether fees are due, which opens the payment panel; no name and no amount |
+| `POST /api/loans` naming `loaned_to_patron_id` | `to_patron`, a flag: the loan names nobody to a member (`patrons.named_on_loans`). A patron at the fee limit is refused outright, and the desk's checkout is where a member lends anyway |
+| `GET /api/patrons/{patron_id}/fees` | the open total and the fee lines still owed or with money due back, each with its kind, dates, amounts and the title if the member may see the copy; no other closed line, no receipt and no refund (Q132) |
+| `POST /api/patrons/{patron_id}/payments` | the receipt of the payment just taken |
+| `POST /api/patrons/{patron_id}/card-fee` | the yearly card fee just charged, at the amount the patron's rule sets and never one the member types (Q267) |
+| `GET /api/patron-records/{patron_id}`, `POST .../notes` | the names, the card's last four, the expiry, the category and the no fees mark, whether an account exists, open loans, the loan history retention keeps, the open total and the open fee lines, and the staff notes; adding a note (Q132, Q133). No contact detail |
+
+Neither fee door names the patron, or carries the card number, a hand charge's reason or a
+void's reason, exactly as a station reads them (`routers/fees.py`'s `_at_a_counter`). A fee
+door and the record answer any patron id, so a member walking ids learns which exist, whose
+they are and what each owes; that is the desk's own question, asked of the person at the
+counter (Q132, Q231). **What stays an admin's**: the full search over email and card prefix,
+contact details, editing, erasing, cards, accounts and invitations, a patron's closed fees
+and receipts, the refunds given, waiving, charging by hand, voiding a receipt or a refund,
+reading a receipt by id or the fee log, typing a replacement amount at a declare lost (Q254),
+and every category and fee setting. A member's registration carries no fee terms, since a
+category or an exemption decides what somebody is charged. A station enrolled for a member
+reads the bill, takes a payment and charges the yearly card fee as that member could, and gives a
+refund, which a member's own session may not (Q187, Q233); it registers nobody, since the
+registration carries no `station_route` mark.
 
 ### A KOReader device signs in with a password minted for it, at one unauthenticated path
 
@@ -546,6 +575,322 @@ other path under proxy auth trusts the identity header the proxy sets; nothing u
 `/kosync/` reads one, so the exemption grants a caller the protocol and nothing else.
 Everything a device reports is its member's own: a document row is keyed by member, and a
 Book is reached only through the shelf for that member.
+
+### A reader app signs in to the OPDS feed with the same sync password, on every request
+
+A reading app that borrows files (`/opds`, `backend/routers/reader_apps.py`) cannot complete a
+sign in page either, so it sends HTTP Basic with the member's username and **their sync
+password**, checked by the same comparison `/kosync/` makes. The account's own password and a
+session token do not sign in. One secret per member keeps one revocation: minting another, **Sign
+out every device**, a reset and the operator's recovery each sign every reading device out of
+both doors. Both doors sign in through `accounts.device_member`, so an account the web app
+refuses for want of a confirmed address is refused here too.
+
+**The feed needs TLS.** Basic carries the sync password itself, encoded and not hidden, so a
+feed request read off a plain http connection opens both doors; a KOReader push read the same
+way carries only the MD5, which the feed does not accept.
+
+**What that widens, and why it is accepted.** The sync password used to open progress sync
+only; it now also lists the member's file loans, borrows and downloads. Whoever holds it can
+borrow as the member, within the member's own limits, and download the member's loans while their
+links last. It does not reach the app's API, a session, or another member's row. A separate
+reader password was the alternative: a migration and a second secret to revoke for no gain in
+what either can open, since both live on the same devices.
+
+**Nothing here sees more than the member's session does.** Every Book is rooted at
+`Shelf.seen_by` the member, every loan at `digital_loans.held_by`, and a borrow and a download
+run `digital_loans`' own rules and answer the app routes' own refusals. A Book the member cannot
+see and another member's download link are both 404. A patron has no `User`, so no patron
+credential signs in. Each document is `Cache-Control: private, no-store`, and every link in one
+is a path, so no `Host` header a caller sent reaches a document.
+
+**Library mode only, decided before any credential is read**: a household answers 404 at every
+path, so the feed confirms nothing about accounts there. A refused sign in is 401 with the
+Authentication for OPDS document, the same for an unknown username and a wrong password, logged
+once at warning with the client's address and never the credential.
+
+**A borrow answers a GET as well as a POST, because a reader app follows the link with a GET.**
+Thorium fetches a borrow link typed as a publication and reads the publication it answers. A GET
+that writes is what any page can send with an image, and a browser that has remembered the
+member's Basic credentials for the feed sends them along, as Basic has no `SameSite`. So a
+borrow a browser marks as sent by another site (`Sec-Fetch-Site` other than `same-origin` or
+`none`) is 404, by either method; a reader app sends no such header. What is left is a browser
+too old to send it: the harm there is a loan the member could have made themselves, which they
+give back early. No file and no document is read across sites, since the answer is not readable
+by the page that sent it. Behind a sign in proxy the exemption is the `/opds` prefix and nothing
+wider, as for `/kosync/`, and nothing under it reads a proxy header.
+
+### A scanning station holds a member's token for the scan page, the desk and the stocktake, nothing else
+
+An admin joins a phone or a second desk by showing a QR code of the enrolment address with a
+one time secret in its fragment, so the camera app that reads it never sends the secret
+anywhere; the enrolment page's own request does. The secret is 256 random bits, stored as
+SHA-256, redeemable for five minutes, and spent by a compare and set, so two devices with
+one photograph get one station between them.
+
+**The token it becomes acts as the member the admin named, on the routes marked
+`station_route` and nowhere else.** `auth.get_current_user` accepts a `station` scoped token
+only when the matched handler carries the mark, so an unmarked route refuses it with a 401
+by default; `backend/tests/routers/test_stations.py` pins the marked set. The marked set is
+the scan page's own calls, the circulation desk's three, the stocktake's seven, the catalogue
+in the building's two, and a patron's bill, a payment, the yearly card fee, whose amount is
+the rule's, a refund, and a receipt; opening a record for
+maintenance is not among them, and neither is waiving a fee, charging one by hand or voiding a
+receipt or a refund, since each is a judgement recorded against a person. The stocktake's one write to
+`books` is a tick that numbers an owned copy carrying no accession number, which never
+replaces a number once given. **The bill and the receipt a
+station reads name nobody**: no patron name, no card number, no reason and no registration
+date, because its bearer
+can walk their sequential ids and a card number is what lends at the desk; amounts, dates and
+the titles the station may see remain (`routers/fees.py`). **That catalogue is
+the public one, never the member's**: `routers/visit.py` reads `Shelf.seen_by_the_public`, so
+a station browsing it sees what any reader in the room may, plus where each title stands and
+how many copies are in, and nothing that depends on who it was enrolled for. **A Book a station adds is public whatever the request asks**,
+because a private row is visible only to the member who added it, and one created at a
+shared device is a record that has quietly disappeared.
+
+**A station sees none of its member's private Books**, because it is a shared device at a
+counter. The station's token marks the request's database session, and every Shelf built on
+that session, the one way a query over Books is written here, leaves them out, so a route or
+a serialiser reading through one cannot forget to (`shelf.join_station`). On every marked
+route one reads as absent: a 404 by id, and left out of every list, count and match, a copy
+count, a tag, a collection, a location or a file it alone carries included. A scan of an
+ISBN only a private Book holds adds a public Book. The member's own session still sees them
+all.
+
+**At the desk a station lends as its member could**: checking a copy out to any card
+number follows the member's admin flag in a household and is every member's in library
+mode, and renewing another member's loan follows the admin flag, so a station enrolled for an
+admin, or for any member in library mode, is a bearer token that lends for 30 days. It is
+refused a copy on an approval collection outright. **It does not check out or
+renew a private copy**, which answers the 404 an absent one does. It does take a private
+copy's return, since refusing one would strand a book already lent, but only one that is
+out and only when no public copy the scan names is: a private copy on the shelf is a 404
+there, and a scan naming several private copies out closes the oldest loan rather than
+listing them in a pick. That return is the one read past the station
+(`Shelf.at_the_desk`), and a test counts its callers. A station enrolled for an admin also
+reads a card (`POST /api/loans/desk/card`), which answers the holder's row id and whether
+fees are due and nothing else, so walking card numbers there learns which numbers exist and
+the row id each names, never whose they are. What is owed is one request further: a station
+opens the bill (`GET /api/patrons/{patron_id}/fees`) to take a payment, so it learns the
+amount of any patron whose id it names, a card read or not.
+
+**A stocktake a station starts leaves the member's private copies out**: they are not
+expected, and a scan of one reads as a code nobody holds. A stocktake the member's own session
+started answers a station 404, since its report would list them. **A closed stocktake's frozen
+report leaves out another member's copy its starter can no longer see**, so a public copy its
+owner later made private does not outlive the privacy rule in somebody else's report.
+
+**It ends at once in four ways**, because the row is read on every request: an admin
+revokes it, the station leaves, the member's sessions are ended by a password reset or an
+admin, and a restore moves the token epoch. Otherwise it lapses after 30 days. **Showing
+and redeeming a code are refused over plain HTTP and under proxy auth**: a phone grants the
+camera only in a secure context, a bearer token on a LAN in the clear is anybody's, and
+under a proxy the upstream owns identity. `auth.request_is_https` trusts the forwarded
+header, so this stops the honest mistake rather than a client determined to send its token
+in the clear. Covers of existing Books do not show on a station, since the cover cookie
+could not be revoked with the row.
+
+**A device may ask instead of being shown a code.** It asks with no session and gets an eight
+character code to show, 40 bits from Crockford's alphabet, and a 256 bit secret it keeps in
+memory; an admin types the code on a signed in screen, sees the name, the kind and the address
+it asked from, chooses the kind and the member, and approves. **The code alone redeems
+nothing**: approving writes a pending station whose secret is the device's, which the device,
+polling every five seconds, then spends at its kind's redemption route as it would a shown
+code. The poll never answers a token. The code is typed, never picked from a list, so a
+stranger's ask is approved only by an admin reading it off that device, and what the device
+asked to be is a proposal the admin overrules. An ask lapses in ten minutes, at most twenty
+wait at once, and asking, polling and approving share the refusals above. The address is
+the one defence against an admin talked into typing an attacker's code, and behind a reverse
+proxy it is the proxy's for every ask, so it then distinguishes nothing.
+
+### A Lectern holds a token for the catalogue in the building, nothing else
+
+**A Lectern is the catalogue terminal for visitors**, joined as a `stations` row of kind
+`visitor`. Its token carries `scope: visitor` and names no account: `auth.get_visit_caller`,
+the dependency of `routers/visit.py` alone, is the only place that accepts it, so every other
+route answers it as it answers no token, which `backend/tests/routers/test_stations.py` sweeps
+over the app's routes. It reads `Shelf.seen_by_the_public`, like every caller there. Its `sub`
+is the admin who joined it, so deleting that admin ends it, but the token never acts as that
+admin, so the admin's password reset does not. It ends at once on revoke, on a restore, and
+when its 90 day pass lapses, because `stations.expires_at` is read on every request. Joining
+one is refused outside library mode, over plain HTTP and under proxy auth, for the station's
+reasons. A station's code does not join a Lectern, nor a Lectern's code a station.
+
+**Joining drops whatever session the browser held**, since the code is shown in an ordinary
+window and an admin is often signed in there: the session token and account (`setLecternToken`
+in `frontend/src/api/mutator.ts`), the cached answers, and the HttpOnly cover cookie, which
+the redemption's answer deletes because script cannot.
+
+**A copied token works from anywhere until the Lectern is revoked.** It is a bearer token bound
+to no device, so whoever copies it out of the browser's storage reads what the Lectern reads,
+from any address, for the rest of its 90 day pass: the catalogue in the building, which may
+not be published online. It shares that Lectern's limit, so a copy can spend the 120 a minute
+and starve the real terminal. What limits the damage: it reaches `/api/visit` alone, it names
+no account and so reads no private book, loan or patron, and revoking the Lectern ends it on the
+next request.
+
+### A patron signs in at their own door, and the token reaches that door alone
+
+**A patron account is held by this application in every auth mode**, so
+`POST /api/patron/sign-in` never reaches `auth_backends.authenticate`, and it is off outside
+library mode, over plain HTTP and under proxy auth. Sign in faces the internet, so its bounds
+assume an attacker outside the building.
+
+**The token reaches `/api/patron` and nothing else.** It carries `scope: patron`, a `sub`
+naming a `patron_accounts` row and a claim naming its `patron_sessions` row.
+`routers.patron.signed_in_patron`, at router level on the session routes, is its one reader;
+`get_current_user`, the station check and `get_visit_caller` each ask for another scope and
+refuse it by omission. The dependency returns a `PatronSession`, never a `User`, so no member
+route can be handed one and no `Shelf` can be built from one. Every other token, a member's
+included, is a 401 on the patron routes.
+
+**The row decides, on every request**, so sign out is real: an ended or deleted row refuses the
+token at once, wherever a copy of it is. A session ends after 30 minutes unused and 12 hours
+after it began; a restore ends every one by the epoch, as it ends every other token; a password
+change ends every other session of the account; closing or erasing the account deletes them.
+A session bound to a Lectern is refused outright until the device check exists, since trusting
+one without its device's token would let a copy work from home.
+
+**The browser keeps the token in the tab's `sessionStorage`, never `localStorage`**
+(`frontend/src/api/mutator.ts`), so a reload at home keeps the patron signed in and closing
+the tab ends it: a home computer is often shared, and a token in `localStorage` would sign the
+next person in at their first visit. Where the browser refuses the write, the token is held in
+the page's memory and lasts as long as the page. It is sent with requests under `/api/patron/`
+and nowhere else, and it is the only token sent there, never beside or instead of a member's
+or a Lectern's, so a member signed in on the same browser lends the patron nothing. A 401 on
+any patron route but sign in clears the patron's token alone and leaves a member's session as
+it was. The page at `/patron` signs out after 30 minutes untouched, and on use it asks the
+server about the session again at most every five minutes, so a session the server ended is
+shown signed out at the first touch five minutes or more after the page last asked, rather
+than drawn until somebody presses Sign out.
+
+**One answer for every failure.** An unknown name, a wrong password and a patron invited but not
+joined are the same 401 with the same body, and an unknown name spends a dummy bcrypt so the
+time is the same too. **The counts that rest and hold a name live in the database**
+(`patron_sign_in_failures`), since the in process limiter forgets on a restart and a restart is
+a reset an attacker can ask for:
+
+| Bound | Effect |
+|---|---|
+| 10 wrong in a row | the name rests for 15 minutes: a 429, even with the right password |
+| 50 wrong since the last success | the name is held until a reset, or for 30 days |
+| 100 failures in an hour, sign in and refused invite and reset codes together | the admins are paged once, on every channel the overdue digest pushes on |
+
+Resting and holding are said of a name **whether or not an account holds it**, so a 429 is no
+roster. A guess is counted before its password is compared, so a held name is refused with the
+right one, and guesses in flight together cannot each pass a check none of them has counted yet.
+The page names nobody and runs on a thread of its own, off the request path, so the answer's
+timing says nothing about it. Changing the password needs the old one, and a wrong one counts
+against the name as a wrong sign in does, so a stolen session guesses no faster than the form.
+
+**A forgotten password is asked for without a session, and answered the same whatever
+matched.** `POST /api/patron/reset/request` takes a username or an email address and answers
+202 with no body for a held name, an unknown one, an address several accounts share and an
+account with no address alike. **The answer comes before any lookup**: the request checks the
+address's ceiling and hands the name to a task after the response, which looks it up, issues
+the codes, commits and mails, so the request does the same work, and writes nothing, whatever
+the name. A failure there, a mail setting included, is a log line and never the answer.
+
+| Bound | Effect |
+|---|---|
+| One reset mail per account per 15 minutes | a mailbox is not flooded; counted on the codes, in the database |
+| 100 reset mails an hour, across the install | none goes past it that hour, and the admins are paged once. A busy small library sends a few an hour, so only somebody asking over many names reaches it; it bounds the mail the form can make the library's own server send |
+| 300 requests an hour per address | the route's limiter; high for the join's reason, since behind the proxy every patron shares one address |
+
+A code the patron asked for lives an hour; one from the desk, a week. **Asking changes
+nothing the patron holds**: it ends no earlier code, so a stranger who knows a username cannot
+keep the patron's desk slip dead. Redeeming any reset ends the patron's other codes and every
+session, and lifts the rest and the hold. **A changed password is told to the patron's own
+address**, after a reset and after a change while signed in, and to nobody else, so a reset
+they did not ask for is how they learn of it; the patron's page says how the password was last
+set.
+
+### EZproxy may ask whether a patron is valid, and learns yes or no
+
+**The patron validation door tells a third party one bit about a patron** (owner, Q206):
+`POST /api/patron-validation/check` takes a caller's secret and a card number or username and
+password, as EZproxy's external script method posts them, and answers `+VALID` or `+INVALID`
+in plain text. It serves EZproxy; no other single sign on product is claimed. **A no is one
+answer for every reason**: an unknown card, a wrong password, the door resting for that patron
+and a lapsed card. Fees at the desk's block answer yes (owner, Q236): they stop borrowing
+stock, not reading a licensed database. No name, contact detail, category or reason is ever in
+the reply.
+
+**Off unless an admin turns it on**, and only where patron accounts exist: library mode, HTTPS
+and not proxy auth (`patron_access.door_open`). Off, the route is a 404.
+
+**Each caller holds its own secret**, 256 random bits made by the server, shown to the admin
+once and kept as a SHA-256 in `validation_callers`, so one EZproxy server is withdrawn without
+the others and a database read discloses nothing a caller could send. A secret that is no
+caller's is a 401. The secret travels in the form body, never the URL, since EZproxy sends no
+custom header and a URL lands in access logs.
+
+**A check is a guess at the patron's password and counts as one**, before the password is
+compared, but **on a row of the door's own and never on the one the patron's sign in uses**.
+A card number is printed on the card and read aloud at the desk, so anybody may know one; on
+the sign in's row a stranger at the proxy's login page could hold the patron's own sign in
+for 30 days. Ten wrong checks in a row rest the door for that patron, the right password
+included, and the door never holds. **Each rest doubles the last** (owner, Q235): 15 minutes,
+then 30, 60 and so on, up to 24 hours, read off the wrong checks since the last right answer,
+which resets it. A count that has rested is kept 30 quiet days, so waiting out a day's rest
+does not reset it. Neither row reads the other, so the worst a stranger does to a patron is a
+day without the door.
+
+**What that leaves a guesser**, measured by
+`test_a_guesser_at_one_card_is_compared_seventy_times_the_first_day_and_ten_each_day_after`,
+which asks at one card as fast as the door allows for three days: **70 passwords compared the
+first day and 10 each day after**. The sign in form, asked the same way, compares 50 and then
+holds the name for 30 days. A guesser at one card through the door is far below the
+deployment's page of 100 failures an hour, which a spray over many cards reaches; every wrong
+check counts toward it as a wrong sign in does. A patron's password is refused at the join if
+it is among the 10,000 most common, so 10 a day reaches a password chosen outside that list
+only very slowly; a library that wants fewer sets EZproxy's own throttle
+(`IntruderUserAttempts`) in front.
+
+**One stranger cannot close the door for every patron behind a proxy.** A proxy that sends
+the patron's address (EZproxy's `^i`) gives each address, or each IPv6 /64, its own minute,
+asked before the caller's, so a source refused there spends none of the caller's
+([Rate limiting](#rate-limiting)). The caller's own minute bounds the bcrypt work it can ask
+for. A proxy that sends no address has only the caller's minute, which one source can fill.
+A refused check is logged with the caller's id and why, and nothing the patron typed.
+
+### SIP2 asks the same question over TLS
+
+**SIP2 is the door's second protocol, not a second door** (owner, Q207): one caller list, one
+verdict, one rest per card and one minute per caller over both, so a vendor asking through both
+gets no more checks or guesses than through one. Its listener (`backend/sip2_listener.py`)
+takes a port of its own and speaks TLS only, 1.2 or later; there is no plain listener, so a
+card number and a password never cross in the clear. It starts only when `SIP2_PORT`,
+`SIP2_CERT_FILE` and `SIP2_KEY_FILE` are all set, and answers only while its own switch and
+library mode are on. **A patron password is always required** (owner, Q261): a request without
+one is answered not valid without asking the door, since a card number is a name and never a
+credential.
+
+**The login is a caller's name and secret**, and a wrong one, or any line before a login, readable or not,
+closes the connection: one login a connection. Every check reloads the caller and compares
+the secret's digest the login saw, so a caller withdrawn since, or during, the check closes
+its connection rather than answering on, and a reused id never inherits a withdrawn caller's
+connection. Only the SIP2 subset is read; any circulation message closes the connection. A
+reply echoes the institution and patron identifiers with every line end and field separator
+removed, and nothing typed in a password field.
+
+**The listener runs in the app's process**, because the caller's minute and the login window
+below are that process's memory; a second process would give every caller a second minute.
+
+| Bound | Value | What it stops |
+|---|---|---|
+| Connections at once | 16 | the descriptors the listener holds; a slot is taken before the handshake, so half open handshakes count, and a closed connection's TLS shutdown waits on the peer no longer than a handshake |
+| Connections at once from one source | 4, an address or an IPv6 /64 | one client with no credentials holding every slot; before a login any line but a good login closes the connection, so a slot is held for at most a handshake and an idle bound |
+| Handshake | 10 s | a client that never finishes TLS keeping its slot |
+| Idle | 120 s for the next line or for a reply to drain | a silent or unreading client keeping its slot |
+| Line | 2,050 bytes with its line end | a client making the listener buffer without bound |
+| Connections that end without a login | 10 a minute per source, `ratelimit.LOGIN_LIMIT` in a table of its own | one source spending handshakes and secret lookups, and filling member sign in's table; past it the source's connections close before the handshake |
+
+The secret is 256 random bits and looked up by its digest, so the login window bounds the
+work one address costs rather than guessing, which is out of reach. Anything a message raises
+closes its connection and is logged by the exception's type alone, since a message from a query
+can carry the card number asked about.
 
 ### A Readwise token leaves only for Readwise
 
@@ -587,10 +932,10 @@ The overdue digest goes out on a timer with no member behind it and no session o
 receiving end, on any of three channels: a webhook, mail over SMTP, and a Telegram chat.
 Two things bound all three.
 
-**It is no longer the only unauthenticated path, and the distinction is push against
-pull.** The published catalogue below answers a request from a stranger; this one hands
-book titles to a destination nobody asked. Both exclude private books, in the query rather
-than by a filter afterwards, and that is the property they share.
+**It is not the only unauthenticated path, and the distinction is push against pull.** The
+published catalogue below answers a request from a stranger; this one hands book titles to
+a destination nobody asked. Both exclude private books, in the query rather than by a filter
+afterwards, and that is the property they share.
 
 A **fourth** sender exists and is outside this section entirely, which is the point of it:
 the in app notice is read by a member holding a session, so it sends nothing out and has a
@@ -609,18 +954,24 @@ for every member in library mode. **What widens is which loans a member reads, n
 books they may see**: both arms are built on `visible_to` before either is added, so no
 setting in the app lets one member read a private book another added.
 
-**A per borrower mail is the one audience that could carry a private book**, because being
-reminded of a book you borrowed is not a disclosure. **It is still not built, and the fact it
-was blocked on has changed.** `models.User` now carries an `email` column and the LDAP
-backend requests an attribute where one is configured, so an address can exist. Nothing in
-the reminder path reads it: `send_mail` takes its recipients from `mailer.checked_config`,
-which reads `overdue_mail_to` and nothing else. Mail therefore still goes to the household's
-own mailbox, which is a channel like the other two, and a member who has filled the field in
-is in exactly the position of one who has not.
+**The patron's own mails are the pushing audiences that carry a private book**, because
+being reminded of a book you borrowed, or told one put aside for you is ready, is not a
+disclosure. Each goes to a patron's own address, about that patron alone. The overdue email
+lists their loans: `notifications.due_for_patrons` selects them and `_mail_patrons` sends each
+patron their own group, so no message names another patron's or member's loan. The ready
+notice lists their pickups on the counter, each with its title and last day to collect it:
+`notifications.ready_for_patrons` selects them. The lapsing reminder (`lapsing_for_patrons`)
+and the due soon email (`due_soon_for_patrons`) are built the same way, and
+`_mail_each_patron` sends all three, each patron their own group. Every subject is a count,
+like the overdue email's.
+A member's `User.email` is still read by nothing in the reminder path: a member is chased in
+the app, and the household digest goes to `overdue_mail_to`.
 
 **Nothing else is in the payload.** One entry per loan: the book's title, the borrower's
 username or free-text name, the due date and the days overdue. No ISBNs, no notes, no
-member ids beyond the borrower's name, no private books at any privacy setting. The mail
+member ids beyond the borrower's name, and no private book except in the patron's own mails. The
+ready and lapsing notices carry one entry per pickup, the title and the last day to collect
+it; the due soon notice one per loan, the title and the due date. The mail
 **subject** carries a count and no title, because a subject line is stored unencrypted by
 every hop and shows in a notification on a locked phone.
 
@@ -636,7 +987,7 @@ configured host would send the library's book titles somewhere nobody approved.
 and the only place five separate rules apply at once. They are enforced in five places on
 purpose, because a single check doing all five would be a single check to get wrong.
 
-There is now a second such surface, `/sru`, and it answers these same five questions with
+There is a second such surface, `/sru`, and it answers these same five questions with
 the same five answers rather than with five of its own: see [SRU](#sru) below.
 
 | Question | Answered by |
@@ -700,17 +1051,16 @@ Publishing a catalogue and inviting a search engine to crawl it are different de
 `SecurityHeadersMiddleware` puts `X-Robots-Tag: noindex, nofollow` on **every** response
 this application sends, and the published catalogue paths are what lift it once indexing is
 allowed. That direction is the safe one: a response nobody thought about stays out of the
-index, and the signed in application is now noindex too, which it always should have been.
+index, and the signed in application is noindex too.
 
-It was on the routes for a round and was wrong twice over. A header set from a route
-dependency merges onto the **success path only**, so measured it was on the 200 and absent
-from the gate's 404, the item 404, a 429 and a 500 while two documents said otherwise; and
-a dependency cannot reach the `StaticFiles` mount at all, so the HTML a crawler actually
-indexes never carried it.
+It is middleware rather than a route dependency for two reasons. A header set from a route
+dependency merges onto the **success path only**: measured, it was on the 200 and absent
+from the gate's 404, the item 404, a 429 and a 500. And a dependency cannot reach the
+`StaticFiles` mount at all, so the HTML a crawler actually indexes would never carry it.
 
-`/robots.txt` allows `/catalogue`, the **client** route, and not `/api/public/`. The first
-version allowed the JSON prefix and disallowed everything else, which invited a crawler to
-the one path with nothing readable at it and barred the two the catalogue is read at. Not a
+`/robots.txt` allows `/catalogue`, the **client** route, and not `/api/public/`. Allowing the
+JSON prefix and disallowing everything else would invite a crawler to the one path with
+nothing readable at it and bar the two the catalogue is read at. Not a
 bare `Allow: /` either, which would invite it into the signed in application where every
 path answers 401.
 
@@ -726,25 +1076,35 @@ also why `PublicBookSort` excluding `newest` is a narrower guarantee than it rea
 ### SRU
 
 **The second surface reachable without a session**, and the reason it gets a heading of its
-own rather than a line above is that a query language now sits between a stranger and the
+own rather than a line above is that a query language sits between a stranger and the
 shelf.
 
 **It does not answer any of the five questions a second time.** The gate is
 `routers.public.public_reader`, imported rather than restated, so `/sru` runs the same rate
 limit and the same two switches in the same order, and is the same 404 rather than 403.
-Rows are `Shelf.seen_by_the_public`. It is not in `middleware._INDEXABLE_PATHS`, so it
-stays `noindex` even on a deployment that has invited a crawler: an SRU base URL is a
-machine interface and a search engine holding it gains nobody anything.
+**A third switch is its own**, `sru_server_enabled`, off by default and read after that gate
+by `routers.sru.sru_switch`, so probing it spends the same rate limit. Revision
+`f73ebc9f0436` writes it on only where the catalogue was published before the switch existed,
+so an upgrade neither narrows nor widens what a deployment serves. It is read together
+with the publish state (`settings_store.sru_is_served`), so it cannot publish a catalogue on
+its own. Off, it answers the gate's own 404 byte for byte rather than an SRU diagnostic: a
+diagnostic would tell a stranger that a catalogue is here and its protocol withheld, and both
+gates refuse before the query string is read, so the answer cannot depend on whether a
+matching Book exists. Rows are `Shelf.seen_by_the_public`. It is not in
+`middleware._INDEXABLE_PATHS`, so it stays `noindex` even on a deployment that has invited a
+crawler: an SRU base URL is a machine interface and a search engine holding it gains nobody
+anything.
 
 **The column boundary is `marc.py`'s field mapping, and it holds by accident until a test
 makes it hold on purpose.** MARC is a richer record than `PublicBookOut`: it has fields for
 the shelf mark, the price paid and the acquisition source, and a cataloguer will eventually
-want the first of them. `marc.py` writes none of them today, which is what makes reusing it
+want the first of them. `marc.py` reads none of them off a Book, which is what makes reusing it
 safe. `tests/test_sru.py::TestTheRecordCarriesNoColumnThePublicPayloadWithholds` is what
 keeps it that way, and it asserts it two ways: it puts a distinctive value in every
 withheld column of a Book and looks for it in a rendered record, and it reads the writer's
-source for the columns it touches at all. The day an `852 $b` is added, that test fails and
-the SRU server needs a record writer of its own.
+source for the columns it touches at all. **The export's holdings do not cross it**: the export
+route builds each item's `852` and `876` values from the rows its Shelf returned and hands them
+to the writer, and `marc.record_element`, which the SRU server calls, takes no holdings at all.
 
 **A private book is asserted unreachable per index**, driven from the index registry rather
 than from a list, because one unfiltered index is the whole leak and a fixed list is a list
@@ -759,10 +1119,10 @@ mutant, so it was never a leak; what was unguarded is a search for something nob
 answering with the catalogue. A fourth arm per index asserts that a term matching nothing
 returns nothing, and it fails 12 of 12 under that mutant and 10 of 12 under a narrower one.
 
-**And a filter is a read of the column it filters on, one query at a time.** The record
-writer was guarded against publishing a withheld column and the query was not, so an index
-pointed at the shelf mark would have been an oracle a stranger walks with the row filter
-perfectly intact. Each index's predicate is now compiled and every `books` column named in
+**And a filter is a read of the column it filters on, one query at a time.** Guarding the
+record writer against publishing a withheld column is not enough: an index pointed at the
+shelf mark would be an oracle a stranger walks with the row filter perfectly intact. Each
+index's predicate is compiled and every `books` column named in
 it checked against `PublicBookOut`, which is the shape `TestEveryPublicSortOrdersByAPublishedColumn`
 already applies to the ORDER BY, so there is one rule rather than two that resemble each
 other.
@@ -774,12 +1134,11 @@ since what it exists to stop is a `RecursionError` on `((((...))))` and a check 
 parse runs after the failure. The term **length** bound is the query length bound: a term
 is a substring of the query.
 
-**And once on what the parse costs to run, which is a different bound and was missing.**
-Those five bound how much *structure* a query may hold. They say nothing about what the
-resulting SQL costs, and the first version of this server published a ceiling counted in
-`LIKE` occurrences as though they were the same thing. They are not, and counting in that
-unit made the **cheap** shape look like the worst case. Measured against 3,000 books with
-2,000 character descriptions, warm, three runs:
+**And once on what the parse costs to run, which is a different bound.** Those five bound
+how much *structure* a query may hold. They say nothing about what the resulting SQL costs,
+and a ceiling counted in `LIKE` occurrences treats the two as the same thing. They are not,
+and counting in that unit makes the **cheap** shape look like the worst case. Measured against
+3,000 books with 2,000 character descriptions, warm, three runs:
 
 | query, inside every parse bound | comparisons | wall clock |
 |---|---|---|
@@ -798,7 +1157,7 @@ is bounded by neither. Behind one 120 a minute counter this
 document itself describes as closer to a global cap than a per client one, the first row is
 about four minutes of work per one minute window from a single address.
 
-So the bound is now a **cost budget** of 64 units, spent per column comparison, one unit
+So the bound is a **cost budget** of 64 units, spent per column comparison, one unit
 for a cheap index and eight for an expensive one, refusing when it runs out. The two
 classes are an order of magnitude apart and come from the table above rather than from the
 column type: deriving the weight from "the column has no length limit" gets
@@ -807,15 +1166,16 @@ weight of eight is the dearest expensive index against the dearest cheap one, so
 worst legal query in either class lands in the same place, about 91 to 141 ms against that
 catalogue.
 
-**The table above is measured at a point and not over a space, and one of the dimensions it
-holds fixed matters.** Every row was taken at **one tag per book**. `dc.subject` is a
-correlated `EXISTS` over `book_tags`, so its cost scales with that: measured separately,
-eight `dc.subject` comparisons are 126 to 138 ms at one tag per book and 1,579 to 1,660 ms
-at forty, while `dc.description` and `dc.title` are flat across the same sweep. The weight
-is therefore right at one tag and under-prices `dc.subject` at libraries that tag heavily,
-and tags per book is the one input a library sets with no limit. Recorded rather than
-acted on: weighting against a dimension the server does not measure per request is a design
-change rather than a correction.
+**The table above was taken at one tag per book, and `dc.subject` is the one index that
+dimension moves.** It is a correlated `EXISTS` over `book_tags`, so it evaluates its matcher
+once per tag link: measured against 3,000 public books, eight `dc.subject` comparisons are 45
+to 56 ms at one tag per book and 624 to 644 ms at forty, while `dc.description` and `dc.title`
+stay flat. So a `dc.subject` comparison charges eight at one tag and one more unit for each tag
+per book above one, which is what one tag per book measured against a cheap comparison. The
+server counts tag links over books on the **public** shelf once per request that names the
+index, because the charge reaches the client in a refusal and a count over private books would
+publish something about them. A public shelf averaging more than 57 tags per book refuses every
+`dc.subject` query, because a single comparison there costs about the whole budget.
 
 All of it scales with the catalogue, which is why it is quoted against a named size rather
 than stated as a property of the server.
@@ -826,8 +1186,8 @@ many bytes leave, and the response is assembled as one string before it is sent,
 is the document plus the tree it was printed from. What a single request with no session can
 ask for is `maximumRecords` rows of whatever the MARCXML writer produces, and at the widest
 a write through the API can produce that is **6,381,085 bytes for a page of 50**, measured
-rather than estimated. Widest counts three things a member may legitimately post and an
-earlier version of this figure left out: a heading whose kind is declared, which lengthens
+rather than estimated. Widest counts three things a member may legitimately post that are
+easy to leave out: a heading whose kind is declared, which lengthens
 the vocabulary code on every heading, a page of rows declared to be copies of one
 title, which share an ISBN and so each carry one at its full length, and the eight online
 links a MARC import may keep on a book, each URL at 2,048 bytes as the record writes it. The suite holds the
@@ -846,8 +1206,8 @@ other. Rationing the surface is still the 120 a minute counter, which this docum
 describes as closer to a global cap than a per client one.
 
 **The comparison budget is applied on top of the parse bounds and never instead of them, so
-nothing it admits was previously refused**: it is strictly tighter, and what it now refuses that it used to
-allow is the whole of rows one to three above. A query naming four indexes, or eight words
+it admits nothing the parse bounds refuse**: it is strictly tighter, and what it refuses
+beyond them is the whole of rows one to three above. A query naming four indexes, or eight words
 anywhere, or a description phrase, is well inside it.
 
 **Masking is supported and that is a measurement rather than a preference.** SQLite's LIKE
@@ -874,13 +1234,12 @@ rate.
 
 An exception that is **not** a refusal is still a 500, deliberately: it is a defect rather
 than an answer to something a client asked for. What is not acceptable is a hostile input
-reaching one, and this document claimed none could while three parameters did. `rec.id`,
-`dc.date` and `startRecord` each accepted an integer Python parses and SQLite cannot store,
-and the `OverflowError` from the driver arrived at an unauthenticated client as `Internal
-Server Error`. Both review seats found it independently, by driving the running app rather
-than by reading the code, which is the only instrument that sees the status a client got.
-The fix is one range at the two integer conversions, and the boundaries are pinned at both
-ends: the negative arm overflows exactly as the positive one does.
+reaching one. `rec.id`, `dc.date` and `startRecord` each take an integer, and one Python
+parses but SQLite cannot store would raise `OverflowError` in the driver and reach an
+unauthenticated client as `Internal Server Error`. Reading the code does not show that;
+driving the running app does, because it is the only instrument that sees the status a
+client got. One range at the two integer conversions refuses it, and the boundaries are
+pinned at both ends: the negative arm overflows exactly as the positive one does.
 
 **`stylesheet` is refused rather than ignored.** Honouring it would put a client supplied
 URL into a processing instruction at the top of the response, so anybody could hand a third
@@ -893,6 +1252,82 @@ falls back to `scope["server"]`, which is the address this process is **bound** 
 a reverse proxy that is an internal listen address, and a client sending a malformed `Host`
 would be handed it in a document it can keep. Reading the header means the only two answers
 are the client's own host and `localhost`.
+
+### OAI-PMH
+
+**The third surface reachable without a session.** It answers the five questions as `/sru`
+does, by the same code: the gate is `routers.public.public_reader`, then its own switch,
+`oai_provider_enabled`, read by `routers.oai.oai_switch` with the publish state
+(`settings_store.oai_is_served`). Off by default on a fresh install and an upgrade alike: its
+revision writes no settings row. Off is the gate's own 404, byte for byte. Rows are
+`Shelf.seen_by_the_public`, the only row filter in `backend/oai.py`; `oai_dc` is built from
+`PublicBookOut` through `serialisation.books_to_public_out`, so it cannot name a withheld
+column, and `marc21` is `marc.record_element`, held by the test named under [SRU](#sru).
+`tests/test_oai.py::TestTheRecordCarriesNoColumnThePublicPayloadWithholds` renders a stored
+Book with a distinctive value in every withheld text column and looks for each in the response.
+
+**What is new is the deleted record**, because it is the one answer here about a Book that is
+not public now. The argument, to check in order:
+
+1. **A tombstone holds a Book id and a datestamp, nothing else** (`models.OaiTombstone`). A
+   deleted header carries exactly those two.
+2. **A tombstone is written only for a Book that was public immediately before the write.**
+   `harvest.py` asks `Shelf.seen_by_the_public` for the ids before and after each flush and
+   each bulk statement, rather than reading `is_private` or `deleted_at` itself, so a Book that
+   was always private never gets one, and its id answers `idDoesNotExist` exactly as a free id
+   does. `tests/test_harvest.py::TestEveryRouteOutOfThePublicViewLeavesATombstone::test_a_book_never_public_leaves_none`.
+   **Public here means not private and not trashed, whatever the publish state**, so a Book
+   could leave while nothing was published. That is why the next rule exists.
+3. **No tombstone is written before the provider first answered a request** (the
+   `oai_first_served` setting, written by `routers/oai.py` on the first request it serves, the
+   owner's decision): a Book that left before then could have been seen by no harvester.
+   After it, every departure is tombstoned, whether or not the switch is on at that moment,
+   since a harvester may still hold the record. A restore keeps the earlier of its own moment
+   and the archive's. `tests/test_harvest.py::TestNoTombstoneBeforeTheFirstRequestServed`.
+4. **A Book that returns loses its tombstone** and its datestamp moves, so the live record and
+   a deleted header for one id are never both served.
+5. **An id is never issued twice, a restore included.** A restore brings Books with their ids
+   but not the id counter, so `harvest.wholesale` raises the counter past every tombstone;
+   otherwise the next Book on a fresh database could take the id of a record purged before the
+   backup, and a harvester's record would silently become another work.
+
+**What a header says that the JSON catalogue does not: a day.** Every datestamp is served to
+the day (`Identify` advertises `YYYY-MM-DD`), the day a record last changed or left. A record
+never edited carries the day its Book was added, which `PublicBookSort` withholds from the
+JSON catalogue. The owner accepted that disclosure and chose the day over the second to
+narrow it. An upgrade stamps every existing Book with the one moment of the upgrade, never
+its `added_at`.
+
+**Every path out of the public view, and what covers it:**
+
+| Path | How it is written | Covered by |
+|---|---|---|
+| Trash | ORM, `deleted_at` set | the flush events |
+| Made private, one or in bulk | ORM, or a bulk `UPDATE` through the session | the flush events; the `do_orm_execute` event |
+| Purged from the trash | ORM delete | tombstoned already, when it was trashed |
+| A merge's losing copy | ORM delete of a public Book | the flush events |
+| A restore from backup | bulk statements under `harvest.wholesale` | public ids before against after, once |
+| Library mode, publishing or the switch off | settings | the whole endpoint is 404 |
+
+**What neither event sees**: SQL written as text, and a statement run on a bare `Connection`.
+`tests/test_harvest.py::TestNothingWritesPastBothDoors` reads the application tree for a
+literal text write to the harvested tables, for driver SQL, and for a `connection()` or
+`connect()` call outside `harvest.py`, the migration runner and the database creation
+script; it does not see a `Connection` reached by another name. Migrations are outside it, and a migration that changed published
+values would leave datestamps unmoved, never publish a row. A bulk `INSERT` into a child table
+stamps the Books its rows name, and one whose Books its parameters do not name, an `INSERT`
+from a `SELECT`, is refused.
+
+**The resumption token cannot widen a harvest.** It is base64 over the format, the window and
+the last id served, each of which a caller may ask for in a fresh request; the row filter and
+the page size are the server's and are not in it. The window travels as whole days, and the
+query compares each bound as the start of its day whatever built it, so a forged token cannot
+bisect a day to recover a datestamp to the second. Anything not exactly that shape is
+`badResumptionToken`. Every argument is read against a closed syntax, printable ASCII within
+256 characters, before anything is looked up, so `<request>` echoes only accepted values, and
+`badVerb` and `badArgument` echo none. `Identify` names the application and the repository
+contact address an admin stored for it, never a member's; the switch cannot be stored on
+without one.
 
 ### Telegram's host is a constant, and SMTP always verifies
 
@@ -941,7 +1376,7 @@ message. SQLite's messages name columns rather than values, and are left out the
 An error that quotes one is treated the same: SQLAlchemy's `PendingRollbackError`, raised by
 the next use of a session after a failed flush, wraps no driver error and carries the flush
 error's whole text in its own message, so it is logged by its type alone. The cost is that a
-database error in the log no longer shows what it failed on. Two still reach the log whole:
+database error in the log does not show what it failed on. Two still reach the log whole:
 one that arrives chained to another exception, logged through that one's traceback, and one
 raised after a response has started, such as part way through a streamed export, which the
 server logs as well.
@@ -1066,18 +1501,16 @@ from the app's own network position. That is real, and it is the same class of c
 as restore, which replaces every account in the database: an admin is already trusted with
 the library.
 
-A blocklist of private ranges is deliberately **not** implemented here, and the reason
-recorded for that has changed. It used to be that such a check could not be a control at
-all: DNS resolves after the check, so a name answering with `127.0.0.1` walks straight
-through it, and the check would have to be repeated at connect time to mean anything.
-**That repetition now exists in the tree**, as `fetch.pinned_client`, which resolves,
-classifies the address and connects to that same address. So the reason this door has no
-address policy is no longer that one is impossible: it is that **nobody has decided which
-one**. A household's own ntfy or Gotify is on the household's network, so the policy that
-fits a typed catalogue host would refuse the ordinary case here, exactly as it would at the
-OPDS door. That is an owner's decision rather than an implementation gap. What is enforced
-meanwhile is the scheme, `http` or `https` only, at the point the URL is saved and again
-before every send.
+A blocklist of private ranges is deliberately **not** implemented here. A check before
+DNS resolves is no control, since a name answering with `127.0.0.1` passes it; it means
+something only repeated at connect time, and **that repetition exists in the tree**, as
+`fetch.pinned_client`, which resolves, classifies the address and connects to that same
+address. So this door has no address policy not because one is impossible but because **nobody
+has decided which one**. A household's own ntfy or Gotify is on the household's network, so
+the policy that fits a typed catalogue host would refuse the ordinary case here, exactly as
+it would at the OPDS door. That is an owner's decision rather than an implementation gap. What
+is enforced meanwhile is the scheme, `http` or `https` only, at the point the URL is saved and
+again before every send.
 
 The failure log names the **host** and never the URL. Slack, Discord and every "post here"
 integration put the credential in the path or the query string, so logging the destination
@@ -1085,41 +1518,53 @@ is how a secret reaches a log aggregator.
 
 ## Rate limiting
 
-**Thirteen counters, for five different reasons.** The count is not read off this
-page: the names `backend/ratelimit.py` binds to a limiter are counted on every
-run, pinned against a parse of the limiters that module constructs, which is
-why no date is attached to it. The method was added on 2026-08-28,
-after this table said five and listed four of them, omitting the authority and
-cover backfill limits entirely. The number is derived rather than written:
-`tests/test_ratelimit.py::TestTheRateLimitTableInTheDocsIsTheModule`
-reads the sentence and the table out of this file and counts the module, so a
-counter added without a row here is a failing test rather than a stale
-paragraph.
+**One counter per row below, for five different reasons**, except that login and switch
+share one. `tests/test_ratelimit.py::TestTheRateLimitTableInTheDocsIsTheModule` counts the
+names `backend/ratelimit.py` binds to a limiter, pins them against a parse of the limiters
+that module constructs, and counts this table's rows against them, so a counter added
+without a row here is a failing test rather than a stale table.
 
 | Route | Limit | Keyed on | Why |
 |---|---|---|---|
-| `/auth/login` | 10 / min | username + address | Bounds guesses at a token |
+| `/auth/login`, `/api/patron/sign-in` | 10 / min | username + address | Bounds guesses at a token. **One counter, two doors**: a patron's key carries `patron:`, so it never shares a window with a member's, and there it bounds work, not guessing: the rest and the hold that *A patron signs in at their own door* describes are counted in the database and survive a restart |
 | `/auth/switch` | 10 / min | username + address | The same counter: a password check that returns a session on another account |
 | `/auth/register` | 5 / hour | address | Bounds account creation |
+| `POST /api/stations` | 5 / min | admin | Bounds how many live station codes a held session can put into the world |
+| `/api/stations/redeem`, `/api/visitor-devices/redeem` | 10 / min | address | **Two doors, one counter**, a station's and a Lectern's. The secret is 256 random bits, so this bounds database work, not guessing |
+| `POST /api/devices/ask` | 120 / hour | address | A device asking an admin to join it, with no session. The bound that protects the install is the other one: twenty asks waiting at once, each lapsing in ten minutes, past which an ask is a 429. This figure is the hour of asks that cap admits, so one address can always reach it, and it bounds an address knocking at a full cap. Behind a reverse proxy the address is the proxy's, so this is then the whole library's figure: a setup day never meets it, and a stranger who spends it blocks asking, not showing a code, for up to an hour |
+| `POST /api/devices/poll` | 120 / min | address | A waiting device polling every five seconds. The secret is 256 bits, so this bounds database work for about ten devices behind one address |
+| `POST /api/devices/waiting`, `POST /api/devices/approve` | 10 wrong codes / hour | admin | **Only a wrong code counts.** The code is 40 bits and lives ten minutes, so this is what stops a held admin session walking the code space |
 | `/api/imports/*` | 3 / min | username | `/csv` writes thousands of rows in one transaction, holding the single SQLite writer against the library. `/preview` writes nothing and is limited for the other half of the cost: parsing a 5.02 MB, 20,000 row export is 3.081 seconds of CPU, measured, and `MAX_UPLOAD_BYTES` caps the body without capping the rate. One window covers both, so the ordinary flow of a preview then an import spends two of the three |
-| metadata lookup, search, refresh, enrich | 60 / min | username | A search asks eight public catalogues at once, and a lookup can reach any of eighteen catalogues, the first two at once and the rest in turn until one answers; eight are asked only about ISBNs in their own registration groups, all `978` groups and no group in two remits, so in the default order a `978` ISBN whose group this build can name reaches eleven at most, while a `979` ISBN, or one whose group it cannot name, can reach all eighteen. Each of the three Z39.50 catalogues a lookup reaches searches once more, with the ten digit form, when the first search misses, and puts a search again at most twice when the catalogue refuses it as a temporary error, so one of them takes at most six searches on one connection. These count catalogues, not requests: a catalogue may take more than one request to answer. This library runs or pays for none of them |
-| `GET /api/books/authors/authority`, `POST /api/books/authors/identifiers`, `GET /api/books/authors/wikipedia` | 10 / min | username | **Three paths, one counter**, because all three reach an authority service on a member's behalf; sharing it means a member reloading the authors page cannot also spend the confirmation budget. Sized for the search rather than the confirmation: the supplier's published figures are 6,000 simple lookups a minute and **30 complex searches**, and this counter cannot tell the two apart, so three members searching flat out at ten each are exactly at that thirty. **Which of the two is "more expensive" depends on the unit, and this row has stated it in the wrong one twice.** Since 2026-08-28 a confirmation is one lobid request, four to Wikidata and up to three to VIAF: **8 requests, about 1.08 MB, three hosts**; where VIAF produces no cluster, six more Wikidata calls replace the VIAF ones rather than joining them, so the ceiling is **14 requests** and the bytes fall, the six measuring 1,942 together. A lookup reaches three hosts and no VIAF, four on a miss, and is the **larger of the two in requests**: its name search branch is one lobid request, one to the Library of Congress name authority file (two where the gateway's session has gone cold) and 2 Wikidata requests per candidate, each file capped by `MAX_CANDIDATES`, so **23 requests and about 130 KB**, the name authority file's page measuring up to 80,603 bytes on 2026-11-16; its resolve branch is a full `resolve` per stored identifier under the same cap, so **25 requests and about 93 KB**. **ORCID is the fourth host, asked only where both files answered and found nobody**, so its people never sit beside theirs: one request, at most 1,037 bytes over four names measured 2026-11-16, plus 2 Wikidata requests per candidate, so **a miss is at most 14 requests** and the ceilings above stand; a stored ORCID resolved is one ORCID request and two Wikidata requests each, at most 15. ORCID publishes 12 requests a second and 25,000 reads a day per address for its anonymous tier. The second figure is reachable, and this counter is not sized against it: one member searching misses flat out at this ceiling spends 14,400 a day, so two do not fit, and one member resolving stored ORCID iDs flat out spends five per call, 72,000 a day, nearly three times the figure alone. ORCID refusing then reads as ORCID unavailable, which costs the fallback and nothing the two national files answer. The name authority file is on the Library of Congress catalogue's own gateway, which has no published figure this row is sized against. At ten a minute that is up to 250 outbound requests for lookups against 140 for confirmations. **In bytes the comparison inverts**: a confirmation is about 25x a name search and 12x a resolve, because the VIAF fallback record alone can be 781,687 bytes. **The third path is the one to read before re-sizing this, for two reasons this row did not previously have to state.** It is the first consumer of this counter that fires on a **page render** rather than on a deliberate act, so it is spent by navigation rather than by intent; and it spends the whole of that budget at **Wikidata**, which this row is not sized against, while the 30-complex-search figure above is lobid's. It is at most 10 requests per call (five filtered, five unfiltered), so a member with 201 or more confirmed authors reaches 100 Wikidata requests a minute at this ceiling, against a measured tolerance of roughly 50 `wbgetclaims` in two minutes from one address. The resulting 429 is not seen by the reader: it degrades to a link to the Wikidata item, and it lands on the confirmation path as well, silently, because both routes reach Wikidata from one address. The shared counter is what **bounds** the combined spend rather than what causes the collision, so splitting it raises the total and makes the collision more likely, not less. A client is expected to cache: Endpaper's own asks once an hour per locale and not at all for a library that has confirmed nobody. Totals measured live 2026-08-28; the per-call figures are in `backend/authority.py` and are not repeated here so they cannot drift against it. VIAF publishes no figure to size against, and serves no `robots.txt` |
+| metadata lookup, search, refresh, enrich, free online copy | 60 / min | username | A free online copy lookup, `GET` or `POST /api/books/{id}/open-access`, asks Crossref and, once an admin set its contact address, Unpaywall; Crossref's public pool takes one request a second, so two members asking at once can be answered 503, as can a member asking while an admin's run over the library (`/api/open-access/run`, admin only, one book a second and outside this limit) is going. A search asks every search source at once, and a lookup can reach any lookup source, the first two at once and the rest in turn until one answers; nine are asked only about ISBNs in their own registration groups, all `978` groups and no group in two remits, so in the default order a `978` ISBN whose group this build can name reaches eleven at most, while a `979` ISBN, or one whose group it cannot name, can reach every one. Either then reaches every catalogue an admin picked from the registry, asked last on any ISBN the rest missed; their own limits are unmeasured, so this limit is what bounds them. Each of the four Z39.50 catalogues a lookup reaches puts a search again at most twice when the catalogue refuses it as a temporary error, and three of them search once more, with the ten digit form, when the first search misses, so one of them takes at most six searches on one connection. These count catalogues, not requests: a catalogue may take more than one request to answer. This library runs or pays for none of them. One is stricter than this limit: the Slovak National Library closes a connection once about eight have arrived from one address within a minute, and that is per address, so the members together reach it, through every lookup, refresh and enrichment of a `978-80` book, a `979` one or any whose group cannot be named, that the leading pair misses; faster than that, which this limit allows, some lookups report it unavailable rather than the book missing |
+| `GET /api/books/authors/authority`, `POST /api/books/authors/identifiers`, `GET /api/books/authors/wikipedia` | 10 / min | username | **Three paths, one counter**, because all three reach an authority service on a member's behalf; sharing it means a member reloading the authors page cannot also spend the confirmation budget. Sized for the search rather than the confirmation: the supplier's published figures are 6,000 simple lookups a minute and **30 complex searches**, and this counter cannot tell the two apart, so three members searching flat out at ten each are exactly at that thirty. **Which of the two is "more expensive" depends on the unit, and this row has stated it in the wrong one twice.** Since 2026-08-28 a confirmation is one lobid request, four to Wikidata and up to three to VIAF, and since 2026-11-18 one to the Biblioteca Nacional de Portugal where the person has a Portuguese number: **9 requests, about 1.08 MB, four hosts**; where VIAF produces no cluster, six more Wikidata calls replace the VIAF ones rather than joining them, so the ceiling is **15 requests** and the bytes fall, the six measuring 1,942 together. A lookup reaches three hosts and no VIAF, four on a library mode miss (a stored number reaches its one file and Wikidata), and is the **larger of the two in requests**: its name search branch is one lobid request, one to the Library of Congress name authority file (two where the gateway's session has gone cold) and 2 Wikidata requests per candidate, each file capped by `MAX_CANDIDATES`, so **23 requests and about 130 KB**, the name authority file's page measuring up to 80,603 bytes on 2026-11-16; its resolve branch is a full `resolve` per stored identifier under the same cap, so **25 requests and about 93 KB**. **ORCID is the fourth host, asked by name only in library mode and only where both files answered and found nobody**, so its people never sit beside theirs: one request, at most 1,037 bytes over four names measured 2026-11-16, plus 2 Wikidata requests per candidate, so **a miss is at most 14 requests** and the ceilings above stand; a stored ORCID resolved is one ORCID request and two Wikidata requests each, at most 15. **The Biblioteca Nacional de Portugal is the fifth host, asked on a lookup only for a stored PTBNP number with no GND, LCNAF or ORCID number beside it**: one request per number, at most 2,901 bytes over 20 records measured 2026-11-18 and capped at 65,536, plus two Wikidata requests each, so at most 15 and about 20 KB. The BNP publishes no figure to size against. ORCID publishes 12 requests a second and 25,000 reads a day per address for its anonymous tier. The second figure is reachable, and this counter is not sized against it: one library mode member searching misses flat out at this ceiling spends 14,400 a day, so two do not fit, and one member resolving stored ORCID iDs flat out spends five per call, 72,000 a day, nearly three times the figure alone. ORCID refusing then reads as ORCID unavailable, which costs the fallback and nothing the two national files answer. The name authority file is on the Library of Congress catalogue's own gateway, which has no published figure this row is sized against. At ten a minute that is up to 250 outbound requests for lookups against 150 for confirmations. **In bytes the comparison inverts**: a confirmation is about 25x a name search and 12x a resolve, because the VIAF fallback record alone can be 781,687 bytes. **The third path is the one to read before re-sizing this, for two reasons this row did not previously have to state.** It is the first consumer of this counter that fires on a **page render** rather than on a deliberate act, so it is spent by navigation rather than by intent; and it spends the whole of that budget at **Wikidata**, which this row is not sized against, while the 30-complex-search figure above is lobid's. It is at most 10 requests per call (five filtered, five unfiltered), so a member with 201 or more confirmed authors reaches 100 Wikidata requests a minute at this ceiling, against a measured tolerance of roughly 50 `wbgetclaims` in two minutes from one address. The resulting 429 is not seen by the reader: it degrades to a link to the Wikidata item, and it lands on the confirmation path as well, silently, because both routes reach Wikidata from one address. The shared counter is what **bounds** the combined spend rather than what causes the collision, so splitting it raises the total and makes the collision more likely, not less. A client is expected to cache: Endpaper's own asks once an hour per locale and not at all for a library that has confirmed nobody. Totals measured live 2026-08-28; the per-call figures are in `backend/authority.py` and are not repeated here so they cannot drift against it. VIAF publishes no figure to size against, and serves no `robots.txt` |
 | `POST /api/books/covers/backfill` | 6 / min | username | One run fetches up to a hundred images from the same services the metadata limit protects, and it is the call a member would press twice while the first is still running |
 | `POST /api/books/identifiers/backfill` | 6 / min | username | One run resolves up to fifty Google Books volume ids, one request each, so this is the only counter here whose ceiling is a **bill** rather than somebody else's patience, and the bill is stated rather than left as a word: `MAX_IDENTIFIER_BACKFILL` 50 x 6 a minute is **300 metered volume requests a minute per member**, five times what `METADATA_LIMIT` can spend at the same supplier, against one key the household pays for. **The set does not drain on its own**: a book Google has no volume for is written nothing, stays a candidate, and the cursor returns to 0 at the end of the library, so the run repeats indefinitely by design. **Its own counter rather than the metadata one**, because the two are different units: one metadata call is one book and one call here is fifty, so sharing the sixty a minute would let a backfill exhaust the counter scanning a barcode depends on. **Its own counter rather than the cover backfill's**, though the number is the same: that one answers to two free image services and this one to a metered key, so they would move for different reasons |
-| `GET /api/public/books`, `GET /api/public/books/{id}`, `GET /sru` | 120 / min | address | The fourth reason: this is the published catalogue, so it is the first surface a stranger can reach. **It is no longer the only counter here whose caller holds no session**, and that sentence stood in this row until account recovery arrived beneath it; it is the only one that serves catalogue rows to such a caller. **Keyed on the weakest key in the module**, because there is no username to key on and `X-Forwarded-For` is not trusted, so behind a proxy this is closer to a global cap than a per client one. 120 a minute is far above a person turning pages. **It does not stop a bulk copy of the listing and is not meant to**: `MAX_PAGE_SIZE` is 200, so a 3,000 record catalogue is 15 requests, and a published catalogue is a public document. What it bounds is the record by record read, one request per book, which is where the per query cost is and which is the path an indiscriminate crawler takes. **One counter for three paths, not three counters**, because there is one published catalogue and a harvester and a browser reading the same records should not have two budgets between them |
+| `GET /api/public/books`, `GET /api/public/books/{id}`, `GET /api/public/books/{id}/availability`, `GET /sru`, `GET /oai` | 120 / min | address | The fourth reason: this is the published catalogue, so it is the first surface a stranger can reach. **It is no longer the only counter here whose caller holds no session**, and that sentence stood in this row until account recovery arrived beneath it; it is the only one that serves catalogue rows to such a caller. **Keyed on the weakest key in the module**, because there is no username to key on and `X-Forwarded-For` is not trusted, so behind a proxy this is closer to a global cap than a per client one. 120 a minute is far above a person turning pages. **It does not stop a bulk copy of the listing and is not meant to**: `MAX_PAGE_SIZE` is 200, so a 3,000 record catalogue is 15 requests, and a published catalogue is a public document. What it bounds is the record by record read, one request per book (two where availability is shown), which is where the per query cost is and which is the path an indiscriminate crawler takes. **One counter for every public path, not one each**, because there is one published catalogue and a harvester and a browser reading the same records should not have two budgets between them. **Availability says whether a book is out now, and polling shows when that changes**: a stranger asking about one record repeatedly, which this limit allows twice a second, learns when it went out and came back, though never when it is due back or who has it. The owner accepted availability on that basis; the due date is where the line was drawn |
+| `/api/visit/*` | 120 / min | Lectern, station or member | The public catalogue's figure for its reason, keyed on the device or member and **never the address**: every Lectern in a building sits behind one NAT address, and an address key would let one busy terminal starve the rest |
 | `/auth/reset/request`, `/auth/verify/request` | 5 / hour | address | The fifth reason, and both of these rows are it: getting back into an account, from a caller who by definition holds no session. One budget across both routes, because they are the same act (ask for a one time code to be produced) and splitting it would let a caller spend five of each. **Charged on the address so a botnet cannot queue a hundred requests against one member** |
 | `/auth/reset/request`, `/auth/verify/request` | 5 / hour | account | The other half of the same charge, and both halves are needed: an address limit alone leaves one address free to work through the roster slowly, one member at a time. **The key is caller chosen, so this is a denial of service on recovery**, stated rather than argued away. What bounds the damage is that the thing being rationed is already bounded: at most one live request exists per account however many times it is asked for. **The wider residual, stated because it is a property of this window rather than of the key**: the limiter refuses a key it has never seen once its table is full rather than evicting a live one, so 4,096 distinct account keys held live deny recovery to every account not already tracked, for an hour. Filling them takes 4,096 requests across about 820 addresses at five each. Refusing rather than evicting is still right, because every eviction policy lets an attacker choose which key leaves |
 | `/auth/reset/redeem`, `/auth/verify` | 10 / hour | username + address | Guessing a one time code. The code is 60 bits, so the keyspace is not what is doing the work here and this is: an approved reset code lives one hour. Keyed like a sign in rather than on the account alone, because an account-only key would let anybody lock a member out of the recovery they had just been granted |
+| `/api/patron/join` | 300 refused codes / hour | address | A patron guessing an invite code: 60 bits against a seven day life, so the keyspace bounds guessing and this bounds the work. **Only a refused code counts**, and the ceiling is high: behind the proxy patron accounts need, every patron shares one address, which a low ceiling would let any stranger hold shut for the whole library. Keyed `patron:<address>`, so it never shares a window with a member's code tries |
+| `/api/patron/sign-in` | 300 failures / hour | address | One password sprayed over many names, which the per name rest and hold never see. **Only a failure counts**, for the join row's reason: behind the proxy every patron shares one address, so a correct sign in spends nothing. It bounds one address's bcrypt work and guesses; a spray from many addresses meets the common password list and the page at 100 failures an hour, which fires first. Keyed `patron:<address>` |
+| `/api/patron/reset/request` | 300 / hour | address | Every request counts, since no answer says whether one matched. High for the join row's reason: behind the proxy every patron shares one address. It bounds one address's work; a mailbox is bounded by one reset mail per account per 15 minutes, and the install by 100 reset mails an hour, both counted in the database (*A patron signs in at their own door*). Keyed `patron:<address>` |
+| `POST /api/patron/requests` | 20 / hour | patron | Every ask counts, filed or refused. Each filed ask takes a copy off the shelf, or a place in its queue ahead of everybody who asks later, until the desk or the patron closes it, so this bounds asking and withdrawing in a loop, which the live request limit alone does not. Four times the default terms' five live requests (copies put aside and places in a queue alike), so a patron filling that limit and meeting a refusal or two reads the limit's own words rather than a 429. The figure is fixed, not read off the terms: under a limit of twenty or more a patron meets the 429 first and fills the limit over more than an hour. Keyed `patron:<id>`, never the address, for the join row's reason. Withdrawing is not counted |
+| `POST /api/patron-validation/check` | 300 / min | caller | The validation door EZproxy asks. Every check spends one bcrypt comparison, so this bounds one caller's work: five a second, at 315 ms a comparison (cost 12, measured on 2026-12-01) about 1.6 cores. **Keyed on the caller, never the address**, so two EZproxy servers behind one address never share a window. Guessing is bounded per patron by the door's own rest (*EZproxy may ask whether a patron is valid*), not here. A secret that is no caller's is a 401 and counts nowhere: it is 256 bits, and an address key would let a stranger close the door for every caller behind one reverse proxy |
+| `POST /api/patron-validation/check`, per source | 20 / min | caller + patron's address | The `ip` a proxy sends, an IPv6 address by its /64. **Asked before the caller's row**, so one source refused spends none of the caller's window and a stranger typing at the proxy's login page shuts out only themselves. Twenty leaves a patron mistyping room. A proxy that sends no `ip` has the caller's row alone |
+| SIP2 connections that end without a login | 10 / min | address, an IPv6 address by its /64 | The SIP2 listener's login window (`backend/sip2_listener.py`): one source spending handshakes and secret lookups, closed before its next handshake once spent. **Its own key table, not sign in's**: every source that connects adds a key before any handshake, and in a shared table enough of them would fill it and refuse every member's sign in. |
 | `GET /api/books/export` | 5 / min | username | **The import row's reason, not a new one**: the cost lands on this deployment's own resources rather than on a credential, a supplier or a stranger, which is the cost the `/api/imports/*` row above states and measures. One call walks the whole of one member's visible shelf, `marc.EXPORT_PAGE_RECORDS` rows at a time, holding a worker thread and a database session for the life of the response. Five a minute because a member comparing every format the menu offers spends one start on each, and five leaves at least one retry over that; `tests/test_ratelimit.py::TestTheExportDoorIsRationed` fails when a new format leaves none. **It counts starts, not responses in flight**, so five concurrent walks by one member are inside it and nothing counts across members at all; bounding that is a concurrency limit, which this is not. Keyed on the authenticated username rather than the address, because behind a reverse proxy an address collapses a household into one bucket and the retry hint is computed from that bucket's first hit, so a shared bucket would tell one member when another last exported |
 | `GET /api/backup` | 3 / min | username | The same reason and a different unit, which is why it is a second counter rather than a share of the one above: this builds the whole database and every cover image in one pass and holds the result in memory before a byte is sent. Sharing a budget would let a member's exports ration the administrator's backup. Three a minute is the impatient second click plus one. **It bounds how often an archive is built and neither how large one is nor how many are built at once**: the archive byte ceiling is the restore upload's cap and is not read on the way out, so the download is capped by nothing |
+| `POST /api/labels/plan` | 90 / min | username | The export row's reason, on a counter apart from the PDF door's: the print dialog asks for a plan each time a member changes the stock, the scheme or the start position, and on one shared counter those asks spent the ration the print needed. The plan lays out at most 500 copies and draws nothing, measured at a quarter to a half of a PDF request, so ninety a minute is about the CPU the PDF door's thirty allows |
+| `POST /api/labels/pdf`, `POST /api/labels/calibration` | 30 / min | username | The export row's reason: the same layout plus every label drawn into bytes held in memory. A member prints once per job, so thirty is a loop. A calibration page draws one sheet of outlines, at most 1000, and is the same kind of work, so it spends the same counter |
+| `POST /api/settings/catalogue-sources/{source}/test` | 10 / min | the deployment | An admin's **test this source** sends one lookup to a catalogue on demand, so the cost lands on somebody else's server, the metadata row's reason. **Keyed on the deployment rather than the admin**, because two admins pressing in turn are still one server asking. Admin only as well, since unbounded the button is a request generator with a friendly label |
+| `GET /api/books/{id}/headings/suggest` | 120 / min | username | **The import row's reason again**: each ask reads the local vocabulary copy and nothing outside it, so the cost is this deployment's own, a prefix scan holding the single SQLite connection. Two a second covers a cataloguer typing against the field's 300 ms pause; what it stops is a script asking in a loop |
 
 The last three of the first six are the ones that are not about this deployment: spending somebody else's
 quota is a way to get this deployment's address rate-limited upstream, which loses
 metadata for everyone. Sixty a minute is far above scanning a shelf by hand.
 
 Everything else needs a valid token, so the thing worth bounding is guesses at getting
-one. All of it was unbounded before. The public catalogue is the exception to that
-sentence and is the reason it now has one: see [The public catalogue](#the-public-catalogue).
+one. The public catalogue is the exception to that sentence, which is why it has a
+limit of its own: see [The public catalogue](#the-public-catalogue).
 
 `backend/ratelimit.py` is hand-rolled rather than slowapi, and the reason is load-bearing:
 **the useful key for a login limit is the username being attempted**, and a
@@ -1150,6 +1595,34 @@ at all could be stored as `12.png` and then served back from this app's own orig
 - A RIFF container that is not WebP (a WAV, say) is refused rather than accepted on the
   strength of its first four bytes.
 
+### The welcome screen's images are encoded again, and public only in library mode
+
+A welcome screen image is shown to anybody standing at a Lectern, so what an admin's phone
+put in the file must not reach them. After the sniff and the cap above,
+`uploads.normalise_image` decodes the bytes and stores only the server's own WebP encoding
+of the pixels:
+
+- **Nothing but pixels survives**: no EXIF, so no GPS and no camera serial, no ICC profile,
+  no XMP, no comment, and no trailer after the image. The EXIF orientation is applied to
+  the pixels first.
+- **Only the JPEG, PNG and WebP plugins open the file**, whatever the bytes claim. Its EXIF
+  block is still parsed, by Pillow's TIFF directory reader, to apply the orientation; a
+  block it cannot read leaves the pixels as they are.
+- **A header claiming more than `NORMALISED_PIXELS_MAX` pixels is refused before a pixel is
+  decoded**, so a small file declaring a vast image costs nothing, and the longest stored
+  edge is `NORMALISED_EDGE_MAX`.
+- **One image is decoded at a time in the process, and at most one per request.** An upload
+  arriving while the screen holds five is 409 before its bytes are decoded. Nothing bounds how many uploads an admin makes
+  in a row, so the bound is on memory at once, not on the total decoding work.
+
+The image routes are admin only. The two reads a Lectern makes, `GET /api/welcome` and
+`GET /covers/welcome_<token>.webp`, need no session and answer 404 outside library mode,
+like the library's name and hours. The file route serves a token only while the screen
+lists it, so a removed image stops being served with the write that removed it. A token is
+random and spent once, which is why the file may be cached as immutable. It is cached as
+`private`, so a shared cache in front of the server keeps no copy to serve after a
+removal; a browser that already holds one keeps it for up to a day.
+
 ### The two catalogue uploads, which are not images
 
 `POST /api/imports/csv` and `POST /api/imports/marc` take a file that is parsed
@@ -1176,10 +1649,9 @@ whose cost is not the body's size.**
   `tests/test_marc.py` carries the evasion this exists for: the same entity
   bomb, encoded UTF-16 so that `<!DOCTYPE` is not a byte substring of it,
   **referencing the entity from a real `245 $a`** and asserting the refusal by
-  message. That fixture was written twice: the first was an empty
-  `<collection/>` with a bare `pytest.raises`, and it passed with the guard
-  deleted because the reader then fell through to "no MARC records". Both
-  critic seats found that independently.
+  message. An empty `<collection/>` with a bare `pytest.raises` would pass
+  with the guard deleted, because the reader then falls through to "no MARC
+  records".
 
 **A record count cap on top of the byte cap**, 20,000, refused rather than
 truncated. Both bounds are needed and neither substitutes for the other: minimal
@@ -1206,7 +1678,7 @@ pooled connection for the whole download, and `database.py` passes no pool argum
 the limit is the library default of five plus ten overflow: fifteen concurrent exports
 exhaust it. **That number did not move with the paging**: a
 streamed body held the connection under the old shape too. What moved is who can reach the
-shape, from an instance with library mode on to every authenticated account.
+shape, from a deployment with library mode on to every authenticated account.
 
 **What a mid walk failure leaves is a truncated file rather than an error.** The status
 line goes out before the first page, so a failure at page k answers 200 and stops. For
@@ -1254,24 +1726,13 @@ bound once it is named in one of those two tables, and
 it to be. `importing.within_bounds` is the belt behind that, and applies nothing
 the tables have not already applied.
 
-**The MARC preview publishes an ISBN existence oracle, and it is accepted
-rather than closed.** `MarcPreviewOut.blocked` counts records whose ISBN belongs
-to a book the caller cannot see. The **fact** is not new: it has been readable
-off `ImportResultOut.skipped` since the CSV importer, which
-`backend/importing.py` argues for, since the alternative is letting the insert
-reach the unique index, raise, and write nothing for the whole file. What is new
-is the price. The import pays for each probe by writing a book for every ISBN
-that does not collide; a preview writes nothing: measured, 20,000 records and
-3,860,064 bytes answered 200 in 1.08 seconds with zero books written, against a
-rate limit of three a minute.
-
-It is kept because no arithmetic hides it. `readable`, `already_held` and
-`blocked` are the three numbers the screen exists for, and publishing any two
-publishes the third; removing the screen removes the answer to "will this double
-my catalogue", which is the accident this whole feature is shaped around. What
-it discloses is that **some** book in this house carries an ISBN, never whose,
-never its title, and never anything about the book. `docs/decisions.md` carries
-the decision.
+**The MARC preview publishes no ISBN existence oracle.** Every count in
+`MarcPreviewOut` reads only Books the caller can see: a record whose ISBN only a
+Book they cannot see holds is created as their own Book, as the add door does
+(owner, Q222), so the preview counts it with the records nothing holds. A
+preview writes nothing, so a count of hidden holders there would be a cheap probe
+of which ISBNs this house holds; with no such count there is nothing to probe.
+`ImportResultOut.skipped` counts titleless records only, for the same reason.
 
 **Library mode gates both**, on the server, at 403. See
 [api.md](api.md#marc21-in-and-out).
@@ -1332,11 +1793,10 @@ reaches it. Refused with it: any scheme but https, any host not on the list, a n
 port, and a URL carrying credentials (`https://covers.openlibrary.org@evil.test/` reads
 as a listed host to a person and resolves to `evil.test` in every client).
 
-**The blind version of this was open long before covers were stored.** `covers.resolve` has
-put a supplied URL at the front of its candidate list and called `_check` on it since the
-check existed, and `_check` streamed a GET with redirects followed. Storing the bytes is what
-turned a blind request into a read primitive. Both call sites are fixed; fixing only the
-newer one would have left the older hole open and looked closed.
+**The blind version of this needs no stored cover.** `covers.resolve` puts a supplied URL at
+the front of its candidate list and calls `_check` on it, and `_check` streams a GET. Storing
+the bytes is what turns a blind request into a read. Both call sites are checked; checking
+only the download would leave the blind request open and look closed.
 
 `is_fetchable` is deliberately **not** `storable`. `storable` governs what a browser may be
 pointed at and must keep admitting any `https://` URL, because a hotlinked cover is the
@@ -1346,8 +1806,8 @@ different questions with different answers.
 **The host rule says nothing about where that host answers, and the address policy is the
 second half.** `covers._client` builds the cover walk's client with
 `fetch.pinned_client(fetch.PUBLIC_ADDRESSES)`, which resolves the name once per request,
-refuses every class of address but public, and connects to the literal that passed: a listed
-host whose resolver answers inside this cluster used to be fetched. It is defence in depth
+refuses every class of address but public, and connects to the literal that passed, so a
+listed host whose resolver answers inside this cluster is not fetched. It is defence in depth
 rather than the primary control here, and stating which is which matters. The member picks
 the URL and `is_fetchable` is what refuses it; this refuses an address behind a host that
 rule already admitted, which is the residual a fixed allowlist still leaves: two of the six
@@ -1358,7 +1818,7 @@ household's own server is there; no image service is, so this door admits none.
 **One hop is bounded by wall clock, not by a read timeout.** A per read timeout bounds a
 read, so a service sending chunks just inside it holds the socket for as many reads as it
 cares to make. Measured, a 1.0 second budget bought 1.973s of `covers.download` and 7.900s
-of `covers._check`. Each hop now runs inside an `asyncio.timeout` of `min(TIMEOUT_SECONDS,
+of `covers._check`. Each hop runs inside an `asyncio.timeout` of `min(TIMEOUT_SECONDS,
 what is left)`, so the interactive budget is the ceiling it claims to be and a walk with no
 budget is bounded per hop rather than not at all.
 
@@ -1381,21 +1841,19 @@ sniffs everything arriving from outside the directory, and
 `tests/test_cover_store.py::TestTheDirectoryHasOneOwner` fails the build if a second module
 addresses the directory or reaches a writer under it.
 
-That replaced a table of four call sites each checked by hand, which is what it was while
-every caller composed the filename itself and chose between two writers. The paths are
-still four, and what they bring is now bytes rather than a decision:
+No caller composes a filename or chooses between writers. Four paths bring a cover in,
+and each brings bytes rather than a decision:
 
 | path in | what it brings |
 |---|---|
-| the cover upload and the login background | bytes, size capped, refused as a 400 if not an image |
+| the cover upload, the login background and a welcome screen image | bytes, size capped, refused as a 400 if not an image; a welcome image is encoded again first |
 | a cover downloaded from an image service | bytes, capped and refused if the body is not an image |
-| a merge or a copy (`covers.adopt`, `covers.duplicate`) | bytes already in that directory |
+| a merge carrying a losing instance's cover, or a further image made the shelf cover (`cover_store.cover_bytes`, `cover_store.image_slot_bytes`) | bytes already in that directory |
 | a restore (`backup._cover_bytes`) | bytes read from the archive, header sniffed while streaming |
 
-**Restore was the exception and is not any more.** It took the archive entry's suffix and
-wrote the bytes unread, so an archive could put anything at all under a cover name. An
-entry whose bytes are not an image this app serves is now skipped, named in a warning, and
-left out of the restored count.
+**Restore reads the bytes too.** Trusting the archive entry's suffix would let an archive put
+anything at all under a cover name. An entry whose bytes are not an image this app serves is
+skipped, named in a warning, and left out of the restored count.
 
 **Skipped rather than refused**, and every failure of the write is skipped the same way,
 because the cover loop runs after the database is committed: raising there would answer 500
@@ -1445,15 +1903,15 @@ separator, so nothing is written outside the covers directory whatever the entry
 
 ## Catalogue requests
 
-Twenty third party catalogues are asked for records: Open Library, the DNB, K10plus, the
+The catalogue sources are asked for records: Open Library, the DNB, K10plus, the
 BnF, the Library of Congress, the Austrian National Library, the Spanish National Library,
 the National Library of Greece, the Czech National Library, the Polish National Library,
-LIBRIS, the Swedish union catalogue, the Royal Danish Library, BIBSYS, the Norwegian union catalogue, Melinda, the Finnish union catalogue, the Biblioteca Nacional Argentina, the Biblioteca Nacional de Uruguay and Google Books over HTTP, and the SBN, Italy's union catalogue, PORBASE, Portugal's, and the National Széchényi Library, Hungary's national library, over Z39.50. `backend/fetch.py` is the only place an HTTP
+LIBRIS, the Swedish union catalogue, the Royal Danish Library, BIBSYS, the Norwegian union catalogue, Melinda, the Finnish union catalogue, the Biblioteca Nacional Argentina, the Biblioteca Nacional de Uruguay and Google Books over HTTP, and the SBN, Italy's union catalogue, PORBASE, Portugal's, the National Széchényi Library, Hungary's national library, and the Slovak National Library over Z39.50. `backend/fetch.py` is the only place an HTTP
 client for them is built, and `backend/tests/test_fetch.py` enforces that with an AST pass
 over the tree, because the defect that produced the module was ten hand built clients that
 agreed on the timeout and agreed on nothing else.
 
-**There is a second transport, and three seeded sources use it.** `backend/z3950.py` speaks
+**There is a second transport, and four seeded sources use it.** `backend/z3950.py` speaks
 Z39.50 to national library catalogues, which is the only protocol several of them offer. A
 row whose transport is Z39.50 reaches it through the same dispatch as every other source,
 and `targets.Target` refuses such a row if it names a credential, because this door carries
@@ -1466,29 +1924,32 @@ record on an association. **The client parses what a target sends, in process**:
 C library, decodes each record and converts its character set to MARCXML before anything in
 Python reads it, so a hostile record meets C code first, and no image scanner enumerates
 that library (`docs/architecture.md` says why). A record it cannot render is dropped and logged rather than read, and a record in
-another format than the one asked for is dropped too. It has no host allowlist for the reason above, and the reason
-holds only while a `Target` is built from module constants: the day one is built from
-stored configuration or a request body, that changes. **What is available on that day is
-half of what the HTTP door has**: `fetch.classify` and `fetch.AddressPolicy` are reusable,
-and the pin is not, because pinning is done by rewriting an httpx request and this speaks
-no HTTP. `backend/z3950.py` names `Client.open` as the only attachment point and says what
-that costs.
+another format than the one asked for is dropped too. It has no host allowlist for a seeded or registry row, for the reason below. A
+typed catalogue is the row built from stored configuration, and for it `z3950.pinned` hands
+YAZ the literal address the typed door classified, since the protocol carries no `Host` and
+these targets no TLS. **Whether YAZ then connects to that literal without resolving again is
+unmeasured**, so a typed Z39.50 catalogue is refused until a probe in a pod measures it:
+[Typed catalogues](#typed-catalogues).
 
-**There is no host allowlist here, and that is the difference from a cover.** A cover URL is
-member input, so `covers.is_fetchable` has to decide whether this server may connect at all,
-per redirect hop. A catalogue URL is a module constant plus a query string, so an attacker
-cannot choose the host and there is nothing an allowlist would refuse. Merging the two would
-mean adding seventeen catalogue hosts to `COVER_HOSTS`, which is what the CSP's `img-src` is
+**There is no host allowlist for a shipped catalogue, and that is the difference from a
+cover.** A cover URL is member input, so `covers.is_fetchable` has to decide whether this
+server may connect at all, per redirect hop. A seeded or registry catalogue URL is a module
+constant plus a query string, so an attacker cannot choose the host and there is nothing an
+allowlist would refuse. A typed catalogue's host is chosen by an admin, so it is bounded by
+address class instead: [Typed catalogues](#typed-catalogues). Merging the two would
+mean adding every catalogue host to `COVER_HOSTS`, which is what the CSP's `img-src` is
 generated from: the browser policy would be widened to pay for a fetch policy.
 
 ### An address a person typed is resolved once and connected to at that address
 
-**The argument above holds for a module constant and for nothing else**, and two doors'
-addresses are typed by an admin: the household OPDS server, and the webhook URL, whose own
-section is above. `fetch.pinned_client` is what the first of them goes through; the webhook
-is not wired to it, and that section says why the decision is open rather than made.
+**The argument above holds for a module constant and for nothing else**, and four doors'
+addresses are typed by an admin: the household OPDS server, the OAI-PMH repository the
+harvester reads, a typed catalogue, and the webhook URL, whose own section is above. The
+typed catalogue door has a section of its own below. `fetch.pinned_client` is
+what the first two go through; the webhook is not wired to it, and that section says why the
+decision is open rather than made.
 
-**What the OPDS door's client does.** `fetch.pinned_client` resolves the name, classifies
+**What the OPDS and harvester doors' client does.** `fetch.pinned_client` resolves the name, classifies
 **every** address the resolver answered with, refuses the ones its policy does not admit, and
 then makes the request to the literal address that passed, carrying the name in the `Host`
 header and as the TLS server name. That last step is the one that matters: a check on its own
@@ -1504,8 +1965,7 @@ which is never a household server and is where the cloud metadata endpoint sits,
 multicast, the unspecified address and every range nobody enumerated.
 `fetch.PUBLIC_ADDRESSES` admits public addresses only, which is strictly less than the
 household policy admits, and `covers._client` is its caller: every image service on
-`COVER_HOSTS` is on the internet. The catalogue host somebody types, which this constant
-was written ahead of, is still not built.
+`COVER_HOSTS` is on the internet. `fetch.Door.TYPED` uses `fetch.TYPED_ADDRESSES`, the same classes with every answer required to pass.
 
 **What this is not.** Under the household policy this is not a request forgery control: an
 admin's address still reaches this pod's own loopback, every ClusterIP and the router, and
@@ -1513,12 +1973,12 @@ so does a name that resolves to any of them. **One range changed.** What limits 
 unchanged and is in Known limits below. A name at a public address that proxies inward is
 refused by nothing here, and no address policy anywhere can see it.
 
-**Three of the five outbound doors are not wired to it**, and the count is worth reading
-against the list rather than past it. The seventeen seeded catalogues are not, because their
-hosts are module constants. The webhook is not, because which policy fits it is undecided
-rather than known. Z39.50 cannot be, because pinning is done by rewriting an HTTP request and
-it speaks none: `fetch.classify` and `fetch.AddressPolicy` are reusable there, and the pin is
-not.
+**Three of the seven outbound doors are not wired to it**, and the count is worth reading
+against the list rather than past it. The seeded catalogues are not, because their hosts are
+module constants. The webhook is not, because which policy fits it is undecided rather than
+known. Z39.50 to a shipped host is not, because pinning is done by rewriting an HTTP request
+and it speaks none; a typed Z39.50 host would be pinned by its literal address, and is
+refused until that is measured.
 
 **Redirects are walked here, and only to the same host.** Measured live with redirects off,
 Open Library is the only source that redirects at all, once, and to its own host. So
@@ -1529,11 +1989,11 @@ send this server to a host of its choosing. `fetch.get` therefore sets
 implicit 443 and 80 filled in, at most `MAX_REDIRECTS` of them. Anything else raises
 `RedirectedOffHost`.
 
-That matters most at the eight catalogues with no TLS endpoint, where an on path attacker
+That matters most at the nine catalogues with no TLS endpoint, where an on path attacker
 could answer for the catalogue: over HTTP the Library of Congress, the National Library of
 Greece, the Czech national library, the Biblioteca Nacional Argentina and the Biblioteca
 Nacional de Uruguay, and over Z39.50, which has no redirect to follow and no TLS form here,
-the SBN, PORBASE and the OSZK:
+the SBN, PORBASE, the OSZK and the SNK:
 `docs/decisions.md`, "The Library of Congress is fetched over plaintext HTTP, knowingly"
 and "The National Library of Greece is plaintext too, and the identity check is what that
 costs". Substituting a record is still open to such an attacker; turning one request into a
@@ -1577,39 +2037,39 @@ on the header value before this module sees the response and the hop check never
 thirteen `try` blocks around a `fetch` call use, and took a whole search down with a 500
 instead of dropping one source. It is converted to `RedirectedOffHost` at the boundary.
 
-**A second `ValueError` reached the same gap from inside the parser**, and the cap could
-not help with it. `bibliographic.pages_from_extent` matched an unbounded digit run and called `int()`
-on it; CPython refuses a conversion over 4,300 digits and raises `ValueError`, so a single
-MARC record with 4,301 digits in its `300 $a` turned both `GET /api/books/search` and
+**A second `ValueError` reached the same gap from inside the parser**, and the cap could not
+help with it. `bibliographic.pages_from_extent` matched an unbounded digit run and called
+`int()` on it; CPython refuses a conversion over 4,300 digits and raises `ValueError`, so a
+single MARC record with 4,301 digits in its `300 $a` turned both `GET /api/books/search` and
 `GET /api/books/lookup` into a 500 for **every** MARC source at once. The poisoned envelope
 is 4,870 bytes, 0.23% of `MAX_RESPONSE_BYTES`, and more to the point it is **larger than the
-smallest honest response that source sends**, whose measured floor is 4,585 bytes over 50
-live lookups. No cap that still admits a real lookup could have refused it, which is what
-makes this the clearest case that a transport bound and a parser bound are not substitutes. The digit run is now
-bounded and range checked, and an over-long run is refused rather than having its tail read
-as a page count.
+smallest honest response that source sends**, whose measured floor is 4,585 bytes over 50 live
+lookups. No cap that still admits a real lookup could have refused it, which is what makes
+this the clearest case that a transport bound and a parser bound are not substitutes. The
+digit run is bounded and range checked, and an over-long run is refused rather than having its
+tail read as a page count.
 
 **The response body is bounded whichever host answers**, which is the half that does not
 depend on trusting anybody. `fetch.MAX_RESPONSE_BYTES` is 2 MiB and **the count is over raw
 wire bytes**: compression is never requested, and a `content-encoding` other than `identity`
 is refused on the header.
 
-**Counting decoded bytes instead does not work, and the first version of this module did
-exactly that.** `aiter_bytes()` hands the decoder a whole raw chunk before yielding
-anything, so the decompressed allocation happens *before* the running total is compared to
-the limit. Measured: **65,250 wire bytes reached 67,108,864 counted and 148.3 MB allocated**,
-and across the six sources `metadata.search` asked at once when that was measured, 463.8 MB
-peak in a pod limited to 512Mi. It asks eight now, so that figure is the shape it was taken
-at rather than today's. The cap was advertised at 1 MB throughout. Reading `aiter_raw()` under
-`accept-encoding: identity` brings the same payload to 0.1 MB.
+**Counting decoded bytes instead does not work.** `aiter_bytes()` hands the decoder a whole
+raw chunk before yielding anything, so the decompressed allocation happens *before* the
+running total is compared to the limit. Measured: **65,250 wire bytes reached 67,108,864
+counted and 148.3 MB allocated**, and across the six sources `metadata.search` asked
+at once when that was measured, 463.8 MB peak in a pod limited to 512Mi, against a cap
+advertised at 1 MB. It asks more now, so that figure is the shape it was taken at rather
+than today's. Reading `aiter_raw()` under `accept-encoding: identity` brings the same payload to
+0.1 MB.
 
 Measured live across eight worst case queries at each source's record ceiling, the largest
 honest body was K10plus `pica.all=geschichte deutschland` at 687,481 bytes, so the cap sits
-3.05x over it. The eighth source, the NLG, measured 604,964 bytes and did not move that.
+3.05x over it. The NLG, measured later at 604,964 bytes, did not move that.
 Parsing retains a measured 15.28x the wire bytes, giving a worst case of about 256 MB
 against 512Mi, which a test asserts. That test reads the source count off
-`metadata.search` rather than restating it, because it was written as a literal 6 and went
-on passing when a seventh source was added. The margin is deliberately generous rather
+`metadata.search` rather than restating it, because a literal count goes on passing when a
+source is added. The margin is deliberately generous rather
 than tight: the same quantity measured 587,810 bytes three days earlier, so the tail is being
 sampled and not bounded.
 
@@ -1624,6 +2084,54 @@ whole walk. A per read timeout bounds nothing useful: measured, a body trickled 
 time under a 1.0 second read timeout completed in **18.0 seconds**, and at the shipped
 settings that is roughly 109 days of held request. The same trickle now raises
 `DeadlineExceeded` at 1.001 seconds.
+
+### Typed catalogues
+
+An admin may add a catalogue this build does not ship by typing its address, when
+`ALLOW_TYPED_CATALOGUES=true` and library mode is on (`docs/configuration.md`). Off by default:
+off, its routes answer 404 and no typed catalogue is asked, while the rows stay. **This makes
+the server a request generator aimed where an admin points it**, a different capability from
+anything else an admin holds, because the pod can reach cluster addresses and a cloud metadata
+endpoint. So the host is bounded by address class, since no list of hosts could name one
+nobody predicted.
+
+**What the typed door does**, `fetch.Door.TYPED`, on every request:
+
+| Bound | What it refuses |
+|---|---|
+| `fetch.TYPED_ADDRESSES`: every answer must be public, then a pin to a literal that passed | a name with any answer that is not public, so a public answer beside a private one admits nothing; loopback, RFC 1918, link local with `169.254.169.254`, an IPv4 mapped IPv6 form of any of those, and a second lookup answering differently, which is DNS rebinding |
+| `follows=False` | any redirect, raised as `RedirectRefused` after one request |
+| `fetch.typed_port` (owner, Q216) | every privileged port but 80, 443 and 210, so a request cannot become a foothold in mail or another protocol |
+| `trust_env=False` | a proxy named in the environment, which would otherwise choose where the request goes |
+
+**What the address may hold is checked as text when it is added** (`fetch.typed_address`):
+http or https, no user name or password (`https://catalogue.dnb.de@evil.test/sru` reaches
+`evil.test`), no query or fragment, ASCII only, and one host as two parsers read it. The name is
+then resolved once and refused unless every answer is public, so an admin learns at the form rather
+than at the first scan.
+
+**What a typed catalogue may not carry**, refused by `targets.Target` and again by
+`ck_catalogue_targets_typed` for a row that arrives by restore: a credential of any kind,
+metering, a title search, a bespoke adapter, author identifiers, or a waived identity check. It
+answers ISBN lookups only, after every other catalogue missed, within a timeout of its own, so
+a record it returns must name the ISBN that was scanned.
+
+**A restored typed catalogue arrives switched off** (owner, Q218), because a restore writes
+rows past every check above. Switching one on reruns them, and the history records the
+restore and which rows it switched off. The switch and the history commit with the restore,
+so a restore that fails leaves either the library it replaced or every typed row off.
+
+**A typed Z39.50 catalogue is refused** until a probe in a pod measures that YAZ connects to
+the literal address it is handed without resolving again (owner, Q217).
+
+**What this is not.** A public host that forwards requests inward is refused by nothing here,
+and what a typed host returns is parsed by a reader the admin chose, so the right host and the
+wrong reader still parse. **An egress network policy on the pod is the outer bound**, and a
+deployment that turns this on should have one. **The deployment's own public addresses are
+public too**: a typed name resolving to the node's public address, or to the load balancer in
+front of the cluster's ingress, is admitted on 80, 443 or any port from 1024 up, which reaches
+the kubelet, a NodePort, and an ingress route that trusts the cluster's own egress address. The
+egress policy has to deny those addresses by name, since nothing here knows them.
 
 ### A catalogue credential is somebody else's login, so it is sealed at rest
 
@@ -1656,10 +2164,8 @@ secrets is `endpaper/v2/app-setting/<name>`, with no origin because it is not se
 address), so a ciphertext moved between rows,
 between kinds, between subjects, or beside an address a hand-edited archive wrote, fails
 authentication instead of decrypting into somebody else's request. **An envelope written under
-the previous version is opened and carried forward rather than refused**, at the one address this
-build published for its own catalogue source: it is re-sealed to the current one the first time
-it is read, so upgrading costs no stored catalogue login. A household server's is refused, and
-none of those has been released.
+the previous version is recognised and never opened**, so a login stored before the origin was
+bound and not opened since must be entered again.
 
 **AES-256-GCM, one key, and the key is never in the database.** The archive therefore
 carries ciphertext that is useless without something the archive does not contain, which is
@@ -1707,27 +2213,15 @@ promise the browser makes.
 again. That cost is new**, and saying so is part of the design: the arrangement this
 replaced held no catalogue credential at all, so there was nothing a lost key could destroy.
 
-**Upgrading to the release that bound the origin costs no stored catalogue login.** An envelope
-written under the previous scheme is opened at its own version and re-sealed to the current one
-the first time it is read, so the old scheme empties itself as logins are used. It opens at one
-address only, the one this build published for that very source, so a roster catalogue carries
-forward and a household server, which has no published address, does not.
+**A login stored before the origin was bound must be entered again.** Such an envelope is bound
+to its source and not to its address, so opening it is safe only where nobody can choose the
+address it would be opened beside. That held while every catalogue address was a constant in
+the code, and it ends once an admin can fork a catalogue or add one, so this build refuses the
+previous scheme at every address. A login opened once since that upgrade was re-sealed to the
+current scheme then, and is unaffected.
 
-Re-sealing inside the migration was refused rather than skipped: it needs the key, which is a
-deployment fact a migration cannot depend on, and it would re-seal from the address the row
-already names, so a deployment whose row had been moved by a hostile archive would have the
-migration launder that move into a valid binding. On the read path neither holds: the key is
-proven by the open that just succeeded, and the address is the one the caller is about to use.
-
-**What makes accepting the older scheme safe is that nobody can choose the address it would be
-opened beside.** Such an envelope is bound to its source and not to its address, so it is opened
-only where the two are the same thing: at the address this build published for that very source,
-which is a constant in the code. Every other address is refused, including another catalogue's,
-including one a row supplies, and including every address for a household server, which has no
-published address at all.
-
-**The rule is a pair and is checked as a pair**, over the source and the address together.
-Either half alone admits a case the other refuses.
+**It is still recognised as an envelope**, so an archive taken before the binding restores rather
+than failing over one row, and the row reports itself as needing re-entry.
 
 The recovery phrase mitigates the cost rather than removing it. Said beside the field on the
 settings screen, not only here. On a machine nobody
@@ -1755,7 +2249,7 @@ shipped pair is bound to the address the library published it for, so it is with
 request to any other origin.
 
 **A hosted deployment serving more than one tenant may offer this, and the operator can
-then decrypt every credential on the instance.** The key is on the operator's machine
+then decrypt every credential on the deployment.** The key is on the operator's machine
 whichever of the three stores above holds it, and the operator does not decide whether one
 exists: creating a key is `require_admin`, so a tenant's own admin can mint one onto the
 operator's disk. **There is no switch that gives tenants the feature while the operator
@@ -1791,8 +2285,8 @@ the schema could scope it to one group of readers. The environment-only design t
 answered the same question by accident, because the operator held the credential and nobody
 else could supply one; this design has to answer it on purpose.
 
-**A credential does not cross a mirror between instances.** A mirror carries a library; a
-credential is a login at a server the receiving instance was never given.
+**A credential does not cross a mirror between deployments.** A mirror carries a library; a
+credential is a login at a server the receiving deployment was never given.
 
 **The credential never leaves the origin it was set for**, and that is a property of the
 secret rather than of the transport. `fetch.py` already refuses a redirect that leaves the
@@ -1839,13 +2333,10 @@ and a pinned variable set to something that is not a credential all present as o
 unreadable login, and for those four the fix is on the key and recovers every login at
 once. So the row says only that it cannot be read, and the diagnosis sits on the key.
 
-**A login sealed before the origin was bound is a fifth cause only for a household server.**
-Such an envelope opens at one address, the one this build published for its own catalogue
-source, and is re-sealed on that read; for those the key is the whole diagnosis again. A
-household server has no published address, so its envelope is refused at every address: the key
-is intact, no phrase opens it, and the remedy is the row. **A restore is the one route that
-cannot produce one**, since restoring drops every household login; it is reached by a deployment
-that stored one before the binding and then upgraded, and no released version could.
+**A login sealed before the origin was bound is a fifth cause, and its remedy is the row.** Such
+an envelope is refused at every address: the key is intact, no phrase opens it, and the login is
+entered again. It reaches a deployment that stored one before the binding and has not used it
+since, or that restores an archive taken before then.
 
 **A key can be discarded.** Closing the tab on the phrase leaves a deployment behind a key
 protecting nothing, so `DELETE /api/settings/credential-key` clears it and names the logins
@@ -2078,6 +2569,19 @@ Worth knowing before exposing this beyond a private network:
   no other setting on their list gives them. No bytes of the response are echoed, though
   its status code is, and so are the titles and authors parsed out of it, which makes the
   door a small oracle rather than a blind one.
+- **The OAI-PMH repository an admin names is fetched by this server, with no host
+  allowlist**, under the OPDS door's household policy and for its reason: migrating off
+  another system on the same network is the case the harvester exists for. So the same
+  reach follows, loopback, every ClusterIP and the router included; link local is refused
+  after resolution, and a link local literal at the write too. Unlike the OPDS door, **only
+  an admin can start a run**, one at a time. Each response is bounded by the catalogue door's
+  byte cap and timeout, a run by its page, record and wall clock caps; `backend/harvester.py`
+  holds them. What the repository sends reaches the admin and the catalogue only as the name
+  it gives itself, shown in the preview, and as the records read out of it, which become
+  public Books nobody added. Nothing else of a response is echoed but its status code and
+  an OAI-PMH error code when it is one of the protocol's own, so only a response that
+  parses as OAI-PMH and as MARCXML or Dublin Core yields its text, and against any other
+  address the door is a small oracle rather than a blind one.
 - **A login stored for a household OPDS server can travel in the clear.** http is admitted
   and https is not required, because these servers rarely carry a certificate, so a login
   stored for an `http` feed travels as `Authorization: Basic` in the clear on the
@@ -2113,7 +2617,7 @@ Worth knowing before exposing this beyond a private network:
 - **Any member can exhaust the custom field allowance, and only an admin can undo it.**
   Defining a field is additive and open to everyone, deleting one is admin only, and there
   are 25 of them: 25 requests deny the whole feature library wide, the 26th answers 409, and
-  the member who made them gets 403 on the delete. Renaming no longer has that shape, and
+  the member who made them gets 403 on the delete. Renaming does not have that shape, and
   **the admin is not the valve for it**: a member may rename their own fields, and the admin's
   rename is gated on `Fields.addressable` where the delete is deliberately ungated. So a
   grabber who defines 25 and keeps every value on their own private books holds every label
@@ -2136,6 +2640,10 @@ Worth knowing before exposing this beyond a private network:
   is on by default and delivers nothing, so counting it would stamp every loan on every run
   and cut the three that do push from one attempt an hour to one per reminder interval,
   seven days by default.
+- **The patron email keeps its own stamp, `patron_notified_at`.** The channels share one
+  audience, the household, so one of them delivering is the household told; a patron is a
+  second audience, and sharing the stamp would let a digest that delivered silence a patron
+  whose mail failed, or the other way round, for the whole interval.
 - **One channel failing, in any way, does not stop the others.** A sender's refusal, its
   transport failure and any other exception it raises are all that channel's outcome: the
   senders after it still run, the loans the earlier ones delivered are still stamped, and

@@ -3,19 +3,29 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CatalogueSource,
   CatalogueSourceOut,
+  ClassificationScheme,
+  CredentialKind,
   SettingsOut,
   SettingsUpdate,
+  Transport,
 } from "../../../../api/generated/model";
-import { Button, Icon } from "../../../../components";
+import { Button, ErrorState, Icon } from "../../../../components";
 import { useTranslation } from "../../../../i18n";
+import type { MessageKey } from "../../../../i18n/en";
 import { catalogueName } from "../../../../lib/catalogueName";
 import { statusOf } from "../../../../lib/providerStatus";
 import { SettingsSection } from "../../../components";
 import ToggleField from "../../components/ToggleField";
+import { useSourceForks } from "../hooks";
+import CatalogueHistory from "./CatalogueHistory";
+import SourceFork from "./SourceFork";
+import SourceTest from "./SourceTest";
 
 interface ProviderSectionProps {
   settings: SettingsOut;
   onSave: (data: SettingsUpdate) => void;
+  /** A settings save is in flight, which the reset waits out. */
+  isSaving: boolean;
 }
 
 /**
@@ -34,10 +44,23 @@ interface ProviderSectionProps {
  * source goes out at once inside one deadline, so one more costs no wall clock
  * unless it turns out to be the slowest. On an ISBN lookup the leading pair is
  * asked together and the rest one at a time, so there it really is additive.
- * Per source latencies exist in the backend and are deliberately not shown:
- * that file says three times that its figures come from different samples, and
- * a table of numbers that cannot be compared with each other is worse than no
- * table.
+ * In library mode each row shows its own bound, the shipped one and the
+ * measured time beside its timeout field (owner, Q214), one row at a time
+ * rather than as a table: the backend says its figures come from different
+ * samples, and a column invites comparing them.
+ *
+ * **Library mode adds three things and a household sees none of them**: the
+ * per row timeout (`SourceFork`), a notice when the list is no longer the
+ * measured default with a confirmed way back, and the history
+ * (`CatalogueHistory`). The routes behind them answer 404 outside library mode.
+ *
+ * **Switching a source off can cost more than that source**, so two cases ask
+ * first. Turning off the last catalogue switched on means every lookup finds
+ * nothing: cataloguing by hand is a legitimate choice, and it should be chosen
+ * rather than arrived at. Turning off the only enabled supplier of a
+ * classification scheme silently empties that field on every book looked up
+ * afterwards. Which schemes a row supplies is served, derived from the reader
+ * in the backend's `sources.CLASSIFIES`; this only compares the rows.
  *
  * **Two buttons, not drag and drop.** A drag target is unreachable by keyboard
  * and awkward on a phone, and this list is seven rows that move one step at a
@@ -49,6 +72,7 @@ interface ProviderSectionProps {
 export default function ProviderSection({
   settings,
   onSave,
+  isSaving,
 }: ProviderSectionProps) {
   const { t, locale } = useTranslation();
   // **A disjunction, not a comma list.** Two groups rendered as
@@ -60,6 +84,11 @@ export default function ProviderSection({
     () => new Intl.ListFormat(locale, { type: "disjunction" }),
     [locale],
   );
+  // "and" rather than "or": a row supplies every scheme it lists.
+  const together = useMemo(
+    () => new Intl.ListFormat(locale, { type: "conjunction" }),
+    [locale],
+  );
   // **A module level constant, not a fresh `[]`.** `catalogue_sources` is
   // optional on the generated type, so `?? []` builds a new array on every
   // render, the effect in `useDebouncedRoster` depends on its identity, and the
@@ -67,9 +96,10 @@ export default function ProviderSection({
   // server always sends it, which is exactly what would have made this a
   // defect nothing hit until something changed upstream.
   const server = settings.catalogue_sources ?? NO_SOURCES;
-  const [rows, commit] = useDebouncedRoster(server, onSave);
+  const [rows, commit, discard] = useDebouncedRoster(server, onSave);
   const [announcement, setAnnouncement] = useState("");
   const { buttons, refocusAfter } = useRefocus();
+  const library = settings.library_mode ?? false;
 
   const move = (from: number, direction: -1 | 1) => {
     const swap = swapped(rows, from, direction);
@@ -86,6 +116,15 @@ export default function ProviderSection({
   };
 
   const setEnabled = (index: number, enabled: boolean) => {
+    const question = enabled ? null : switchOffQuestion(rows, index);
+    if (question !== null) {
+      const { key, name, schemes } = question;
+      const asked = t(key, {
+        name: t(catalogueName(name)),
+        schemes: together.format(schemes.map((scheme) => t(SCHEME[scheme]))),
+      });
+      if (!window.confirm(asked)) return;
+    }
     const next = rows.map((row, at) =>
       at === index ? { ...row, enabled } : row,
     );
@@ -94,20 +133,12 @@ export default function ProviderSection({
 
   return (
     <SettingsSection title={t("providers.title")} icon="search">
-      <p className="text-xs text-paper-600 dark:text-paper-400">
-        {t("providers.hint")}
-      </p>
-      <p className="text-xs text-paper-600 dark:text-paper-400">
-        {t("providers.costHint")}
-      </p>
-      {/* **Only when a row carries it.** The marking is empty on the shipped
-          roster, and a paragraph explaining a group this install has nobody in
-          reads as a setting somebody has lost. */}
-      {rows.some((row) => row.slow) && (
-        <p className="text-xs text-paper-600 dark:text-paper-400">
-          {t("providers.slowLegend")}
-        </p>
-      )}
+      <SectionNotes
+        rows={rows}
+        unmeasured={library && settings.catalogue_sources_measured === false}
+        onBeforeReset={discard}
+        isSaving={isSaving}
+      />
 
       <ul className="space-y-3">
         {rows.map((row, index) => (
@@ -119,9 +150,11 @@ export default function ProviderSection({
             key={row.source}
             row={row}
             groups={groups}
+            together={together}
             isFirst={index === 0}
             isLast={index === rows.length - 1}
             buttons={buttons}
+            library={library}
             onToggle={(checked) => setEnabled(index, checked)}
             onMove={(direction) => move(index, direction)}
           />
@@ -140,6 +173,8 @@ export default function ProviderSection({
       <p aria-live="polite" aria-atomic="true" className="sr-only">
         {announcement}
       </p>
+
+      <CatalogueHistory settings={settings} />
     </SettingsSection>
   );
 }
@@ -148,17 +183,21 @@ export default function ProviderSection({
 function ProviderRow({
   row,
   groups,
+  together,
   isFirst,
   isLast,
   buttons,
+  library,
   onToggle,
   onMove,
 }: {
   row: CatalogueSourceOut;
   groups: Intl.ListFormat;
+  together: Intl.ListFormat;
   isFirst: boolean;
   isLast: boolean;
   buttons: RefocusTargets;
+  library: boolean;
   onToggle: (checked: boolean) => void;
   onMove: (direction: -1 | 1) => void;
 }) {
@@ -191,6 +230,9 @@ function ProviderRow({
             {t("providers.slow")}
           </p>
         )}
+        <HowAsked row={row} together={together} />
+        {library && <SourceFork row={row} name={name} />}
+        <SourceTest source={row.source} name={name} />
       </div>
       <div className="flex shrink-0 gap-1">
         {/* **Not disabled while a save is in flight.** The local list is
@@ -227,6 +269,220 @@ function ProviderRow({
   );
 }
 
+/**
+ * What the section says above the list: what the order means, what enabling
+ * costs, the slow marking where a row carries it, and, where the list is no
+ * longer the measured default, the way back.
+ */
+function SectionNotes({
+  rows,
+  unmeasured,
+  onBeforeReset,
+  isSaving,
+}: {
+  rows: CatalogueSourceOut[];
+  unmeasured: boolean;
+  onBeforeReset: () => void;
+  isSaving: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <p className="text-xs text-paper-600 dark:text-paper-400">
+        {t("providers.hint")}
+      </p>
+      <p className="text-xs text-paper-600 dark:text-paper-400">
+        {t("providers.costHint")}
+      </p>
+      {/* **Only when a row carries it.** The marking is empty on the shipped
+          roster, and a paragraph explaining a group this install has nobody in
+          reads as a setting somebody has lost. */}
+      {rows.some((row) => row.slow) && (
+        <p className="text-xs text-paper-600 dark:text-paper-400">
+          {t("providers.slowLegend")}
+        </p>
+      )}
+
+      {unmeasured && (
+        <NotMeasured onBeforeReset={onBeforeReset} isSaving={isSaving} />
+      )}
+    </>
+  );
+}
+
+/**
+ * Said when the list is no longer the shipped one, with the way back.
+ *
+ * **The measured ordering rules describe the shipped list only**: a reorder, a
+ * switch or a fork leaves them saying something about a list this library no
+ * longer runs, so the screen says so rather than letting the hint above
+ * overclaim. The way back drops every fork and the order together, which is
+ * more than one press should do unasked, hence the question.
+ *
+ * **`onBeforeReset` drops a reorder still waiting to be sent**, which the
+ * reset supersedes. The question blocks the page while it is open, so the
+ * debounce is overdue when it is answered: left to fire, the reorder raced the
+ * reset, and whichever landed last decided the list. **The button waits out
+ * a save already in flight** for the same reason: that one is sent and cannot
+ * be dropped, so a reset pressed under it raced it the same way.
+ */
+function NotMeasured({
+  onBeforeReset,
+  isSaving,
+}: {
+  onBeforeReset: () => void;
+  isSaving: boolean;
+}) {
+  const { t } = useTranslation();
+  const forks = useSourceForks();
+  return (
+    <div className="space-y-2 rounded border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+      <p>{t("providers.fork.notMeasuredList")}</p>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={forks.isWorking || isSaving}
+        onClick={() => {
+          if (!window.confirm(t("providers.fork.resetConfirm"))) return;
+          onBeforeReset();
+          forks.reset();
+        }}
+      >
+        {t("providers.fork.reset")}
+      </Button>
+      {forks.error != null && (
+        <ErrorState error={forks.error} fallback={t("providers.fork.failed")} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * How a catalogue is asked: protocol, record schema, whether the connection is
+ * encrypted, what it wants before it answers, and which schemes it supplies.
+ *
+ * **What a policy is written about, and not the address**, which changes
+ * without the policy changing and would turn this screen into a place people
+ * edit endpoints. Every value is derived on the server from the catalogue's
+ * own row, so it cannot drift from what a request does.
+ *
+ * Shown whether the row is on or off: the point is to read it before deciding.
+ */
+function HowAsked({
+  row,
+  together,
+}: {
+  row: CatalogueSourceOut;
+  together: Intl.ListFormat;
+}) {
+  const { t } = useTranslation();
+  const credential = CREDENTIAL[row.credential];
+  const schemes = row.classification_schemes.map((scheme) => t(SCHEME[scheme]));
+  const before = [
+    t(PROTOCOL[row.protocol], { version: row.protocol_version }).trim(),
+    row.record_schema
+      ? t("providers.how.schema", { schema: row.record_schema })
+      : t("providers.how.noSchema"),
+  ].join(" · ");
+  const after = [
+    ...(credential === null ? [] : [t(credential)]),
+    ...(schemes.length === 0
+      ? []
+      : [t("providers.how.supplies", { schemes: together.format(schemes) })]),
+  ];
+  return (
+    <p className="mt-1 text-xs text-paper-600 dark:text-paper-400">
+      {before}
+      {" · "}
+      {/* **Set apart when it is not, because that is the one a network policy
+          forbids.** Queries to this catalogue cross the network in clear text,
+          and the Library of Congress row is the reason the line exists. */}
+      {row.encrypted ? (
+        t("providers.how.encrypted")
+      ) : (
+        <span className="font-medium text-amber-800 dark:text-amber-300">
+          {t("providers.how.unencrypted")}
+        </span>
+      )}
+      {after.map((part) => ` · ${part}`).join("")}
+    </p>
+  );
+}
+
+/** Why switching this row off needs asking first, or null where it does not. */
+interface SwitchOffQuestion {
+  key: MessageKey;
+  name: CatalogueSource;
+  schemes: ClassificationScheme[];
+}
+
+/**
+ * The question to ask before switching `rows[index]` off.
+ *
+ * **Every catalogue off comes first**, because it is the larger consequence
+ * and implies the other: nothing supplies any scheme once nothing is asked.
+ * Otherwise the schemes this row supplies that no other row in force does.
+ * A row not in force asks nothing, so pressing a toggle twice does not ask
+ * twice, and a row that could not answer loses nothing by going.
+ */
+function switchOffQuestion(
+  rows: CatalogueSourceOut[],
+  index: number,
+): SwitchOffQuestion | null {
+  const leaving = rows[index];
+  if (leaving === undefined || !inForce(leaving)) return null;
+  const staying = rows.filter((row, at) => at !== index && inForce(row));
+  if (staying.length === 0) {
+    return {
+      key: "providers.confirm.allOff",
+      name: leaving.source,
+      schemes: [],
+    };
+  }
+  const kept = new Set(staying.flatMap((row) => row.classification_schemes));
+  const lost = leaving.classification_schemes.filter(
+    (scheme) => !kept.has(scheme),
+  );
+  if (lost.length === 0) return null;
+  return {
+    key: "providers.confirm.lastSupplier",
+    name: leaving.source,
+    schemes: lost,
+  };
+}
+
+/**
+ * Whether lookups ask this row: switched on **and** able to answer, the
+ * server's `sources.in_force`. Counting `enabled` alone took a row without its
+ * key for a supplier, so switching the last answering catalogue off asked
+ * nothing.
+ */
+function inForce(row: CatalogueSourceOut): boolean {
+  return row.enabled && row.ready;
+}
+
+/** Each protocol's label, typed so a new transport cannot go unnamed. */
+const PROTOCOL: Record<Transport, MessageKey> = {
+  sru: "providers.how.sru",
+  z3950: "providers.how.z3950",
+  bespoke: "providers.how.bespoke",
+};
+
+/** What a catalogue wants before it answers, and nothing where it wants nothing. */
+const CREDENTIAL: Record<CredentialKind, MessageKey | null> = {
+  none: null,
+  api_key: "providers.how.apiKey",
+  login: "providers.how.login",
+};
+
+/** Each scheme's name, typed so a new scheme cannot go unnamed. */
+const SCHEME: Record<ClassificationScheme, MessageKey> = {
+  ddc: "providers.scheme.ddc",
+  lcc: "providers.scheme.lcc",
+  gnd: "providers.scheme.gnd",
+  lcsh: "providers.scheme.lcsh",
+};
+
 /** A row moved one step: the new list, the row that moved, and where to. */
 interface Swap {
   next: CatalogueSourceOut[];
@@ -259,22 +515,37 @@ function swapped(
  * than four. The pending payload is held in a ref as well as the timer,
  * because leaving the screen mid burst has to flush rather than discard: a
  * reorder that vanished on navigation would look like the server refusing it.
+ *
+ * The third member, `discard`, drops what is waiting without sending it, for
+ * a write that supersedes it, and **draws the server's list again at once**:
+ * waiting for the superseding write's answer to reseed it left a refused write
+ * showing an order that was never sent, which the next press would then send.
  */
 function useDebouncedRoster(
   server: CatalogueSourceOut[],
   onSave: (data: SettingsUpdate) => void,
-): [CatalogueSourceOut[], (next: CatalogueSourceOut[]) => void] {
+): [CatalogueSourceOut[], (next: CatalogueSourceOut[]) => void, () => void] {
   const [rows, setRows] = useState<CatalogueSourceOut[]>(server);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pending = useRef<SettingsUpdate | undefined>(undefined);
   const save = useRef(onSave);
   save.current = onSave;
 
-  const flush = () => {
+  const stop = () => {
     if (timer.current !== undefined) {
       clearTimeout(timer.current);
       timer.current = undefined;
     }
+  };
+
+  const discard = () => {
+    stop();
+    pending.current = undefined;
+    setRows(server);
+  };
+
+  const flush = () => {
+    stop();
     if (pending.current !== undefined) {
       save.current(pending.current);
       pending.current = undefined;
@@ -311,7 +582,7 @@ function useDebouncedRoster(
     }, SAVE_DELAY_MS);
   };
 
-  return [rows, commit];
+  return [rows, commit, discard];
 }
 
 /** Every move button, keyed `source:up` or `source:down`. */

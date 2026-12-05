@@ -1,0 +1,23 @@
+{
+  "origin": "recorded 2026-11-30 against v1 server 32570b69d029, test profile",
+  "request": {
+    "server": "license",
+    "method": "GET",
+    "path": "/contents/6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10/info",
+    "query": "",
+    "credentials": "yes",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10",
+      "key": "withheld by the recorder",
+      "location": "http://127.0.0.1:8080/files/6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10.epub",
+      "length": 1646335,
+      "sha256": "5c4f6d967549ac8e954aeebd35843951cd9ef854a472fdc6984918787f2a6d57",
+      "type": "application/epub+zip"
+    }
+  }
+}

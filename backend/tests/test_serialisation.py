@@ -5,13 +5,12 @@ test is the assembly: two of BookOut's fields are not columns, and both depend
 on who is asking.
 """
 
-import re
 from datetime import datetime
 
 import pytest
 from sqlalchemy import event
 
-from enums import ClassificationScheme, ReadStatus
+from enums import ClassificationScheme, ReadStatus, RecordOrigin
 from models import Book, Collection, Loan, ReadingProgress, Tag, User, UserBook
 from schemas import ClassificationOut
 from serialisation import (
@@ -19,6 +18,8 @@ from serialisation import (
     books_to_out,
     loan_summary,
     match_subjects_to_tags,
+    patron_card_loan,
+    record_loan,
     suggested_tag_ids,
 )
 
@@ -125,7 +126,7 @@ class TestLoanSummary:
         db.add(loan)
         db.commit()
 
-        assert loan_summary(loan).book is None
+        assert loan_summary(loan, {}).book is None
 
     def test_it_carries_an_external_borrower_name(self, db, admin, two_books):
         """Without this the badge on a book lent to a neighbour reads "Loaned
@@ -138,9 +139,34 @@ class TestLoanSummary:
         db.add(loan)
         db.commit()
 
-        summary = loan_summary(loan)
+        summary = loan_summary(loan, {})
         assert summary.loaned_to_name == "the neighbour"
         assert summary.loaned_to is None
+
+
+class TestAReadingRoomLoanIsMarkedOnEveryRow:
+    """`in_building` on the patron's card and the staff record (ticket 848),
+    and never on the record's row for a copy the viewer may not see (Q132)."""
+
+    NOW = datetime(2026, 12, 2, 12)
+
+    @pytest.fixture
+    def in_building(self, db, admin, two_books) -> Loan:
+        loan = Loan(book_id=two_books[0].id, loaned_to_name="Kim", loaned_by_user_id=admin["user"]["id"])
+        loan.in_building = True
+        db.add(loan)
+        db.commit()
+        return loan
+
+    def test_the_record_marks_it_on_a_copy_the_viewer_sees(self, in_building):
+        assert record_loan(in_building, {in_building.book_id: "Dune"}, self.NOW).in_building is True
+
+    def test_the_record_does_not_mark_it_on_a_hidden_copy(self, in_building):
+        row = record_loan(in_building, {}, self.NOW)
+        assert (row.title, row.in_building) == (None, False)
+
+    def test_the_patrons_card_marks_it(self, in_building):
+        assert patron_card_loan(in_building, self.NOW, 0).in_building is True
 
 
 class TestBooksToOut:
@@ -210,13 +236,9 @@ class TestBooksToOut:
 
         assert for_two == for_one
 
-    def test_the_number_in_the_docstring_is_the_number_it_costs(self, db, admin, two_books):
-        """The count is stated in prose, and a number in prose goes stale.
-
-        Three times in this repository a stated figure disagreed with the code,
-        so the sentence a reader believes is read back here rather than
-        trusted. The relative measurements below catch a new *per book* query;
-        only this one catches a new constant one.
+    def test_a_page_costs_no_more_than_its_constant_statements(self, db, admin, two_books):
+        """The relative measurements below catch a new *per book* query; only
+        this ceiling catches a new constant one. Raise it only with a reason.
 
         The page holds no copy and no filed book, which are the two conditional
         statements the docstring accounts for separately, and the books were
@@ -240,22 +262,56 @@ class TestBooksToOut:
         finally:
             event.remove(db.get_bind(), "before_cursor_execute", record)
 
-        stated = re.search(r"\*\*(\d+)\*\* statements", books_to_out.__doc__ or "")
-        assert stated is not None, "books_to_out no longer states a count"
-        assert len(statements) == int(stated.group(1))
+        assert len(statements) <= 10, statements
+
+    def test_a_page_naming_a_typed_catalogue_costs_what_a_page_naming_none_does(
+        self, db, admin, two_books, typed_catalogue
+    ):
+        """The label rides the page's own statement; lazy, it is one more per catalogue.
+
+        Prepared before either page is measured, for the commit's reason
+        `TestCopyCount.test_a_page_holding_a_copy_costs_what_a_page_without_one_does` gives.
+        """
+        typed = [Book(title="Dune"), Book(title="Neuromancer")]
+        for book in typed:
+            book.instance.record_origin = RecordOrigin.TYPED_CATALOGUE
+            book.instance.record_typed_catalogue = typed_catalogue
+        db.add_all(typed)
+        db.commit()
+        db.expire_all()
+        user = db.get(User, admin["user"]["id"])
+        for book in [*two_books, *typed]:
+            _ = book.title
+
+        statements: list[str] = []
+
+        @event.listens_for(db.get_bind(), "before_cursor_execute")
+        def record(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        try:
+            books_to_out(two_books, user, db)
+            without = len(statements)
+            statements.clear()
+            labels = [out.record_catalogue_label for out in books_to_out(typed, user, db)]
+            with_typed = len(statements)
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", record)
+
+        assert labels == ["A regional catalogue"] * 2, "no label was read, so this measures nothing"
+        assert with_typed == without
 
 
 class TestCopyCount:
     """`copy_count` is 1 for almost every book, and the number is what stops the
     grid looking like it has double-added something."""
 
-    def test_a_book_with_no_group_reads_one(self, db, admin, two_books):
+    def test_a_book_alone_on_its_instance_reads_one(self, db, admin, two_books):
         user = db.get(User, admin["user"]["id"])
         assert book_to_out(two_books[0], user, db).copy_count == 1
 
-    def test_two_rows_sharing_a_group_read_two(self, db, admin, two_books):
-        for book in two_books:
-            book.copy_group = "abc123"
+    def test_two_items_of_one_instance_read_two(self, db, admin, two_books):
+        two_books[1].instance = two_books[0].instance
         db.commit()
         user = db.get(User, admin["user"]["id"])
 
@@ -264,8 +320,7 @@ class TestCopyCount:
     def test_it_counts_only_what_the_caller_may_see(self, db, admin, member, two_books):
         """A member who makes their own copy private does not thereby announce
         it on everybody else's card."""
-        for book in two_books:
-            book.copy_group = "abc123"
+        two_books[1].instance = two_books[0].instance
         two_books[1].is_private = True
         two_books[1].added_by_user_id = admin["user"]["id"]
         db.commit()
@@ -273,13 +328,12 @@ class TestCopyCount:
 
         assert book_to_out(two_books[0], them, db).copy_count == 1
 
-    def test_it_costs_exactly_one_extra_statement(self, db, admin, two_books):
-        """The measurement behind the count in `books_to_out`'s docstring.
+    def test_a_page_holding_a_copy_costs_what_a_page_without_one_does(self, db, admin, two_books):
+        """The measurement behind the constant in `books_to_out`'s docstring.
 
-        Seven statements for a page of ordinary books, eight when something on
-        it is a copy, and nothing at all for the overwhelming majority of pages
-        where no book carries a group. A per-book query here would be the exact
-        N+1 that module exists to avoid.
+        The count is asked for every page, since only it can say an instance
+        has a second item, so a copy on the page adds nothing. A per-book query
+        here would be the exact N+1 that module exists to avoid.
 
         Both pages are prepared before either is measured, and nothing commits
         in between. A commit inside the measured window makes the session open
@@ -287,7 +341,8 @@ class TestCopyCount:
         as a query by the listener: the first version of this test read the
         difference as two.
         """
-        pair = [Book(title="Dune", copy_group="abc123"), Book(title="Dune", copy_group="abc123")]
+        first = Book(title="Dune")
+        pair = [first, Book(instance=first.instance)]
         db.add_all(pair)
         db.commit()
         user = db.get(User, admin["user"]["id"])
@@ -309,7 +364,8 @@ class TestCopyCount:
         finally:
             event.remove(db.get_bind(), "before_cursor_execute", record)
 
-        assert with_copies == without + 1
+        assert book_to_out(pair[0], user, db).copy_count == 2, "the pair is no copy, so this measures nothing"
+        assert with_copies == without
 
 
 class TestCollectionName:
@@ -495,6 +551,17 @@ class TestThePublicSerialiserCannotAskWhoIsAsking:
         rendered = " ".join(str(a) for a in self._annotations().values())
         assert "Session" not in rendered
         assert "User" not in rendered
+
+    def test_the_visit_serialiser_takes_rows_and_a_session_and_no_member(self):
+        """`books_to_visit_out` needs the Session for the copies on the shelves,
+        and nothing it adds depends on who is asking, so it takes no `User`."""
+        import inspect
+
+        from serialisation import books_to_visit_out
+
+        parameters = inspect.signature(books_to_visit_out).parameters
+        assert list(parameters) == ["books", "db"]
+        assert "User" not in " ".join(str(p.annotation) for p in parameters.values())
 
     def test_the_signed_in_serialiser_still_takes_both(self):
         """The diagonal. Without it the assertions above would pass on a

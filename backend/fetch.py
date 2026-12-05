@@ -1,7 +1,7 @@
 """One door for the catalogue requests this app makes, and every bound on them.
 
-`metadata.py` and `google_books.py` ask twenty third party catalogues for records,
-seventeen of them over HTTP. Every one of those HTTP requests used to be built by
+`metadata.py` and `google_books.py` ask the third party catalogue sources for records,
+most of them over HTTP. Every one of those HTTP requests used to be built by
 hand: nine `httpx.AsyncClient(...)` constructions in `metadata.py` and one in
 `google_books.py`, each repeating the
 timeout, each following redirects anywhere, and none of them bounding the bytes
@@ -12,7 +12,7 @@ is there not one outbound policy for the whole app".** `covers.py` answers a
 different question: `cover_url` arrives on `BookCreate` from any signed in
 member, so the host is chosen by an attacker and has to be tested against an
 allowlist (`covers.is_fetchable`) on every hop. Folding them together would mean
-adding seventeen catalogue hosts to `COVER_HOSTS`, and `COVER_HOSTS` is what the
+adding every catalogue host to `COVER_HOSTS`, and `COVER_HOSTS` is what the
 CSP's `img-src` is generated from: the merge would widen the browser policy to
 pay for a fetch policy. What the two do share is the *shape* of the read loop,
 and both now have it: refuse a hop the door's own rule does not admit, count raw
@@ -31,12 +31,20 @@ every door here to buy one elsewhere.
 
 **"There is no allowlist here because the host is a module constant" is true of
 `metadata.py` and `google_books.py` and is no longer true of this module's
-callers as a set.** `opds.py` is the third one, and its address is typed by an
-admin, which is #131's concession 1 arriving. It is admitted here rather than
-given a fourth read loop because a fourth copy of these four bounds is how one
-of them comes to be missing, and because it brings its own admission rule and
-its own origin pin and applies both **before** every call into this module: no
-byte of any response it reads may move the address of the next request.
+callers as a set.** Within `metadata.py` it holds for the targets that go out
+through `Door.SHIPPED`: the seeded roster, a fork of it, which stores only its
+edits and never an address, and a registry pick, whose address is in the build.
+A catalogue an admin typed is `Door.TYPED`: its address is the row's, so it is
+resolved, refused unless public, pinned, held to `typed_port` and refused any
+redirect. Every catalogue client and every Z39.50 address comes from what `admit`
+returns, so no request reaches a catalogue without naming a door.
+
+`opds.py` is the third caller, and its address is typed by an admin, which is
+#131's concession 1 arriving. It is admitted here rather than given a fourth
+read loop because a fourth copy of these four bounds is how one of them comes
+to be missing, and because it brings its own admission rule and its own origin
+pin and applies both **before** every call into this module: no byte of any
+response it reads may move the address of the next request.
 
 What this module contributes to that is two things. The hop guard, which refuses
 a redirect off the host whoever the caller is. And **the address policy**:
@@ -57,12 +65,14 @@ import re
 import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum
-from typing import Any, Final, Protocol
-from urllib.parse import urljoin, urlsplit
+from enum import Enum, StrEnum
+from pathlib import Path
+from typing import Any, BinaryIO, Final, Protocol, assert_never
+from urllib.parse import SplitResult, urljoin, urlsplit
 
 import httpx
 
+import logs
 from deadline import in_, left
 
 logger = logging.getLogger("endpaper.fetch")
@@ -107,18 +117,17 @@ MAX_REDIRECTS: Final = 2
 #:
 #: What it defends: a hostile or broken source filling a pod limited to 512Mi,
 #: where a 1.8 GB peak has already caused an OOMKill once. `metadata.search`
-#: asks eight sources at once and parsing retains a measured 15.28x the wire
-#: bytes, so the worst case this admits is 8 x 2 MiB x 15.28, about 256 MB.
+#: asks every search source at once and parsing retains a measured 15.28x the
+#: wire bytes, so the worst case this admits is the search sources x 2 MiB x
+#: 15.28.
 #:
-#: **Which makes the ceiling sixteen concurrent sources, and it is worth having
-#: written down before somebody proposes the seventeenth.** 536,870,912 divided
-#: by (2,097,152 x 15.28) is 16.75, so eight spends 47.8% of the pod and the
-#: seventeenth source exceeds it outright. **What counts against it is the
-#: sources a search asks at once, and not the roster**: a lookup asks the
-#: leading pair together and the rest one at a time, and every catalogue added
-#: since the eighth search source answers lookups only, so the roster has grown
-#: past that ceiling without moving this. The ninth search source is the one to
-#: re-derive it for. The provider list (`sources.py`) lets a library switch
+#: **Which makes the ceiling sixteen concurrent sources.** 536,870,912 divided
+#: by (2,097,152 x 15.28) is 16.75, so a seventeenth search source exceeds the
+#: pod outright, and `tests/test_fetch.py::test_the_default_cap_fits_the_pod_it_runs_in`
+#: fails first. **What counts against it is the sources a search asks at once,
+#: and not the roster**: a lookup asks the leading pair together and the rest
+#: one at a time, so a source that answers lookups only does not move this. The
+#: provider list (`sources.py`) lets a library switch
 #: sources **off**, never on beyond the roster, so nothing a household does
 #: moves this: the bound is the size of the search roster, which is why
 #: `tests/test_fetch.py::_concurrent_search_sources` counts
@@ -274,7 +283,18 @@ class AddressRefused(FetchRefused):
 
     **Not a statement that the host is hostile.** It says the address this
     server was about to open a connection to is in a range the door refuses,
-    which is as much as any address policy ever knows.
+    which is as much as any address policy ever knows. A port `Door.TYPED`
+    refuses is refused with this too: it never reached the host either.
+    """
+
+
+class RedirectRefused(FetchRefused):
+    """A host on `Door.TYPED` answered with a redirect, which that door never follows.
+
+    **Raised by the transport, so no caller can walk the hop.** A typed host is
+    checked where it resolves; the host a `Location` names is chosen by whoever
+    answers, so following one would be a request to an address nobody checked
+    at write time. A reply rather than silence: `metadata._FETCH_REPLIES` holds it.
     """
 
 
@@ -374,9 +394,12 @@ _EMBEDDED_V4: Final = (
 
 
 def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
-    """The IPv4 address inside a v6 one, where the prefix carries one."""
-    if address.ipv4_mapped is not None:
-        return address.ipv4_mapped
+    """The IPv4 address inside a v6 one, where the prefix carries one.
+
+    **The mapped form is `_EMBEDDED_V4`'s first prefix, and only there**:
+    `address.ipv4_mapped` answers exactly what that entry does, so a branch
+    for it would be one no test could tell from its absence.
+    """
     for network in _EMBEDDED_V4:
         if address in network:
             return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
@@ -438,10 +461,16 @@ class AddressPolicy:
     somebody typed has no business at any address inside this cluster.
 
     `name` is for the log line, so a refusal says which door refused.
+
+    `every_answer` refuses a name when any one of its answers is outside
+    `admits`, rather than connecting to the answers inside it. A name nobody
+    vouches for that answers both a public and a private address is itself the
+    signal; skipping the private answer would still hand that name a door.
     """
 
     name: str
     admits: frozenset[AddressClass]
+    every_answer: bool = False
 
     def permits(self, address: str) -> bool:
         """Whether this policy will connect to this address.
@@ -473,25 +502,30 @@ HOUSEHOLD_ADDRESSES: Final = AddressPolicy(
     admits=frozenset({AddressClass.LOOPBACK, AddressClass.PRIVATE, AddressClass.PUBLIC}),
 )
 
-#: The policy for a host somebody typed into a settings screen.
+#: The policy for a host on the internet.
 #:
-#: **Public addresses only**, which is #131's own case: a catalogue an admin
-#: names is on the internet, and every other class of address is either this
+#: **Public addresses only**: a cover service or a catalogue an admin names
+#: is on the internet, and every other class of address is either this
 #: pod's own network or a range no catalogue is served from.
 #:
-#: **`covers.py` is the caller.** Every image service on `covers.COVER_HOSTS` is
-#: on the internet, so this is the set exactly. The typed target feature this
-#: constant was written ahead of is still not written; the curated registry that
-#: comes before it is vendored, so its hosts ship with the build and it needs
-#: none of this: pointing that at this policy would refuse a registry entry whose
-#: address is not public, which is a narrowing nobody asked for.
-#:
-#: **It is not the whole of what a typed target needs.** That design also
-#: requires **no redirects at all**, and a client from `pinned_client` still
-#: walks `_walk_hops`'s two same host hops, which is right for a catalogue and
-#: is not what was specified there. Whoever builds the row adds that refusal;
-#: this constant does not carry it.
+#: **Its caller is `covers.py`**: every image service on `covers.COVER_HOSTS` is
+#: on the internet, so this is the set exactly. `Door.TYPED` uses
+#: `TYPED_ADDRESSES` below, and adds what neither constant carries: no redirect
+#: at all and `typed_port`. A registry pick stays on the shipped door, since
+#: its address ships with the build and this policy would refuse one whose
+#: address is not public.
 PUBLIC_ADDRESSES: Final = AddressPolicy(name="public", admits=frozenset({AddressClass.PUBLIC}))
+
+#: The policy of `Door.TYPED`: `PUBLIC_ADDRESSES`, refusing a name unless every
+#: answer is public. **Removing `every_answer` admits a typed name answering
+#: `93.184.216.34` and `10.0.0.1`**: the connection would still go to the
+#: public literal, but a name whose owner can point it inside this cluster is
+#: one whose next answer is a rebinding attempt, and an admin learns that at the
+#: form rather than from a request that happened to pass. `covers.py` keeps the looser
+#: `PUBLIC_ADDRESSES`, since its hosts ship with the build.
+TYPED_ADDRESSES: Final = AddressPolicy(
+    name="typed", admits=frozenset({AddressClass.PUBLIC}), every_answer=True
+)
 
 
 class Resolver(Protocol):
@@ -684,21 +718,197 @@ class Fetched:
 _AGENT: Final = {"user-agent": "endpaper"}
 
 
-def catalogue_client() -> httpx.AsyncClient:
-    """The client every catalogue request is made with.
+class Door(Enum):
+    """Which catalogue client a target's requests go out through.
 
-    **`follow_redirects=False`, and `get` walks the hops itself.** Not because
-    redirects are unnecessary, they are: Open Library answers
-    `/isbn/{isbn}.json` with one, so turning them off outright breaks a source.
-    Because a client that follows them follows them *anywhere*, and the hop is
-    the only place an attacker gets to choose a host here. `covers.py` reached
-    the same shape from the other direction and for the same reason.
-
-    `accept-encoding: identity` is set here rather than per request so that it
-    holds for anything this client is used for. See `_IDENTITY`, and `_AGENT`
-    for why there is a `user-agent` beside it.
+    **`targets.Target.door` derives it from the target's identity type and
+    nothing else**, so no column, flag or archive can make an admin typed host
+    claim the shipped door's same host redirects and unpinned resolution.
+    `admit` turns a door into the only handle a request can be made with.
     """
-    return _client()
+
+    #: The seeded roster, a fork of it, and a registry pick: every address is in
+    #: the build, so the shipped client and its same host hop rule hold.
+    SHIPPED = "shipped"
+    #: A catalogue an admin typed, `targets.AddedCatalogue`: its host is chosen
+    #: at runtime, so its requests are pinned to a public address, on a port
+    #: `typed_port` admits, and follow no redirect.
+    TYPED = "typed"
+
+
+#: The privileged ports `Door.TYPED` still opens: HTTP, HTTPS and Z39.50.
+_TYPED_PRIVILEGED_PORTS: Final = frozenset({80, 443, 210})
+
+
+def typed_port(port: int) -> bool:
+    """Whether `Door.TYPED` may connect to `port`: 80, 443, 210, or 1024 to 65535 (owner, Q216).
+
+    **Every other privileged port is refused** because each is a service that is
+    not a catalogue, mail among them, and a request this server sends to one is a
+    foothold in another protocol. An unusual port above 1023 stays open, because a
+    regional catalogue on one is who a typed catalogue exists for. `docs/security.md`
+    names an egress network policy as the bound outside this one.
+    """
+    return port in _TYPED_PRIVILEGED_PORTS or 1024 <= port <= 65535
+
+
+class AddressFault(StrEnum):
+    """Why `typed_address` refuses a typed SRU address. The values are what an admin is told."""
+
+    UNPARSEABLE = "unparseable"
+    SCHEME = "scheme"
+    CREDENTIALS = "credentials"
+    QUERY = "query"
+    PORT = "port"
+
+
+#: What no typed address may hold anywhere: whitespace, a control character, or
+#: anything outside ASCII. A host name outside ASCII is typed in its punycode form.
+_NOT_IN_AN_ADDRESS: Final = re.compile(r"[^\x21-\x7e]")
+
+
+def typed_address(url: str) -> AddressFault | None:
+    """What is wrong with `url` as a typed SRU catalogue's address, or None.
+
+    **Text only; it asks nothing of the network.** Where the host resolves is
+    `Admitted.literal`'s question at write time and `PinnedTransport`'s on every
+    request. Refused: a scheme other than http or https; any userinfo, since
+    `https://catalogue.dnb.de@evil.test/sru` reaches `evil.test`; any query or
+    fragment, since the door builds the query from the row's index and a typed
+    one would be a second, unchecked spelling of it; a port `typed_port` refuses;
+    and a string `urlsplit` and httpx read as different hosts.
+    """
+    if _NOT_IN_AN_ADDRESS.search(url):
+        return AddressFault.UNPARSEABLE
+    try:
+        parts = urlsplit(url)
+        parsed = httpx.URL(url)
+        parts.port  # noqa: B018  # a port out of range or not a number raises only when read
+    except ValueError, httpx.InvalidURL:
+        return AddressFault.UNPARSEABLE
+    return _fault_in(url, parts, parsed)
+
+
+def _fault_in(url: str, parts: SplitResult, parsed: httpx.URL) -> AddressFault | None:
+    """`typed_address`'s checks on an address that parsed, the first that fails."""
+    # `raw_host`, the punycode form `PinnedTransport` resolves, and not `host`,
+    # which httpx decodes to unicode: compared with that, every punycode name
+    # `_NOT_IN_AN_ADDRESS` tells an admin to type reads as a disagreement.
+    checks = (
+        (parts.scheme in ("http", "https"), AddressFault.SCHEME),
+        ("@" not in parts.netloc, AddressFault.CREDENTIALS),
+        ("?" not in url and "#" not in url, AddressFault.QUERY),
+        (
+            bool(parts.hostname) and parsed.raw_host == (parts.hostname or "").encode(),
+            AddressFault.UNPARSEABLE,
+        ),
+        (typed_port(_port(parsed)), AddressFault.PORT),
+    )
+    return next((fault for holds, fault in checks if not holds), None)
+
+
+class Admitted:
+    """A door's leave to reach a catalogue, and the catalogue door's source of a client.
+
+    **`admit` is how a catalogue request reaches the door**: `async with
+    fetch.admit(door) as client`, `admit(door).get_once(...)`, and
+    `z3950.association`, which takes an `Admitted` and asks it for the address
+    to connect to. For Z39.50 that is structural: there is no address without
+    one. For HTTP it is not: `pinned_client` is public for `covers.py`, `get`
+    takes any client, and what keeps a module from building its own is the
+    rule in `tests/test_fetch.py` over httpx constructions, a text guard.
+    What a caller chooses is the door it names: a target names its own,
+    `targets.Target.door`, and a target sent through `Door.SHIPPED` instead is
+    seen by no check here. `tests/test_fetch.py` counts the sites naming
+    `Door.SHIPPED` per module, so a new one fails until somebody has read it.
+
+    One client per `async with`, closed on the way out; entering a second while
+    one is open is refused, since it would replace the first.
+    """
+
+    __slots__ = ("_open", "_resolver", "door")
+
+    def __init__(self, door: Door, resolver: Resolver | None) -> None:
+        self.door = door
+        self._resolver = resolver
+        self._open: httpx.AsyncClient | None = None
+
+    def _resolving(self) -> Resolver:
+        # Read at call time rather than bound as a default, so a resolver a
+        # test puts in place of `system_resolver` reaches every typed request.
+        return self._resolver or system_resolver
+
+    def _new_client(self) -> httpx.AsyncClient:
+        match self.door:
+            case Door.SHIPPED:
+                return _client()
+            case Door.TYPED:
+                transport = PinnedTransport(
+                    TYPED_ADDRESSES, resolver=self._resolving(), follows=False, ports=typed_port
+                )
+                return _client(transport=transport, trust_env=False)
+            case _:
+                assert_never(self.door)
+
+    async def __aenter__(self) -> httpx.AsyncClient:
+        if self._open is not None:
+            raise RuntimeError("this admission's client is already open")
+        self._open = self._new_client()
+        return await self._open.__aenter__()
+
+    async def __aexit__(self, *exc_info: Any) -> None:
+        client, self._open = self._open, None
+        if client is not None:
+            await client.__aexit__(*exc_info)
+
+    async def get_once(
+        self,
+        url: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        limit: int | None = None,
+        deadline: float | None = None,
+        credential: Credential | None = None,
+    ) -> Fetched:
+        """One bounded GET through this door, with a client of its own. See `get`."""
+        async with self._new_client() as client:
+            return await get(
+                client, url, params=params, limit=limit, deadline=deadline, credential=credential
+            )
+
+    async def literal(self, host: str, port: int) -> str:
+        """The address a transport with no httpx client connects to for `host`.
+
+        Shipped: `host` itself, resolved by whoever connects, since a shipped host
+        is in the build. Typed: resolved here once, every answer classified under
+        `TYPED_ADDRESSES`, and the first one returned, so what is connected to is
+        what was classified (`z3950.pinned`). Raises `AddressRefused` for a port
+        `typed_port` refuses or any answer that is not public, and
+        `httpx.ConnectError` for a name nobody answers for.
+        """
+        if self.door is Door.SHIPPED:
+            return host
+        _refuse_a_port(host, port, typed_port)
+        return (await _admitted(TYPED_ADDRESSES, self._resolving(), host, port))[0]
+
+
+def admit(door: Door, *, resolver: Resolver | None = None) -> Admitted:
+    """The handle every SRU and Z39.50 request through `door` is made with.
+
+    `resolver` is for a test; left out, a typed request asks `system_resolver`.
+    """
+    return Admitted(door, resolver)
+
+
+def _refuse_a_port(name: str, port: int, ports: Callable[[int], bool]) -> None:
+    if not ports(port):
+        logger.warning(
+            "Refused %s: port %d is not one this door opens",
+            name[:200],
+            port,
+            extra=logs.event("outbound_request.refused", reason="port", host=name[:200], port=port),
+        )
+        raise AddressRefused(f"{name[:200]} on port {port} is not a port this server will connect to")
 
 
 class PinnedTransport(httpx.AsyncBaseTransport):
@@ -753,13 +963,15 @@ class PinnedTransport(httpx.AsyncBaseTransport):
       The alternative, refusing the whole answer, refuses a household server
       whose name also carries a link local address, which mDNS routinely gives
       one.
-    * **Anything about the response.** The bytes are `get`'s problem: the cap,
-      the deadline and the hop guard are unchanged and still do all of that.
-    * **`z3950.py`, which is not HTTP at all** and so is not wired to this. It
-      reaches hosts this build ships rather than hosts somebody typed, which is
-      why that is a gap and not a hole. `covers.py` **is** wired to this now,
-      through `_client`, and keeps its own read loop and its own host allowlist
-      for the reason the module docstring gives.
+    * **Anything about the response but its status.** The bytes are `get`'s
+      problem: the cap, the deadline and the hop guard are unchanged and still
+      do all of that. With `follows=False`, which is `Door.TYPED`, a redirect is
+      refused here with `RedirectRefused`, so the hop never reaches `_walk_hops`.
+    * **`z3950.py`, which is not HTTP at all** and so is not wired to this. A
+      typed Z39.50 target is pinned through `Admitted.literal` instead, which
+      shares `_admitted` with this. `covers.py` **is** wired to this, through
+      `_client`, and keeps its own read loop and its own host allowlist for the
+      reason the module docstring gives.
     * **A proxy.** An egress proxy would take the connection out of this
       transport's hands entirely, which is why `pinned_client` refuses to read
       one from the environment. A deployment that needs one needs this decision
@@ -772,19 +984,42 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         *,
         resolver: Resolver = system_resolver,
         inner: Callable[[], httpx.AsyncBaseTransport] = httpx.AsyncHTTPTransport,
+        follows: bool = True,
+        ports: Callable[[int], bool] | None = None,
     ) -> None:
         self._policy = policy
         self._resolve = resolver
         self._inner_factory = inner
         self._inner: dict[str, httpx.AsyncBaseTransport] = {}
+        #: False on `Door.TYPED`: a redirect is refused rather than handed back.
+        self._follows = follows
+        #: The ports this door opens, or None for every port.
+        self._ports = ports
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         # The punycode form, not `url.host`, which is the unicode one: it is
         # what goes on the wire as `Host`, what a certificate is checked
         # against, and what the resolver is asked about.
         name = request.url.raw_host.decode("ascii")
+        port = _port(request.url)
+        if self._ports is not None:
+            _refuse_a_port(name, port, self._ports)
         # Refused before a pool is opened for the name, rather than after.
-        addresses = await self._admitted(name, _port(request.url))
+        addresses = await _admitted(self._policy, self._resolve, name, port)
+        response = await self._sent(request, name, addresses)
+        if not self._follows and httpx.codes.is_redirect(response.status_code):
+            await response.aclose()
+            logger.warning(
+                "Refused a redirect from %s on a door that follows none",
+                name[:200],
+                extra=logs.event("outbound_request.refused", reason="redirect", host=name[:200]),
+            )
+            shown = _shown(str(request.url))
+            raise RedirectRefused(f"{shown} answered with a redirect, which is not followed")
+        return response
+
+    async def _sent(self, request: httpx.Request, name: str, addresses: tuple[str, ...]) -> httpx.Response:
+        """The request, made to each admitted address in turn until one connects."""
         transport = self._transport_for(name)
 
         # **Only a connect failure moves on**, and that is pinned by
@@ -818,7 +1053,12 @@ class PinnedTransport(httpx.AsyncBaseTransport):
             try:
                 return await transport.handle_async_request(self._pinned(request, name, address))
             except httpx.ConnectError, httpx.ConnectTimeout:
-                logger.info("%s did not answer at %s, trying the next", name, address)
+                logger.info(
+                    "%s did not answer at %s, trying the next",
+                    name,
+                    address,
+                    extra=logs.event("outbound_request.address_skipped", host=name, ip=address),
+                )
         return await transport.handle_async_request(self._pinned(request, name, addresses[-1]))
 
     def _pinned(self, request: httpx.Request, name: str, address: str) -> httpx.Request:
@@ -840,56 +1080,6 @@ class PinnedTransport(httpx.AsyncBaseTransport):
             extensions={**request.extensions, "sni_hostname": name},
         )
 
-    async def _admitted(self, name: str, port: int) -> tuple[str, ...]:
-        """The addresses this request may be made to, in order. Refuses if none.
-
-        **Resolved here and nowhere else.** What this returns goes into the URL
-        as a literal, and httpcore resolves a literal to itself, so the answer
-        classified is the answer connected to.
-        """
-        try:
-            ipaddress.ip_address(name)
-        except ValueError:
-            candidates = await self._lookup(name, port)
-        else:
-            # A literal reaches no resolver, in this transport or in httpcore,
-            # so it is classified as it stands. Without this arm every literal
-            # address would go to `getaddrinfo`, which answers it back, at the
-            # cost of a syscall and of a code path that is not the one read.
-            candidates = (name,)
-
-        admitted = tuple(address for address in candidates if self._policy.permits(address))
-        if not admitted:
-            logger.warning(
-                "Refused %s under the %s address policy: %s",
-                name,
-                self._policy.name,
-                ", ".join(candidates) or "no address",
-            )
-            raise AddressRefused(f"{name[:200]} answers at no address this server will connect to")
-        return admitted
-
-    async def _lookup(self, name: str, port: int) -> tuple[str, ...]:
-        """The resolver's answer, with a lookup failure kept inside `httpx`.
-
-        **`OSError` is caught because `socket.gaierror` is not an
-        `httpx.HTTPError`.** Resolution used to happen inside
-        `httpx.AsyncHTTPTransport`, under `map_httpcore_exceptions`, which
-        turned a name that does not resolve into a `ConnectError`; doing it here
-        moved it outside every handler in this tree, so a typo in a settings
-        field became a 500 rather than "that server did not answer". Same shape
-        as the `UnicodeError` `_walk_hops` records, and found the same way.
-
-        Raised as the error httpx itself would have raised, so a lookup failure
-        stays distinguishable from a refusal: `AddressRefused` means an admin's
-        address is one this door will not open, and this means nobody answered
-        for the name.
-        """
-        try:
-            return tuple(await self._resolve(name, port))
-        except OSError as unresolvable:
-            raise httpx.ConnectError(f"{name[:200]} could not be resolved") from unresolvable
-
     def _transport_for(self, name: str) -> httpx.AsyncBaseTransport:
         """The pool for one server name. See the class docstring for why per name."""
         transport = self._inner.get(name)
@@ -903,10 +1093,76 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         self._inner.clear()
 
 
+async def _admitted(policy: AddressPolicy, resolver: Resolver, name: str, port: int) -> tuple[str, ...]:
+    """The addresses this request may be made to, in order. Refuses if none,
+    and under a policy with `every_answer`, if any answer is refused.
+
+    **Resolved here and nowhere else**, for `PinnedTransport` and for
+    `Admitted.literal`. What this returns goes into the URL as a literal, and
+    httpcore resolves a literal to itself, so the answer
+    classified is the answer connected to.
+    """
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        candidates = await _lookup(resolver, name, port)
+    else:
+        # A literal reaches no resolver, in this transport or in httpcore,
+        # so it is classified as it stands. Without this arm every literal
+        # address would go to `getaddrinfo`, which answers it back, at the
+        # cost of a syscall and of a code path that is not the one read.
+        candidates = (name,)
+
+    admitted = tuple(address for address in candidates if policy.permits(address))
+    if not admitted or (policy.every_answer and len(admitted) < len(candidates)):
+        logger.warning(
+            "Refused %s under the %s address policy: %s",
+            name,
+            policy.name,
+            ", ".join(candidates) or "no address",
+            extra=logs.event(
+                "outbound_request.refused",
+                reason="address",
+                host=name,
+                policy=policy.name,
+                ips=list(candidates),
+            ),
+        )
+        raise AddressRefused(f"{name[:200]} answers at an address this server will not connect to")
+    return admitted
+
+
+async def _lookup(resolver: Resolver, name: str, port: int) -> tuple[str, ...]:
+    """The resolver's answer, with a lookup failure kept inside `httpx`.
+
+    **`OSError` is caught because `socket.gaierror` is not an
+    `httpx.HTTPError`.** Resolution used to happen inside
+    `httpx.AsyncHTTPTransport`, under `map_httpcore_exceptions`, which
+    turned a name that does not resolve into a `ConnectError`; doing it here
+    moved it outside every handler in this tree, so a typo in a settings
+    field became a 500 rather than "that server did not answer". Same shape
+    as the `UnicodeError` `_walk_hops` records, and found the same way.
+
+    Raised as the error httpx itself would have raised, so a lookup failure
+    stays distinguishable from a refusal: `AddressRefused` means an admin's
+    address is one this door will not open, and this means nobody answered
+    for the name.
+    """
+    try:
+        return tuple(await resolver(name, port))
+    except OSError as unresolvable:
+        raise httpx.ConnectError(f"{name[:200]} could not be resolved") from unresolvable
+    except UnicodeError as unencodable:
+        # A name with an empty label or one over 63 characters passes every
+        # text rule and fails only here, as IDNA encoding inside `getaddrinfo`:
+        # a `ValueError`, which no caller catches, so the add form answered 500.
+        raise httpx.ConnectError(f"{name[:200]} is not a name that can be looked up") from unencodable
+
+
 def pinned_client(policy: AddressPolicy, *, resolver: Resolver = system_resolver) -> httpx.AsyncClient:
     """A catalogue client that resolves, refuses by address class, and pins.
 
-    Every bound `catalogue_client` carries, plus `PinnedTransport`. Use it for a
+    Every bound the shipped door's client carries, plus `PinnedTransport`. Use it for a
     door whose host is configuration rather than a module constant.
 
     **`trust_env=False`, and it is the difference between a pin and a
@@ -931,7 +1187,7 @@ def pinned_client(policy: AddressPolicy, *, resolver: Resolver = system_resolver
     the behaviour, which is a guard on an implementation detail of httpx.
 
     **This says nothing about the app's other outbound doors.**
-    `catalogue_client` trusts the environment, so the seventeen seeded catalogues
+    The shipped door's client trusts the environment, so the seeded catalogues
     still honour a proxy variable, which is the right answer for a host that is
     a module constant.
     """
@@ -964,14 +1220,15 @@ def _port(url: httpx.URL) -> int:
 
 
 def _shown(url: str) -> str:
-    """A URL as a log line or an error message may name it: no query, no fragment, 200 characters.
+    """A URL as an error message may name it: no login, no query, no fragment, 200 characters.
 
-    **The query is where a credential rides**, the Google Books key among them, so a
-    `Location` echoing the request's query would otherwise put the key in the log and in
-    an exception message a caller logs again. Split with `urlsplit`, which is string
-    handling only and asks nothing of the host.
+    **The query and the login are where a credential rides**, the Google Books key or an
+    OPDS feed's `?apikey=` among them, and a caller logs the message again. Split with
+    `urlsplit`, which is string handling only and asks nothing of the host. A log record
+    names the host alone, through `logs.host`: a path can carry what a member asked for.
     """
-    return urlsplit(url)._replace(query="", fragment="").geturl()[:200]
+    parts = urlsplit(url)
+    return parts._replace(netloc=parts.netloc.rpartition("@")[2], query="", fragment="").geturl()[:200]
 
 
 def _same_host_hop(response: httpx.Response) -> str:
@@ -995,7 +1252,10 @@ def _same_host_hop(response: httpx.Response) -> str:
         logger.warning(
             "Refused a catalogue redirect off %s to %s",
             here.host,
-            _shown(str(there)),
+            there.host,
+            extra=logs.event(
+                "outbound_request.refused", reason="off_host", host=here.host, to_host=there.host
+            ),
         )
         raise RedirectedOffHost(f"{here.host} tried to redirect to {_shown(str(there))}")
     return str(there)
@@ -1009,15 +1269,22 @@ async def _read_capped(response: httpx.Response, url: str, cap: int) -> Fetched:
     """
     encoding = response.headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity"):
-        raise UnrequestedEncoding(f"{url[:200]} answered with {encoding!r}")
+        raise UnrequestedEncoding(f"{_shown(url)} answered with {encoding!r}")
 
     total = 0
     chunks: list[bytes] = []
     async for chunk in response.aiter_raw():
         total += len(chunk)
         if total > cap:
-            logger.warning("Refused a catalogue answer over %d bytes: %s", cap, url[:200])
-            raise ResponseTooLarge(f"{url[:200]} answered with more than {cap} bytes")
+            logger.warning(
+                "Refused a catalogue answer over %d bytes from %s",
+                cap,
+                logs.host(url),
+                extra=logs.event(
+                    "outbound_request.refused", reason="too_large", host=logs.host(url), cap=cap
+                ),
+            )
+            raise ResponseTooLarge(f"{_shown(url)} answered with more than {cap} bytes")
         chunks.append(chunk)
     return Fetched(response.status_code, b"".join(chunks), response.charset_encoding)
 
@@ -1098,10 +1365,14 @@ async def _walk_hops(
             # Wrapping `httpx.URL(...)` in `_same_host_hop` does **not** fix
             # this: `URL()` constructs fine and `.host` is what raises, by which
             # point `stream` has already raised. Measured both ways.
-            logger.warning("Refused a catalogue redirect with an unusable host: %s", _shown(target))
+            logger.warning(
+                "Refused a catalogue redirect from %s naming an unusable host",
+                logs.host(url),
+                extra=logs.event("outbound_request.refused", reason="unusable_host", host=logs.host(url)),
+            )
             raise RedirectedOffHost(f"{_shown(target)} sent a Location naming an unusable host") from error
 
-    raise TooManyRedirects(f"{url[:200]} redirected more than {MAX_REDIRECTS} times")
+    raise TooManyRedirects(f"{_shown(url)} redirected more than {MAX_REDIRECTS} times")
 
 
 async def get(
@@ -1152,7 +1423,7 @@ async def get(
     ends = in_(TIMEOUT_SECONDS) if deadline is None else deadline
     remaining = left(ends)
     if remaining <= 0:
-        raise DeadlineExceeded(f"{url[:200]} ran out of time before answering")
+        raise DeadlineExceeded(f"{_shown(url)} ran out of time before answering")
 
     try:
         async with asyncio.timeout(remaining):
@@ -1160,7 +1431,7 @@ async def get(
     except TimeoutError:
         # `from None`: the cancellation is machinery, and every caller catches
         # `httpx.HTTPError` rather than reading a chain.
-        raise DeadlineExceeded(f"{url[:200]} was still sending at the deadline") from None
+        raise DeadlineExceeded(f"{_shown(url)} was still sending at the deadline") from None
 
 
 async def get_once(
@@ -1170,14 +1441,164 @@ async def get_once(
     limit: int | None = None,
     deadline: float | None = None,
     credential: Credential | None = None,
+    door: Door,
 ) -> Fetched:
-    """One bounded GET, with a client of its own."""
-    async with catalogue_client() as client:
-        return await get(
-            client,
-            url,
-            params=params,
-            limit=limit,
-            deadline=deadline,
-            credential=credential,
-        )
+    """`admit(door).get_once(...)`: one bounded GET, with a client of its own.
+
+    **A catalogue target passes its own `targets.Target.door`**, so a typed one
+    goes out pinned and following no redirect. **`door` has no default**, so
+    a caller whose host is a module constant names `Door.SHIPPED`, and a new call
+    for a target that forgets its own door is a type error rather than a typed
+    host riding the shipped client.
+    """
+    return await admit(door).get_once(
+        url, params=params, limit=limit, deadline=deadline, credential=credential
+    )
+
+
+async def send(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    params: Mapping[str, str] | None = None,
+    body: Any = None,
+    credential: Credential | None = None,
+    limit: int | None = None,
+    deadline: float | None = None,
+) -> Fetched:
+    """One request of any method, `body` sent as JSON, bounded as `get` bounds a GET.
+
+    For a door that writes as well as reads, `lcp.py`'s. **A redirect is
+    answered as it came, never followed**: following would repeat a write, and
+    the request carries a login. Its status is the caller's to refuse.
+    `credential` is asked for the one hop there is, as `_walk_hops` asks it.
+    """
+    cap = MAX_RESPONSE_BYTES if limit is None else limit
+    remaining = left(in_(TIMEOUT_SECONDS) if deadline is None else deadline)
+    if remaining <= 0:
+        raise DeadlineExceeded(f"{_shown(url)} ran out of time before answering")
+    headers = credential.header_for(url) if credential is not None else {}
+    try:
+        async with (
+            asyncio.timeout(remaining),
+            client.stream(method, url, params=params, json=body, headers=headers) as response,
+        ):
+            return await _read_capped(response, _shown(url), cap)
+    except TimeoutError:
+        raise DeadlineExceeded(f"{_shown(url)} was still sending at the deadline") from None
+    except UnicodeError as error:
+        # A malformed `Location` raises inside `stream` even unfollowed: see `_walk_hops`.
+        raise RedirectedOffHost(f"{_shown(url)} sent a Location naming an unusable host") from error
+
+
+# ── A published file, to disk ────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class Downloaded:
+    """What `download` wrote: its length, and the `Last-Modified` it was sent with."""
+
+    length: int
+    last_modified: str | None
+
+
+def _https_hop(response: httpx.Response) -> str:
+    """The URL of the next hop of a download, if it stays on https. Raises if it does not.
+
+    **Any host, unlike `_same_host_hop`**, because the one release this was
+    written for leaves its host: measured 2026-11-20, `id.loc.gov` answers its
+    LCSH release with a 303 to `lds-downloads.s3.amazonaws.com`. A download's
+    first URL is shipped configuration rather than anybody's input, so a hop is
+    chosen by the publisher, and what it may not do is move the bytes onto a
+    channel somebody on the path can rewrite: nothing else checks them but the
+    gzip CRC, which whoever writes the stream also writes.
+
+    **Nor is a hop held to a public address**: `download` uses `_client`, not
+    `pinned_client`, so a compromised publisher could aim one at an https
+    service inside the cluster. Accepted because the first URL is shipped
+    configuration; what comes back must still survive gzip and conversion,
+    and only `_shown` of the URL reaches an error.
+    """
+    location = response.headers.get("location")
+    if not location:
+        raise RedirectedOffHost("A redirect carried no Location header")
+    there = httpx.URL(urljoin(str(response.request.url), location))
+    if there.scheme != "https":
+        raise RedirectedOffHost(f"{response.request.url.host} tried to redirect to {_shown(str(there))}")
+    return str(there)
+
+
+def _declared_length(response: httpx.Response) -> int | None:
+    raw = response.headers.get("content-length", "")
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+async def _write_capped(
+    response: httpx.Response, out: BinaryIO, cap: int, progress: Callable[[int, int | None], None]
+) -> int:
+    """`_read_capped` to a file: raw bytes, refused the moment they pass `cap`."""
+    encoding = response.headers.get("content-encoding", "").strip().lower()
+    if encoding not in ("", "identity"):
+        raise UnrequestedEncoding(f"{_shown(str(response.request.url))} answered with {encoding!r}")
+    declared = _declared_length(response)
+    total = 0
+    async for chunk in response.aiter_raw():
+        total += len(chunk)
+        if total > cap:
+            raise ResponseTooLarge(f"{_shown(str(response.request.url))} answered with more than {cap} bytes")
+        out.write(chunk)
+        progress(total, declared)
+    return total
+
+
+async def _download_hops(
+    client: httpx.AsyncClient, url: str, out: BinaryIO, cap: int, progress: Callable[[int, int | None], None]
+) -> Downloaded:
+    """`_walk_hops` for a download: the hop rule is `_https_hop`, and only a 200 is written."""
+    target = url
+    for _ in range(MAX_REDIRECTS + 1):
+        try:
+            async with client.stream("GET", target) as response:
+                if response.is_redirect:
+                    target = _https_hop(response)
+                    continue
+                if response.status_code != httpx.codes.OK:
+                    raise FetchRefused(f"{_shown(target)} answered {response.status_code}")
+                length = await _write_capped(response, out, cap, progress)
+                return Downloaded(length, response.headers.get("last-modified"))
+        except UnicodeError as error:
+            # A `Location` naming an unusable host raises inside `stream`, for
+            # the reason at the same arm in `_walk_hops`.
+            raise RedirectedOffHost(f"{_shown(target)} sent a Location naming an unusable host") from error
+    raise TooManyRedirects(f"{_shown(url)} redirected more than {MAX_REDIRECTS} times")
+
+
+async def download(
+    url: str,
+    path: Path,
+    *,
+    limit: int,
+    seconds: float,
+    progress: Callable[[int, int | None], None] = lambda _done, _total: None,
+) -> Downloaded:
+    """GET a published file over https into `path`, bounded the way `get` is.
+
+    At most `limit` bytes counted raw, at most `MAX_REDIRECTS` hops, every one
+    of them https (`_https_hop`), and all of it inside `seconds`. `progress` is
+    told the bytes so far and the length the answer declared, or None.
+
+    **To a file and not into memory**, which is the whole difference from `get`:
+    a subject vocabulary's release is tens of megabytes compressed, past
+    `MAX_RESPONSE_BYTES` by an order of magnitude and past what a pod limited to
+    512Mi should hold as one `bytes`. **The deadline is the whole download's**,
+    by the `asyncio.timeout` `get` measured, so a source that trickles a byte
+    just inside each read's timeout is still stopped. What `path` holds after a
+    refusal is the caller's to remove.
+    """
+    try:
+        async with asyncio.timeout(seconds), _client() as client:
+            with path.open("wb") as out:
+                return await _download_hops(client, url, out, limit, progress)
+    except TimeoutError:
+        raise DeadlineExceeded(f"{_shown(url)} was still sending after {seconds} seconds") from None

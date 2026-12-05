@@ -3,6 +3,7 @@
 import { waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { OverdueSender } from "../../../src/api/generated/model";
 import { useOverdue } from "../../../src/pages/OverduePage/hooks";
 import { makeBook, makeLoan, makeLoanPage, resetIds } from "../../factories";
 import { mockApi, renderHookWithProviders, type MockApi } from "../../utils";
@@ -44,6 +45,27 @@ describe("the channel record has three states, not one nullable list", () => {
         channels: [],
       }),
     );
+  });
+
+  it("lists only the channels that chase an overdue loan, never the pickup or due soon notices", async () => {
+    api.on("/api/settings/sender-health", {
+      body: [
+        { sender: OverdueSender.email, sent: true },
+        { sender: OverdueSender.pickup_ready, sent: true },
+        { sender: OverdueSender.pickup_lapsing, sent: true },
+        { sender: OverdueSender.due_soon, sent: true },
+        { sender: OverdueSender.patron_mail, sent: true },
+      ],
+    });
+    const { result } = renderHookWithProviders(() => useOverdue());
+
+    await waitFor(() =>
+      expect(result.current.channels).toMatchObject({ state: "channels" }),
+    );
+    const record = result.current.channels;
+    expect(
+      record.state === "channels" && record.channels.map((c) => c.sender),
+    ).toEqual([OverdueSender.email, OverdueSender.patron_mail]);
   });
 
   it("is unreadable when the request failed for a reason that is not a refusal", async () => {

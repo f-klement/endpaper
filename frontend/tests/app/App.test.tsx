@@ -1,7 +1,18 @@
 /** Tests for src/app/App.tsx: the session gate and route table. */
 
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+import type { QueryClient } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 
 import { AuthMode } from "../../src/api/generated/model";
 import App from "../../src/app/App";
@@ -9,8 +20,20 @@ import { BAR_OFFSET } from "../../src/app/components/NavBar";
 import { createTestQueryClient, mockApi, signIn, type MockApi } from "../utils";
 import { SETTINGS_ROUTES } from "../../src/pages/SettingsPage/types";
 import { makeBookPage, makeStats, makeUser, resetIds } from "../factories";
+import { stationPreference } from "../../src/lib/station";
+import { lecternPreference } from "../../src/lib/visit";
+import { setLecternToken } from "../../src/api/mutator";
+import { loadLazyImportsOf } from "../lazyImports";
 
 let api: MockApi;
+
+// The station and every page but Home load on demand: loaded here, before the
+// first test, rather than inside a `findBy` budget (`tests/lazyImports.ts`).
+// **Its own budget, because it is a cold transform of every page and asserts
+// nothing**: on a starved node it ran past the ten second hook default, red
+// with no test run. A slow load is no defect this file is here to catch.
+const WARMING = 60_000;
+beforeAll(() => loadLazyImportsOf("app/App.tsx"), WARMING);
 
 beforeEach(() => {
   resetIds();
@@ -36,10 +59,17 @@ beforeEach(() => {
   window.history.pushState({}, "", "/");
 });
 
+/**
+ * The App of the current module registry. `renderFreshApp` resets the
+ * registry, and an App imported before that would load its lazy pages as
+ * second copies, whose `useTranslation` finds no provider from the first.
+ */
+let CurrentApp = App;
+
 function renderApp() {
   // App owns its own router and providers, so it is rendered directly rather
   // than through renderWithProviders, which would nest a second router.
-  return render(<App queryClient={createTestQueryClient()} />);
+  return render(<CurrentApp queryClient={createTestQueryClient()} />);
 }
 
 describe("App", () => {
@@ -86,6 +116,56 @@ describe("App", () => {
     await screen.findByRole("heading", { name: /Catalogue/ });
 
     expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it("opens the patron join page without an account", async () => {
+    // The second hole in the session gate: a patron arrives signed out, and
+    // the page signs nobody in.
+    window.history.pushState({}, "", "/patron/join");
+    renderApp();
+
+    expect(
+      await screen.findByRole("heading", { name: "Open your library account" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Sign In" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it("opens the reset page without an account", async () => {
+    window.history.pushState({}, "", "/patron/reset");
+    renderApp();
+
+    expect(
+      await screen.findByRole("heading", { name: "Set a new password" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Sign In" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it("opens a patron's own page at /patron, with no member login", async () => {
+    window.history.pushState({}, "", "/patron");
+    renderApp();
+
+    expect(
+      await screen.findByRole("heading", { name: "Your library account" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Sign In" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it("opens the patron's page at /patron/ too", async () => {
+    window.history.pushState({}, "", "/patron/");
+    renderApp();
+
+    expect(
+      await screen.findByRole("heading", { name: "Your library account" }),
+    ).toBeInTheDocument();
   });
 
   it("still sends every other signed out path to the login page", async () => {
@@ -165,6 +245,62 @@ describe("App", () => {
   });
 });
 
+describe("the first run gate", () => {
+  it("draws the first run for an admin while nobody has chosen", async () => {
+    api.on(/\/api\/settings$/, { body: { setup_pending: true } });
+    signIn(makeUser({ username: "kim", is_admin: true }));
+    renderApp();
+
+    expect(
+      await screen.findByRole("heading", { name: "Set up this installation" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: /Library/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("draws the app for an admin once a choice is stored", async () => {
+    api.on(/\/api\/settings$/, { body: { setup_pending: false } });
+    signIn(makeUser({ username: "kim", is_admin: true }));
+    renderApp();
+
+    expect(
+      await screen.findByRole("heading", { name: /Library/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Set up this installation" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("never draws it for a member, and asks nothing to decide", async () => {
+    api.on(/\/api\/settings$/, { body: { setup_pending: true } });
+    signIn(makeUser({ username: "kim" }));
+    renderApp();
+
+    await screen.findByRole("heading", { name: /Library/ });
+    expect(
+      screen.queryByRole("heading", { name: "Set up this installation" }),
+    ).not.toBeInTheDocument();
+    expect(
+      api.calls.filter((call) => call.url.endsWith("/api/settings")),
+    ).toEqual([]);
+  });
+
+  it("asks nothing on a Lectern, which reads the catalogue signed out", async () => {
+    api.on(/\/api\/settings$/, { status: 401, body: { detail: "no" } });
+    api.on(/\/api\/public\/books/, {
+      body: { items: [], total: 0, page: 1, page_size: 24 },
+    });
+    window.history.pushState({}, "", "/catalogue");
+    renderApp();
+
+    await screen.findByRole("heading", { name: /Catalogue/ });
+    expect(
+      api.calls.filter((call) => call.url.endsWith("/api/settings")),
+    ).toEqual([]);
+  });
+});
+
 describe("App under proxy auth", () => {
   beforeEach(() => {
     api.on("/auth/config", {
@@ -209,6 +345,15 @@ describe("App under proxy auth", () => {
     // it passed in. What was wrong was where `AppRoutes` reads the identity,
     // and under proxy that is `me.data`.
     api.on("/auth/me", { body: makeUser({ username: "kim", is_admin: true }) });
+    // In library mode, since one screen is listed only there: "every settings
+    // screen" is the whole table only where every entry can be offered.
+    api.on("/api/settings/features", {
+      body: {
+        default_locale: "en",
+        goodreads_lookup_enabled: false,
+        library_mode: true,
+      },
+    });
     window.history.pushState({}, "", "/settings");
     renderApp();
 
@@ -216,6 +361,9 @@ describe("App under proxy auth", () => {
     // Scoped to the index's own nav: the whole app is rendered here, so the
     // bar's links are on the page too.
     const index = screen.getByRole("navigation", { name: "Settings" });
+    // The library only entry waits on the flags, which arrive after the
+    // heading.
+    await within(index).findByRole("link", { name: /Welcome screen/ });
     expect(
       within(index)
         .getAllByRole("link")
@@ -288,9 +436,13 @@ describe("a session that ended at the reverse proxy", () => {
    */
   async function renderFreshApp(queryClient = createTestQueryClient()) {
     vi.resetModules();
-    const { default: FreshApp } = await import("../../src/app/App");
-    return render(<FreshApp queryClient={queryClient} />);
+    ({ default: CurrentApp } = await import("../../src/app/App"));
+    return render(<CurrentApp queryClient={queryClient} />);
   }
+
+  // The registry is left reset, so warm the copies a later test's `CurrentApp`
+  // will load, as the file's `beforeAll` warmed the first.
+  afterAll(() => loadLazyImportsOf("app/App.tsx"), WARMING);
 
   /** What an expired portal cookie does to every request, not just the API. */
   function expireEverything() {
@@ -378,5 +530,352 @@ describe("a session that ended at the reverse proxy", () => {
 
     await screen.findByRole("heading", { name: "Your session ended" });
     expect(fetched()).toEqual([]);
+  });
+});
+
+describe("a scanning station", () => {
+  it("whose token stopped working says so rather than offering a login form", async () => {
+    stationPreference.write("Shelf");
+    renderApp();
+
+    expect(await screen.findByText(/no longer works/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Sign In" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("that is joined draws its own screen, with the catalogue in the building at /catalogue", async () => {
+    signIn(makeUser({ username: "kim" }));
+    stationPreference.write("Shelf");
+    api.on(/\/api\/visit\/books/, {
+      body: { items: [], total: 0, page: 1, page_size: 24 },
+    });
+    window.history.pushState({}, "", "/catalogue");
+    renderApp();
+
+    expect(
+      await screen.findByText("Scanning station: Shelf"),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("This catalogue has nothing in it yet."),
+    ).toBeInTheDocument();
+    expect(api.lastCall(/\/api\/public\/books/)).toBeUndefined();
+  });
+
+  it("acting for an admin is never asked to set up, and never asks the settings it may not read", async () => {
+    // A station token answers 401 off its own routes, and a 401 signs the
+    // browser out: asking here would end the station.
+    api.on(/\/api\/settings$/, { status: 401, body: { detail: "no" } });
+    signIn(makeUser({ username: "kim", is_admin: true }));
+    stationPreference.write("Shelf");
+    renderApp();
+
+    expect(
+      await screen.findByText("Scanning station: Shelf"),
+    ).toBeInTheDocument();
+    expect(
+      api.calls.filter((call) => call.url.endsWith("/api/settings")),
+    ).toEqual([]);
+  });
+
+  it("spends a code opened on it rather than leaving it in the address", async () => {
+    signIn(makeUser({ username: "kim" }));
+    stationPreference.write("Shelf");
+    api.on(
+      "/api/stations/redeem",
+      { status: 403, body: { detail: "no" } },
+      "POST",
+    );
+    window.history.pushState({}, "", "/enrol#s3cret");
+    renderApp();
+
+    expect(
+      await screen.findByText(/This code does not join a station/),
+    ).toBeInTheDocument();
+    expect(window.location.hash).toBe("");
+  });
+});
+
+/** The reads a Lectern makes that need no token, so cannot end its pass. */
+const PUBLIC_READS = new Set([
+  "/api/settings/features",
+  "/api/welcome",
+  "/api/library/public",
+  "/api/library/legal/public",
+]);
+
+describe("a Lectern", () => {
+  beforeEach(() => {
+    lecternPreference.write("Hall");
+    setLecternToken("lectern");
+    api.on("/api/welcome", { body: { images: [] } });
+    api.on("/api/library/public", { body: { name: "Town Library" } });
+    api.on("/api/library/legal/public", { body: {} });
+  });
+
+  it("whose pass a 401 ended says so and never draws the login form", async () => {
+    signIn(makeUser({ username: "kim" }));
+    api.on(/\/api\/visit\/books/, { status: 401, body: {} });
+    api.on("/api/visit/pass", { status: 401, body: {} });
+    window.history.pushState({}, "", "/visit");
+    renderApp();
+
+    expect(await screen.findByText(/pass has ended/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Sign In" }),
+    ).not.toBeInTheDocument();
+    expect(localStorage.getItem("token")).toBe("test-token");
+  });
+
+  it("opened on /login lands on /visit and draws the catalogue from /api/visit and public reads alone", async () => {
+    // Any route the token cannot reach answers 401, as the server does, which
+    // ends the pass on screen. The public reads are the exceptions.
+    api.on(
+      /^(?!.*\/api\/(?:visit\/|settings\/features|welcome|library\/public|library\/legal\/public))/,
+      {
+        status: 401,
+        body: {},
+      },
+    );
+    api.on(/\/api\/visit\/books/, {
+      body: { items: [], total: 0, page: 1, page_size: 24 },
+    });
+    api.on("/api/visit/pass", {
+      body: { label: "Hall", ends_at: "2027-02-01T00:00:00Z" },
+    });
+    window.history.pushState({}, "", "/login");
+    renderApp();
+
+    expect(
+      await screen.findByText("This catalogue has nothing in it yet."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/pass has ended/)).not.toBeInTheDocument();
+    const outside = api.calls
+      .map((call) => new URL(call.url, "http://x").pathname)
+      .filter(
+        (path) => !path.startsWith("/api/visit/") && !PUBLIC_READS.has(path),
+      );
+    expect(outside).toEqual([]);
+  });
+
+  it("starts on its welcome screen", async () => {
+    api.on(/\/api\/visit\/books/, {
+      body: { items: [], total: 0, page: 1, page_size: 24 },
+    });
+    api.on("/api/visit/pass", {
+      body: { label: "Hall", ends_at: "2027-02-01T00:00:00Z" },
+    });
+    window.history.pushState({}, "", "/visit");
+    renderApp();
+
+    expect(
+      await screen.findByRole("region", { name: "Welcome screen" }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("the welcome screen", () => {
+  const WELCOME = { name: "Welcome screen" } as const;
+
+  it("is never shown on a scanning station", async () => {
+    signIn(makeUser({ username: "kim" }));
+    stationPreference.write("Shelf");
+    api.on(/\/api\/visit\/books/, {
+      body: { items: [], total: 0, page: 1, page_size: 24 },
+    });
+    window.history.pushState({}, "", "/catalogue");
+    renderApp();
+
+    expect(
+      await screen.findByText("This catalogue has nothing in it yet."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", WELCOME)).not.toBeInTheDocument();
+  });
+
+  it("is never shown to an anonymous browser on a published catalogue", async () => {
+    stubFlags(true, true);
+    stubCatalogue();
+    renderApp();
+
+    expect(
+      await screen.findByRole("heading", { name: /Catalogue/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", WELCOME)).not.toBeInTheDocument();
+  });
+});
+
+/** The public flags for an install of this mode, published or not. */
+function stubFlags(library: boolean, published = false) {
+  api.on("/api/settings/features", {
+    body: {
+      default_locale: "en",
+      goodreads_lookup_enabled: false,
+      library_mode: library,
+      public_catalogue_published: published,
+    },
+  });
+}
+
+/**
+ * Wait until the flags have answered and nothing is in flight, so an absent
+ * door is absent with the flags read rather than before they arrived.
+ */
+async function flagsSettled(client: QueryClient) {
+  await waitFor(() => {
+    expect(api.lastCall("/api/settings/features")).toBeDefined();
+    expect(client.isFetching()).toBe(0);
+  });
+}
+
+/** An empty published listing, for the catalogue drawn on the catch all. */
+function stubCatalogue() {
+  api.on(/\/api\/public\/books/, {
+    body: { items: [], total: 0, page: 1, page_size: 24 },
+  });
+}
+
+describe("signed out on a library", () => {
+  const STAFF_DOOR = { name: /Staff sign in/ };
+
+  it("keeps the bare login page on a household", async () => {
+    stubFlags(false);
+    const client = createTestQueryClient();
+    render(<CurrentApp queryClient={client} />);
+    expect(
+      await screen.findByRole("button", { name: "Sign In" }),
+    ).toBeInTheDocument();
+    await flagsSettled(client);
+    expect(screen.queryByRole("button", STAFF_DOOR)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Use this device another way" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("draws the doors in place of the login page while nothing is published", async () => {
+    stubFlags(true);
+    window.history.pushState({}, "", "/login");
+    renderApp();
+    expect(await screen.findByRole("button", STAFF_DOOR)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Sign In" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("draws the login form at /login on a library whose catalogue is published", async () => {
+    stubFlags(true, true);
+    window.history.pushState({}, "", "/login");
+    const client = createTestQueryClient();
+    render(<CurrentApp queryClient={client} />);
+    expect(
+      await screen.findByRole("link", { name: "Browse the public catalogue" }),
+    ).toBeInTheDocument();
+    await flagsSettled(client);
+    expect(screen.getByRole("button", { name: "Sign In" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", STAFF_DOOR)).not.toBeInTheDocument();
+  });
+
+  it.each(["/", "/no-such-page"])(
+    "draws the published catalogue at %s in place of the login page",
+    async (path) => {
+      stubFlags(true, true);
+      stubCatalogue();
+      window.history.pushState({}, "", path);
+      renderApp();
+      expect(
+        await screen.findByRole("heading", { name: /Catalogue/ }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Sign In" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("opens the doors from the catalogue's set up link", async () => {
+    stubFlags(true, true);
+    stubCatalogue();
+    renderApp();
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("link", { name: "Set up this device" }));
+    expect(await screen.findByRole("button", STAFF_DOOR)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a published", true],
+    ["an unpublished", false],
+  ])(
+    "draws the doors on a direct load of /device on %s library",
+    async (_, published) => {
+      stubFlags(true, published);
+      window.history.pushState({}, "", "/device");
+      renderApp();
+      expect(await screen.findByRole("button", STAFF_DOOR)).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Sign In" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps the login form at /device on a household", async () => {
+    stubFlags(false);
+    window.history.pushState({}, "", "/device");
+    const client = createTestQueryClient();
+    render(<CurrentApp queryClient={client} />);
+    expect(
+      await screen.findByRole("button", { name: "Sign In" }),
+    ).toBeInTheDocument();
+    await flagsSettled(client);
+    expect(screen.queryByRole("button", STAFF_DOOR)).not.toBeInTheDocument();
+  });
+
+  it("returns a sign in from the catalogue to the page the reader was on", async () => {
+    // Signed in, `/login` is the switch account form: a sign in that stayed
+    // there would draw the form again over the session it just began.
+    stubFlags(true, true);
+    stubCatalogue();
+    api.on("/auth/login", {
+      body: {
+        access_token: "t",
+        token_type: "bearer",
+        user: makeUser({ username: "kim" }),
+      },
+    });
+    window.history.pushState({}, "", "/stats");
+    renderApp();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("link", { name: "Sign in" }));
+    await user.type(await screen.findByLabelText("Username"), "kim");
+    await user.type(screen.getByLabelText("Password"), "password123");
+    await user.click(screen.getByRole("button", { name: "Sign In" }));
+
+    expect(await screen.findByRole("navigation")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/stats");
+    // Waited for: the move to `/stats` is a transition, which keeps the form
+    // up until the lazy stats page has loaded.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Sign In" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("never shows a station the doors", async () => {
+    stubFlags(true);
+    stationPreference.write("Shelf");
+    renderApp();
+    expect(await screen.findByText(/no longer works/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", STAFF_DOOR)).not.toBeInTheDocument();
+  });
+
+  it("never shows a Lectern the doors", async () => {
+    stubFlags(true);
+    lecternPreference.write("Hall");
+    setLecternToken("lectern");
+    api.on("/api/visit/pass", { status: 401, body: {} });
+    api.on(/\/api\/visit\/books/, { status: 401, body: {} });
+    window.history.pushState({}, "", "/login");
+    renderApp();
+    expect(await screen.findByText(/pass has ended/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", STAFF_DOOR)).not.toBeInTheDocument();
   });
 });

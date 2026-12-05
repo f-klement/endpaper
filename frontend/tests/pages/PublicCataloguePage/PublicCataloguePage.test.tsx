@@ -24,7 +24,10 @@ import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEBOUNCE_MS } from "../../../src/pages/components";
-import PublicCataloguePage from "../../../src/pages/PublicCataloguePage";
+import PublicCataloguePage, {
+  SignedOutCatalogue,
+} from "../../../src/pages/PublicCataloguePage";
+import { DEVICE_PATH } from "../../../src/lib/signInDoor";
 import { answersOf } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema, scripted } from "../../schemaPage";
@@ -189,8 +192,37 @@ describe("PublicCataloguePage", () => {
       await screen.findByText("This catalogue has nothing in it yet."),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("Try fewer words, or a different spelling."),
+      screen.queryByText(
+        "Try fewer words, a different spelling, or fewer filters.",
+      ),
     ).not.toBeInTheDocument();
+  });
+
+  it("narrows the listing by the format chosen", async () => {
+    renderWithProviders(<PublicCataloguePage />);
+    await screen.findByText("Dune");
+
+    await userEvent.selectOptions(screen.getByLabelText("Format"), "Comic");
+
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/public\/books/)?.url).toContain(
+        "format=comic",
+      ),
+    );
+  });
+
+  it("says a filter found nothing rather than that the catalogue is empty", async () => {
+    renderWithProviders(<PublicCataloguePage />);
+    await screen.findByText("Dune");
+    api.on(/\/api\/public\/books/, { body: page([]) });
+
+    await userEvent.selectOptions(screen.getByLabelText("Format"), "Comic");
+
+    expect(
+      await screen.findByText(
+        "Try fewer words, a different spelling, or fewer filters.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("says nothing was found only once the first page has answered", async () => {
@@ -441,6 +473,40 @@ describe("PublicCataloguePage", () => {
       "/login",
     );
   });
+
+  describe("on a library", () => {
+    beforeEach(() => {
+      api.on("/api/settings/features", {
+        body: {
+          default_locale: "en",
+          goodreads_lookup_enabled: false,
+          library_mode: true,
+          public_catalogue_published: true,
+        },
+      });
+    });
+
+    it("offers a browser with no session to set the device up", async () => {
+      renderWithProviders(
+        <SignedOutCatalogue>
+          <PublicCataloguePage />
+        </SignedOutCatalogue>,
+      );
+      expect(
+        await screen.findByRole("link", { name: "Set up this device" }),
+      ).toHaveAttribute("href", DEVICE_PATH);
+    });
+
+    it("offers a member no set up link, there being no such route signed in", async () => {
+      renderWithProviders(<PublicCataloguePage />);
+      await screen.findByText("Dune");
+      // Never asked, so the link is absent for good rather than not yet.
+      expect(api.lastCall("/api/settings/features")).toBeUndefined();
+      expect(
+        screen.queryByRole("link", { name: "Set up this device" }),
+      ).not.toBeInTheDocument();
+    });
+  });
 });
 
 /** How many entries a page body holds, or -1 for one that is not a page. */
@@ -548,5 +614,34 @@ describe("PublicCataloguePage over any answer the schema permits", () => {
     } finally {
       forget();
     }
+  });
+});
+
+describe("the legal pages in the footer", () => {
+  it("links a hosted privacy notice for a browser with no session on a library", async () => {
+    api
+      .on("/api/settings/features", {
+        body: {
+          default_locale: "en",
+          goodreads_lookup_enabled: false,
+          library_mode: true,
+          public_catalogue_published: true,
+        },
+      })
+      .on("/api/library/legal/public", {
+        body: {
+          address: "Town Library",
+          privacy: { text: "", link: "https://town.example/privacy" },
+        },
+      });
+    renderWithProviders(
+      <SignedOutCatalogue>
+        <PublicCataloguePage />
+      </SignedOutCatalogue>,
+    );
+    expect(
+      await screen.findByRole("link", { name: "Privacy notice" }),
+    ).toHaveAttribute("href", "https://town.example/privacy");
+    expect(screen.getByLabelText("Address")).toHaveTextContent("Town Library");
   });
 });

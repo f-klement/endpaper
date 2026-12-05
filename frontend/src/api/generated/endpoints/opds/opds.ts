@@ -36,6 +36,36 @@ import { customFetch } from "../../../mutator.ts";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
+const getHeaders = (
+  ...sources: (RequestInit["headers"] | Record<string, string | undefined>)[]
+) => {
+  const seen = new Set<string>();
+  const layers: [string, string | readonly string[]][][] = [];
+  for (const source of sources.reverse()) {
+    if (!source) continue;
+    const entries =
+      source instanceof Headers
+        ? source.entries()
+        : Symbol.iterator in source
+          ? Array.from(
+              source as Iterable<Iterable<string>>,
+              (entry) => Array.from(entry) as [string, string],
+            )
+          : Object.entries<string | readonly string[] | undefined>(source);
+    const layer: [string, string | readonly string[]][] = [];
+    for (const [name, value] of entries) {
+      if (value !== undefined && !seen.has(name.toLowerCase()))
+        layer.push([name, value]);
+    }
+    for (const [name] of layer) seen.add(name.toLowerCase());
+    layers.push(layer);
+  }
+  return Object.fromEntries(layers.reverse().flat()) as Extract<
+    RequestInit["headers"],
+    Record<string, unknown>
+  >;
+};
+
 const withQueryKey = <T extends object, K>(
   query: T,
   queryKey: K,
@@ -219,34 +249,13 @@ export const addServer = async (
   opdsServerIn: OpdsServerIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<OpdsServerOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<OpdsServerOut>(getAddServerUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(opdsServerIn),
   });
 };
@@ -665,13 +674,11 @@ export const getEditServerUrl = (serverId: number) => {
  * **Moving it to a different origin drops the stored login**, and what that
  * buys changed when the envelope started carrying its origin: the login can no
  * longer be sent to the new address, because it does not open there. That is
- * true of a household server's envelope at every version, because the
- * superseded scheme is refused outright for one: `credentials._may_open_unbound`
- * opens such an envelope only at the address this build published for its own
- * roster source, and a household server has neither. What this
- * still does is make the row honest. A login left behind would report as held
- * and unreadable for the rest of its life, which reads as a damaged row and
- * sends somebody to the recovery phrase. The response reports the credential
+ * true of an envelope at every version, because the scheme before the binding
+ * is refused outright: `credentials.UnboundCredential`. What this still does
+ * is make the row honest. A login left behind would report as held and
+ * unreadable for the rest of its life, which reads as a damaged row and sends
+ * somebody to the recovery phrase. The response reports the credential
  * as gone, so nothing has to be inferred from silence.
  *
  * A rename, or an edit that keeps the same scheme, host and port, keeps the
@@ -684,34 +691,13 @@ export const editServer = async (
   opdsServerIn: OpdsServerIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<OpdsServerOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<OpdsServerOut>(getEditServerUrl(serverId), {
     ...options,
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(opdsServerIn),
   });
 };
@@ -772,13 +758,11 @@ export type EditServerMutationVariables = {
  * **Moving it to a different origin drops the stored login**, and what that
  * buys changed when the envelope started carrying its origin: the login can no
  * longer be sent to the new address, because it does not open there. That is
- * true of a household server's envelope at every version, because the
- * superseded scheme is refused outright for one: `credentials._may_open_unbound`
- * opens such an envelope only at the address this build published for its own
- * roster source, and a household server has neither. What this
- * still does is make the row honest. A login left behind would report as held
- * and unreadable for the rest of its life, which reads as a damaged row and
- * sends somebody to the recovery phrase. The response reports the credential
+ * true of an envelope at every version, because the scheme before the binding
+ * is refused outright: `credentials.UnboundCredential`. What this still does
+ * is make the row honest. A login left behind would report as held and
+ * unreadable for the rest of its life, which reads as a damaged row and sends
+ * somebody to the recovery phrase. The response reports the credential
  * as gone, so nothing has to be inferred from silence.
  *
  * A rename, or an edit that keeps the same scheme, host and port, keeps the
@@ -935,34 +919,13 @@ export const setServerCredential = async (
   opdsCredentialIn: OpdsCredentialIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<OpdsServerOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<OpdsServerOut>(getSetServerCredentialUrl(serverId), {
     ...options,
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(opdsCredentialIn),
   });
 };
@@ -1109,13 +1072,12 @@ export const getSyncServerUrl = (
  * cannot supply, measured across seven servers rather than read off the
  * specification, is an identifier, a series, a publisher, a year, a language
  * and a page count. A description arrives later from the catalogue chain, and
- * **the chain may have none for a born digital title**: of the eight
- * catalogues a title search asks, six refuse a record that says it is
- * electronic. Five decide it from codes, the four MARC ones on their carrier
- * codes and the Library of Congress on its MODS form, and the BnF decides it
- * from the format prose alone. Only Open Library and Google Books apply no
- * such rule. So a row with no description is this route working, not failing,
- * and it is reported under `created` for that reason.
+ * **the chain may have none for a born digital title**: most catalogues a
+ * title search asks refuse a record that says it is electronic, the MARC ones
+ * on their carrier codes, the Library of Congress on its MODS form and the BnF
+ * on its format prose. Only Open Library and Google Books apply no such rule.
+ * So a row with no description is this route working, not failing, and it is
+ * reported under `created` for that reason.
  * @summary Sync Server
  */
 export const syncServer = async (
@@ -1213,13 +1175,12 @@ export type SyncServerMutationVariables = {
  * cannot supply, measured across seven servers rather than read off the
  * specification, is an identifier, a series, a publisher, a year, a language
  * and a page count. A description arrives later from the catalogue chain, and
- * **the chain may have none for a born digital title**: of the eight
- * catalogues a title search asks, six refuse a record that says it is
- * electronic. Five decide it from codes, the four MARC ones on their carrier
- * codes and the Library of Congress on its MODS form, and the BnF decides it
- * from the format prose alone. Only Open Library and Google Books apply no
- * such rule. So a row with no description is this route working, not failing,
- * and it is reported under `created` for that reason.
+ * **the chain may have none for a born digital title**: most catalogues a
+ * title search asks refuse a record that says it is electronic, the MARC ones
+ * on their carrier codes, the Library of Congress on its MODS form and the BnF
+ * on its format prose. Only Open Library and Google Books apply no such rule.
+ * So a row with no description is this route working, not failing, and it is
+ * reported under `created` for that reason.
  * @summary Sync Server
  */
 export const useSyncServer = <

@@ -590,7 +590,7 @@ class TestATestAccountIsNeverAdopted:
         adopted = auth_backends.upsert_directory_user(db, "alice", is_admin=False, source=AuthMode.PROXY)
 
         assert adopted is not None
-        book = db.query(Book).filter(Book.title == "Only alice can see this").one()
+        book = db.query(Book).join(Book.instance).filter(Book.title == "Only alice can see this").one()
         assert book.added_by_user_id == alice.id
         assert book.added_by_user_id != adopted.id
 

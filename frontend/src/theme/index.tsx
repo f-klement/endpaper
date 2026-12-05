@@ -63,6 +63,7 @@ export {
   isConstructed,
   isPaletteId,
   paletteEntry,
+  paletteName,
   readPaletteColours,
   withPalette,
   type PaletteColours,

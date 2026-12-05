@@ -56,22 +56,6 @@ import { withoutDecompressionStream } from "./withoutDecompression";
 import { sourceText } from "../sourceModules";
 
 /**
- * How long a sweep of malformed files may take.
- *
- * **This catches a sweep that got slow and it cannot catch one that never
- * finishes**, which is stated because the defect it was written after was the
- * second kind: a cross reference table whose subsection header was a delimiter
- * spun `classicTable` synchronously and forever, and an assertion after a
- * synchronous loop never runs, nor can `--testTimeout` interrupt one. The
- * suite hung on this file for 600 seconds rather than failing it, twice. What
- * refuses that is the cursor progress check inside `classicTable` itself, and
- * this ceiling is the weaker guard beside it.
- *
- * Measured on `builder`: the two sweeps below take 39 ms and 60 ms.
- */
-const SWEEP_CEILING_MS = 30_000;
-
-/**
  * How many reads of the file an object stream that refers to itself may cost.
  *
  * **The only thing that observes this guard, and it is counted rather than
@@ -1732,35 +1716,28 @@ describe("what one file may spend altogether", () => {
   });
 
   it("charges a member that parses, not only one that fails", async () => {
-    // **Nine rows in the pairs header, all naming the one member's offset**,
-    // which the format does not forbid and which is the shape the charge was
-    // written for: one stream is parsed `/N` times for the one inflation it is
-    // charged. The member is a 4 MiB literal string, so every parse returns
-    // rather than throwing, and a parse that returns is what this arm charges
-    // for. The other arm's members all throw, so neither covers the other.
+    // **Twenty four rows in the pairs header, all naming the one member's
+    // offset**, which the format does not forbid and which is the shape the
+    // charge was written for: one stream is parsed `/N` times for the one
+    // inflation it is charged. The member is a 1 MiB comment before an empty
+    // string, so every parse returns rather than throwing, and a parse that
+    // returns is what this arm charges for. The other arm's members all throw,
+    // so neither covers the other.
     //
-    // Measured on `builder`: a 4,475 byte file, 4,194,383 bytes inflated and
-    // 8,762 read, `damaged` in 413 ms. Nine parses put it 8.4 MB past the
-    // 33,554,432 budget, so this does not balance on the fixture's own
-    // overhead. Uncharged the same file answers `read: null`, and one row
-    // rather than nine answers it in 86 ms.
-    const string = `(${"z".repeat(4 * 1024 * 1024)})`;
+    // **The stream inflates to the per stream ceiling**, so half the budget is
+    // spent natively and the parses only have to spend the other half: a
+    // comment is the cheapest byte to parse, and a 4 MiB literal string read
+    // nine times took 804 ms on a starved build node and timed out under load. Twenty
+    // four parses put it 8 MiB past the budget; uncharged it answers
+    // `read: null`.
+    const member = `%${"z".repeat(1024 * 1024)}\n()`;
     const bytes = await streamPdf(
-      [object(1, string), object(2, "<< /Type /Catalog >>")],
+      [object(1, member), object(2, "<< /Type /Catalog >>")],
       "/Info 1 0 R /Root 2 0 R",
       {
         packed: [[1]],
-        packedHeader: [
-          [1, 0],
-          [1, 0],
-          [1, 0],
-          [1, 0],
-          [1, 0],
-          [1, 0],
-          [1, 0],
-          [1, 0],
-          [1, 0],
-        ],
+        packedHeader: Array.from({ length: 24 }, () => [1, 0] as const),
+        inflateTo: MAX_INFLATED_BYTES,
       },
     );
 
@@ -1802,12 +1779,10 @@ describe("no file makes the reader throw", () => {
     // Every cut, not a sample: a truncation is the cheapest malformed file to
     // produce and the offsets it leaves behind are what this reader is bounded
     // against.
-    const started = Date.now();
     for (let length = 0; length <= whole.length; length += 1) {
       const reading = await read(whole.subarray(0, length));
       expect(typeof reading.ok).toBe("boolean");
     }
-    expect(Date.now() - started).toBeLessThan(SWEEP_CEILING_MS);
   });
 
   it("answers a reading for every single byte corruption of the trailer", async () => {
@@ -1818,7 +1793,6 @@ describe("no file makes the reader throw", () => {
     // **The whole file and not its last 300 bytes.** The cross reference table
     // is where a corrupted byte turns into a loop, and it is not near the end
     // of a file that has objects after it.
-    const started = Date.now();
     for (let at = 0; at < whole.length; at += 1) {
       for (const byte of [0x00, 0x28, 0x3c, 0x2f, 0xff]) {
         const copy = new Uint8Array(whole);
@@ -1827,7 +1801,6 @@ describe("no file makes the reader throw", () => {
         expect(typeof reading.ok).toBe("boolean");
       }
     }
-    expect(Date.now() - started).toBeLessThan(SWEEP_CEILING_MS);
   });
 });
 

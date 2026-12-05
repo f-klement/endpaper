@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { Acquisition } from "./acquisition.ts";
 import type { BookCondition } from "./bookCondition.ts";
 import type { BookFormat } from "./bookFormat.ts";
 import type { LendingWillingness } from "./lendingWillingness.ts";
@@ -26,6 +27,7 @@ import type { LendingWillingness } from "./lendingWillingness.ts";
  * added it, so `PATCH /api/books/{id}/privacy` can change it afterwards.
  */
 export interface CopyCreate {
+  acquisition?: Acquisition | null;
   collection_id?: number | null;
   condition?: BookCondition | null;
   format?: BookFormat | null;

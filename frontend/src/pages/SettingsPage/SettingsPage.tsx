@@ -1,7 +1,8 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import type { UserOut } from "../../api/generated/model";
-import { Icon, SectionIcon } from "../../components";
+import { useLibraryMode } from "../../app/hooks";
+import { Button, Icon, SectionIcon } from "../../components";
 import { useTranslation } from "../../i18n";
 import { Page, PageHeader } from "../components";
 import { SETTINGS_ROUTES } from "./types";
@@ -74,7 +75,14 @@ interface SettingsPageProps {
 export default function SettingsPage({ currentUser }: SettingsPageProps) {
   const { t } = useTranslation();
   const isAdmin = currentUser.is_admin;
-  const routes = SETTINGS_ROUTES.filter((route) => isAdmin || !route.adminOnly);
+  const navigate = useNavigate();
+  // The flags are the shell's own query, answered before this draws, so the
+  // mode costs no request of its own.
+  const libraryMode = useLibraryMode();
+  const routes = SETTINGS_ROUTES.filter(
+    (route) =>
+      (isAdmin || !route.adminOnly) && (libraryMode || !route.libraryOnly),
+  );
 
   return (
     <Page width="narrow">
@@ -104,6 +112,16 @@ export default function SettingsPage({ currentUser }: SettingsPageProps) {
           </Link>
         ))}
       </nav>
+      {/* An action rather than a ninth entry: the map above is the owner's
+          grouping of screens, and this opens the first run, which writes
+          nothing until its own Done. Admin only, as `/setup` is mounted. */}
+      {isAdmin && (
+        <div className="mt-6">
+          <Button variant="secondary" onClick={() => navigate("/setup")}>
+            {t("settings.runSetup")}
+          </Button>
+        </div>
+      )}
     </Page>
   );
 }

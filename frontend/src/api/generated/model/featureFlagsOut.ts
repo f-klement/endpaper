@@ -14,8 +14,8 @@ import type { Locale } from "./locale.ts";
  * default language has to be known before a token exists. It carries no
  * secrets and nothing about the catalogue.
  *
- * **Two of these are read before a token exists and three are not.** The
- * other three are read behind a session and are here because the shell takes
+ * **Two of these are read before a token exists and four are not.** The
+ * other four are read behind a session and are here because the shell takes
  * one query for every flag it renders, and because a member holds no admin
  * token to read `SettingsOut` with. So the test a field passes is that
  * something reads it, never that nothing else could serve it, and each says
@@ -34,5 +34,6 @@ export interface FeatureFlagsOut {
   goodreads_lookup_enabled: boolean;
   google_books_ready?: boolean;
   library_mode?: boolean;
+  patron_accounts_offered?: boolean;
   public_catalogue_published?: boolean;
 }

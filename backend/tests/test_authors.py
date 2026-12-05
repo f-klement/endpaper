@@ -13,6 +13,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from authors import (
+    _AUTHOR_KEY_CACHE_MAX_LENGTH,
+    _AUTHOR_KEY_CACHE_SIZE,
     _RULES,
     DEFAULT_MATCHER,
     EXACT_MATCHER,
@@ -22,6 +24,8 @@ from authors import (
     MAX_SUGGESTIONS,
     MatcherName,
     _Budget,
+    _fold_key,
+    _remembered_key,
     author_key,
     build_index,
     join_authors,
@@ -77,6 +81,9 @@ class TestSplittingACreditLine:
 
     def test_a_trailing_separator_adds_nobody(self):
         assert split_authors("Iain M. Banks,") == ["Iain M. Banks"]
+
+    def test_a_part_of_only_punctuation_adds_nobody(self):
+        assert split_authors("Iain M. Banks, ...") == ["Iain M. Banks"]
 
     def test_whitespace_inside_a_name_is_collapsed(self):
         assert split_authors("Iain  M.\tBanks") == ["Iain M. Banks"]
@@ -153,6 +160,34 @@ class TestTheKeyThatFoldsWithoutAsking:
     def test_applying_it_to_its_own_output_changes_nothing(self):
         """Which is what lets the API take a key or a spelling in one field."""
         assert author_key(author_key("Ursula K. Le Guin")) == author_key("Ursula K. Le Guin")
+
+    def test_a_spelling_keyed_twice_is_folded_once(self):
+        """Cleared first, because the cache is the application's and lives as long
+        as the worker: the conftest teardown empties only a test module's own."""
+        _remembered_key.cache_clear()
+        assert author_key("Ursula K. Le Guin") == author_key("Ursula K. Le Guin")
+        assert _remembered_key.cache_info().hits == 1
+
+    def test_the_remembered_keys_are_bounded_in_count(self):
+        assert _remembered_key.cache_info().maxsize == _AUTHOR_KEY_CACHE_SIZE
+
+    def test_a_spelling_past_the_length_cap_is_never_kept(self):
+        _remembered_key.cache_clear()
+        long_name = "A" * (_AUTHOR_KEY_CACHE_MAX_LENGTH + 1)
+        assert author_key(long_name) == author_key(long_name) == long_name.lower()
+        assert _remembered_key.cache_info().currsize == 0
+
+    def test_a_spelling_at_the_length_cap_is_kept(self):
+        _remembered_key.cache_clear()
+        name = "A" * _AUTHOR_KEY_CACHE_MAX_LENGTH
+        assert author_key(name) == author_key(name)
+        assert _remembered_key.cache_info().hits == 1
+
+    @pytest.mark.property
+    @given(name=_NAMES)
+    def test_a_remembered_key_is_the_key_folded_afresh(self, name):
+        """The strategy's own filter keys the name first, so this reads a hit."""
+        assert author_key(name) == _fold_key(name)
 
 
 class TestTheKeyThatOnlySuggests:

@@ -22,6 +22,7 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  CollectionAccessIn,
   CollectionCreate,
   CollectionOut,
   CollectionUpdate,
@@ -32,6 +33,36 @@ import type {
 import { customFetch } from "../../../mutator.ts";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+const getHeaders = (
+  ...sources: (RequestInit["headers"] | Record<string, string | undefined>)[]
+) => {
+  const seen = new Set<string>();
+  const layers: [string, string | readonly string[]][][] = [];
+  for (const source of sources.reverse()) {
+    if (!source) continue;
+    const entries =
+      source instanceof Headers
+        ? source.entries()
+        : Symbol.iterator in source
+          ? Array.from(
+              source as Iterable<Iterable<string>>,
+              (entry) => Array.from(entry) as [string, string],
+            )
+          : Object.entries<string | readonly string[] | undefined>(source);
+    const layer: [string, string | readonly string[]][] = [];
+    for (const [name, value] of entries) {
+      if (value !== undefined && !seen.has(name.toLowerCase()))
+        layer.push([name, value]);
+    }
+    for (const [name] of layer) seen.add(name.toLowerCase());
+    layers.push(layer);
+  }
+  return Object.fromEntries(layers.reverse().flat()) as Extract<
+    RequestInit["headers"],
+    Record<string, unknown>
+  >;
+};
 
 const withQueryKey = <T extends object, K>(
   query: T,
@@ -289,7 +320,9 @@ export const getCreateCollectionUrl = () => {
  * 409. Somebody typing a name that is already there means that collection,
  * and an error would send them off to find it by hand. Renaming is the
  * opposite case and does answer 409, because a rename onto an occupied name
- * would silently merge two shelves.
+ * would silently merge two shelves. **The one exception is a restricted
+ * collection named by a non admin**, which answers the rename's 409: the
+ * row would name a shelf only admins are told about.
  *
  * **So a guessed name still confirms a collection exists, and that is left
  * open deliberately.** `uq_collections_name_folded` is global, so the
@@ -305,34 +338,13 @@ export const createCollection = async (
   collectionCreate: CollectionCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<CollectionOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<CollectionOut>(getCreateCollectionUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(collectionCreate),
   });
 };
@@ -395,7 +407,9 @@ export type CreateCollectionMutationVariables = { data: CollectionCreate };
  * 409. Somebody typing a name that is already there means that collection,
  * and an error would send them off to find it by hand. Renaming is the
  * opposite case and does answer 409, because a rename onto an occupied name
- * would silently merge two shelves.
+ * would silently merge two shelves. **The one exception is a restricted
+ * collection named by a non admin**, which answers the rename's 409: the
+ * row would name a shelf only admins are told about.
  *
  * **So a guessed name still confirms a collection exists, and that is left
  * open deliberately.** `uq_collections_name_folded` is global, so the
@@ -436,6 +450,9 @@ export const getDeleteCollectionUrl = (collectionId: number) => {
 /**
  * Remove a collection. Its books are unfiled, never deleted.
  *
+ * Deleting a restricted one shows every copy on it that is not private to
+ * every member, as opening it would; `harvest` settles their OAI records.
+ *
  * **Admin only, and deliberately asymmetric with creating one**, exactly like
  * `DELETE /api/books/tags/{id}`. Creating is additive and undone by deleting;
  * deleting empties a shelf label off every book in the house at once, with no
@@ -459,6 +476,12 @@ export const getDeleteCollectionUrl = (collectionId: number) => {
  * can explain. What the ungated 404-or-204 discloses is an id, to an admin,
  * with no name in the response. That is the smaller of the two, and it is a
  * choice rather than an oversight.
+ *
+ * **Its overdue fee rules are superseded in the same transaction**
+ * (`fees.collection_gone`), since `fee_rules.collection_id` has no foreign
+ * key and a rule must not outlive the shelf it names. **Its loan terms are
+ * deleted** (`circulation.collection_gone`), so its copies read their
+ * category's terms.
  * @summary Delete Collection
  */
 export const deleteCollection = async (
@@ -522,6 +545,9 @@ export type DeleteCollectionMutationVariables = { collectionId: number };
 /**
  * Remove a collection. Its books are unfiled, never deleted.
  *
+ * Deleting a restricted one shows every copy on it that is not private to
+ * every member, as opening it would; `harvest` settles their OAI records.
+ *
  * **Admin only, and deliberately asymmetric with creating one**, exactly like
  * `DELETE /api/books/tags/{id}`. Creating is additive and undone by deleting;
  * deleting empties a shelf label off every book in the house at once, with no
@@ -545,6 +571,12 @@ export type DeleteCollectionMutationVariables = { collectionId: number };
  * can explain. What the ungated 404-or-204 discloses is an id, to an admin,
  * with no name in the response. That is the smaller of the two, and it is a
  * choice rather than an oversight.
+ *
+ * **Its overdue fee rules are superseded in the same transaction**
+ * (`fees.collection_gone`), since `fee_rules.collection_id` has no foreign
+ * key and a rule must not outlive the shelf it names. **Its loan terms are
+ * deleted** (`circulation.collection_gone`), so its copies read their
+ * category's terms.
  * @summary Delete Collection
  */
 export const useDeleteCollection = <
@@ -604,34 +636,13 @@ export const renameCollection = async (
   collectionUpdate: CollectionUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<CollectionOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<CollectionOut>(getRenameCollectionUrl(collectionId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(collectionUpdate),
   });
 };
@@ -734,4 +745,132 @@ export const useRenameCollection = <
   TContext
 > => {
   return useMutation(getRenameCollectionMutationOptions(options), queryClient);
+};
+export const getSetCollectionAccessUrl = (collectionId: number) => {
+  return `/api/collections/${collectionId}/access`;
+};
+
+/**
+ * Mark how the library handles every copy filed in one collection.
+ *
+ * **Admin only, unlike a rename or filing a copy**, which stay any member's:
+ * the mark changes what every member's desk does with every copy on the
+ * shelf, including copies filed there later, and one member should not
+ * decide that for the library. Filing into a reserved collection changes
+ * nobody's sight, so it needs no admin (`enums.CollectionAccess`).
+ *
+ * The same 404 as a rename for a collection this admin may not be told
+ * about, because the response carries its name.
+ *
+ * **A 409 for marking a shelf restricted while a copy on it is out**
+ * (`_refuse_hiding_a_loan`).
+ * @summary Set Collection Access
+ */
+export const setCollectionAccess = async (
+  collectionId: number,
+  collectionAccessIn: CollectionAccessIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CollectionOut> => {
+  return customFetch<CollectionOut>(getSetCollectionAccessUrl(collectionId), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(collectionAccessIn),
+  });
+};
+
+export const getSetCollectionAccessMutationKey = () =>
+  ["setCollectionAccess"] as const;
+
+export const getSetCollectionAccessMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setCollectionAccess>>,
+    TError,
+    SetCollectionAccessMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setCollectionAccess>>,
+  TError,
+  SetCollectionAccessMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSetCollectionAccessMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setCollectionAccess>>,
+    SetCollectionAccessMutationVariables
+  > = (props) => {
+    const { collectionId, data } = props ?? {};
+
+    return setCollectionAccess(collectionId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetCollectionAccessMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setCollectionAccess>>
+>;
+export type SetCollectionAccessMutationBody = CollectionAccessIn;
+export type SetCollectionAccessMutationError = Refusal | HTTPValidationError;
+export type SetCollectionAccessMutationVariables = {
+  collectionId: number;
+  data: CollectionAccessIn;
+};
+
+/**
+ * Mark how the library handles every copy filed in one collection.
+ *
+ * **Admin only, unlike a rename or filing a copy**, which stay any member's:
+ * the mark changes what every member's desk does with every copy on the
+ * shelf, including copies filed there later, and one member should not
+ * decide that for the library. Filing into a reserved collection changes
+ * nobody's sight, so it needs no admin (`enums.CollectionAccess`).
+ *
+ * The same 404 as a rename for a collection this admin may not be told
+ * about, because the response carries its name.
+ *
+ * **A 409 for marking a shelf restricted while a copy on it is out**
+ * (`_refuse_hiding_a_loan`).
+ * @summary Set Collection Access
+ */
+export const useSetCollectionAccess = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof setCollectionAccess>>,
+      TError,
+      SetCollectionAccessMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof setCollectionAccess>>,
+  TError,
+  SetCollectionAccessMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getSetCollectionAccessMutationOptions(options),
+    queryClient,
+  );
 };

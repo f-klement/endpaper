@@ -3,13 +3,14 @@ import { useState } from "react";
 import type {
   ImportResultOut,
   MarcPreviewOut,
-  MarcPreviewRow,
 } from "../../../../api/generated/model";
 import { type MessageKey, useTranslation } from "../../../../i18n";
 import {
   ConfirmRow,
+  DescriptionsWithheld,
   FilePicker,
   ImportError,
+  RecordRows,
   ResultPanel,
   ReviewAdded,
   TitleList,
@@ -98,17 +99,22 @@ export default function MarcImport({
 
 /**
  * **Every record the import does not add, not one kind of it.** A record
- * already held is filled in rather than added; one whose ISBN belongs to a book
- * this account cannot see is refused, one whose ISBN only the trash holds waits
- * for it, and one two books answer is left alone. Counting only the first
- * promised records the import then refused, by exactly the number another
- * member holds privately.
+ * already held is filled in rather than added; one whose ISBN only the trash
+ * holds waits for it, and one two books answer is left alone.
+ *
+ * Exported for the harvest card, whose preview carries the same counts over
+ * harvested records: one formula, so the two cards cannot promise different
+ * numbers for the same records.
  */
-function wouldBeAddedBy(preview: MarcPreviewOut): number {
+export function wouldBeAddedBy(
+  preview: Pick<
+    MarcPreviewOut,
+    "readable" | "already_held" | "in_trash" | "ambiguous"
+  >,
+): number {
   return (
     preview.readable -
     preview.already_held -
-    (preview.blocked ?? 0) -
     (preview.in_trash ?? 0) -
     (preview.ambiguous ?? 0)
   );
@@ -180,12 +186,10 @@ function PreviewCounts({ preview }: { preview: MarcPreviewOut }) {
   const { t } = useTranslation();
   const counts: [MessageKey, number][] = [
     ["marc.alreadyHeld", preview.already_held],
-    ["marc.blocked", preview.blocked ?? 0],
     ["marc.inTrash", preview.in_trash ?? 0],
     ["marc.ambiguous", preview.ambiguous ?? 0],
     ["marc.skipped", preview.skipped],
   ];
-  const rows = preview.rows ?? [];
 
   return (
     <div className="text-sm text-paper-700 bg-paper-50 border border-paper-200 rounded-xl p-3 space-y-1 dark:text-paper-200 dark:bg-paper-900 dark:border-paper-700">
@@ -202,24 +206,8 @@ function PreviewCounts({ preview }: { preview: MarcPreviewOut }) {
             {t(key, { count })}
           </p>
         ))}
-      {rows.length > 0 && (
-        <ul className="text-xs text-paper-600 mt-1 space-y-0.5 dark:text-paper-400">
-          {rows.map((row, index) => (
-            <li key={`${row.title}-${index}`}>{describeRow(row)}</li>
-          ))}
-        </ul>
-      )}
+      <RecordRows rows={preview.rows ?? []} />
     </div>
-  );
-}
-
-/** What a record was read as, so a bad field is visible before the write. */
-function describeRow(row: MarcPreviewRow): string {
-  const classifications = row.classifications ?? [];
-  return (
-    row.title +
-    (row.author ? ` · ${row.author}` : "") +
-    (classifications.length > 0 ? ` · ${classifications.join(", ")}` : "")
   );
 }
 
@@ -245,6 +233,7 @@ function MarcResult({
           {t("marc.resultSkipped", { count: result.skipped })}
         </p>
       )}
+      <DescriptionsWithheld count={result.descriptions_withheld} />
       <TitleList
         heading={t("marc.resultInTrash", { count: result.in_trash ?? 0 })}
         titles={result.in_trash_titles}

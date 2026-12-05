@@ -14,6 +14,8 @@ conformance/
 |---|---|---|---|---|
 | ISBN | `cases/isbn.json` | `schema/isbn.schema.json` | `backend/tests/conformance/test_isbn.py`, `frontend/tests/conformance/isbn.test.ts` | [`isbn.md`](isbn.md) |
 | subject | `cases/subject.json` | `schema/subject.schema.json` | `backend/tests/conformance/test_subject.py`, `frontend/tests/conformance/subject.test.ts` | [`subject.md`](subject.md) |
+| accession number | `cases/accession.json` | `schema/accession.schema.json` | `backend/tests/conformance/test_accession.py`, `frontend/tests/conformance/accession.test.ts` | [`accession.md`](accession.md) |
+| visibility | `cases/visibility.json` | `schema/visibility.schema.json` | `backend/tests/conformance/test_visibility.py`; `frontend/tests/conformance/visibility.test.ts` validates the file and runs no case | [`visibility.md`](visibility.md) |
 
 A disagreement between two implementations of one domain is a failing test on
 the side that is wrong.
@@ -30,9 +32,9 @@ authors agreeing to differ.
 
 ## Why this exists, with the measurement
 
-`frontend/src/lib/isbn.ts` mirrors `backend/isbn.py` deliberately: the barcode
-scanner has to decide within a video frame whether what it just read is a book,
-and a network call per frame is not an option. Its docstring claimed the two
+`frontend/src/lib/isbn.ts` mirrors `backend/isbn.py` on purpose: the barcode
+scanner has to decide within a video frame whether what it read is a book, and
+a network call per frame is not an option. Its docstring once claimed the two
 were "pinned to the same cases by tests on both sides". They were not.
 
 **JavaScript's `\d` is ASCII only. Python's `str.isdigit()` is Unicode.**
@@ -43,20 +45,16 @@ Measured 2026-08-31, same inputs, both implementations:
 | `978` and nine ARABIC-INDIC DIGIT ZERO and `2` | `null` | the input back, verbatim |
 | `978` and ten SUPERSCRIPT TWO | `null` | `ValueError` out of `int()` |
 
-So for months the two disagreed about whether a string was an ISBN, silently, and
-a book could be stored under an identifier no other client could ever match. It
-was found by probing a route, not by a test. Nothing on either side would have
-noticed.
+The two silently disagreed about whether a string was an ISBN, so a book could be
+stored under an identifier no other client could match. A probe of a route found
+it; no test on either side would have.
 
-**Both rows are closed now, by two separate changes.** The checksum predicates
-gained their ASCII guards first, which is what stopped the crash and is why the
-server answers `null` to both rows today. `normalise` gained one with this
-directory, which is what makes the two implementations agree on the inputs the
-predicates never see. Neither change was made because a test failed, which is
-the argument for this directory rather than against it.
-
-That is the whole argument. Two implementations drift by one edge case, the
-failure is silent, and the repair a year later is a data migration.
+**Both rows are closed.** The checksum predicates' ASCII guards stopped the crash
+and are why the server answers `null` to both rows. The guard in `normalise`
+makes the two implementations agree on the inputs the predicates never see.
+Neither was prompted by a failing test, which is the case for this directory:
+two implementations drift by one edge case, the failure is silent, and the repair
+a year later is a data migration.
 
 ## What a case is
 
@@ -120,9 +118,13 @@ enough to be obviously correct.
 **A case whose assertion can be made in one suite alone does not belong here.**
 A rule with one implementation is tested where it lives; putting it here makes
 this directory a second home for it and buys nothing, since no disagreement is
-possible. Each domain's schema enforces this by requiring both sides' answers on
-every case, so a case about one implementation cannot be expressed rather than
-being refused by a reviewer who noticed.
+possible. Each domain's schema but visibility's enforces this by requiring both
+sides' answers on every case, so a case about one implementation cannot be
+expressed rather than being refused by a reviewer who noticed. **Visibility is the
+one domain whose two implementations are on one side**, the Shelf and the predicate
+beneath it, so its schema carries one answer and the runner asks both for it;
+[`visibility.md`](visibility.md) says why its cases are here before a second
+language decides it.
 
 **A case may not be edited to make a test pass.** Changing an expectation is
 changing the protocol. It belongs in a commit that says so and that lands on

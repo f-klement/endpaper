@@ -31,6 +31,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+import logs
 from database import server_fields
 
 logger = logging.getLogger("endpaper.errors")
@@ -166,6 +167,9 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
     branches. The caller gets a generic message, which is all they can act on
     anyway.
     """
+    # The route template, never the path: a crash on `/download/{token}` would write the
+    # capability token. See `logs.route_of`.
+    where = logs.route_of(request.scope)
     # LOG004 reads the lexical position and reports this as an `.exception()`
     # outside a handler, where a traceback would be `NoneType: None`. It is an
     # exception handler: Starlette calls it with the exception, which is why
@@ -188,7 +192,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
         logger.error(
             "Unhandled error serving %s %s: %s %s\n%s",
             request.method,
-            request.url.path,
+            where,
             type(exc).__name__,
             _without_values(exc.errors()),
             frames(exc),
@@ -203,7 +207,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
         logger.error(
             "Unhandled error serving %s %s: %s\n%s",
             request.method,
-            request.url.path,
+            where,
             database_error_summary(exc),
             frames(exc),
             extra={UNHANDLED: exc},
@@ -212,7 +216,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
         logger.exception(  # noqa: LOG004  exc_info is explicit, see above
             "Unhandled error serving %s %s",
             request.method,
-            request.url.path,
+            where,
             exc_info=exc,
             extra={UNHANDLED: exc},
         )
@@ -285,9 +289,10 @@ class MetAnotherChange(Exception):
 
     Raised by an import that failed on a Book it had matched and loaded, once
     that Book is found deleted, a merge's loser for instance
-    (`importing._a_vanished_match_met_another_change`). Like a deadlock it is a
-    race the other side won, and a second send meets the catalogue that side
-    left.
+    (`importing._a_vanished_match_met_another_change`), and by a merge whose
+    lock finds one of its Books deleted by another (`folding.fold`). Like a
+    deadlock it is a race the other side won, and a second send meets the
+    catalogue that side left.
     """
 
 

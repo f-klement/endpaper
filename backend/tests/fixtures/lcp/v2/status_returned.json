@@ -1,0 +1,64 @@
+{
+  "origin": "recorded 2026-11-30 against v2 server 27d193dcf5d5, test profile",
+  "request": {
+    "server": "license",
+    "method": "GET",
+    "path": "/status/851073f4-69d9-4797-bfe6-bed7c38dce7b",
+    "query": "",
+    "credentials": "no",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "851073f4-69d9-4797-bfe6-bed7c38dce7b",
+      "status": "returned",
+      "message": "The license is in returned state",
+      "updated": {
+        "license": "2026-11-30T14:10:01Z",
+        "status": "2026-11-30T14:10:01Z"
+      },
+      "links": [
+        {
+          "rel": "license",
+          "href": "http://127.0.0.1:8999/licenses/851073f4-69d9-4797-bfe6-bed7c38dce7b",
+          "type": "application/vnd.readium.lcp.license.v1.0+json",
+          "templated": true
+        },
+        {
+          "rel": "register",
+          "href": "http://127.0.0.1:8999/register/851073f4-69d9-4797-bfe6-bed7c38dce7b{?id,name}",
+          "type": "application/vnd.readium.license.status.v1.0+json",
+          "templated": true
+        },
+        {
+          "rel": "renew",
+          "href": "http://127.0.0.1:8999/renew/851073f4-69d9-4797-bfe6-bed7c38dce7b{?end,id,name}",
+          "type": "application/vnd.readium.license.status.v1.0+json",
+          "templated": true
+        },
+        {
+          "rel": "return",
+          "href": "http://127.0.0.1:8999/return/851073f4-69d9-4797-bfe6-bed7c38dce7b{?id,name}",
+          "type": "application/vnd.readium.license.status.v1.0+json",
+          "templated": true
+        }
+      ],
+      "events": [
+        {
+          "timestamp": "2026-11-30T14:10:01Z",
+          "type": "register",
+          "device_name": "Thorium",
+          "device_id": "device-1"
+        },
+        {
+          "timestamp": "2026-11-30T14:10:01Z",
+          "type": "return",
+          "device_name": "Thorium",
+          "device_id": "device-1"
+        }
+      ]
+    }
+  }
+}

@@ -275,17 +275,222 @@ export function useGetLoginBackground<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getGetWelcomeImageUrl = (token: string) => {
+  return `/covers/welcome_${token}.webp`;
+};
+
+/**
+ * One image of the Lectern's welcome screen. Public while library mode is
+ * on, as the screen's own read is; 404 in a household.
+ *
+ * **404 unless the screen lists the token now**, so an image an admin removed
+ * stops being served with the write that removed it, not when its file goes.
+ * @summary Get Welcome Image
+ */
+export const getWelcomeImage = async (
+  token: string,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<Blob> => {
+  return customFetch<Blob>(getGetWelcomeImageUrl(token), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetWelcomeImageQueryKey = (token: string) => {
+  return [`/covers/welcome_${token}.webp`] as const;
+};
+
+export const getGetWelcomeImageQueryOptions = <
+  TData = Awaited<ReturnType<typeof getWelcomeImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  token: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getWelcomeImage>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetWelcomeImageQueryKey(token);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getWelcomeImage>>> = ({
+    signal,
+  }) => getWelcomeImage(token, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: token !== null && token !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getWelcomeImage>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetWelcomeImageQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getWelcomeImage>>
+>;
+export type GetWelcomeImageQueryError = Refusal | HTTPValidationError;
+
+/**
+ * One image of the Lectern's welcome screen. Public while library mode is
+ * on, as the screen's own read is; 404 in a household.
+ *
+ * **404 unless the screen lists the token now**, so an image an admin removed
+ * stops being served with the write that removed it, not when its file goes.
+ * @summary Get Welcome Image
+ */
+export function useGetWelcomeImage<
+  TData = Awaited<ReturnType<typeof getWelcomeImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  token: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getWelcomeImage>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getWelcomeImage>>,
+          TError,
+          Awaited<ReturnType<typeof getWelcomeImage>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * One image of the Lectern's welcome screen. Public while library mode is
+ * on, as the screen's own read is; 404 in a household.
+ *
+ * **404 unless the screen lists the token now**, so an image an admin removed
+ * stops being served with the write that removed it, not when its file goes.
+ * @summary Get Welcome Image
+ */
+export function useGetWelcomeImage<
+  TData = Awaited<ReturnType<typeof getWelcomeImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  token: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getWelcomeImage>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getWelcomeImage>>,
+          TError,
+          Awaited<ReturnType<typeof getWelcomeImage>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * One image of the Lectern's welcome screen. Public while library mode is
+ * on, as the screen's own read is; 404 in a household.
+ *
+ * **404 unless the screen lists the token now**, so an image an admin removed
+ * stops being served with the write that removed it, not when its file goes.
+ * @summary Get Welcome Image
+ */
+export function useGetWelcomeImage<
+  TData = Awaited<ReturnType<typeof getWelcomeImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  token: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getWelcomeImage>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * One image of the Lectern's welcome screen. Public while library mode is
+ * on, as the screen's own read is; 404 in a household.
+ *
+ * **404 unless the screen lists the token now**, so an image an admin removed
+ * stops being served with the write that removed it, not when its file goes.
+ * @summary Get Welcome Image
+ */
+export function useGetWelcomeImage<
+  TData = Awaited<ReturnType<typeof getWelcomeImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  token: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getWelcomeImage>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetWelcomeImageQueryOptions(token, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getGetCoverUrl = (bookId: number, extension: string) => {
   return `/covers/${bookId}.${extension}`;
 };
 
 /**
- * The cover for a book the caller may see.
+ * The shelf cover of a copy the caller may see, which is its instance's.
  *
  * `book_id` is consumed by the `BookForCover` dependency rather than by this
  * function: declaring it as a path parameter of the route is what lets the
- * dependency resolve the book and apply `visible_to()` before any of this
- * runs. An invisible book raises 404 there and never reaches this body.
+ * dependency resolve the copy through `Shelf` before any of this runs. An
+ * invisible copy raises 404 there and never reaches this body.
+ *
+ * **Keyed by the copy, served from the instance** (owner, Q225): the file is
+ * the instance's, but the URL names the copy, so it shows no instance id and
+ * a URL issued before the cover moved still names the copy it named.
  *
  * `FileResponse` rather than reading the bytes here, which is half the reason
  * covers are files: it can hand the file off to the kernel, where reading a
@@ -350,12 +555,16 @@ export type GetCoverQueryResult = NonNullable<
 export type GetCoverQueryError = Refusal | HTTPValidationError;
 
 /**
- * The cover for a book the caller may see.
+ * The shelf cover of a copy the caller may see, which is its instance's.
  *
  * `book_id` is consumed by the `BookForCover` dependency rather than by this
  * function: declaring it as a path parameter of the route is what lets the
- * dependency resolve the book and apply `visible_to()` before any of this
- * runs. An invisible book raises 404 there and never reaches this body.
+ * dependency resolve the copy through `Shelf` before any of this runs. An
+ * invisible copy raises 404 there and never reaches this body.
+ *
+ * **Keyed by the copy, served from the instance** (owner, Q225): the file is
+ * the instance's, but the URL names the copy, so it shows no instance id and
+ * a URL issued before the cover moved still names the copy it named.
  *
  * `FileResponse` rather than reading the bytes here, which is half the reason
  * covers are files: it can hand the file off to the kernel, where reading a
@@ -388,12 +597,16 @@ export function useGetCover<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The cover for a book the caller may see.
+ * The shelf cover of a copy the caller may see, which is its instance's.
  *
  * `book_id` is consumed by the `BookForCover` dependency rather than by this
  * function: declaring it as a path parameter of the route is what lets the
- * dependency resolve the book and apply `visible_to()` before any of this
- * runs. An invisible book raises 404 there and never reaches this body.
+ * dependency resolve the copy through `Shelf` before any of this runs. An
+ * invisible copy raises 404 there and never reaches this body.
+ *
+ * **Keyed by the copy, served from the instance** (owner, Q225): the file is
+ * the instance's, but the URL names the copy, so it shows no instance id and
+ * a URL issued before the cover moved still names the copy it named.
  *
  * `FileResponse` rather than reading the bytes here, which is half the reason
  * covers are files: it can hand the file off to the kernel, where reading a
@@ -426,12 +639,16 @@ export function useGetCover<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The cover for a book the caller may see.
+ * The shelf cover of a copy the caller may see, which is its instance's.
  *
  * `book_id` is consumed by the `BookForCover` dependency rather than by this
  * function: declaring it as a path parameter of the route is what lets the
- * dependency resolve the book and apply `visible_to()` before any of this
- * runs. An invisible book raises 404 there and never reaches this body.
+ * dependency resolve the copy through `Shelf` before any of this runs. An
+ * invisible copy raises 404 there and never reaches this body.
+ *
+ * **Keyed by the copy, served from the instance** (owner, Q225): the file is
+ * the instance's, but the URL names the copy, so it shows no instance id and
+ * a URL issued before the cover moved still names the copy it named.
  *
  * `FileResponse` rather than reading the bytes here, which is half the reason
  * covers are files: it can hand the file off to the kernel, where reading a
@@ -456,12 +673,16 @@ export function useGetCover<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The cover for a book the caller may see.
+ * The shelf cover of a copy the caller may see, which is its instance's.
  *
  * `book_id` is consumed by the `BookForCover` dependency rather than by this
  * function: declaring it as a path parameter of the route is what lets the
- * dependency resolve the book and apply `visible_to()` before any of this
- * runs. An invisible book raises 404 there and never reaches this body.
+ * dependency resolve the copy through `Shelf` before any of this runs. An
+ * invisible copy raises 404 there and never reaches this body.
+ *
+ * **Keyed by the copy, served from the instance** (owner, Q225): the file is
+ * the instance's, but the URL names the copy, so it shows no instance id and
+ * a URL issued before the cover moved still names the copy it named.
  *
  * `FileResponse` rather than reading the bytes here, which is half the reason
  * covers are files: it can hand the file off to the kernel, where reading a
@@ -486,6 +707,226 @@ export function useGetCover<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getGetCoverQueryOptions(bookId, extension, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getGetCoverImageUrl = (
+  bookId: number,
+  imageId: number,
+  extension: string,
+) => {
+  return `/covers/${bookId}/images/${imageId}.${extension}`;
+};
+
+/**
+ * A further image of a book the caller may see: a back cover, a spine.
+ *
+ * The same read rule as the cover, through the same dependency, and then the
+ * image has to be one of **this** book's: an image id is a counter too, and
+ * naming a visible book beside another book's image id answers 404 as an
+ * invisible book does.
+ * @summary Get Cover Image
+ */
+export const getCoverImage = async (
+  bookId: number,
+  imageId: number,
+  extension: string,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<Blob> => {
+  return customFetch<Blob>(getGetCoverImageUrl(bookId, imageId, extension), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetCoverImageQueryKey = (
+  bookId: number,
+  imageId: number,
+  extension: string,
+) => {
+  return [`/covers/${bookId}/images/${imageId}.${extension}`] as const;
+};
+
+export const getGetCoverImageQueryOptions = <
+  TData = Awaited<ReturnType<typeof getCoverImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  imageId: number,
+  extension: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCoverImage>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ??
+    getGetCoverImageQueryKey(bookId, imageId, extension);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getCoverImage>>> = ({
+    signal,
+  }) =>
+    getCoverImage(bookId, imageId, extension, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled:
+      bookId !== null &&
+      bookId !== undefined &&
+      imageId !== null &&
+      imageId !== undefined &&
+      extension !== null &&
+      extension !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getCoverImage>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetCoverImageQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getCoverImage>>
+>;
+export type GetCoverImageQueryError = Refusal | HTTPValidationError;
+
+/**
+ * A further image of a book the caller may see: a back cover, a spine.
+ *
+ * The same read rule as the cover, through the same dependency, and then the
+ * image has to be one of **this** book's: an image id is a counter too, and
+ * naming a visible book beside another book's image id answers 404 as an
+ * invisible book does.
+ * @summary Get Cover Image
+ */
+export function useGetCoverImage<
+  TData = Awaited<ReturnType<typeof getCoverImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  imageId: number,
+  extension: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCoverImage>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCoverImage>>,
+          TError,
+          Awaited<ReturnType<typeof getCoverImage>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * A further image of a book the caller may see: a back cover, a spine.
+ *
+ * The same read rule as the cover, through the same dependency, and then the
+ * image has to be one of **this** book's: an image id is a counter too, and
+ * naming a visible book beside another book's image id answers 404 as an
+ * invisible book does.
+ * @summary Get Cover Image
+ */
+export function useGetCoverImage<
+  TData = Awaited<ReturnType<typeof getCoverImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  imageId: number,
+  extension: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCoverImage>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCoverImage>>,
+          TError,
+          Awaited<ReturnType<typeof getCoverImage>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * A further image of a book the caller may see: a back cover, a spine.
+ *
+ * The same read rule as the cover, through the same dependency, and then the
+ * image has to be one of **this** book's: an image id is a counter too, and
+ * naming a visible book beside another book's image id answers 404 as an
+ * invisible book does.
+ * @summary Get Cover Image
+ */
+export function useGetCoverImage<
+  TData = Awaited<ReturnType<typeof getCoverImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  imageId: number,
+  extension: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCoverImage>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * A further image of a book the caller may see: a back cover, a spine.
+ *
+ * The same read rule as the cover, through the same dependency, and then the
+ * image has to be one of **this** book's: an image id is a counter too, and
+ * naming a visible book beside another book's image id answers 404 as an
+ * invisible book does.
+ * @summary Get Cover Image
+ */
+export function useGetCoverImage<
+  TData = Awaited<ReturnType<typeof getCoverImage>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  imageId: number,
+  extension: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCoverImage>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetCoverImageQueryOptions(
+    bookId,
+    imageId,
+    extension,
+    options,
+  );
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,

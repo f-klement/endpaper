@@ -1,13 +1,20 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 
 import {
+  Acquisition,
   BookCondition,
   BookFormat,
+  OwnershipStatus,
   type BookDetailsUpdate,
   type BookOut,
 } from "../../../api/generated/model";
 import { Button } from "../../../components";
+import LabelDialog from "../../components/LabelDialog";
 import { useTranslation, type MessageKey } from "../../../i18n";
+import {
+  existingNumber as numberACopyMayCarry,
+  typedCode,
+} from "../../../lib/accession";
 import { formatMinor, parseMinor } from "../../../lib/money";
 import {
   CONDITION_LABELS,
@@ -32,6 +39,16 @@ const FORMATS: { value: BookFormat; label: MessageKey }[] = FORMAT_ORDER.map(
 const CONDITIONS: { value: BookCondition; label: MessageKey }[] =
   CONDITION_ORDER.map((value) => ({ value, label: CONDITION_LABELS[value] }));
 
+// Here rather than in `pages/types.ts`: this editor is the one place that
+// names how a copy came. Typed by the enum so a new member fails to compile.
+const ACQUISITION_LABELS: Record<Acquisition, MessageKey> = {
+  bought: "copy.acquisition.bought",
+  donated: "copy.acquisition.donated",
+  exchanged: "copy.acquisition.exchanged",
+  deposit: "copy.acquisition.deposit",
+  other: "copy.acquisition.other",
+};
+
 /**
  * The form's fields as the stored book fills them, an absent value being an
  * empty field. One place, because the panel reads it three times: to seed the
@@ -46,6 +63,8 @@ function copyDraft(book: BookOut) {
     currency: book.purchase_currency ?? "",
     purchasedAt: book.purchased_at ?? "",
     source: book.purchase_source ?? "",
+    acquisition: book.acquisition ?? "",
+    existingNumber: book.existing_number ?? "",
   };
 }
 
@@ -63,15 +82,40 @@ function isEdited(current: CopyDraft, saved: CopyDraft): boolean {
  * the API distinguishes absent from null, and an empty string would be
  * neither.
  */
-function copyUpdate(draft: CopyDraft, minor: number | null): BookDetailsUpdate {
-  return {
+function copyUpdate(
+  draft: CopyDraft,
+  saved: CopyDraft,
+  minor: number | null,
+): BookDetailsUpdate {
+  const update: BookDetailsUpdate = {
     format: (draft.format || null) as BookFormat | null,
     condition: (draft.condition || null) as BookCondition | null,
     purchase_price_minor: minor,
     purchase_currency: draft.currency.trim().toUpperCase() || null,
     purchased_at: draft.purchasedAt || null,
     purchase_source: draft.source.trim() || null,
+    acquisition: (draft.acquisition || null) as Acquisition | null,
   };
+  // Sent only when edited: a merge may have stored a dropped copy's label
+  // there, which the server refuses as typed, so resending it would refuse
+  // every other change to this copy.
+  if (draft.existingNumber !== saved.existingNumber)
+    update.existing_number = draft.existingNumber.trim() || null;
+  return update;
+}
+
+/**
+ * Why the server would refuse this existing number, or null where it would
+ * not: `schemas.book.ExistingNumber` in the backend, asked here first so a
+ * typo is named beside the field rather than as the page's error.
+ */
+function existingNumberProblem(text: string): MessageKey | null {
+  if (!text.trim()) return null;
+  if (typedCode(text) === null) return "copy.existingNumberShape";
+  // A label's, a card's or an ISBN's shape, whatever its check digit: a label
+  // mistyped by one digit must never name a copy by its old number.
+  if (numberACopyMayCarry(text) === null) return "copy.existingNumberMisread";
+  return null;
 }
 
 /**
@@ -93,7 +137,11 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
   const [currency, setCurrency] = useState(saved.currency);
   const [purchasedAt, setPurchasedAt] = useState(saved.purchasedAt);
   const [source, setSource] = useState(saved.source);
+  const [acquisition, setAcquisition] = useState<string>(saved.acquisition);
+  const [existingNumber, setExistingNumber] = useState(saved.existingNumber);
   const [priceError, setPriceError] = useState(false);
+  const [numberProblem, setNumberProblem] = useState<MessageKey | null>(null);
+  const hintId = useId();
 
   // Re-seed when the book changes underneath, the same reason ShelfPanel does,
   // and keyed on the draft's own values for the same reason as there.
@@ -104,7 +152,10 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     setCurrency(saved.currency);
     setPurchasedAt(saved.purchasedAt);
     setSource(saved.source);
+    setAcquisition(saved.acquisition);
+    setExistingNumber(saved.existingNumber);
     setPriceError(false);
+    setNumberProblem(null);
   }, [
     saved.format,
     saved.condition,
@@ -112,21 +163,35 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
     saved.currency,
     saved.purchasedAt,
     saved.source,
+    saved.acquisition,
+    saved.existingNumber,
   ]);
 
-  const current = { format, condition, price, currency, purchasedAt, source };
+  const current = {
+    format,
+    condition,
+    price,
+    currency,
+    purchasedAt,
+    source,
+    acquisition,
+    existingNumber,
+  };
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const minor = parseMinor(price);
-    if (minor === undefined) {
-      // Refused rather than stored as zero, which is what a silently dropped
-      // typo would become.
-      setPriceError(true);
-      return;
-    }
-    setPriceError(false);
-    onSave(copyUpdate(current, minor));
+    // Refused rather than stored as zero, which is what a silently dropped
+    // typo would become.
+    setPriceError(minor === undefined);
+    // Asked only of an edited number: a stored one is the server's own.
+    const problem =
+      existingNumber === saved.existingNumber
+        ? null
+        : existingNumberProblem(existingNumber);
+    setNumberProblem(problem);
+    if (minor === undefined || problem) return;
+    onSave(copyUpdate(current, saved, minor));
   }
 
   // No <details> of its own any more. It had one, opened on a copy with
@@ -147,6 +212,24 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
       <p className="text-xs text-paper-600 mt-1 mb-3 dark:text-paper-400">
         {t("copy.hint")}
       </p>
+      {/* Read only: the server mints it from the row when the copy comes to
+          be owned. Normal size here; library mode also draws it large at the
+          top of the page (`AccessionNumber`). */}
+      {book.accession && (
+        <dl className="mb-3 flex gap-2 text-sm">
+          <dt className="font-medium text-paper-700 dark:text-paper-200">
+            {t("accession.label")}
+          </dt>
+          <dd className="font-mono tabular-nums text-paper-800 dark:text-paper-100">
+            {book.accession}
+          </dd>
+        </dl>
+      )}
+      {/* Only an owned copy gets a label: the doors refuse any other, and a
+          dialog whose one row is refused is no use. */}
+      {book.ownership === OwnershipStatus.owned && (
+        <PrintLabel bookId={book.id} />
+      )}
 
       <form onSubmit={submit} className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
@@ -240,6 +323,49 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
               className="field"
             />
           </label>
+
+          <label className="block text-sm">
+            <span className="block font-medium text-paper-700 mb-1 dark:text-paper-200">
+              {t("copy.acquisition")}
+            </span>
+            <select
+              value={acquisition}
+              onChange={(event) => setAcquisition(event.target.value)}
+              className="field"
+            >
+              <option value="">{t("copy.acquisition.unset")}</option>
+              {Object.values(Acquisition).map((value) => (
+                <option key={value} value={value}>
+                  {t(ACQUISITION_LABELS[value])}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {/* Both modes, at normal size (owner, Q46): a household rarely
+              has one, and library mode also shows it beside the large
+              accession number. */}
+          <div className="text-sm">
+            <label className="block">
+              <span className="block font-medium text-paper-700 mb-1 dark:text-paper-200">
+                {t("copy.existingNumber")}
+              </span>
+              <input
+                type="text"
+                value={existingNumber}
+                onChange={(event) => setExistingNumber(event.target.value)}
+                aria-invalid={numberProblem !== null}
+                aria-describedby={hintId}
+                className="field font-mono uppercase"
+              />
+            </label>
+            <p
+              id={hintId}
+              className="mt-1 text-xs text-paper-600 dark:text-paper-400"
+            >
+              {t("copy.existingNumberHint")}
+            </p>
+          </div>
         </div>
 
         {priceError && (
@@ -248,6 +374,14 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
             className="text-xs text-danger-600 dark:text-danger-300"
           >
             {t("copy.priceInvalid")}
+          </p>
+        )}
+        {numberProblem && (
+          <p
+            role="alert"
+            className="text-xs text-danger-600 dark:text-danger-300"
+          >
+            {t(numberProblem)}
           </p>
         )}
 
@@ -263,6 +397,25 @@ export default function CopyPanel({ book, isSaving, onSave }: CopyPanelProps) {
           {t("common.save")}
         </Button>
       </form>
+    </div>
+  );
+}
+
+/**
+ * A spine or item label for this one copy: the same dialog the library's
+ * selection opens, with one id.
+ */
+function PrintLabel({ bookId }: { bookId: number }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mb-3">
+      <Button variant="secondary" size="sm" onClick={() => setOpen(true)}>
+        {t("labels.printOne")}
+      </Button>
+      {open && (
+        <LabelDialog bookIds={[bookId]} onClose={() => setOpen(false)} />
+      )}
     </div>
   );
 }

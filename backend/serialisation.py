@@ -15,28 +15,37 @@ users.
 """
 
 import re
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, aliased, selectinload
+from sqlalchemy.orm import Session, aliased, defaultload, selectinload
 
 import ddc
+import patrons
 from enums import ClassificationScheme
-from lending import Loans
-from models import Book, Collection, Loan, ReadingProgress, Tag, User
+from lending import Loans, is_open, is_overdue, unavailable_on
+from models import Book, Collection, Instance, Loan, LoanRequest, Patron, ReadingProgress, Tag, User
 from reading import Reading, Records, discussers
 from schemas import (
     BookColumns,
     BookOut,
     ClassificationIn,
     ClassificationOut,
+    DeskCopyOut,
+    LibraryBookOut,
     LoanOut,
+    LoanPatronOut,
+    PatronCardLoanOut,
     PublicBookOut,
     UserOut,
     ViewerFields,
+    VisitBookOut,
 )
-from shelf import Outbound, Shelf, rereading_filtered_rows
+from schemas.fees import FeeLoanOut
+from schemas.patron_record import RecordLoanOut
+from shelf import HeldCopy, Outbound, Shelf, held_copies_of, rereading_filtered_rows
 
 # The metadata sources themselves live in `metadata.py`. What is here is the
 # part that is ours rather than theirs: mapping whatever subject headings a
@@ -136,7 +145,7 @@ def suggested_tag_ids(
     `subjects` too).
     """
     matched = list(match_subjects_to_tags(subjects, tags))
-    numbers = [entry.number for entry in classifications if entry.scheme is ClassificationScheme.DDC]
+    numbers = [entry.number for entry in classifications if entry.scheme == ClassificationScheme.DDC]
     wanted = {name.lower() for name in ddc.tag_names(numbers)}
     if wanted:
         seen = set(matched)
@@ -144,7 +153,59 @@ def suggested_tag_ids(
     return matched
 
 
-def loan_summary(loan: Loan) -> LoanOut:
+def loan_patron(loan: Loan | LoanRequest, named: Mapping[int, Patron]) -> LoanPatronOut | None:
+    """Who the patron on this loan is, when `named` holds them, and None otherwise.
+
+    `named` comes from `patrons.named_on_loans`, which is empty for anyone but
+    an admin, so this cannot name a patron to a member whatever it is handed
+    by a route that is open to one.
+    """
+    patron = named.get(loan.loaned_to_patron_id) if loan.loaned_to_patron_id is not None else None
+    return LoanPatronOut.model_validate(patron) if patron is not None else None
+
+
+def fee_loan(loan: Loan | None, titles: Mapping[int, str]) -> FeeLoanOut:
+    """The loan a fee is for, `withheld` when this admin may not see it
+    (`loan` None, as `Loans.seen_by` leaves it).
+
+    **Here and not in `routers/fees.py`**, because rendering a loan names
+    `returned_at`, which only the lending desk and this module may: a router
+    allowed the column could filter on it unseen
+    (`TestOnlyTheLendingDeskNamesReturnedAt`).
+    """
+    if loan is None:
+        return FeeLoanOut(withheld=True)
+    return FeeLoanOut(
+        withheld=False,
+        book_id=loan.book_id,
+        title=titles[loan.book_id],
+        loaned_at=loan.loaned_at,
+        due_at=loan.due_at,
+        returned_at=loan.returned_at,
+    )
+
+
+def record_loan(loan: Loan, titles: Mapping[int, str], now: datetime) -> RecordLoanOut:
+    """One loan as a patron's staff record and export list it (Q132), untitled and
+    with no Book id where the viewer's Shelf, which filled `titles`, dropped its Book.
+
+    Here and not in `routers/patrons.py` for `fee_loan`'s reason.
+    """
+    return RecordLoanOut(
+        id=loan.id,
+        book_id=loan.book_id if loan.book_id in titles else None,
+        title=titles.get(loan.book_id),
+        loaned_at=loan.loaned_at,
+        due_at=loan.due_at,
+        returned_at=loan.returned_at,
+        overdue=is_overdue(loan, now),
+        # False on the hidden copy's row: true would say which shelf a copy
+        # the viewer may not see stood on (Q132).
+        in_building=loan.in_building and loan.book_id in titles,
+    )
+
+
+def loan_summary(loan: Loan, named: Mapping[int, Patron]) -> LoanOut:
     """A loan as it appears *inside* a book payload.
 
     `book` is left None deliberately: the caller is already holding the book
@@ -168,12 +229,70 @@ def loan_summary(loan: Loan) -> LoanOut:
         # no account. Carried here too, or the badge on a book lent to a
         # neighbour says "Loaned to" and then nothing.
         loaned_to_name=loan.loaned_to_name,
+        # Never served: it answers `to_patron`, so the badge on a book lent to
+        # a patron says so rather than naming nobody.
+        loaned_to_patron_id=loan.loaned_to_patron_id,
+        patron=loan_patron(loan, named),
         loaned_by_user_id=loan.loaned_by_user_id,
         loaned_at=loan.loaned_at,
         returned_at=loan.returned_at,
+        in_building=loan.in_building,
         book=None,
         loaned_to=UserOut.model_validate(loan.loaned_to) if loan.loaned_to else None,
         loaned_by=UserOut.model_validate(loan.loaned_by) if loan.loaned_by else None,
+    )
+
+
+def patron_card_loan(loan: Loan, now: datetime, renewals_left: int) -> PatronCardLoanOut:
+    """One loan as the patron it went to reads it on their card.
+
+    **The title and author and nothing else of the copy**: no shelf, no
+    location, no accession number, whether the copy is private or not. A copy
+    trashed since names nothing, and the card says "a removed item". The loan
+    and its copy come off `Loans.lent_to_patron`, so the copy is loaded.
+    `renewals_left` is the caller's reading of the loan rule; a loan back has
+    none.
+    """
+    removed = loan.book.deleted_at is not None
+    back = not is_open(loan)
+    return PatronCardLoanOut(
+        id=loan.id,
+        title=None if removed else loan.book.title,
+        author=None if removed else loan.book.author,
+        loaned_at=loan.loaned_at,
+        due_at=loan.due_at,
+        returned_at=loan.returned_at,
+        overdue=is_overdue(loan, now),
+        renewals_left=None if back else renewals_left,
+        in_building=loan.in_building,
+    )
+
+
+def desk_copies(books: list[Book], db: Session, now: datetime) -> list[DeskCopyOut]:
+    """The copies as a scanning counter shows them: whether each is out, never to whom.
+
+    Shared by the desk and the maintenance scan, which both answer a scanned code
+    with the copies it named. One statement for the open loans, `Loans.open_on`,
+    which has no viewer and needs none: every Book handed here came through the
+    Shelf. `DeskCopyOut` has no field a borrower could be written into, so
+    nothing here reads one.
+    """
+    out = Loans.open_on(db, [book.id for book in books])
+    return [_desk_copy(book, out.get(book.id), now) for book in books]
+
+
+def _desk_copy(book: Book, loan: Loan | None, now: datetime) -> DeskCopyOut:
+    return DeskCopyOut(
+        book_id=book.id,
+        title=book.title,
+        author=book.author,
+        accession=book.accession,
+        location=book.location,
+        is_out=loan is not None,
+        due_at=loan.due_at if loan else None,
+        is_overdue=loan is not None and is_overdue(loan, now),
+        renewals=loan.renewals if loan else 0,
+        in_building=loan is not None and loan.in_building,
     )
 
 
@@ -248,13 +367,12 @@ def _discussers(book_ids: list[int], db: Session) -> dict[int, list[UserOut]]:
     }
 
 
-def _copy_counts(books: list[Book], current_user: User, db: Session) -> dict[str, int]:
-    """How many copies each of these books' groups holds, in one statement.
+def _copy_counts(books: list[Book], current_user: User, db: Session) -> dict[int, int]:
+    """How many copies each of these books' instances holds, in one statement.
 
-    Keyed on the group token rather than on the book id, because that is what
-    the rows already share: every member of a group gets the same answer, so a
-    page showing both copies of one title costs one row of this result, not
-    two.
+    Keyed on the instance rather than on the book id, because that is what the
+    rows already share: every copy gets the same answer, so a page showing both
+    copies of one title costs one row of this result, not two.
 
     **`visible_to` applies**, and it is not a formality here. A member who made
     their own copy private would otherwise be announced to everyone here
@@ -262,23 +380,22 @@ def _copy_counts(books: list[Book], current_user: User, db: Session) -> dict[str
     deleting one of two copies leaves the other reading "1" rather than
     claiming a copy that is in the bin.
 
-    Books with no group are absent from the result, and `books_to_out` answers 1
-    for them: a row that is not one of several copies is one copy. **Written at
-    that call site rather than as a default on the field**, because a per viewer
-    field with a default is a value that validates and is wrong whenever
-    somebody forgets to compute it. See `schemas.book.ViewerFields`.
+    **Asked for every page**, since only the count can say an instance has a
+    second item. A Book the result lacks is in the trash, and `books_to_out`
+    answers 1 for it, **at that call site rather than as a default on the
+    field**, because a per viewer field with a default is a value that
+    validates and is wrong whenever somebody forgets to compute it. See
+    `schemas.book.ViewerFields`.
     """
-    groups = {book.copy_group for book in books if book.copy_group is not None}
-    if not groups:
-        return {}
+    instances = {book.instance_id for book in books}
     rows = (
         Shelf.seen_by(db, current_user.id)
-        .select(Book.copy_group, func.count(Book.id))
-        .filter(Book.copy_group.in_(groups))
-        .group_by(Book.copy_group)
+        .select(Book.instance_id, func.count(Book.id))
+        .filter(Book.instance_id.in_(instances))
+        .group_by(Book.instance_id)
         .all()
     )
-    return {token: count for token, count in rows if token is not None}
+    return dict(rows)
 
 
 def _collection_names(books: list[Book], db: Session) -> dict[int, str]:
@@ -319,20 +436,15 @@ def _collection_names(books: list[Book], db: Session) -> dict[int, str]:
 def books_to_out(books: list[Book], current_user: User, db: Session) -> list[BookOut]:
     """Serialise a page of books, adding the per-request fields.
 
-    **The cost, measured rather than counted off the source.** This function is
-    **9** statements, constant in the size of the page.
+    **The cost is a fixed number of statements, constant in the size of the
+    page.** One more when the page holds a book filed in a collection, because
+    that statement is issued only when there is one, and one more when an
+    admin's page holds a book lent to a patron (`patrons.named_on_loans`).
+    **Plus one per distinct `added_by` the session has not already loaded.**
 
-    **10 when the page holds a copy**, because the copy count issues its statement
-    only when there is one, and **10 when the page holds a book filed in a
-    collection**, for the same reason. **Plus one per distinct `added_by` the
-    session has not already loaded.**
-
-    **Only the constant is pinned by a test**, which is worth knowing before
-    quoting the others: the conditional statements need a page shaped to
-    trigger them. **This sentence deliberately does not repeat the figure.**
-    The test reads it out of the line above rather than carrying its own copy,
-    so that one cannot drift; the copy that used to stand here still said 7
-    after the constant became 8.
+    **Only the constant is held by a test**, as a ceiling in
+    `tests/test_serialisation.py`: the conditional statements need a page shaped
+    to trigger them.
     """
     if not books:
         return []
@@ -368,11 +480,16 @@ def books_to_out(books: list[Book], current_user: User, db: Session) -> list[Boo
     # `Loading` docstring carries the measurement.
     rereading_filtered_rows(db, book_ids).options(
         selectinload(Book.tags),
-        selectinload(Book.classifications),
-        selectinload(Book.identifiers),
+        defaultload(Book.instance).selectinload(Instance.classifications),
+        defaultload(Book.instance).selectinload(Instance.identifiers),
         # The ninth, for `identifiers`' reason; `MAX_ONLINE_LINKS_PER_BOOK`
         # bounds the rows.
-        selectinload(Book.online_links),
+        defaultload(Book.instance).selectinload(Instance.online_links),
+        # The label `BookOut.record_catalogue_label` reads. Joined into the
+        # statement above rather than a statement of its own, so a page costs the
+        # same however many typed catalogues it names; left lazy, each distinct
+        # one is a SELECT.
+        defaultload(Book.instance).joinedload(Instance.typed_catalogue),
     ).all()
 
     # One statement for the whole page, which is why the door is plural: the
@@ -380,6 +497,7 @@ def books_to_out(books: list[Book], current_user: User, db: Session) -> list[Boo
     # exists to prevent. The two joinedloads the badge needs are the door's, so
     # `loan_summary` below reads both without a statement per row.
     active_loans = Loans.open_on(db, book_ids)
+    named = patrons.named_on_loans(db, current_user, active_loans.values())
 
     # One query for the whole page, not one per book. The row carries the
     # status, the rating and both dates, so adding those three fields cost no
@@ -412,14 +530,14 @@ def books_to_out(books: list[Book], current_user: User, db: Session) -> list[Boo
         # was a well formed 200 carrying the default. `ViewerFields` has no
         # defaults, so the same omission is a `TypeError` here.
         viewer = ViewerFields(
-            active_loan=loan_summary(loan) if loan else None,
+            active_loan=loan_summary(loan, named) if loan else None,
             # `.get`, not indexing: the row can vanish between the two
             # statements, and a name nobody can look up is a null rather than a
             # 500 in the middle of a listing.
             collection_name=(
                 collection_names.get(book.collection_id) if book.collection_id is not None else None
             ),
-            copy_count=(copy_counts.get(book.copy_group, 1) if book.copy_group is not None else 1),
+            copy_count=copy_counts.get(book.instance_id, 1),
             discuss_with=discuss_with.get(book.id, []),
             # No row means unread, and `status_of` is the one place that says
             # so. It also coerces back to the enum, which matters because the
@@ -487,3 +605,95 @@ def books_to_public_out(books: Outbound) -> list[PublicBookOut]:
     door that has no batching helper to reach for.
     """
     return [PublicBookOut.model_validate(book) for book in books]
+
+
+def books_to_catalogue_out(books: Outbound, db: Session, *, shows_location: bool) -> list[LibraryBookOut]:
+    """Serialise Books for the published catalogue, with the shelf location
+    only where `shows_location` is true (library mode).
+
+    **Every record is rebuilt from `PublicBookOut`**, which has no `location`,
+    so a household's record leaves it unset and the route's `exclude_unset`
+    omits the key: absent, not null. Reading the row straight into
+    `LibraryBookOut` would publish a room name.
+
+    **In library mode the locations are the title's**, every place a held copy
+    of it stands, as `VisitBookOut.locations` reads them (`_places_by_title`),
+    so the internet and the building name the same places for one row. Which
+    copies are held is `shelf.held_copies_of`, so a private, withdrawn or not
+    owned copy keeps its shelf mark off the internet as it does off the
+    station. One statement for the page.
+    """
+    records = [public.model_dump() for public in books_to_public_out(books)]
+    if not shows_location:
+        return [LibraryBookOut.model_validate(record) for record in records]
+    places = _places_by_title(held_copies_of(db, {book.instance_id for book in books}))
+    return [
+        LibraryBookOut.model_validate({**record, "locations": places.get(book.instance_id, [])})
+        for book, record in zip(books, records, strict=True)
+    ]
+
+
+def books_to_visit_out(books: Outbound, db: Session) -> list[VisitBookOut]:
+    """Serialise Books for a reader standing in the library: the public record
+    and the copies of its title on the shelves.
+
+    **`Outbound`, as `books_to_public_out` takes**, so a member's own shelf
+    cannot be handed in. It takes a `Session` for the copies and still no
+    `User`: what it adds is a fact about the shelves, the same for every reader.
+
+    **Two statements for the page**, whatever its length: the copies of every
+    title on it, then which of them are out. Per Book they would be the N+1
+    `books_to_out` exists to avoid.
+    """
+    held = _held_copies(db, {book.instance_id for book in books})
+    return [
+        VisitBookOut.model_validate(
+            PublicBookOut.model_validate(book).model_dump() | held.get(book.instance_id, _Held()).fields()
+        )
+        for book in books
+    ]
+
+
+@dataclass
+class _Held:
+    """The copies of one title on the shelves, as `VisitBookOut` reports them."""
+
+    copies: int = 0
+    copies_in: int = 0
+    locations: list[str] = field(default_factory=list)
+
+    def fields(self) -> dict[str, object]:
+        return {"copies": self.copies, "copies_in": self.copies_in, "locations": self.locations}
+
+
+def _held_copies(db: Session, instance_ids: set[int]) -> dict[int, _Held]:
+    """The copies of each of these titles on the shelves, by instance id.
+
+    Which copies those are is `shelf.held_copies_of`, public whoever asks, so a
+    private or trashed copy is neither counted nor placed: it would otherwise
+    tell a stranger it exists, by a count or by the shelf mark beside it. What
+    this adds is which are out, lent or put aside for a pickup
+    (`lending.unavailable_on`), and the tally.
+    """
+    rows = held_copies_of(db, instance_ids)
+    out = unavailable_on(db, [row.id for row in rows], datetime.now(UTC).replace(tzinfo=None))
+    places = _places_by_title(rows)
+    held: dict[int, _Held] = {}
+    for row in rows:
+        title = held.setdefault(row.instance_id, _Held(locations=places[row.instance_id]))
+        title.copies += 1
+        title.copies_in += row.id not in out
+    return held
+
+
+def _places_by_title(copies: list[HeldCopy]) -> dict[int, list[str]]:
+    """Where each title's held copies stand, each place once, sorted, by
+    instance id: the one reading both `VisitBookOut.locations` and
+    `LibraryBookOut.locations` take, so the two doors cannot name different
+    places for one title. A title whose copies have no place maps to `[]`."""
+    places: dict[int, set[str]] = {}
+    for copy in copies:
+        title = places.setdefault(copy.instance_id, set())
+        if copy.location:
+            title.add(copy.location)
+    return {instance_id: sorted(found) for instance_id, found in places.items()}

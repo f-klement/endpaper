@@ -174,6 +174,11 @@ function BookRow({ book }: { book: BookOut }) {
             {t("ownership.unknown")}
           </span>
         )}
+        {book.ownership === OwnershipStatus.withdrawn && (
+          <span className="shrink-0 rounded-full bg-paper-700/90 px-1.5 py-0.5 text-xs font-medium text-white">
+            {t("ownership.withdrawn")}
+          </span>
+        )}
         {/* Plain muted text, not the coloured pill the card uses. One
             pill among covers is a marker; thirty of them stacked is a
             colour field with no signal, and the pill's ink is below the

@@ -1,0 +1,20 @@
+{
+  "origin": "recorded 2026-11-30 against v1 server 32570b69d029, test profile",
+  "request": {
+    "server": "status",
+    "method": "GET",
+    "path": "/licenses/9b1d4c3e-5f6a-4b7c-8d9e-0f1a2b3c4d5e/status",
+    "query": "",
+    "credentials": "no",
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "body": {
+      "title": "Not Found",
+      "status": 404,
+      "detail": "license Status not found"
+    }
+  }
+}

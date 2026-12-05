@@ -4,8 +4,9 @@ from datetime import date
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Final, Literal, Union, get_args, get_origin
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator, model_validator
 
+import accession
 import covers
 import isbn as isbn_utils
 from authors import CREDIT_SEPARATOR, split_authors
@@ -19,6 +20,7 @@ from categories import (
     split_categories,
 )
 from enums import (
+    Acquisition,
     BookCondition,
     BookFormat,
     BulkAction,
@@ -27,10 +29,13 @@ from enums import (
     OwnershipStatus,
     ReadStatus,
     RecordOrigin,
+    WithdrawalReason,
 )
 from models import (
     AUTHOR_LINE_MAX,
     BLANK_IS_NULL,
+    BOOK_COLUMNS,
+    CATALOGUE_SOURCE_MAX,
     COVER_URL_MAX,
     CURRENCY_LENGTH,
     DESCRIPTION_MAX,
@@ -40,12 +45,13 @@ from models import (
     LOCATION_MAX,
     MAX_PAGE_NUMBER_IN_A_BOOK,
     MAX_SERIES_INDEX,
+    MAX_YEAR,
+    MIN_YEAR,
     PUBLISHER_MAX,
     PURCHASE_SOURCE_MAX,
     SERIES_NAME_MAX,
     SUBTITLE_MAX,
     TITLE_MAX,
-    Book,
     blank_as_none,
 )
 from schemas.author import RefusedAssertionOut
@@ -77,11 +83,6 @@ if TYPE_CHECKING:
     # part of why this package requires 3.14. `__init__.py` then resolves it
     # with model_rebuild() once both modules are loaded.
     from schemas.loan import LoanOut
-
-# Loose bounds, meant to catch a typo or a scanner misread rather than to
-# adjudicate publishing history.
-MIN_YEAR = 1
-MAX_YEAR = 2200
 
 # A price in minor units (cents). The ceiling is 100 million cents, which is a
 # million in any ordinary currency: high enough for a genuinely rare book, low
@@ -118,6 +119,35 @@ CategoryField = Annotated[str, Field(max_length=CATEGORY_MAX)]
 #: a book whose one corporate author fits the column, which `author` takes. The
 #: line's own width is checked after the join, by `BookCreate`.
 AuthorField = Annotated[str, Field(max_length=AUTHOR_LINE_MAX)]
+
+
+def _an_existing_number(value: str) -> str:
+    """`value` as `accession.typed_code` stores it, refused where a scan would read it as another code.
+
+    **Refused in the shape of a copy's label, a library card or an ISBN, sound
+    check digit or not** (`accession.existing_number`, the rule a scan reads
+    by): the desk and the stocktake read a scan by shape before any lookup, so
+    such a number would act on another copy, a patron or every copy of a
+    title, or answer for a misread code the check digit exists to refuse.
+    """
+    typed = accession.typed_code(value)
+    if typed is None:
+        raise ValueError(
+            "An existing number is letters and digits, with a dot, a slash or a hyphen between them."
+        )
+    if accession.existing_number(typed) is None:
+        raise ValueError(
+            "This number reads as a copy's label, a library card or an ISBN, so a scan would misread it."
+        )
+    return typed
+
+
+#: A copy's existing number as a member types it (`models.Book.existing_number`).
+ExistingNumber = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=accession.EXISTING_NUMBER_MAX),
+    AfterValidator(_an_existing_number),
+]
 
 #: More names than a credit line could ever hold: one character each, with
 #: `authors.CREDIT_SEPARATOR` between them, in `AUTHOR_LINE_MAX`. Derived rather
@@ -294,6 +324,10 @@ class BookLookup(BaseModel):
     #: `BookCreate.record_origin`. Null for a record no catalogue on the roster
     #: leads: see `catalogue.Record.leading`.
     record_origin: RecordOrigin | None = None
+    #: Which typed catalogue, where `record_origin` is `typed_catalogue`: its key,
+    #: which the client posts back as `BookCreate.record_typed_catalogue`. Null
+    #: for every other origin. A key, never the catalogue's address.
+    record_typed_catalogue: str | None = None
     #: What the catalogues placed this book at, kept whole: scheme, number and
     #: the caption they gave it. Here and not only in `suggested_tag_ids`
     #: because the suggestion is the library's reading of the number and this
@@ -380,6 +414,7 @@ class BookCreate(BaseModel):
     condition: BookCondition | None = None
     purchased_at: date | None = None
     purchase_source: str | None = Field(default=None, max_length=PURCHASE_SOURCE_MAX)
+    acquisition: Acquisition | None = None
     #: The headings the lookup returned, posted back so the scan flow stores
     #: them. Bounded: every entry becomes a row. Duplicates within one payload
     #: are dropped by `classifications.add_headings` rather than refused, because the
@@ -388,7 +423,7 @@ class BookCreate(BaseModel):
     #: What a store calls this Book, where that is not an ISBN.
     #:
     #: **A second identifier field rather than a wider `isbn`**, and that is the
-    #: decision this field exists to record: `books.isbn` is the importer's
+    #: decision this field exists to record: `instances.isbn` is the importer's
     #: match key and every path into it check digits its input, so an ASIN
     #: stored there matches nothing and takes the dedupe surface down with it.
     #: `enums.BookIdentifierScheme` carries the argument in full.
@@ -453,6 +488,13 @@ class BookCreate(BaseModel):
     #: the edit happened in the browser, where the server cannot see it, and
     #: without this a corrected draft would file as the catalogue's untouched.
     record_modified_here: bool = False
+    #: Which typed catalogue, where `record_origin` is `typed_catalogue`: the key
+    #: `BookLookup.record_typed_catalogue` named. **Kept only while it names a
+    #: typed catalogue this library holds and the origin is that one**
+    #: (`routers/books._create_book`), so a key the client names beside another
+    #: origin, or one removed since the lookup, files as null. Bounded by
+    #: `catalogue_targets.source`, the column it names.
+    record_typed_catalogue: str | None = Field(default=None, max_length=CATALOGUE_SOURCE_MAX)
 
     @field_validator(*BLANK_IS_NULL, mode="before")
     @classmethod
@@ -464,6 +506,15 @@ class BookCreate(BaseModel):
         is null rather than a 422.
         """
         return blank_as_none(value)
+
+    @field_validator("ownership")
+    @classmethod
+    def arrives_on_the_shelf_or_not(cls, value: OwnershipStatus) -> OwnershipStatus:
+        """Refuse a copy created withdrawn or lost: each takes a copy the library
+        held off the shelf, so a new one has nothing to withdraw or lose yet."""
+        if value in (OwnershipStatus.WITHDRAWN, OwnershipStatus.LOST):
+            raise ValueError(f"A new copy cannot arrive {value}")
+        return value
 
     @field_validator("cover_url")
     @classmethod
@@ -480,8 +531,11 @@ class BookCreate(BaseModel):
         # "no cover" and for "not allowed" alike, and here those are a stored
         # null and a 422.
         upgraded = covers.https_url(value)
-        if upgraded is not None and not covers.is_renderable(upgraded):
-            raise ValueError("A cover URL must be https or an uploaded cover")
+        # A held cover is refused as well as an unrenderable one: it names
+        # another copy's file, and only an upload or a swap puts a held file on
+        # an instance. Stored, a merge would read it as that instance's file.
+        if upgraded is not None and (covers.is_local(upgraded) or not covers.is_renderable(upgraded)):
+            raise ValueError("A cover URL must be https; a cover held here is uploaded")
         # The width goes last and against `upgraded`, because this validator
         # returns the upgraded form: the `max_length` above bounded what
         # arrived, and what this model hands on is one character longer.
@@ -777,7 +831,7 @@ _UNCONSTRUCTABLE = _unconstructable_fields(
     CARRIED_AS_CHILD_ROWS,
     RESHAPED_FOR_ITS_COLUMN,
     dumped_fields(BookCreate, FOLDED_INTO_ANOTHER_FIELD),
-    Book.__table__.c.keys(),
+    BOOK_COLUMNS.keys(),
 )
 if _UNCONSTRUCTABLE:
     raise RuntimeError(
@@ -826,6 +880,7 @@ class CopyCreate(BaseModel):
     )
     purchased_at: date | None = None
     purchase_source: str | None = Field(default=None, max_length=PURCHASE_SOURCE_MAX)
+    acquisition: Acquisition | None = None
 
     @field_validator("purchase_currency")
     @classmethod
@@ -840,6 +895,11 @@ class BookColumns(BaseModel):
     A column, or something derived from one by a string operation with no
     statement behind it. Validating this from an ORM object is complete: every
     field here has a value the moment the row is loaded.
+
+    **One field reads past the row: `record_catalogue_label`**, across
+    `Instance.typed_catalogue`. Every caller validating this joins that
+    relationship (`serialisation.books_to_out`, `lending.RENDERED`); one that
+    does not pays a SELECT per typed catalogue on its page.
 
     **Split from the rest so that the rest cannot be forgotten.** See `BookOut`.
     """
@@ -873,6 +933,10 @@ class BookColumns(BaseModel):
     deleted_at: UtcDateTime | None = None
     is_private: bool = False
     ownership: OwnershipStatus = OwnershipStatus.OWNED
+    #: When and why this copy left stock: null unless `ownership` is withdrawn,
+    #: and the reason null where nobody gave one.
+    withdrawn_at: UtcDateTime | None = None
+    withdrawal_reason: WithdrawalReason | None = None
     added_by: UserOut | None = None
     tags: list[TagOut] = []
 
@@ -908,7 +972,7 @@ class BookColumns(BaseModel):
     location: str | None = None
 
     #: Which collection this **object** is filed in, or null for none. Per row
-    #: rather than per copy group: see `models.Book.collection_id`.
+    #: rather than per instance: see `models.Book.collection_id`.
     collection_id: int | None = None
 
     format: BookFormat | None = None
@@ -921,11 +985,27 @@ class BookColumns(BaseModel):
     purchase_currency: str | None = None
     purchased_at: date | None = None
     purchase_source: str | None = None
+    acquisition: Acquisition | None = None
+    #: The accession number on this copy's label, given when the copy comes to
+    #: be owned (`models.Book.take_accession`); null on a row that is not owned
+    #: and on an older copy until `POST /api/books/bulk` numbers it. Member only:
+    #: never on the public catalogue, OAI-PMH or SRU (`tests/schemas/test_public.py`).
+    accession: str | None = None
+    #: The number this copy carried before the app, stamped or written in, which
+    #: every scan reads as a second label; null where nobody recorded one. A
+    #: merge may put the accession number of a copy it dropped here. Member only,
+    #: as `accession` is.
+    existing_number: str | None = None
     #: Where the record came from, null for a row written before anybody asked.
     record_origin: RecordOrigin | None = None
     #: Whether anything here changed the record since it arrived, null likewise.
     #: Why these are two fields and not one is on `models.Book`.
     record_modified_here: bool | None = None
+    #: The label of the typed catalogue the record came from (owner, Q219):
+    #: null for every other origin, and once that catalogue is removed, when
+    #: `record_origin` still says `typed_catalogue`. The label alone; a typed
+    #: catalogue's address is an admin's and is never here.
+    record_catalogue_label: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -963,6 +1043,17 @@ class BookColumns(BaseModel):
         behind it.
         """
         self.authors = split_authors(self.author)
+        return self
+
+    @model_validator(mode="after")
+    def show_the_cover_under_this_copy(self) -> BookColumns:
+        """A held cover's URL named for this copy rather than its instance.
+
+        Here, every time this model is built, for `derive_authors`'s reason: a
+        loan's book and a page of books are built through this one model, so
+        none of them can carry the stored form (`covers.for_item`).
+        """
+        self.cover_url = covers.for_item(self.cover_url, self.id)
         return self
 
 
@@ -1352,6 +1443,20 @@ class BookSearchOut(BaseModel):
     unasked: list[CatalogueSource]
 
 
+class NarrowableCatalogue(BaseModel):
+    """One catalogue a cataloguer may narrow a lookup or a search to.
+
+    **Only the catalogues this Library asks**, in its order, because a narrowing
+    naming any other is refused: offering one would be offering a 409.
+    """
+
+    source: CatalogueSource
+    #: Whether a narrowed ISBN lookup may name it.
+    answers_lookup: bool
+    #: Whether a narrowed title search may name it.
+    answers_search: bool
+
+
 class BookStatusUpdate(BaseModel):
     status: ReadStatus
 
@@ -1388,9 +1493,7 @@ class BookDiscussUpdate(BaseModel):
 #: field is enough, and `title` was it. Derived, the next optional field added
 #: over a NOT NULL column is covered on the day it is added rather than on the
 #: day somebody sends it a null.
-COLUMNS_THAT_REFUSE_NULL = frozenset(
-    name for name, column in Book.__table__.columns.items() if not column.nullable
-)
+COLUMNS_THAT_REFUSE_NULL = frozenset(name for name, column in BOOK_COLUMNS.items() if not column.nullable)
 
 
 class BookDetailsUpdate(BaseModel):
@@ -1428,6 +1531,12 @@ class BookDetailsUpdate(BaseModel):
     )
     purchased_at: date | None = None
     purchase_source: str | None = Field(default=None, max_length=PURCHASE_SOURCE_MAX)
+    acquisition: Acquisition | None = None
+    #: The number the copy already carries, stamped or written in before the
+    #: app; upper cased, and a blank or a null clears it. Refused in the shape
+    #: of a copy's label, a library card or an ISBN (422), and where another
+    #: copy of the library carries it (409, `existing_number_taken`).
+    existing_number: ExistingNumber | None = None
 
     #: The subjects on this book, replaced wholesale. **An empty list clears
     #: them, and this is the only removal in the product that is not deleting
@@ -1477,7 +1586,7 @@ class BookDetailsUpdate(BaseModel):
         """
         return normalised_subjects(value)
 
-    @field_validator(*BLANK_IS_NULL, mode="before")
+    @field_validator(*BLANK_IS_NULL, "existing_number", mode="before")
     @classmethod
     def a_blank_is_null(cls, value: object) -> object:
         """A blank string clears, exactly as a null does: see `models.blank_as_none`.
@@ -1554,7 +1663,7 @@ _UNASSIGNABLE = _unconstructable_fields(
     (),
     POPPED_BEFORE_THE_ASSIGNMENT,
     {name: field.annotation for name, field in BookDetailsUpdate.model_fields.items()},
-    Book.__table__.c.keys(),
+    BOOK_COLUMNS.keys(),
 )
 if _UNASSIGNABLE:
     raise RuntimeError(
@@ -1586,6 +1695,12 @@ class LocationOut(BaseModel):
 
     name: str
     book_count: int = Field(ge=0)
+    #: How many of those copies stand on a reserved shelf, and on a restricted
+    #: one, for an admin's stocktake picker (owner, Q264 of ticket 824). Null
+    #: rather than 0 for anybody else, so a member's answer is the same shape
+    #: whatever stands there and tells nothing.
+    reserved: int | None = Field(default=None, ge=0)
+    restricted: int | None = Field(default=None, ge=0)
 
 
 #: The most Books one merge may name, and therefore the most members one
@@ -1594,7 +1709,7 @@ class LocationOut(BaseModel):
 #: **The two are one constant because they were two numbers once and the pair
 #: was a dead button.** The card sends at most the ids it renders, so a group of 21
 #: rendered 21 buttons and every one of them answered 422. Reachable from a
-#: catalogue import of many same titled rows sharing no copy group.
+#: catalogue import of many same titled rows, each its own instance.
 #: `tests/routers/test_books_duplicates.py::TestTheMemberCap` holds the
 #: diagonal, a group one larger than this.
 MERGE_BOOKS_MAX = 20
@@ -1627,8 +1742,8 @@ class DuplicateMember(BaseModel):
     client regeneration. The fields it would want are small scalars and adding
     one is two lines.
 
-    `copy_group` is read by the collapse and is deliberately absent: a group
-    token on a payload is a fact about another member's copies.
+    `instance_id` is read by the collapse and is deliberately absent: it is a
+    fact about another member's copies.
     """
 
     id: int
@@ -1639,21 +1754,31 @@ class DuplicateMember(BaseModel):
     isbn: str | None = None
     cover_url: str | None = None
     #: Whether a merge by this caller may name the row as a loser: they added
-    #: it, or they are an admin. Any row may be the one kept.
+    #: it, or they are an admin, and it is not out on loan. Any row may be the
+    #: one kept.
     may_merge_away: bool
+    #: Whether the copy is out on loan, which keeps it from being merged away
+    #: until it is returned (owner, Q229).
+    on_loan: bool
+
+    @model_validator(mode="after")
+    def show_the_cover_under_this_copy(self) -> DuplicateMember:
+        """A held cover's URL named for this copy, for `BookColumns`'s reason."""
+        self.cover_url = covers.for_item(self.cover_url, self.id)
+        return self
 
 
 class DuplicateGroup(BaseModel):
     """Books that look like the same work.
 
     Matched on normalised title plus author rather than ISBN: an accidental
-    exact repeat is already refused by `uq_books_isbn_single_copy`, and the
+    exact repeat is already refused at the add door, and the
     case worth catching is a hardback and a paperback, which are legitimately
     two different ISBNs.
 
-    **Deliberate copies are not duplicates and never appear here.** They share
-    a `copy_group`, and the endpoint collapses each group to one row before
-    deciding whether anything is left over.
+    **Deliberate copies are not duplicates and never appear here.** They are
+    items of one instance, and the endpoint collapses each instance to one row
+    before deciding whether anything is left over.
 
     **`books` carries at least two members, refused here rather than trusted.**
     `key` is readable plaintext of the form `dune|frank herbert`, so a group
@@ -1670,7 +1795,7 @@ class DuplicateGroup(BaseModel):
     #:
     #: **It counts rows this viewer can see, after deliberate copies are
     #: collapsed**, which is fewer than the Books behind it: three visible
-    #: rows, two of them sharing a copy group, are a size of two. That is the
+    #: rows, two of them items of one instance, are a size of two. That is the
     #: right number for the card, because the collapsed row is not on offer.
     #: Said exactly, because "what this viewer can see" is a different and
     #: larger number and was what this line used to claim.
@@ -1721,12 +1846,13 @@ class DuplicateReport(BaseModel):
 
     **Of those, only the groups this viewer can merge.** A merge deletes every
     Book but the one kept, and a viewer who is not an admin may delete only
-    Books they added, so a group with no row whose `may_merge_away` is true is
-    left out of both numbers: its card could fold nothing, and counted it
-    would take the place of a group the viewer can work on. A group mixing the
-    viewer's Books with any others is in, and one of the others may be the one
-    kept. Of a group larger than one merge, the rows shown are chosen from
-    those the viewer may merge away first.
+    Books they added, and nobody merges away a copy out on loan, so a group
+    with no row whose `may_merge_away` is true is left out of both numbers:
+    its card could fold nothing, and counted it would take the place of a
+    group the viewer can work on. A group mixing the viewer's Books with any
+    others is in, and one of the others may be the one kept. Of a group
+    larger than one merge, the rows shown are chosen from those the viewer
+    may merge away first.
     """
 
     groups: list[DuplicateGroup]
@@ -1746,7 +1872,24 @@ class MergeRequest(BaseModel):
 
 
 class OwnershipUpdate(BaseModel):
+    """A copy's ownership, and why it was withdrawn where it is withdrawn.
+
+    A reason with any other ownership is a 422: it would be dropped.
+    """
+
     ownership: OwnershipStatus
+    withdrawal_reason: WithdrawalReason | None = None
+
+    @model_validator(mode="after")
+    def _a_reason_comes_with_a_withdrawal(self) -> OwnershipUpdate:
+        _refuse_a_stray_reason(self.withdrawal_reason, self.ownership == OwnershipStatus.WITHDRAWN)
+        return self
+
+
+def _refuse_a_stray_reason(reason: WithdrawalReason | None, withdrawing: bool) -> None:
+    """Refuse a withdrawal reason sent with anything but a withdrawal, which would be dropped."""
+    if reason is not None and not withdrawing:
+        raise ValueError("a withdrawal reason comes only with a withdrawal")
 
 
 class BulkRequest(BaseModel):
@@ -1776,6 +1919,17 @@ class BulkRequest(BaseModel):
     # field beside it, and a comment asserting both is what carries it past a
     # reader. Counted rather than read, next time.
     value: str | int | None = None
+    #: Why the selection is withdrawn, with `set_ownership` to `withdrawn`
+    #: only; a 422 with anything else, where it would be dropped.
+    withdrawal_reason: WithdrawalReason | None = None
+
+    @model_validator(mode="after")
+    def _a_reason_comes_with_a_withdrawal(self) -> BulkRequest:
+        withdrawing = (
+            self.action == BulkAction.SET_OWNERSHIP and self.value == OwnershipStatus.WITHDRAWN.value
+        )
+        _refuse_a_stray_reason(self.withdrawal_reason, withdrawing)
+        return self
 
 
 class BulkResult(BaseModel):

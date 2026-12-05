@@ -36,10 +36,10 @@ function describe(book: DuplicateMember, t: Translate): string {
  * the server would let this member fold away, in the order the card shows
  * them.
  *
- * An entry another member added stays out rather than refusing the whole
- * merge, which the server would do with it in: the member's own duplicates
- * still fold together, and that entry stays on the card as a choice of
- * survivor.
+ * An entry another member added, or one out on loan, stays out rather than
+ * refusing the whole merge, which the server would do with it in: the
+ * member's other duplicates still fold together, and that entry stays on the
+ * card as a choice of survivor.
  */
 function mergedInto(group: DuplicateGroup, keepId: number): number[] {
   return group.books
@@ -86,7 +86,11 @@ export default function DuplicateCard({
                 </p>
                 {!book.may_merge_away && (
                   <p className="text-xs text-paper-600 dark:text-paper-400">
-                    {t("duplicates.notYours")}
+                    {t(
+                      book.on_loan
+                        ? "duplicates.onLoan"
+                        : "duplicates.notYours",
+                    )}
                   </p>
                 )}
               </div>

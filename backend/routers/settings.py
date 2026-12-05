@@ -1,35 +1,57 @@
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
+import catalogue_access
+import classification_schemes
 import config
 import cover_store
 import covers
 import credentials
+import forks
+import harvester
+import lending
 import metadata
 import notifications
+import patron_access
+import registry
+import roster_log
 import settings_store
 import sources
 import targets
-from auth import require_admin
-from dependencies import DbSession
-from enums import CatalogueSource, SettingKey
-from models import User
+import vocabulary_copy
+from auth import request_is_https, require_admin
+from dependencies import CurrentUser, DbSession
+from enums import CatalogueSource, CredentialKind, RegisteredCatalogue, RosterAction, SettingKey
+from models import CatalogueRosterEvent, ClassificationSchemeRow, User
 from refusals import refuses
 from schemas import (
+    CatalogueRegistryOut,
+    CatalogueRosterEventOut,
     CatalogueSourceOut,
     CatalogueSourcePreference,
+    ClassificationSchemeCreate,
+    ClassificationSchemeOut,
+    ClassificationSchemeRename,
     CredentialKeyOut,
     FeatureFlagsOut,
     LoginImageOut,
+    ProbeEvidenceOut,
     RecoveryPhraseIn,
     RecoveryPhraseOut,
+    RegistryEntryOut,
     SenderHealth,
     SettingsOut,
     SettingsUpdate,
     SourceCredentialIn,
+    SourceForkIn,
+    SourceTestIn,
+    VocabularyOut,
+    VocabularyProgressOut,
 )
 from uploads import read_image_upload
 
@@ -58,7 +80,7 @@ _SENDER_TEXT: Final[dict[str, SettingKey]] = {
 #: override to refuse and no sender health to forget.
 #:
 #: A table for the same reason `_SENDER_BOOL` is one, and separate from it
-#: because these are not senders: `notifications.sender_for` answers None for
+#: because these are not senders: `notifications.senders_for` answers none for
 #: every one of them, so routing them through `_SENDER_BOOL` would work and
 #: would file them under a heading they do not belong to.
 #:
@@ -82,6 +104,45 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     # reason: an account policy turned on by mistake has to be correctable
     # without a redeploy.
     "accounts_open_to_outsiders": SettingKey.ACCOUNTS_OPEN_TO_OUTSIDERS,
+    # The SRU server's switch. Stored whatever the publish state, like the
+    # publish row: `settings_store.sru_is_served` reads both.
+    "sru_server_enabled": SettingKey.SRU_SERVER_ENABLED,
+    # The OAI-PMH provider's switch, stored the same way and read by
+    # `settings_store.oai_is_served` with the publish state.
+    "oai_provider_enabled": SettingKey.OAI_PROVIDER_ENABLED,
+    # The OAI-PMH harvester's switch. Refused on without a repository by
+    # `_refuse_harvest_without_a_repository`, and read by
+    # `settings_store.harvest_repository` with library mode.
+    "oai_harvest_enabled": SettingKey.OAI_HARVEST_ENABLED,
+    # Whether a public record shows on the shelf or on loan. Stored whatever
+    # the publish state: `settings_store.availability_is_shown` reads both.
+    "public_availability_enabled": SettingKey.PUBLIC_AVAILABILITY_ENABLED,
+    # The library page's vocabulary offer, put away for the installation.
+    "vocabulary_offer_dismissed": SettingKey.VOCABULARY_OFFER_DISMISSED,
+    # Whether a book's heading field offers headings from the local vocabulary
+    # copies. Stored whatever library mode says: `settings_store.headings_from_vocabulary`
+    # reads both.
+    "headings_from_vocabulary": SettingKey.HEADINGS_FROM_VOCABULARY,
+    # Whether a library card prints the registration end date (`routers.patrons`).
+    "card_shows_valid_until": SettingKey.CARD_SHOWS_VALID_UNTIL,
+}
+
+#: Counts of days: how many days ahead the patron notices warn, and how long a
+#: hold may be paused. Bounded by `SettingsUpdate`; none says how a channel is
+#: reached, so `senders_for` answers none for any.
+_STORED_DAYS: Final[dict[str, SettingKey]] = {
+    "pickup_lapsing_lead_days": SettingKey.PICKUP_LAPSING_LEAD_DAYS,
+    "due_soon_days": SettingKey.DUE_SOON_DAYS,
+    "hold_pause_max_days": SettingKey.HOLD_PAUSE_MAX_DAYS,
+}
+
+#: Addresses stored as `SettingsUpdate` checked them, an address or "" to
+#: clear it, with nothing to refuse beside them.
+_STORED_ADDRESSES: Final[dict[str, SettingKey]] = {
+    # What an open access lookup sends Unpaywall and Crossref (ticket 895).
+    "open_access_email": SettingKey.OPEN_ACCESS_EMAIL,
+    # The link resolver a book page links out to (ticket 895).
+    "link_resolver_url": SettingKey.LINK_RESOLVER_URL,
 }
 
 _SENDER_BOOL: Final[dict[str, SettingKey]] = {
@@ -92,7 +153,19 @@ _SENDER_BOOL: Final[dict[str, SettingKey]] = {
     # One field, because the channel is the app: no destination, no credential,
     # and nothing an operator can pin from the environment.
     "overdue_in_app_enabled": SettingKey.OVERDUE_IN_APP_ENABLED,
+    # The patron's own notice, over the mail server the digest uses.
+    "overdue_patron_mail_enabled": SettingKey.OVERDUE_PATRON_MAIL_ENABLED,
+    # The patron notices of ticket 845, senders with a health record (Q253):
+    # the ready and the lapsing notice share the first, the due soon notice
+    # has the second.
+    "pickup_patron_mail_enabled": SettingKey.PICKUP_PATRON_MAIL_ENABLED,
+    "due_soon_patron_mail_enabled": SettingKey.DUE_SOON_PATRON_MAIL_ENABLED,
 }
+
+#: The two notices the first switch of library mode on turns on (#24): the
+#: patron's own, and the service digest to `overdue_mail_to`. An archive that
+#: switches the mode on is otherwise chasing nobody without being told.
+_LIBRARY_MODE_NOTICES: Final = (SettingKey.OVERDUE_PATRON_MAIL_ENABLED, SettingKey.OVERDUE_MAIL_ENABLED)
 
 
 def _store(db: DbSession, key: SettingKey, value: str | dict[str, Any]) -> None:
@@ -106,10 +179,10 @@ def _store(db: DbSession, key: SettingKey, value: str | dict[str, Any]) -> None:
     and a household with nothing overdue attempts no sender, so no later run
     overwrote it either. The banner was permanent.
 
-    `notifications.sender_for` is the single answer to "which channel does this
-    row configure", and it lives with the senders rather than here. A row that
-    configures nothing (the locale, the Google key, the reminder interval)
-    answers `None` and this is then an ordinary write.
+    `notifications.senders_for` is the single answer to "which channels does
+    this row configure", and it lives with the senders rather than here. A row
+    that configures nothing (the locale, the Google key, the reminder interval)
+    answers none and this is then an ordinary write.
 
     **A `dict` goes to `set_json` and a `str` to `set_value`, through this same
     door rather than a second one.** The provider list is the first row here
@@ -128,8 +201,7 @@ def _store(db: DbSession, key: SettingKey, value: str | dict[str, Any]) -> None:
         # A secret with no key to seal it with: refused, never written in
         # plaintext. The message says how to make a key.
         raise HTTPException(status_code=409, detail=str(refusal)) from None
-    sender = notifications.sender_for(key)
-    if sender is not None:
+    for sender in notifications.senders_for(key):
         notifications.forget_health(db, sender)
 
 
@@ -229,6 +301,11 @@ def _read_settings(db: DbSession) -> SettingsOut:
     # than showing none at all.
     mail_password = settings_store.in_force_if_readable(db, SettingKey.MAIL_PASSWORD, encryption_key)
     telegram_token = settings_store.in_force_if_readable(db, SettingKey.TELEGRAM_BOT_TOKEN, encryption_key)
+    lcp_password = settings_store.in_force_if_readable(db, SettingKey.LCP_CREDENTIAL, encryption_key)
+    # The stored list with this library's forks over it, so each row shows the
+    # bound in force and whether it is edited. `forks.with_forks` reads none
+    # outside library mode.
+    roster = forks.with_forks(db, settings_store.stored_catalogue_sources(db))
 
     return SettingsOut(
         google_books_enabled=settings_store.get_bool(db, SettingKey.GOOGLE_BOOKS_ENABLED),
@@ -270,18 +347,38 @@ def _read_settings(db: DbSession) -> SettingsOut:
         telegram_bot_token_from_env=settings_store.is_from_env(SettingKey.TELEGRAM_BOT_TOKEN),
         telegram_chat_id=settings_store.in_force(db, SettingKey.TELEGRAM_CHAT_ID),
         telegram_chat_id_from_env=settings_store.is_from_env(SettingKey.TELEGRAM_CHAT_ID),
+        lcp_password_preview=settings_store.mask(lcp_password),
         overdue_in_app_enabled=settings_store.get_bool(db, SettingKey.OVERDUE_IN_APP_ENABLED),
+        overdue_patron_mail_enabled=settings_store.get_bool(db, SettingKey.OVERDUE_PATRON_MAIL_ENABLED),
+        pickup_patron_mail_enabled=settings_store.get_bool(db, SettingKey.PICKUP_PATRON_MAIL_ENABLED),
+        pickup_lapsing_lead_days=notifications.lapsing_lead_days(db),
+        due_soon_patron_mail_enabled=settings_store.get_bool(db, SettingKey.DUE_SOON_PATRON_MAIL_ENABLED),
+        due_soon_days=notifications.due_soon_days(db),
+        hold_pause_max_days=lending.hold_pause_max_days(db),
         unreadable_secrets=settings_store.unreadable_secrets(db, encryption_key),
         # The two switches as stored, so the form shows what an admin typed,
         # plus the conjunction that decides whether anything is actually
         # served. See `SettingsOut` for why the screen needs all three.
         library_mode=settings_store.get_bool(db, SettingKey.LIBRARY_MODE),
+        setup_pending=bool(settings_store.unchosen(db, (SettingKey.LIBRARY_MODE,))),
         public_catalogue_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_CATALOGUE_ENABLED),
         public_catalogue_indexing_enabled=settings_store.get_bool(
             db, SettingKey.PUBLIC_CATALOGUE_INDEXING_ENABLED
         ),
         public_catalogue_published=settings_store.public_catalogue_is_published(db),
+        sru_server_enabled=settings_store.get_bool(db, SettingKey.SRU_SERVER_ENABLED),
+        oai_provider_enabled=settings_store.get_bool(db, SettingKey.OAI_PROVIDER_ENABLED),
+        oai_admin_email=settings_store.get_raw(db, SettingKey.OAI_ADMIN_EMAIL),
+        oai_harvest_enabled=settings_store.get_bool(db, SettingKey.OAI_HARVEST_ENABLED),
+        oai_harvest_base_url=settings_store.get_raw(db, SettingKey.OAI_HARVEST_BASE_URL),
+        library_web_address=settings_store.get_raw(db, SettingKey.LIBRARY_WEB_ADDRESS),
+        open_access_email=settings_store.get_raw(db, SettingKey.OPEN_ACCESS_EMAIL),
+        link_resolver_url=settings_store.get_raw(db, SettingKey.LINK_RESOLVER_URL),
+        public_availability_enabled=settings_store.get_bool(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED),
+        card_shows_valid_until=settings_store.get_bool(db, SettingKey.CARD_SHOWS_VALID_UNTIL),
         accounts_open_to_outsiders=settings_store.accounts_are_open_to_outsiders(db),
+        vocabulary_offer_dismissed=settings_store.get_bool(db, SettingKey.VOCABULARY_OFFER_DISMISSED),
+        headings_from_vocabulary=settings_store.get_bool(db, SettingKey.HEADINGS_FROM_VOCABULARY),
         # **The stored list, not the one in force.** An admin has to see what
         # they set: a screen that hid Google Books because no key is configured
         # would be one they cannot use, since they would switch it on and watch
@@ -289,16 +386,17 @@ def _read_settings(db: DbSession) -> SettingsOut:
         catalogue_sources=[
             CatalogueSourceOut(**vars(described), **_credential_view(db, described.source, encryption_key))
             for described in sources.describe(
-                settings_store.stored_catalogue_sources(db),
+                roster,
                 ready=settings_store.ready_sources(db),
                 credentials=settings_store.source_credentials(db),
             )
         ],
+        catalogue_sources_measured=sources.is_measured(roster),
     )
 
 
 @router.get("/features", response_model=FeatureFlagsOut)
-def get_feature_flags(db: DbSession) -> FeatureFlagsOut:
+def get_feature_flags(request: Request, db: DbSession) -> FeatureFlagsOut:
     """What the UI needs to decide what to render.
 
     Public on purpose: the login page is localised, so the default language has
@@ -309,8 +407,11 @@ def get_feature_flags(db: DbSession) -> FeatureFlagsOut:
     has_key = bool(settings_store.google_books_api_key(db))
 
     return FeatureFlagsOut(
-        # The conjunction alone. The raw toggle is admin-only on purpose: see
-        # `FeatureFlagsOut.google_books_ready`.
+        # The conjunction alone; the raw toggle is admin-only: see
+        # `FeatureFlagsOut.google_books_ready`. Public deliberately, and
+        # `catalogue_access.GOOGLE_BOOKS_IS_NOT_ASKED` relies on it: that refusal tells a
+        # member no more than this tells anybody. Narrowing this fails
+        # `TestTheBackfillRefusalTellsAMemberOnlyWhatAnybodyCanRead`, and the refusal goes with it.
         google_books_ready=google_books_enabled and has_key,
         goodreads_lookup_enabled=settings_store.get_bool(db, SettingKey.GOODREADS_LOOKUP_ENABLED),
         default_locale=settings_store.get_locale(db, SettingKey.DEFAULT_LOCALE),
@@ -322,6 +423,9 @@ def get_feature_flags(db: DbSession) -> FeatureFlagsOut:
         # no token reads to decide whether there is a public catalogue to
         # offer, and it has to give the same answer the routes do.
         public_catalogue_published=settings_store.public_catalogue_is_published(db),
+        # The predicate every patron route gates on, so the desk offers an
+        # invite exactly where one would be answered.
+        patron_accounts_offered=patron_access.offered(db, secure=request_is_https(request)),
     )
 
 
@@ -403,8 +507,38 @@ def _write_reminder_settings(db: DbSession, payload: SettingsUpdate) -> None:
 
     if payload.overdue_reminder_days is not None:
         # Not a channel's configuration: it says how often a loan is chased, so
-        # `sender_for` answers None and no health record is dropped.
+        # `senders_for` answers none and no health record is dropped.
         _store(db, SettingKey.OVERDUE_REMINDER_DAYS, str(payload.overdue_reminder_days))
+
+
+def _default_notices_on(db: DbSession, payload: SettingsUpdate) -> None:
+    """Turn both overdue notices on when library mode is switched on, the first time only.
+
+    **A default, not a rule.** Once, marked by `LIBRARY_MODE_NOTICES_DEFAULTED`,
+    so an operator who switches a notice off afterwards is not overridden by a
+    later toggle of the mode. **Switching the mode off touches neither**: a
+    mode switch must not be a hidden change to who gets mail.
+
+    **A default fills a value nobody chose, and never overrides one somebody
+    did**: a notice with a stored row is left as stored, so a household that
+    switched its email off before turning library mode on keeps it off. Each
+    toggle on the lending page writes its own key alone, so a stored row is a
+    choice rather than a side effect of saving another field.
+
+    Only on a switch from off, so an upgrade that finds the mode already on
+    changes nobody's mail by itself. Before `_SENDER_BOOL` is written, so a
+    payload that sets a notice in the same request has the last word; a notice
+    the environment pins is left to the environment. With no mail server set,
+    the next run with a loan overdue reports both mail senders `misconfigured`
+    at once, which is meant: a library chasing nobody should be told so.
+    """
+    if not payload.library_mode or settings_store.get_bool(db, SettingKey.LIBRARY_MODE):
+        return
+    if settings_store.get_bool(db, SettingKey.LIBRARY_MODE_NOTICES_DEFAULTED):
+        return
+    for key in settings_store.unchosen(db, _LIBRARY_MODE_NOTICES):
+        _store(db, key, _flag(True))
+    _store(db, SettingKey.LIBRARY_MODE_NOTICES_DEFAULTED, _flag(True))
 
 
 def _write_table[T](
@@ -431,31 +565,124 @@ def _write_table[T](
         _store(db, key, encode(value))
 
 
-def _write_catalogue_sources(db: DbSession, wire: list[CatalogueSourcePreference]) -> None:
+#: Why the OAI-PMH switch was refused. Named in the UI's hint as well.
+_OAI_NEEDS_AN_ADDRESS: Final = (
+    "OAI-PMH needs a repository contact address before it can be turned on, because every "
+    "harvester is told one. Enter it first."
+)
+
+
+def _refuse_oai_without_an_address(db: DbSession, payload: SettingsUpdate) -> None:
+    """409 for a write that would leave the OAI-PMH switch on with no address.
+
+    Owner's decision on issue #176: `Identify` must name a contact, and a role
+    address chosen on purpose is the only one this app publishes. Checked
+    before any field is written, so a refused request changes nothing. Only a
+    write naming either field is checked: one that names neither leaves the
+    pair as it was.
+    """
+    if payload.oai_provider_enabled is None and payload.oai_admin_email is None:
+        return
+    switched_on = (
+        payload.oai_provider_enabled
+        if payload.oai_provider_enabled is not None
+        else settings_store.get_bool(db, SettingKey.OAI_PROVIDER_ENABLED)
+    )
+    address = (
+        payload.oai_admin_email
+        if payload.oai_admin_email is not None
+        else settings_store.get_raw(db, SettingKey.OAI_ADMIN_EMAIL).strip()
+    )
+    if switched_on and not address:
+        raise HTTPException(status_code=409, detail=_OAI_NEEDS_AN_ADDRESS)
+
+
+#: Why the harvester's switch was refused. Named in the UI's hint as well.
+_HARVEST_NEEDS_A_REPOSITORY: Final = (
+    "The OAI-PMH harvester needs a repository address before it can be turned on. Enter it first."
+)
+
+
+def _refuse_harvest_without_a_repository(db: DbSession, payload: SettingsUpdate) -> None:
+    """409 for a write that would leave the harvester on with no repository.
+
+    The import half of issue #178: a switch with no endpoint turns on nothing,
+    so it is refused where it is set rather than found broken at the harvest.
+    The shape of `_refuse_oai_without_an_address`, for its reasons: checked
+    before any field is written, and only for a write naming either field.
+    """
+    if payload.oai_harvest_enabled is None and payload.oai_harvest_base_url is None:
+        return
+    switched_on = (
+        payload.oai_harvest_enabled
+        if payload.oai_harvest_enabled is not None
+        else settings_store.get_bool(db, SettingKey.OAI_HARVEST_ENABLED)
+    )
+    address = (
+        payload.oai_harvest_base_url
+        if payload.oai_harvest_base_url is not None
+        else settings_store.get_raw(db, SettingKey.OAI_HARVEST_BASE_URL).strip()
+    )
+    if switched_on and not address:
+        raise HTTPException(status_code=409, detail=_HARVEST_NEEDS_A_REPOSITORY)
+
+
+#: Why a repository address was refused. **A constant sentence**: the 400 never
+#: echoes what was typed.
+_REPOSITORY_NOT_HARVESTABLE: Final = (
+    "The repository address must be an http or https address with no username, password, query or fragment."
+)
+
+
+def _refuse_an_unharvestable_repository(payload: SettingsUpdate) -> None:
+    """400 for a repository address `harvester.is_harvestable` refuses.
+
+    Here rather than in `SettingsUpdate`, which only trims it: the rule reaches
+    `fetch`, and a schema sits below it. The same rule
+    `harvester.configured_repository` reads the stored row with, so a row this
+    write accepts is never one the harvester then refuses. Checked before any
+    field is written. 400 rather than 422: the schema types a 422's `detail`
+    as a list of validation entries, and this one is a sentence
+    (`tests/test_errors.py`).
+    """
+    address = payload.oai_harvest_base_url
+    if address and not harvester.is_harvestable(address):
+        raise HTTPException(status_code=400, detail=_REPOSITORY_NOT_HARVESTABLE)
+
+
+def _write_catalogue_sources(db: DbSession, wire: list[CatalogueSourcePreference], actor: User) -> None:
     """Merged against what is stored rather than taken whole: a payload that
     names one source must not be read as switching the other eight on. See
-    `sources.from_wire`."""
-    _store(
-        db,
-        SettingKey.CATALOGUE_SOURCES,
-        sources.serialise(
-            sources.from_wire(
-                [sources.Preference(entry.source, entry.enabled) for entry in wire],
-                settings_store.stored_catalogue_sources(db),
-            )
-        ),
-    )
+    `sources.from_wire`.
+
+    **A changed order or switch is recorded as `PLAN_CHANGED` before `_store`
+    commits**, so the record and the change land together (owner, Q215). A
+    write storing the same list records nothing: it changed nothing."""
+    stored = settings_store.stored_catalogue_sources(db)
+    wanted = sources.from_wire([sources.Preference(entry.source, entry.enabled) for entry in wire], stored)
+    if wanted.preferences != stored.preferences:
+        roster_log.record(
+            db,
+            actor=actor,
+            action=RosterAction.PLAN_CHANGED,
+            subject=None,
+            before=sources.serialise(stored),
+            after=sources.serialise(wanted),
+        )
+    _store(db, SettingKey.CATALOGUE_SOURCES, sources.serialise(wanted))
 
 
 def _asks_other_catalogues(payload: SettingsUpdate) -> bool:
     """Whether this write can change which catalogues are asked.
 
-    **Every write that can drops the lookup cache**, and there are three rather
-    than one: the provider list, and the two Google Books rows that
-    `settings_store.ready_sources` reads. Clearing on only the first was the
-    shape of the defect it was meant to fix, since switching Google off through
-    its own card takes it out of the plan at once while the records it had
-    already supplied stayed served for another day.
+    **Every write that can drops the lookup cache**, and there are four rather
+    than one: the provider list, the two Google Books rows that
+    `settings_store.ready_sources` reads, and library mode, which switches
+    every fork on or off (`forks.with_forks`) without changing the cache's
+    key. Clearing on only the first was the shape of the defect it was meant
+    to fix, since switching Google off through its own card takes it out of
+    the plan at once while the records it had already supplied stayed served
+    for another day.
 
     Decided from the payload rather than from what changed, because a write
     storing the same value still means somebody looked at that switch, and a
@@ -466,6 +693,7 @@ def _asks_other_catalogues(payload: SettingsUpdate) -> bool:
         payload.catalogue_sources is not None
         or payload.google_books_enabled is not None
         or payload.google_books_api_key is not None
+        or payload.library_mode is not None
     )
 
 
@@ -481,6 +709,9 @@ def update_settings(
     submit without the API key: the browser never received the real value, so
     sending the field back would blank it.
     """
+    _refuse_oai_without_an_address(db, payload)
+    _refuse_an_unharvestable_repository(payload)
+    _refuse_harvest_without_a_repository(db, payload)
     _write_lookup_settings(db, payload)
     _write_reminder_settings(db, payload)
     # An empty string is a deliberate clear, like the Google key and the
@@ -488,9 +719,22 @@ def update_settings(
     _write_table(db, payload, _SENDER_TEXT, str.strip, refuse_pinned=True)
 
     if payload.catalogue_sources is not None:
-        _write_catalogue_sources(db, payload.catalogue_sources)
+        _write_catalogue_sources(db, payload.catalogue_sources, current_user)
 
+    if payload.oai_admin_email is not None:
+        # Already checked as an address, or "", by `SettingsUpdate`.
+        _store(db, SettingKey.OAI_ADMIN_EMAIL, payload.oai_admin_email)
+    if payload.oai_harvest_base_url is not None:
+        # Trimmed by `SettingsUpdate`, checked by `harvester.is_harvestable`
+        # above unless "", and refused empty while the switch is on.
+        _store(db, SettingKey.OAI_HARVEST_BASE_URL, payload.oai_harvest_base_url)
+    if payload.library_web_address is not None:
+        # Checked as an https address, or "", by `SettingsUpdate`.
+        _store(db, SettingKey.LIBRARY_WEB_ADDRESS, payload.library_web_address)
+    _default_notices_on(db, payload)
     _write_table(db, payload, _STORED_BOOL, _flag, refuse_pinned=False)
+    _write_table(db, payload, _STORED_DAYS, str, refuse_pinned=False)
+    _write_table(db, payload, _STORED_ADDRESSES, str, refuse_pinned=False)
     _write_table(db, payload, _SENDER_BOOL, _flag, refuse_pinned=True)
 
     if _asks_other_catalogues(payload):
@@ -671,10 +915,11 @@ def set_source_credential(
 ) -> SettingsOut:
     """Store a login for one catalogue, sealed.
 
-    **Any roster source, not only one that declares it needs a credential.** A
-    library may hold an account at a catalogue that also answers anonymously,
-    and refusing it would be the storage deciding who may have an account
-    somewhere else.
+    **Only a source whose credential is a login**, `targets.Target.credential_kind`.
+    `settings_store.catalogue_logins` resolves a login for those and no other, so
+    a login stored for a catalogue that answers anonymously, or for one whose
+    credential is this deployment's key, would be sealed and read by nothing.
+    409 names that the source takes none.
 
     409 when the deployment pinned this source's credential, the same rule and
     the same reason `_refuse_if_pinned` states for a settings row: a value the
@@ -682,6 +927,10 @@ def set_source_credential(
     disagrees with what the next request actually sends.
     """
     known = _known_source(source)
+    if targets.SEEDED[known].credential_kind is not CredentialKind.LOGIN:
+        raise HTTPException(
+            status_code=409, detail=f"{known.value} takes no login, so none can be stored for it."
+        )
     if credentials.is_from_env(known.value):
         raise HTTPException(
             status_code=409,
@@ -764,3 +1013,405 @@ def forget_source_credential(
     credentials.forget(db, source)
     metadata.clear_cache()
     return _read_settings(db)
+
+
+# ── A library's own bounds, the way back to the measured default, the history ──
+#
+# **Library mode only, admin only** (ticket 130): a household never sees a fork,
+# so each route answers 404 outside library mode, as a route that is not there.
+# Each write drops the lookup cache, because a fork changes a source's bound
+# without changing `sources.Plan.lookup_roster`, the cache's key.
+
+
+def _library_only(db: DbSession) -> None:
+    if not settings_store.library_mode(db):
+        raise HTTPException(status_code=404, detail="Not found.")
+
+
+@router.put("/catalogue-sources/{source}/fork", response_model=SettingsOut)
+@refuses(404)
+def fork_catalogue_source(
+    source: str,
+    payload: SourceForkIn,
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> SettingsOut:
+    """Give one seeded source this library's own timeout, up to the shipped ceiling.
+
+    The source keeps its address and everything else as shipped. The settings
+    screen then marks it edited and says the shipped ordering rules no longer
+    describe the list.
+    """
+    _library_only(db)
+    which = _known_source(source)
+    try:
+        forks.fork(db, current_user, which, timeout_seconds=payload.timeout_seconds)
+    except ValueError as refusal:
+        # 400, never 422: the schema types a 422's `detail` as a list, and this
+        # sends a sentence. `SourceForkIn` bounds the value first, so only a
+        # `Target` rule the schema does not state reaches here.
+        raise HTTPException(status_code=400, detail=str(refusal)) from None
+    metadata.clear_cache()
+    return _read_settings(db)
+
+
+@router.delete("/catalogue-sources/{source}/fork", response_model=SettingsOut)
+@refuses(404)
+def revert_catalogue_source(
+    source: str, db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> SettingsOut:
+    """Put one source back on its shipped timeout. Reverting one never forked changes nothing."""
+    _library_only(db)
+    forks.revert(db, current_user, _known_source(source))
+    metadata.clear_cache()
+    return _read_settings(db)
+
+
+@router.post("/catalogue-sources/reset", response_model=SettingsOut)
+@refuses(404)
+def reset_catalogue_sources(
+    db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> SettingsOut:
+    """Go back to the measured default: the shipped order and switches, and no forks.
+
+    Registry picks and typed catalogues are left as they are: they are
+    additions after the shipped list, not changes to it.
+    """
+    _library_only(db)
+    forks.reset(db, current_user, settings_store.stored_catalogue_sources(db))
+    # Commits the reset's record and its dropped forks with the plan.
+    _store(db, SettingKey.CATALOGUE_SOURCES, sources.serialise(sources.DEFAULT_PLAN))
+    metadata.clear_cache()
+    return _read_settings(db)
+
+
+#: The most history rows one read returns.
+HISTORY_LIMIT_MAX: Final = 200
+
+
+@router.get("/catalogue-history", response_model=list[CatalogueRosterEventOut])
+@refuses(404)
+def get_catalogue_history(
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+    limit: Annotated[int, Query(ge=1, le=HISTORY_LIMIT_MAX)] = 50,
+) -> list[CatalogueRosterEventOut]:
+    """Who changed this library's catalogue configuration, what and when, newest first."""
+    _library_only(db)
+    return [_event_out(event) for event in roster_log.entries(db, limit)]
+
+
+def _event_out(event: CatalogueRosterEvent) -> CatalogueRosterEventOut:
+    return CatalogueRosterEventOut(
+        id=event.id,
+        changed_at=event.changed_at,
+        actor_name=event.actor_name,
+        action=event.action,
+        subject=event.subject,
+        before=_snapshot_out(event.before_json),
+        after=_snapshot_out(event.after_json),
+    )
+
+
+def _snapshot_out(raw: str | None) -> dict[str, Any] | None:
+    """One side as an object, or None: a restored row may hold anything, and
+    the history panel must still draw.
+
+    **`RecursionError` as well as `ValueError`**: the column admits 8192 bytes,
+    and 8191 brackets overflowed the suite pod's stack, measured, which
+    answered the whole history with a 500."""
+    try:
+        parsed = json.loads(raw) if raw is not None else None
+    except ValueError, RecursionError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _registry_out(db: DbSession) -> CatalogueRegistryOut:
+    chosen = registry.picked(db)
+    return CatalogueRegistryOut(
+        listed_by=list(registry.LISTED_BY),
+        taken_on=registry.TAKEN_ON,
+        aged=registry.aged(datetime.now(UTC).date()),
+        entries=[_entry_out(which, entry, which in chosen) for which, entry in registry.ENTRIES.items()],
+    )
+
+
+def _entry_out(which: RegisteredCatalogue, entry: registry.Entry, picked: bool) -> RegistryEntryOut:
+    return RegistryEntryOut(
+        source=which,
+        name=entry.name,
+        country=entry.country,
+        kind=entry.kind,
+        host=urlparse(entry.target.base_url).hostname or "",
+        picked=picked,
+        evidence=_evidence_out(entry.evidence),
+    )
+
+
+def _evidence_out(evidence: registry.Evidence) -> ProbeEvidenceOut:
+    return ProbeEvidenceOut(
+        probed_on=evidence.probed_on, isbn=evidence.isbn, disposition=evidence.disposition
+    )
+
+
+def _registered(source: str) -> RegisteredCatalogue:
+    """The registry entry this path names, or 404, for `_known_source`'s reason."""
+    try:
+        return RegisteredCatalogue(source)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="No such catalogue in the registry.") from None
+
+
+@router.get("/catalogue-registry", response_model=CatalogueRegistryOut)
+def get_catalogue_registry(
+    db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> CatalogueRegistryOut:
+    """The curated catalogues this build ships, each with the evidence it was
+    shipped on, and which of them this library picked. **Admin only**, beside
+    the pick it is read to make. `aged` says the snapshot's evidence is older
+    than it is trusted; nothing is fetched to find that out."""
+    return _registry_out(db)
+
+
+@router.put("/catalogue-registry/{source}", response_model=CatalogueRegistryOut)
+@refuses(404)
+def pick_registry_catalogue(
+    source: str, db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> CatalogueRegistryOut:
+    """Pick one registry catalogue. Picking it again changes nothing.
+
+    A picked catalogue is asked when a book is added by its ISBN, after every
+    catalogue in the lookup order missed, and never in a title search;
+    `registry` says why.
+    """
+    which = _registered(source)
+    if which not in registry.picked(db):
+        _record_a_pick(db, current_user, RosterAction.PICKED, which)
+    registry.pick(db, which)
+    return _registry_out(db)
+
+
+@router.delete("/catalogue-registry/{source}", response_model=CatalogueRegistryOut)
+@refuses(404)
+def drop_registry_catalogue(
+    source: str, db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> CatalogueRegistryOut:
+    """Forget a pick. Dropping one never picked changes nothing."""
+    which = _registered(source)
+    if which in registry.picked(db):
+        _record_a_pick(db, current_user, RosterAction.DROPPED, which)
+    registry.drop(db, which)
+    return _registry_out(db)
+
+
+def _record_a_pick(db: DbSession, actor: User, action: RosterAction, which: RegisteredCatalogue) -> None:
+    """Record a pick or a drop, with the entry's name and address, before it commits.
+
+    **Before, because `registry.pick` and `drop` commit inside
+    `settings_store.set_json`**: the record rides that commit, so the change and
+    its record land together. Called only when the pick changes, so picking
+    twice records once.
+    """
+    entry = registry.ENTRIES[which]
+    snapshot = {"name": entry.name, "base_url": entry.target.base_url}
+    picked = action is RosterAction.PICKED
+    roster_log.record(
+        db,
+        actor=actor,
+        action=action,
+        subject=which.value,
+        before=None if picked else snapshot,
+        after=snapshot if picked else None,
+    )
+
+
+def _testable(source: str) -> CatalogueSource | RegisteredCatalogue | targets.AddedCatalogue:
+    """A seeded source, a registry entry or a typed catalogue's key, or 404.
+
+    **The only route that admits all three**, because testing is the one thing
+    they share. The credential routes stay on `_known_source`, so neither a
+    registry entry nor a typed catalogue can be handed a login. A typed key is
+    admitted by shape here; `catalogue_access.probe` answers 404 for one this
+    library's plan does not hold.
+    """
+    try:
+        return CatalogueSource(source)
+    except ValueError:
+        pass
+    try:
+        return targets.AddedCatalogue(source)
+    except ValueError:
+        return _registered(source)
+
+
+@router.post("/catalogue-sources/{source}/test", response_model=ProbeEvidenceOut)
+@refuses(404)
+async def probe_catalogue_source(
+    source: str,
+    payload: SourceTestIn,
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> ProbeEvidenceOut:
+    """Ask one catalogue about one ISBN the way a scan would, and say how it answered.
+
+    **A disposition and never what the catalogue returned**: answered,
+    answered nothing, refused or unreachable. **Admin only and rate limited for
+    the whole deployment**, a 429 past `ratelimit.SOURCE_TEST_LIMIT`, because
+    each test is a request to somebody else's server. A switched off source is
+    tested too. With no ISBN, a registry entry is asked the one its shipped
+    evidence names, so the result compares with that evidence directly.
+    """
+    return _evidence_out(await catalogue_access.probe(db, _testable(source), payload.isbn))
+
+
+#: The `code` of a delete refused because books quote the scheme. The client
+#: reads it with the `count` beside it to word the refusal in the reader's
+#: language; `SCHEME_IN_USE` in the frontend's `ClassificationSchemesSection`.
+SCHEME_IN_USE: Final = "scheme_in_use"
+
+
+def _scheme_out(row: ClassificationSchemeRow) -> ClassificationSchemeOut:
+    return ClassificationSchemeOut(
+        scheme=row.code,
+        name=row.name,
+        filing=row.filing,
+        built_in=classification_schemes.is_built_in(row.code),
+    )
+
+
+@refuses(404)
+def _scheme(scheme: str, db: DbSession) -> ClassificationSchemeRow:
+    """The scheme whose code is `scheme`, or a 404."""
+    row = db.get(ClassificationSchemeRow, scheme)
+    if row is None:
+        raise HTTPException(status_code=404, detail="No such classification scheme.")
+    return row
+
+
+@router.get("/classification-schemes", response_model=list[ClassificationSchemeOut])
+def list_classification_schemes(db: DbSession, current_user: CurrentUser) -> list[ClassificationSchemeOut]:
+    """Every scheme a heading may quote: the built in four, then the library's own.
+
+    **Any member**, because a book page names each heading's scheme from this
+    list. It says nothing about a book: no count, and no scheme is hidden for
+    being quoted only by somebody's private one.
+    """
+    return [_scheme_out(row) for row in classification_schemes.listing(db)]
+
+
+@router.post("/classification-schemes", response_model=ClassificationSchemeOut, status_code=201)
+def define_classification_scheme(
+    payload: ClassificationSchemeCreate,
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> ClassificationSchemeOut:
+    """Add a scheme. A code already taken is a 409.
+
+    **Admin only**, unlike defining a custom field: a scheme's filing rule is
+    fixed once defined, and what it files under orders a library's shelves.
+    """
+    try:
+        row = classification_schemes.define(db, payload.scheme, payload.name, payload.filing)
+    except classification_schemes.Refused as refusal:
+        raise HTTPException(status_code=409, detail=str(refusal)) from refusal
+    db.commit()
+    return _scheme_out(row)
+
+
+@router.patch("/classification-schemes/{scheme}", response_model=ClassificationSchemeOut)
+def rename_classification_scheme(
+    payload: ClassificationSchemeRename,
+    row: Annotated[ClassificationSchemeRow, Depends(_scheme)],
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> ClassificationSchemeOut:
+    """Rename a library's own scheme. A built in one is a 409."""
+    try:
+        classification_schemes.rename(db, row, payload.name)
+    except classification_schemes.Refused as refusal:
+        raise HTTPException(status_code=409, detail=str(refusal)) from refusal
+    db.commit()
+    return _scheme_out(row)
+
+
+@router.delete("/classification-schemes/{scheme}", status_code=204)
+def delete_classification_scheme(
+    row: Annotated[ClassificationSchemeRow, Depends(_scheme)],
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> None:
+    """Delete a scheme no heading quotes.
+
+    **A 409 naming how many books still quote it**, the owner's rule: no soft
+    delete and no reassignment. Its `detail` carries `code` `scheme_in_use` and
+    the `count` apart from the English sentence, for a client to word;
+    `classification_schemes.remove` says what the count covers. A built in
+    scheme is a 409 too, with a sentence only.
+    """
+    try:
+        classification_schemes.remove(db, row, current_user.id)
+    except classification_schemes.StillQuoted as refusal:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": str(refusal), "code": SCHEME_IN_USE, "count": refusal.count},
+        ) from refusal
+    except classification_schemes.Refused as refusal:
+        raise HTTPException(status_code=409, detail=str(refusal)) from refusal
+    db.commit()
+
+
+# ── The local copy of each subject vocabulary ────────────────────────────────
+
+
+def _vocabulary_out(status: vocabulary_copy.Status) -> VocabularyOut:
+    copy, progress = status.copy, status.progress
+    return VocabularyOut(
+        scheme=status.scheme.id,
+        name=status.scheme.name,
+        licence=status.scheme.licence,
+        copyable=status.copyable,
+        entries=copy.entries if copy else None,
+        fetched_at=copy.fetched_at if copy else None,
+        released=copy.released if copy else None,
+        progress=(
+            VocabularyProgressOut(
+                phase=progress.phase, done=progress.done, total=progress.total, error=progress.error
+            )
+            if progress
+            else None
+        ),
+    )
+
+
+@router.get("/vocabularies", response_model=list[VocabularyOut])
+def list_vocabularies(
+    db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> list[VocabularyOut]:
+    """Every declared subject vocabulary: its licence, what is loaded of it and
+    when, and any download under way. **Admin only**, beside the download it
+    is read to start."""
+    return [_vocabulary_out(status) for status in vocabulary_copy.statuses(db)]
+
+
+@router.post("/vocabularies/{scheme}/download", response_model=VocabularyOut, status_code=202)
+@refuses(404)
+def download_vocabulary(
+    scheme: str, db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> VocabularyOut:
+    """Fetch the vocabulary's release and load it in the background, replacing
+    the copy in use only once the new one is complete. The first download and
+    every refresh are this one request.
+
+    A 404 for a vocabulary nobody declared. A 409 where its licence permits no
+    local copy, or a download of it is already under way.
+    """
+    try:
+        vocabulary_copy.start(scheme)
+    except vocabulary_copy.Unknown as unknown:
+        raise HTTPException(status_code=404, detail="No such vocabulary.") from unknown
+    except vocabulary_copy.Refused as refusal:
+        raise HTTPException(status_code=409, detail=str(refusal)) from refusal
+    return next(
+        _vocabulary_out(status) for status in vocabulary_copy.statuses(db) if status.scheme.id == scheme
+    )

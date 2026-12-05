@@ -4,7 +4,7 @@ import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   getListDigitalReferencesQueryKey,
@@ -13,20 +13,31 @@ import {
   useListDigitalReferences,
   useListMissingDigitalReferences,
 } from "../../src/api/generated/endpoints/books/books";
-import { AuthMode, type UserOut } from "../../src/api/generated/model";
 import {
+  getFindPatronsQueryKey,
+  getSearchPatronsQueryKey,
+} from "../../src/api/generated/endpoints/patrons/patrons";
+import {
+  AuthMode,
+  LabelKind,
+  type UserOut,
+} from "../../src/api/generated/model";
+import {
+  LABEL_PLAN_DEBOUNCE_MS,
   markMissing,
   readStoredUser,
   REFERENCES_PER_PAGE,
   sweepFolder,
   useFolderSweep,
   useGoBack,
+  useLabelPrint,
+  useRegisterPatron,
   useRowWrite,
   useSession,
 } from "../../src/pages/hooks";
 import { partialMd5 } from "../../src/lib/fileDigest";
 import { FILES_PER_LOOKUP } from "../../src/lib/fileLanding";
-import { makeUser, resetIds } from "../factories";
+import { makePatron, makeUser, resetIds } from "../factories";
 import {
   createTestQueryClient,
   heldOpen,
@@ -1123,5 +1134,118 @@ describe("useFolderSweep", () => {
       expect.objectContaining({ marked: null }),
     ]);
     expect(result.current.isMarking).toBe(false);
+  });
+});
+
+/** Let the faked timers run `ms` and every reply they release land. */
+async function pass(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+describe("useLabelPrint", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("pairs a download asked while the next plan loads with none of the previous plan's labels", async () => {
+    const placed = [{ book_id: 7, title: "Dune", page: 0, slot: 2 }];
+    const next = heldOpen();
+    let plans = 0;
+    api
+      .on(
+        "/api/labels/plan",
+        () => {
+          plans += 1;
+          if (plans > 1) return next.respond();
+          const plan = { pages: 1, printable: 1, skipped: 0, refused: [] };
+          return { body: { ...plan, labels: placed } };
+        },
+        "POST",
+      )
+      .on(
+        "/api/labels/pdf",
+        { body: "%PDF", headers: { "content-type": "application/pdf" } },
+        "POST",
+      );
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:labels");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    let choices = {
+      kind: LabelKind.spine,
+      stock: "L7651",
+      scheme: "ddc",
+      start_at: 0,
+    };
+    const { result, rerender } = renderHookWithProviders(() =>
+      useLabelPrint([7], choices),
+    );
+    await pass(LABEL_PLAN_DEBOUNCE_MS);
+    await pass(0);
+    expect(result.current.plan?.labels).toEqual(placed);
+    choices = { ...choices, start_at: 5 };
+    rerender();
+    await pass(LABEL_PLAN_DEBOUNCE_MS);
+    // The new plan is still out, so the hook shows the previous one.
+    expect(plans).toBe(2);
+    expect(result.current.plan?.labels).toEqual(placed);
+    act(() => result.current.download());
+    await pass(0);
+    expect(result.current.downloaded?.job).toBe(1);
+    expect(result.current.downloaded?.labels).toEqual([]);
+  });
+});
+
+describe("useRegisterPatron", () => {
+  it("drops the desk search and the register search once a patron is registered", async () => {
+    api.on("/api/patrons", { body: makePatron() }, "POST");
+    const queryClient = createTestQueryClient();
+    // `gcTime: Infinity` for `renderSession`'s reason: a key with no observer
+    // is otherwise collected before its state can be read.
+    queryClient.setDefaultOptions({
+      queries: { retry: false, gcTime: Infinity },
+    });
+    const desk = getFindPatronsQueryKey({ q: "lee" });
+    const register = getSearchPatronsQueryKey({ q: "lee" });
+    queryClient.setQueryData(desk, { patrons: [], more: false });
+    queryClient.setQueryData(register, []);
+    const { result } = renderHookWithProviders(() => useRegisterPatron(true), {
+      queryClient,
+    });
+
+    act(() => result.current.register({ surname: "Lee" }, () => {}));
+
+    await waitFor(() =>
+      expect(queryClient.getQueryState(desk)?.isInvalidated).toBe(true),
+    );
+    expect(queryClient.getQueryState(register)?.isInvalidated).toBe(true);
+  });
+
+  it("registers a member's patron at the desk's door, never the register's", async () => {
+    const registered = {
+      id: 7,
+      surname: "Lee",
+      given_names: null,
+      card_number: "C1",
+      expires_on: null,
+    };
+    api.on(
+      "/api/patron-registrations",
+      { status: 201, body: registered },
+      "POST",
+    );
+    const onDone = vi.fn<(patron: unknown) => void>();
+    const { result } = renderHookWithProviders(() => useRegisterPatron(false));
+
+    act(() => result.current.register({ surname: "Lee" }, onDone));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(onDone.mock.calls[0]?.[0]).toEqual(registered);
+    expect(api.calls.some((call) => call.url === "/api/patrons")).toBe(false);
   });
 });

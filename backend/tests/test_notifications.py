@@ -13,23 +13,33 @@ import hmac
 import json
 import logging
 import os
+import re
 import smtplib
 import threading
 import time
 import traceback
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 import respx
+from sqlalchemy.exc import OperationalError
 
+import fees
+import mail_text
 import mailer
 import notifications
+import patrons
 import settings_store
-from enums import OverdueNotifyReason, OverdueSender, SettingKey
-from models import Book, Loan, User
+from database import SessionLocal, engine
+from enums import FeePer, Locale, OverdueNotifyReason, OverdueSender, PickupState, SettingKey, Ticker
+from mail_text import Said
+from models import Book, Loan, Patron, Pickup, TallyMonth, User
+from schemas.fees import FeeTermsIn
 from tests.conftest import forget_any_encryption_key
+from tests.helpers import a_minute_ago, a_pickup
 
 HOOK = "https://hooks.example.org/t/abcdef"
 
@@ -39,6 +49,11 @@ BACKEND = Path(__file__).resolve().parent.parent
 
 def now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _in_english(digest: dict, **options) -> str:
+    """`render_text` in English, the language these tests' expectations are written in."""
+    return notifications.render_text(digest, voice=mail_text.Voice(Locale.EN), **options)
 
 
 def units(text: str) -> int:
@@ -141,55 +156,6 @@ class TestCheckedUrl:
             notifications.checked_url(url)
 
 
-class TestTheLoggedHost:
-    """`_host` is what every sender log line names. A malformed URL the save
-    check admits made `urlparse` read part of its path as the host."""
-
-    @pytest.mark.parametrize(
-        "url",
-        [
-            "https://hooks.example.org\\services\\PATHMARKER",
-            "https://hooks.example.org;PATHMARKER/x",
-            "https://hooks.example.org PATHMARKER/x",
-            "https://hooks.example.org\tPATHMARKER/x",
-            "https:///PATHMARKER",
-            "https://hooks.example.org%40PATHMARKER/x",
-        ],
-    )
-    def test_a_path_read_as_the_host_is_logged_as_unknown(self, url):
-        assert notifications._host(url) == "unknown"
-
-    @pytest.mark.parametrize(
-        ("url", "host"),
-        [
-            ("https://hooks.example.org/t/PATHMARKER?token=QUERYMARKER", "hooks.example.org"),
-            ("https://hook-user:PASSMARKER@hooks.example.org/x", "hooks.example.org"),
-            ("http://[::1]:8080/hook", "::1"),
-            ("http://box_1.lan/hook", "box_1.lan"),
-            ("https://b" + chr(0xFC) + "cher.example/x", "xn--bcher-kva.example"),
-            # A row a restore or a hand edit wrote: `checked_url` strips it and
-            # delivers, so the log names it too.
-            ("https://hooks.example.org/t/PATHMARKER\n", "hooks.example.org"),
-            # The name httpx dials, IDNA 2008. The standard library's codec
-            # would answer `strasse.example`, a different name.
-            ("https://stra" + chr(0xDF) + "e.example/x", "xn--strae-oqa.example"),
-        ],
-    )
-    def test_a_host_is_still_named(self, url, host):
-        """The controls: the refusal is of characters no host has, not of hosts."""
-        assert notifications._host(url) == host
-
-    @pytest.mark.parametrize(
-        "name",
-        ["stra" + chr(0xDF) + "e", "b" + chr(0xFC) + "cher", "\u03b2\u03b9\u03b2\u03bb\u03af\u03bf\u03c2"],
-    )
-    def test_an_international_host_is_logged_as_httpx_dials_it(self, name):
-        """Held against httpx itself rather than a written answer, so a change in
-        how either side encodes is a disagreement here."""
-        url = f"https://{name}.example/x"
-        assert notifications._host(url) == httpx.URL(url).raw_host.decode("ascii")
-
-
 class TestSelection:
     def test_picks_up_an_overdue_loan(self, db, lend):
         lend()
@@ -228,6 +194,50 @@ class TestSelection:
     def test_counts_what_privacy_held_back(self, db, lend):
         lend(private=True)
         assert notifications.count_private_overdue(db, now()) == 1
+
+    def test_excludes_and_counts_a_copy_on_a_restricted_shelf(self, db, lend):
+        """Ticket 824 phase 2: the channel is told of it no more than of a
+        private copy, and the count of what was held back includes it."""
+        from models import Collection
+
+        loan = lend()
+        shelf = Collection(name="Archive", name_folded="archive", access="restricted")
+        db.add(shelf)
+        db.flush()
+        db.get(Book, loan.book_id).collection_id = shelf.id
+        db.commit()
+
+        assert notifications.due_for_reminder(db, now(), 7) == []
+        assert notifications.count_private_overdue(db, now()) == 1
+
+    def test_a_copy_on_a_reserved_shelf_is_not_held_back(self, db, lend):
+        from models import Collection
+
+        loan = lend()
+        shelf = Collection(name="Reference", name_folded="reference", access="reserved")
+        db.add(shelf)
+        db.flush()
+        db.get(Book, loan.book_id).collection_id = shelf.id
+        db.commit()
+
+        assert len(notifications.due_for_reminder(db, now(), 7)) == 1
+        assert notifications.count_private_overdue(db, now()) == 0
+
+    def test_a_reading_room_loan_reaches_the_staff_digest(self, db, lend):
+        """Owner, Q197 of ticket 848: overdue for staff, marked on the loan."""
+        loan = lend()
+        loan.in_building = True
+        db.commit()
+        assert [each.id for each in notifications.due_for_reminder(db, now(), 7)] == [loan.id]
+
+    def test_the_digest_marks_a_reading_room_loan(self, db, lend):
+        """Owner, Q197 of ticket 848: on the digest, marked Reading room."""
+        ordinary, in_building = lend(title="Out"), lend(title="Study")
+        in_building.in_building = True
+        db.commit()
+        digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
+        marks = {entry["loan_id"]: entry["in_building"] for entry in digest["loans"]}
+        assert marks == {ordinary.id: False, in_building.id: True}
 
     def test_the_private_count_ignores_when_a_reminder_last_went_out(self, db, lend):
         """A book that was public when it was chased and was made private
@@ -653,6 +663,53 @@ async def test_a_failed_tick_on_the_database_logs_no_row(monkeypatch, caplog):
     assert "TICKER-DETAIL-MARKER" not in caplog.text
 
 
+async def _tick_once(monkeypatch, *purges, digest_fails: bool = False) -> None:
+    """One whole tick, ended by the next one's digest cancelling the loop."""
+    ticks: list[int] = []
+
+    async def run(db):
+        ticks.append(len(ticks))
+        if len(ticks) > 1:
+            raise asyncio.CancelledError
+        if digest_fails:
+            raise RuntimeError("the digest broke")
+
+    monkeypatch.setattr(notifications, "TICK_SECONDS", 0)
+    monkeypatch.setattr(notifications, "run_digest", run)
+    with pytest.raises(asyncio.CancelledError):
+        await notifications.ticker(*purges)
+
+
+async def test_a_tick_beats_for_the_digest_and_the_prune(db, monkeypatch):
+    await _tick_once(monkeypatch)
+    db.expire_all()
+    beats = settings_store.heartbeats(db)
+    assert (beats[Ticker.OVERDUE].ok, beats[Ticker.PRUNE].ok) == (True, True)
+
+
+async def test_a_failed_digest_beats_as_failed(db, monkeypatch):
+    """A chore failing every hour is a different fault from one that stopped."""
+    await _tick_once(monkeypatch, digest_fails=True)
+    db.expire_all()
+    assert settings_store.heartbeats(db)[Ticker.OVERDUE].ok is False
+
+
+async def test_a_purge_beats_under_its_modules_name(db, monkeypatch):
+    def purge(_db, _now) -> None:
+        raise RuntimeError("the purge broke")
+
+    purge.__module__ = "snapshots"
+    await _tick_once(monkeypatch, purge)
+    db.expire_all()
+    assert settings_store.heartbeats(db)[Ticker.SNAPSHOTS].ok is False
+
+
+def test_a_beat_under_a_name_no_ticker_has_is_logged_not_raised(caplog):
+    with caplog.at_level(logging.ERROR):
+        notifications._beat("nowhere", True)
+    assert "The heartbeat of nowhere was not recorded" in caplog.text
+
+
 def test_the_ticker_is_off_under_test():
     """A background task waking on a timer inside a suite that drops every
     table between tests is a source of order-dependent failures."""
@@ -661,13 +718,76 @@ def test_the_ticker_is_off_under_test():
     assert config.overdue_ticker_enabled() is False
 
 
-def test_the_borrower_is_always_named(db, lend, admin):
-    """`ck_loans_one_borrower` guarantees exactly one of the two, so the digest
-    never carries a null borrower."""
+def test_a_loan_to_a_member_or_a_typed_name_names_its_borrower(db, lend, admin):
+    """`ck_loans_one_borrower` sets one of the two on such a loan, so the
+    digest carries it. A patron's loan is the exception, below."""
     lend()
     digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
     assert digest["loans"][0]["borrower"]
     assert db.query(User).count() >= 1
+
+
+#: In every text column of the patron below, so a field the digest picks up
+#: from the record, whichever it is, shows as this.
+PATRON_MARKER = "Qzpatronmark"
+
+
+@pytest.fixture
+def patron_loan(db, admin):
+    """An overdue loan to a patron whose every text column carries the marker."""
+    patron = Patron(
+        card_number=f"C{PATRON_MARKER}",
+        surname=f"Name {PATRON_MARKER}",
+        given_names=f"Given {PATRON_MARKER}",
+        email=f"{PATRON_MARKER}@example.org",
+        phone=f"+43 {PATRON_MARKER}",
+        street=f"Street {PATRON_MARKER}",
+        house_number=PATRON_MARKER,
+        postcode=PATRON_MARKER,
+        city=f"City {PATRON_MARKER}",
+    )
+    book = Book(title="Dune", added_by_user_id=admin["user"]["id"])
+    db.add_all([patron, book])
+    db.flush()
+    loan = Loan(
+        book_id=book.id,
+        loaned_to_patron_id=patron.id,
+        loaned_by_user_id=admin["user"]["id"],
+        due_at=now() - timedelta(days=3),
+    )
+    db.add(loan)
+    db.commit()
+    return loan
+
+
+class TestAPatronNeverLeavesForAChannel:
+    """A channel is a third party, so a patron's record never reaches one.
+
+    The digest names the borrower from the loan's member or typed name, both
+    null on a patron's loan. A fallback to the patron's name would read as a
+    helpful fix, and these go red on it.
+    """
+
+    def test_the_digest_carries_nothing_of_the_patron(self, db, patron_loan):
+        digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
+
+        assert digest["count"] == 1
+        assert PATRON_MARKER not in json.dumps(digest)
+
+    def test_the_text_says_no_name_was_sent(self, db, patron_loan):
+        text = _in_english(notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now()))
+
+        assert PATRON_MARKER not in text
+        assert "Dune: no name sent, 3 days overdue" in text
+
+    def test_an_erased_borrower_sends_no_name_either(self, db, patron_loan):
+        patrons.erase(db, [patron_loan.loaned_to_patron_id], now())
+        db.commit()
+
+        digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
+
+        assert digest["loans"][0]["borrower"] is None
+        assert "Dune: no name sent" in _in_english(digest)
 
 
 # ── The two senders added beside the webhook ─────────────────────────────────
@@ -721,9 +841,7 @@ def sent_mail(monkeypatch):
 class TestRenderText:
     def test_it_names_every_book_and_borrower(self, db, lend):
         lend(title="Dune", days=4, borrower="Kim")
-        text = notifications.render_text(
-            notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        )
+        text = _in_english(notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now()))
         assert "1 overdue book." in text
         assert "Dune" in text
         assert "Kim" in text
@@ -732,16 +850,37 @@ class TestRenderText:
     def test_it_pluralises_the_count(self, db, lend):
         lend(title="One")
         lend(title="Two")
-        text = notifications.render_text(
-            notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        )
+        text = _in_english(notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now()))
         assert text.startswith("2 overdue books.")
+
+    def test_a_loan_one_day_overdue_reads_in_the_singular(self, db, lend):
+        lend(title="Dune", days=1)
+        text = _in_english(notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now()))
+        assert "Dune: Kim, 1 day overdue" in text
+
+    @pytest.mark.parametrize(
+        ("locale", "line"),
+        [
+            (Locale.EN, "Dune: Kim, 2 days overdue, Reading room"),
+            (Locale.DE, "Dune: Kim, 2 Tage überfällig, Lesesaal"),
+        ],
+    )
+    def test_a_reading_room_loan_reads_marked(self, locale, line):
+        entry = {"title": "Dune", "borrower": "Kim", "days_overdue": 2, "in_building": True}
+        assert line in notifications.render_text(
+            {"count": 1, "loans": [entry]}, voice=mail_text.Voice(locale)
+        )
+
+    def test_a_loan_overdue_by_less_than_a_day_reads_in_the_plural(self):
+        """Whole days, so a loan overdue by hours is 0 of them, and 0 is plural."""
+        digest = {"count": 1, "loans": [{"title": "Dune", "borrower": "Kim", "days_overdue": 0}]}
+        assert "Dune: Kim, 0 days overdue" in _in_english(digest)
 
     def test_a_limit_drops_entries_and_says_how_many(self, db, lend):
         for index in range(20):
             lend(title=f"Book {index}")
         digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        text = notifications.render_text(digest, limit=200)
+        text = _in_english(digest, limit=200)
 
         assert units(text) <= 200
         assert "more." in text
@@ -760,7 +899,7 @@ class TestRenderText:
         for _index in range(50):
             lend(title="\U0001f600" * 100)
         digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        text = notifications.render_text(digest, limit=notifications.TELEGRAM_MAX_UNITS)
+        text = _in_english(digest, limit=notifications.TELEGRAM_MAX_UNITS)
 
         assert units(text) <= notifications.TELEGRAM_MAX_UNITS
         # The assertion above is the one that matters; this one says the test
@@ -773,7 +912,7 @@ class TestRenderText:
         a slice counted in units could."""
         lend(title="\U0001f600" * 40)
         digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        text = notifications.render_text(digest, limit=5)
+        text = _in_english(digest, limit=5)
 
         assert units(text) <= 5
         # Re-encoding is the check: a lone surrogate cannot round trip.
@@ -782,13 +921,13 @@ class TestRenderText:
     def test_it_leaves_a_short_list_whole(self, db, lend):
         lend(title="Dune")
         digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        assert "more." not in notifications.render_text(digest, limit=4096)
+        assert "more." not in _in_english(digest, limit=4096)
 
     def test_the_dropped_count_matches_what_was_dropped(self, db, lend):
         for index in range(20):
             lend(title=f"Book {index}")
         digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        text = notifications.render_text(digest, limit=300)
+        text = _in_english(digest, limit=300)
 
         kept = sum(1 for line in text.splitlines() if "days overdue" in line)
         dropped = int(text.rsplit("and ", 1)[1].split(" ", 1)[0])
@@ -799,9 +938,9 @@ class TestRenderText:
         for index in range(3):
             lend(title=f"Book {index}")
         digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
-        whole = notifications.render_text(digest)
+        whole = _in_english(digest)
 
-        assert notifications.render_text(digest, limit=units(whole)) == whole
+        assert _in_english(digest, limit=units(whole)) == whole
 
 
 class TestTelegram:
@@ -823,7 +962,7 @@ class TestTelegram:
         settings_store.set_value(db, SettingKey.TELEGRAM_BOT_TOKEN, token)
         settings_store.set_value(db, SettingKey.TELEGRAM_CHAT_ID, CHAT_ID)
         with pytest.raises(notifications.TelegramRefused):
-            await notifications.send_telegram(db, "hello")
+            await notifications.send_telegram(db, Said("hello"))
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("chat", ["", "not a chat", "@a", "12 34"])
@@ -831,7 +970,7 @@ class TestTelegram:
         settings_store.set_value(db, SettingKey.TELEGRAM_BOT_TOKEN, BOT_TOKEN)
         settings_store.set_value(db, SettingKey.TELEGRAM_CHAT_ID, chat)
         with pytest.raises(notifications.TelegramRefused):
-            await notifications.send_telegram(db, "hello")
+            await notifications.send_telegram(db, Said("hello"))
 
     @pytest.mark.asyncio
     async def test_it_sends_plain_text_with_no_parse_mode(self, telegram_on):
@@ -839,7 +978,7 @@ class TestTelegram:
         Telegram reject the whole send, and the reminder stops for everyone."""
         with respx.mock as mock:
             route = mock.post(TELEGRAM_SEND).mock(return_value=httpx.Response(200))
-            await notifications.send_telegram(telegram_on, "Kiss & Tell <b> a_b")
+            await notifications.send_telegram(telegram_on, Said("Kiss & Tell <b> a_b"))
 
         body = json.loads(route.calls[0].request.content)
         assert "parse_mode" not in body
@@ -850,7 +989,7 @@ class TestTelegram:
     async def test_it_disables_the_link_preview(self, telegram_on):
         with respx.mock as mock:
             route = mock.post(TELEGRAM_SEND).mock(return_value=httpx.Response(200))
-            await notifications.send_telegram(telegram_on, "http://example.org/book")
+            await notifications.send_telegram(telegram_on, Said("http://example.org/book"))
 
         assert json.loads(route.calls[0].request.content)["disable_web_page_preview"]
 
@@ -1022,10 +1161,14 @@ class TestThreeSendersOneDigest:
         assert [entry["title"] for entry in webhook_body["loans"]] == ["Dune"]
         assert "Dune" in chat_text
         assert "Dune" in sent_mail[0][2]
-        # All four, in app included: it reports what it is showing rather than
-        # receiving the digest, and a report missing a switched-on channel is
-        # what #82 exists to stop.
-        assert {entry["sender"] for entry in result["senders"]} == set(OverdueSender)
+        # The four on, in app included: it reports what it is showing rather
+        # than receiving the digest, and a report missing a switched-on channel
+        # is what #82 exists to stop. The patron notices are off here, and
+        # never a channel of the digest.
+        assert {entry["sender"] for entry in result["senders"]} == set(OverdueSender) - {
+            OverdueSender.PATRON_MAIL,
+            *notifications._NOTICES,
+        }
 
     @pytest.mark.asyncio
     async def test_the_withheld_count_is_reported_per_sender(
@@ -1371,7 +1514,9 @@ class TestTheInAppChannel:
         as a delivery, which stamps `notified_at` on loans nothing chased.
         """
         with pytest.raises(AssertionError, match="does not push"):
-            await notifications._deliver(OverdueSender.IN_APP, db, {}, "subject")
+            await notifications._deliver(
+                OverdueSender.IN_APP, db, {}, Said("subject"), None, voice=mail_text.voice(db)
+            )
 
     def test_a_log_line_about_it_names_the_app_rather_than_raising(self, db):
         """`_destination` runs on the failure path, before a send. A raise there
@@ -1989,6 +2134,10 @@ class TestEverySenderSettingIsOwned:
             SettingKey.OVERDUE_REMINDER_DAYS,
             # The record itself.
             SettingKey.SENDER_HEALTH,
+            # When a patron is told, like the reminder interval, not whether a
+            # channel works.
+            SettingKey.PICKUP_LAPSING_LEAD_DAYS,
+            SettingKey.DUE_SOON_DAYS,
         }
         owned = {key for keys in notifications._CONFIGURED_BY.values() for key in keys}
         read = set()
@@ -2074,3 +2223,1284 @@ class TestTheInAppCountIsCounted:
         # arrive unnoticed either: the count is the loan query plus the
         # `library_mode` row `sees_every_loan` asks for.
         assert len(statements) == 2, statements
+
+
+# ── The patron's own notice (#24) ─────────────────────────────────────────────
+
+
+@pytest.fixture
+def patron_mail_on(db):
+    """The patron notice on, over a mail server, with the digest's mailbox set."""
+    settings_store.set_value(db, SettingKey.OVERDUE_PATRON_MAIL_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+    settings_store.set_value(db, SettingKey.OVERDUE_MAIL_TO, "house@example.org")
+    return db
+
+
+@pytest.fixture
+def lend_to_patron(db, admin):
+    """Put a book out to a new patron, overdue by three days unless told otherwise, and return the loan."""
+
+    def _lend(*, name: str, email: str | None, title: str, private: bool = False, days_late: int = 3) -> Loan:
+        patron = Patron(card_number=f"C-{name}", surname=name, email=email)
+        book = Book(title=title, is_private=private, added_by_user_id=admin["user"]["id"])
+        db.add_all([patron, book])
+        db.flush()
+        loan = Loan(
+            book_id=book.id,
+            loaned_to_patron_id=patron.id,
+            loaned_by_user_id=admin["user"]["id"],
+            due_at=now() - timedelta(days=days_late),
+        )
+        db.add(loan)
+        db.commit()
+        db.refresh(loan)
+        return loan
+
+    return _lend
+
+
+def _patron_entry(result):
+    return next(entry for entry in result["senders"] if entry["sender"] is OverdueSender.PATRON_MAIL)
+
+
+class TestThePatronsOwnNotice:
+    @pytest.mark.asyncio
+    async def test_each_patron_is_mailed_their_own_loans_and_no_one_elses(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+
+        await notifications.run_digest(patron_mail_on)
+
+        mailed = {config.recipients: body for config, _subject, body, _thread in sent_mail}
+        assert set(mailed) == {("ada@example.org",), ("bo@example.org",)}
+        ada, bo = mailed[("ada@example.org",)], mailed[("bo@example.org",)]
+        assert ("Dune" in ada, "Emma" in ada) == (True, False)
+        assert ("Emma" in bo, "Dune" in bo) == (True, False)
+
+    @pytest.mark.asyncio
+    async def test_a_private_book_is_named_to_its_borrower_and_withheld_from_the_digest(
+        self, patron_mail_on, mail_on, lend_to_patron, sent_mail
+    ):
+        """Privacy protects a book from other members, not from the patron holding it
+        (owner, 2026-11-22). The service digest still only counts it."""
+        lend_to_patron(name="Ada", email="ada@example.org", title="Diary", private=True)
+
+        result = await notifications.run_digest(patron_mail_on)
+
+        mailed = {config.recipients: body for config, _subject, body, _thread in sent_mail}
+        assert "Diary" in mailed[("ada@example.org",)]
+        assert ("house@example.org",) not in mailed
+        assert _patron_entry(result)["skipped_private"] == 0
+        assert result["skipped_private"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_digest_that_goes_out_still_withholds_a_patrons_private_book(
+        self, patron_mail_on, mail_on, lend, lend_to_patron, sent_mail
+    ):
+        """The case above sends no digest at all, so it cannot see the patrons'
+        selection merged into the channels'. Here the digest has a loan of its own."""
+        lend(title="Emma")
+        lend_to_patron(name="Ada", email="ada@example.org", title="Diary", private=True)
+
+        await notifications.run_digest(patron_mail_on)
+
+        mailed = {config.recipients: body for config, _subject, body, _thread in sent_mail}
+        household = mailed[("house@example.org",)]
+        assert ("Emma" in household, "Diary" in household) == (True, False)
+
+    @pytest.mark.asyncio
+    async def test_a_patron_with_no_address_is_reported_and_left_unstamped(
+        self, db, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        loan = lend_to_patron(name="Ada", email=None, title="Dune", private=True)
+
+        result = await notifications.run_digest(patron_mail_on)
+
+        assert sent_mail == []
+        assert _patron_entry(result)["reason"] is OverdueNotifyReason.NO_ADDRESS
+        db.refresh(loan)
+        assert (loan.notified_at, loan.patron_notified_at) == (None, None)
+
+    @pytest.mark.asyncio
+    async def test_a_loan_is_mailed_once_per_reminder_interval(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_digest(patron_mail_on)
+        await notifications.run_digest(patron_mail_on)
+
+        assert len(sent_mail) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_recipient_the_server_refuses_does_not_hold_back_the_next_patron(
+        self, db, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        refused = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        reached = lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+
+        def send(config, subject, body):
+            if config.recipients == ("ada@example.org",):
+                raise smtplib.SMTPRecipientsRefused({"ada@example.org": (550, b"no")})
+
+        monkeypatch.setattr(mailer, "send", send)
+        result = await notifications.run_digest(patron_mail_on)
+
+        db.refresh(refused)
+        db.refresh(reached)
+        assert (refused.patron_notified_at, reached.patron_notified_at is not None) == (None, True)
+        assert _patron_entry(result)["reason"] is OverdueNotifyReason.UNREACHABLE
+
+    @pytest.mark.asyncio
+    async def test_the_patron_is_greeted_by_name_and_asked_for_the_books_back(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_digest(patron_mail_on)
+
+        [(_config, _subject, body, _thread)] = sent_mail
+        assert body.startswith("Hello Ada,")
+        due = loan.due_at.date()
+        assert f"Dune: due {due.day} {due:%B} {due.year}, 3 days overdue" in body
+        assert "Please bring it back" in body
+        assert "no name sent" not in body
+
+    @pytest.mark.asyncio
+    async def test_two_loans_read_in_the_plural(self, db, patron_mail_on, lend_to_patron, sent_mail):
+        first = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        book = Book(title="Emma", added_by_user_id=first.loaned_by_user_id)
+        db.add(book)
+        db.flush()
+        db.add(
+            Loan(
+                book_id=book.id,
+                loaned_to_patron_id=first.loaned_to_patron_id,
+                loaned_by_user_id=first.loaned_by_user_id,
+                due_at=first.due_at,
+            )
+        )
+        db.commit()
+
+        await notifications.run_digest(patron_mail_on)
+
+        [(_config, _subject, body, _thread)] = sent_mail
+        assert ("these books you borrowed" in body, "bring them back" in body) == (True, True)
+
+    @pytest.mark.asyncio
+    async def test_one_loan_a_day_overdue_reads_in_the_singular(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=1)
+
+        await notifications.run_digest(patron_mail_on)
+
+        [(_config, _subject, body, _thread)] = sent_mail
+        singular = ("1 day overdue", "this book you borrowed", "bring it back")
+        assert [phrase for phrase in singular if phrase not in body] == []
+
+    def test_a_mail_server_setting_configures_every_mail_sender(self):
+        """A fix to the server has to clear every patron notice's health record too."""
+        assert notifications.senders_for(SettingKey.MAIL_SERVER) == (
+            OverdueSender.EMAIL,
+            OverdueSender.PATRON_MAIL,
+            OverdueSender.PICKUP_READY,
+            OverdueSender.PICKUP_LAPSING,
+            OverdueSender.DUE_SOON,
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_patron_notice_never_falls_back_to_the_household_mailbox(self, patron_mail_on):
+        with pytest.raises(AssertionError, match="no address"):
+            await notifications._deliver(
+                OverdueSender.PATRON_MAIL,
+                patron_mail_on,
+                notifications.build_digest([], now()),
+                Said("subject"),
+                None,
+                voice=mail_text.voice(patron_mail_on),
+            )
+
+
+@pytest.fixture
+def charging(db, admin) -> int:
+    """Fees in force at 50 cents a late day in EUR, the library's zone UTC; the rule's id."""
+    for key, value in [
+        (SettingKey.LIBRARY_MODE, "true"),
+        (SettingKey.FEES_ENABLED, "true"),
+        (SettingKey.FEE_CURRENCY, "EUR"),
+        (SettingKey.LIBRARY_TIME_ZONE, "UTC"),
+    ]:
+        settings_store.set_value(db, key, value)
+    terms = FeeTermsIn(amount_minor=50, per=FeePer.DAY)
+    rule = fees.set_rule(db, (None, None), terms, admin["user"]["id"], now())
+    db.commit()
+    return rule.id
+
+
+def _stamped(db, loan: Loan, rule_id: int) -> None:
+    loan.fee_rule_id = rule_id
+    db.commit()
+
+
+def _mailed_to(sent_mail, address: str) -> str:
+    (body,) = [body for config, _subject, body, _thread in sent_mail if config.recipients == (address,)]
+    return body
+
+
+class TestTheFeeSoFar:
+    @pytest.mark.asyncio
+    async def test_the_patron_notice_names_the_fee_built_up_so_far(
+        self, patron_mail_on, charging, lend_to_patron, sent_mail
+    ):
+        _stamped(patron_mail_on, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"), charging)
+
+        await notifications.run_digest(patron_mail_on)
+
+        body = _mailed_to(sent_mail, "ada@example.org")
+        assert "A fee of 1.50 EUR has built up so far." in body
+
+    @pytest.mark.asyncio
+    async def test_each_patron_notice_names_that_patrons_fee_alone(
+        self, patron_mail_on, charging, lend_to_patron, sent_mail
+    ):
+        _stamped(patron_mail_on, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"), charging)
+        late_five = lend_to_patron(name="Bo", email="bo@example.org", title="Emma", days_late=5)
+        _stamped(patron_mail_on, late_five, charging)
+
+        await notifications.run_digest(patron_mail_on)
+
+        ada, bo = _mailed_to(sent_mail, "ada@example.org"), _mailed_to(sent_mail, "bo@example.org")
+        assert ("1.50 EUR" in ada, "2.50 EUR" in ada, "4.00 EUR" in ada) == (True, False, False)
+        assert ("2.50 EUR" in bo, "1.50 EUR" in bo, "4.00 EUR" in bo) == (True, False, False)
+
+    @pytest.mark.asyncio
+    async def test_a_loan_late_inside_its_grace_names_no_fee(
+        self, patron_mail_on, admin, charging, lend_to_patron, sent_mail
+    ):
+        terms = FeeTermsIn(amount_minor=50, per=FeePer.DAY, grace_days=7)
+        graced = fees.set_rule(patron_mail_on, (None, None), terms, admin["user"]["id"], now())
+        _stamped(patron_mail_on, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"), graced.id)
+
+        await notifications.run_digest(patron_mail_on)
+
+        body = _mailed_to(sent_mail, "ada@example.org")
+        assert ("Dune" in body, "fee" in body) == (True, False)
+
+    @pytest.mark.asyncio
+    async def test_the_notice_names_no_fee_once_fees_are_switched_off(
+        self, patron_mail_on, charging, lend_to_patron, sent_mail
+    ):
+        _stamped(patron_mail_on, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"), charging)
+        settings_store.set_value(patron_mail_on, SettingKey.FEES_ENABLED, "false")
+        patron_mail_on.commit()
+
+        await notifications.run_digest(patron_mail_on)
+
+        body = _mailed_to(sent_mail, "ada@example.org")
+        assert ("Dune" in body, "fee" in body) == (True, False)
+
+    @pytest.mark.asyncio
+    async def test_the_channel_digest_never_names_a_fee(
+        self, patron_mail_on, mail_on, charging, lend_to_patron, sent_mail
+    ):
+        _stamped(patron_mail_on, lend_to_patron(name="Ada", email="ada@example.org", title="Dune"), charging)
+
+        await notifications.run_digest(patron_mail_on)
+
+        mailed = {config.recipients: body for config, _subject, body, _thread in sent_mail}
+        house = mailed[("house@example.org",)]
+        assert ("Dune" in house, "EUR" in house, "fee" in house.lower()) == (True, False, False)
+        assert "1.50 EUR" in mailed[("ada@example.org",)]
+
+
+def _mail_to(
+    monkeypatch, *, failing: tuple[str, ...] = (), error: Exception | None = None
+) -> list[tuple[str, ...]]:
+    """`mailer.send` recorded per recipient list, raising `error` for each address in `failing`."""
+    attempts: list[tuple[str, ...]] = []
+
+    def send(config, subject, body):
+        attempts.append(config.recipients)
+        if set(config.recipients) & set(failing):
+            raise error or OSError("unreachable")
+
+    monkeypatch.setattr(mailer, "send", send)
+    return attempts
+
+
+class TestThePatronNoticeSelection:
+    def test_a_loan_to_a_member_or_a_typed_name_is_no_patrons_to_be_mailed(
+        self, db, lend_to_patron, lend, lend_to, member
+    ):
+        """Without the patron clause such a loan joins the selection under no
+        patron, and reports a false `no_address` on every run."""
+        lend_to(borrower=member["user"]["id"])
+        lend(borrower="Kim")
+        held = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+
+        assert [loan.id for loan in notifications.due_for_patrons(db, now(), 7)] == [held.id]
+
+    def test_a_reading_room_loan_is_never_mailed_to_its_patron(self, db, lend_to_patron):
+        """Owner, Q197 of ticket 848: staff check the shelf before anybody is told."""
+        held = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        held.in_building = True
+        db.commit()
+        assert notifications.due_for_patrons(db, now(), 7) == []
+
+
+class TestThePatronLoopStops:
+    @pytest.mark.asyncio
+    async def test_a_server_that_cannot_be_reached_is_tried_once_not_once_per_patron(
+        self, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        attempts = _mail_to(monkeypatch, failing=("ada@example.org", "bo@example.org"))
+
+        result = await notifications.run_digest(patron_mail_on)
+
+        assert len(attempts) == 1
+        assert _patron_entry(result)["reason"] is OverdueNotifyReason.UNREACHABLE
+
+    @pytest.mark.asyncio
+    async def test_a_login_the_server_rejects_is_tried_once_not_once_per_patron(
+        self, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        """A wrong password tried once per patron an hour is how a provider locks an account."""
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        attempts = _mail_to(
+            monkeypatch,
+            failing=("ada@example.org", "bo@example.org"),
+            error=smtplib.SMTPAuthenticationError(535, b"no"),
+        )
+
+        await notifications.run_digest(patron_mail_on)
+
+        assert len(attempts) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_refused_configuration_is_reported_once_and_mails_nobody(
+        self, db, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        settings_store.set_value(db, SettingKey.MAIL_SERVER, "")
+        refusals = []
+        real = mailer.checked_config
+
+        def counted(*args, **kwargs):
+            refusals.append(kwargs.get("recipients"))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(mailer, "checked_config", counted)
+        attempts = _mail_to(monkeypatch)
+
+        result = await notifications.run_digest(patron_mail_on)
+
+        assert (len(refusals), attempts) == (1, [])
+        assert _patron_entry(result)["reason"] is OverdueNotifyReason.MISCONFIGURED
+
+    @pytest.mark.asyncio
+    async def test_an_address_the_server_cannot_carry_does_not_hold_back_the_next_patron(
+        self, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        """`smtplib` raises `SMTPNotSupportedError` for a non ASCII address on a
+        server without `SMTPUTF8`: a failure about that patron's address alone."""
+        lend_to_patron(name="Jürgen", email="jürgen@example.org", title="Dune")
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        attempts = _mail_to(
+            monkeypatch,
+            failing=("jürgen@example.org",),
+            error=smtplib.SMTPNotSupportedError("SMTPUTF8 not supported by server"),
+        )
+
+        await notifications.run_digest(patron_mail_on)
+
+        assert attempts == [("jürgen@example.org",), ("bo@example.org",)]
+
+    @pytest.mark.asyncio
+    async def test_a_server_without_starttls_is_tried_once_not_once_per_patron(
+        self, patron_mail_on, lend_to_patron, monkeypatch
+    ):
+        """The same error for an ASCII address is the server's, the same for every patron."""
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma")
+        attempts = _mail_to(
+            monkeypatch,
+            failing=("ada@example.org", "bo@example.org"),
+            error=smtplib.SMTPNotSupportedError("STARTTLS extension not supported by server."),
+        )
+
+        await notifications.run_digest(patron_mail_on)
+
+        assert len(attempts) == 1
+
+
+class TestEachAudienceKeepsItsOwnStamp:
+    """The digest and the patron notice each stamp their own column, so a
+    failure on one audience never silences the other (owner, 2026-11-22)."""
+
+    @pytest.mark.asyncio
+    async def test_a_patron_whose_mail_failed_is_chased_again_though_the_digest_delivered(
+        self, db, patron_mail_on, mail_on, lend_to_patron, monkeypatch
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        _mail_to(monkeypatch, failing=("ada@example.org",))
+        await notifications.run_digest(db)
+
+        attempts = _mail_to(monkeypatch)
+        await notifications.run_digest(db)
+
+        db.refresh(loan)
+        assert attempts == [("ada@example.org",)]
+        assert (loan.notified_at is not None, loan.patron_notified_at is not None) == (True, True)
+
+    @pytest.mark.asyncio
+    async def test_the_household_is_chased_again_though_the_patron_was_mailed(
+        self, db, patron_mail_on, mail_on, lend_to_patron, monkeypatch
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        _mail_to(monkeypatch, failing=("house@example.org",))
+        await notifications.run_digest(db)
+
+        attempts = _mail_to(monkeypatch)
+        await notifications.run_digest(db)
+
+        db.refresh(loan)
+        assert attempts == [("house@example.org",)]
+        assert (loan.notified_at is not None, loan.patron_notified_at is not None) == (True, True)
+
+
+@pytest.mark.asyncio
+async def test_the_patron_notice_alone_reports_no_private_book_left_out(
+    patron_mail_on, lend_to_patron, sent_mail
+):
+    """The private Book went to its borrower; with no channel on, nothing was withheld."""
+    lend_to_patron(name="Ada", email="ada@example.org", title="Diary", private=True)
+
+    result = await notifications.run_digest(patron_mail_on)
+
+    assert (result["sent"], result["skipped_private"]) == (True, 0)
+
+
+class TestAPageToTheAdmins:
+    """`page_admins` reaches every channel the digest pushes on, and the patron notice is none of them."""
+
+    async def test_every_pushing_channel_is_paged_and_the_patron_notice_is_not(
+        self, configured, telegram_on, mail_on, patron_mail_on, sent_mail, caplog
+    ):
+        with respx.mock as mock:
+            hook = mock.post(HOOK).mock(return_value=httpx.Response(200))
+            chat = mock.post(TELEGRAM_SEND).mock(return_value=httpx.Response(200))
+            await notifications.page_admins(Said("Sign ins refused"), Said("One hundred in an hour."))
+
+        assert json.loads(hook.calls[0].request.content)["event"] == notifications.PAGE_EVENT_NAME
+        assert "One hundred in an hour." in json.loads(chat.calls[0].request.content)["text"]
+        # One mail, the household's: the patron notice skipped rather than
+        # reaching `_page`, whose last branch would log a failed page for it.
+        assert [subject for _config, subject, _body, _thread in sent_mail] == ["Sign ins refused"]
+        assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    async def test_one_failing_channel_does_not_stop_the_others(
+        self, configured, telegram_on, sent_mail, caplog
+    ):
+        with respx.mock as mock:
+            mock.post(HOOK).mock(side_effect=httpx.ConnectError("refused"))
+            chat = mock.post(TELEGRAM_SEND).mock(return_value=httpx.Response(200))
+            await notifications.page_admins(Said("Sign ins refused"), Said("One hundred in an hour."))
+
+        assert chat.call_count == 1
+        assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == [
+            f"The {OverdueSender.WEBHOOK.value} page to the admins failed: ConnectError"
+        ]
+
+
+#: The month as a German reader writes it, spelled here rather than read from
+#: `mail_text`, so a wrong month in the catalogue is a failure and not an echo.
+_GERMAN_MONTHS = [
+    "Januar",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
+]
+
+
+class TestTheLibrarysLanguage:
+    """Every message here is written in the instance's `default_locale`."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("locale", "subject", "entry"),
+        [
+            ("en", "1 overdue book", "Dune: Kim, 4 days overdue"),
+            ("de", "1 überfälliges Buch", "Dune: Kim, 4 Tage überfällig"),
+        ],
+    )
+    async def test_the_household_digest_mail_is_in_the_default_language(
+        self, mail_on, lend, sent_mail, locale, subject, entry
+    ):
+        settings_store.set_value(mail_on, SettingKey.DEFAULT_LOCALE, locale)
+        lend(title="Dune", borrower="Kim", days=4)
+
+        await notifications.run_digest(mail_on)
+
+        [(_config, sent_subject, body, _thread)] = sent_mail
+        assert (sent_subject, body.splitlines()[0], entry in body) == (subject, f"{subject}.", True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("locale", "greeting", "ask"),
+        [
+            ("en", "Hello Ada,", "Please bring it back, or ask the library for more time."),
+            (
+                "de",
+                "Guten Tag Ada,",
+                "Bitte das Buch zurückbringen oder die Bibliothek um eine Verlängerung bitten.",
+            ),
+        ],
+    )
+    async def test_the_patron_notice_is_in_the_default_language(
+        self, patron_mail_on, lend_to_patron, sent_mail, locale, greeting, ask
+    ):
+        settings_store.set_value(patron_mail_on, SettingKey.DEFAULT_LOCALE, locale)
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_digest(patron_mail_on)
+
+        [(_config, _subject, body, _thread)] = sent_mail
+        lines = body.splitlines()
+        assert (lines[0], lines[-1]) == (greeting, ask)
+
+    @pytest.mark.asyncio
+    async def test_a_german_patron_notice_writes_the_due_date_out_in_german(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        settings_store.set_value(patron_mail_on, SettingKey.DEFAULT_LOCALE, "de")
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_digest(patron_mail_on)
+
+        due = loan.due_at.date()
+        german = f"{due.day}. {_GERMAN_MONTHS[due.month - 1]} {due.year}"
+        assert f"Dune: fällig am {german}, 3 Tage überfällig" in sent_mail[0][2]
+
+    def test_a_shortened_german_message_counts_what_it_left_out_in_german(self, db, lend):
+        for index in range(10):
+            lend(title=f"Book {index}")
+        digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
+
+        text = notifications.render_text(digest, voice=mail_text.Voice(Locale.DE), limit=120)
+
+        tail = text.splitlines()[-1]
+        assert re.fullmatch(r"und \d+ weitere\.", tail), tail
+
+    @pytest.mark.parametrize(("locale", "greeting"), [(Locale.EN, "Hello,"), (Locale.DE, "Guten Tag,")])
+    def test_a_patron_notice_with_no_name_greets_nobody_by_name(self, db, lend, locale, greeting):
+        lend(title="Dune")
+        digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
+
+        text = notifications._patron_text({**digest, "patron": None}, mail_text.Voice(locale))
+
+        assert text.splitlines()[0] == greeting
+
+    def test_the_librarys_closing_ends_the_patron_overdue_notice(self, db, lend):
+        lend(title="Dune")
+        digest = notifications.build_digest(notifications.due_for_reminder(db, now(), 7), now())
+        voice = mail_text.Voice(Locale.EN, {"patron.closing": "Your {library}"}, library="Town library")
+
+        text = notifications._patron_text({**digest, "patron": None}, voice)
+
+        assert text.splitlines()[-2:] == ["", "Your Town library"]
+
+    def test_the_librarys_closing_ends_a_pickup_notice(self):
+        voice = mail_text.Voice(Locale.EN, {"ready.closing": "Your {library}"}, library="Town library")
+
+        text = notifications._notice_text(
+            voice, Patron(surname="Lovelace"), "ready", [Said("Dune: collect by 1 May")]
+        )
+
+        assert text.splitlines()[-2:] == ["", "Your Town library"]
+
+    @pytest.mark.asyncio
+    async def test_the_telegram_digest_is_in_the_default_language(self, telegram_on, lend):
+        settings_store.set_value(telegram_on, SettingKey.DEFAULT_LOCALE, "de")
+        lend(title="Dune", borrower="Kim", days=4)
+        with respx.mock as mock:
+            route = mock.post(TELEGRAM_SEND).mock(return_value=httpx.Response(200))
+            await notifications.run_digest(telegram_on)
+
+        text = json.loads(route.calls[0].request.content)["text"]
+        assert ("1 überfälliges Buch" in text, "Dune: Kim, 4 Tage überfällig" in text) == (True, True)
+
+
+@pytest.mark.asyncio
+class TestEachNoticeIsCounted:
+    """Analytics phase A2: each notice attempted is counted, sent or failed, under its sender."""
+
+    @staticmethod
+    def _counted(db) -> list[tuple[str, str, int]]:
+        db.expire_all()
+        return [(row.measure, row.detail, row.value) for row in db.query(TallyMonth)]
+
+    async def test_a_delivered_digest_counts_one_notice_sent_on_its_channel(self, configured, lend):
+        lend()
+        lend(title="Emma")
+        with respx.mock as mock:
+            mock.post(HOOK).mock(return_value=httpx.Response(200))
+            await notifications.run_digest(configured)
+
+        assert self._counted(configured) == [("notice_sent", "webhook", 1)]
+
+    async def test_a_failed_digest_counts_one_notice_failed_on_its_channel(self, configured, lend):
+        lend()
+        with respx.mock as mock:
+            mock.post(HOOK).mock(return_value=httpx.Response(500))
+            await notifications.run_digest(configured)
+
+        assert self._counted(configured) == [("notice_failed", "webhook", 1)]
+
+    @pytest.mark.sqlite_only(
+        reason="SQLite takes one write lock for the whole file, which a run holding refuses to the desk"
+    )
+    async def test_a_desk_write_during_a_notice_run_is_not_refused(
+        self, configured, telegram_on, lend, admin
+    ):
+        lend()
+        refused: list[str] = []
+
+        def the_desk_writes(_request: httpx.Request) -> httpx.Response:
+            with engine.connect() as connection:
+                # No wait: a lock the run holds would refuse at once rather than after `busy_timeout`.
+                connection.exec_driver_sql("PRAGMA busy_timeout = 0")
+                connection.commit()
+                desk = SessionLocal(bind=connection)
+                try:
+                    desk.add(Book(title="Lent meanwhile", added_by_user_id=admin["user"]["id"]))
+                    desk.commit()
+                except OperationalError as error:
+                    refused.append(str(error.orig))
+                finally:
+                    desk.close()
+                    # The pragma outlives the checkout. Back in the pool, this connection
+                    # would turn a later test's wait for a lock into "database is locked".
+                    connection.invalidate()
+            return httpx.Response(200, json={"ok": True})
+
+        with respx.mock as mock:
+            mock.post(HOOK).mock(side_effect=the_desk_writes)
+            mock.post(TELEGRAM_SEND).mock(side_effect=the_desk_writes)
+            await notifications.run_digest(configured)
+
+        assert (refused, sorted(self._counted(configured))) == (
+            [],
+            [("notice_sent", "telegram", 1), ("notice_sent", "webhook", 1)],
+        )
+
+
+# ── The ready notice (ticket 845) ────────────────────────────────────────────
+
+
+@pytest.fixture
+def ready_mail_on(db):
+    """The ready notice on, over a mail server, with the overdue notice left off."""
+    settings_store.set_value(db, SettingKey.PICKUP_PATRON_MAIL_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+    return db
+
+
+@pytest.fixture
+def ready_for(db, admin):
+    """Put a new copy on the counter for a new patron, collectable for a week unless told otherwise."""
+
+    def _ready(
+        *, name: str, email: str | None, title: str, private: bool = False, expires_at: datetime | None = None
+    ) -> Pickup:
+        patron = Patron(card_number=f"C-{name}", surname=name, email=email)
+        book = Book(title=title, is_private=private, added_by_user_id=admin["user"]["id"])
+        db.add_all([patron, book])
+        db.flush()
+        return a_pickup(db, book.id, PickupState.READY, patron_id=patron.id, expires_at=expires_at)
+
+    return _ready
+
+
+def _ready_mail(sent_mail) -> dict[tuple[str, ...], str]:
+    return {config.recipients: body for config, _subject, body, _thread in sent_mail}
+
+
+class TestTheReadyNotice:
+    async def test_each_patron_is_mailed_their_own_ready_copies_and_no_one_elses(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        ready_for(name="Ada", email="ada@example.org", title="Dune")
+        ready_for(name="Bo", email="bo@example.org", title="Emma")
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        mailed = _ready_mail(sent_mail)
+        assert set(mailed) == {("ada@example.org",), ("bo@example.org",)}
+        ada = mailed[("ada@example.org",)]
+        assert ("Dune" in ada, "Emma" in ada) == (True, False)
+
+    async def test_a_private_copy_is_named_to_the_patron_it_is_put_aside_for(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        ready_for(name="Ada", email="ada@example.org", title="Diary", private=True)
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert "Diary" in _ready_mail(sent_mail)[("ada@example.org",)]
+
+    async def test_the_subject_carries_a_count_and_no_title(self, ready_mail_on, ready_for, sent_mail):
+        ready_for(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert [subject for _config, subject, _body, _thread in sent_mail] == ["1 book is ready to collect"]
+
+    async def test_a_mailed_copy_is_stamped_and_not_mailed_again(self, ready_mail_on, ready_for, sent_mail):
+        pickup = ready_for(name="Ada", email="ada@example.org", title="Dune")
+
+        assert await notifications.run_ready_notices(ready_mail_on) == 1
+        assert await notifications.run_ready_notices(ready_mail_on) == 0
+
+        ready_mail_on.refresh(pickup)
+        assert (len(sent_mail), pickup.patron_notified_at is not None) == (1, True)
+
+    async def test_a_failed_mail_leaves_the_copy_to_be_tried_again(
+        self, ready_mail_on, ready_for, monkeypatch
+    ):
+        pickup = ready_for(name="Ada", email="ada@example.org", title="Dune")
+        _mail_to(monkeypatch, failing=("ada@example.org",))
+
+        assert await notifications.run_ready_notices(ready_mail_on) == 0
+
+        ready_mail_on.refresh(pickup)
+        assert pickup.patron_notified_at is None
+
+    async def test_a_refused_address_goes_on_to_the_next_patron(self, ready_mail_on, ready_for, monkeypatch):
+        ready_for(name="Ada", email="ada@example.org", title="Dune")
+        ready_for(name="Bo", email="bo@example.org", title="Emma")
+        refused = smtplib.SMTPRecipientsRefused({"ada@example.org": (550, b"no")})
+        attempts = _mail_to(monkeypatch, failing=("ada@example.org",), error=refused)
+
+        assert await notifications.run_ready_notices(ready_mail_on) == 1
+        assert attempts == [("ada@example.org",), ("bo@example.org",)]
+
+    async def test_a_server_that_cannot_be_reached_is_tried_once_not_once_per_patron(
+        self, ready_mail_on, ready_for, monkeypatch
+    ):
+        ready_for(name="Ada", email="ada@example.org", title="Dune")
+        ready_for(name="Bo", email="bo@example.org", title="Emma")
+        attempts = _mail_to(monkeypatch, failing=("ada@example.org", "bo@example.org"))
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert attempts == [("ada@example.org",)]
+
+    async def test_nothing_is_mailed_while_its_switch_is_off_though_the_overdue_notice_is_on(
+        self, patron_mail_on, ready_for, sent_mail
+    ):
+        """Owner, Q250: the pickup mails have their own switch."""
+        ready_for(name="Ada", email="ada@example.org", title="Dune")
+
+        assert await notifications.run_ready_notices(patron_mail_on) == 0
+        assert sent_mail == []
+
+    async def test_a_pickup_deleted_during_the_send_leaves_the_others_stamped(
+        self, ready_mail_on, ready_for, monkeypatch
+    ):
+        """An ORM flush of the stamp raises `StaleDataError` on the vanished row
+        and loses every stamp, so the next run mails the whole batch again."""
+        gone = ready_for(name="Ada", email="ada@example.org", title="Dune").id
+        kept = ready_for(name="Bo", email="bo@example.org", title="Emma")
+
+        def send(config, subject, body):
+            if config.recipients == ("bo@example.org",):
+                with SessionLocal() as other:
+                    other.query(Pickup).filter(Pickup.id == gone).delete()
+                    other.commit()
+
+        monkeypatch.setattr(mailer, "send", send)
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        ready_mail_on.expire_all()
+        assert ready_mail_on.get(Pickup, kept.id).patron_notified_at is not None
+
+    async def test_a_patron_with_no_usable_address_is_skipped_and_the_next_is_mailed(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        ready_for(name="Ada", email="not an address", title="Dune")
+        ready_for(name="Bo", email="bo@example.org", title="Emma")
+
+        assert await notifications.run_ready_notices(ready_mail_on) == 1
+        assert set(_ready_mail(sent_mail)) == {("bo@example.org",)}
+
+
+class TestTheReadyNoticeSelection:
+    def test_only_a_copy_on_the_counter_for_a_patron_is_selected(self, db, ready_for, admin, member):
+        held = ready_for(name="Ada", email="ada@example.org", title="Dune")
+        book = Book(title="Emma", added_by_user_id=admin["user"]["id"])
+        db.add(book)
+        db.flush()
+        a_pickup(db, book.id, PickupState.READY, user_id=member["user"]["id"])
+        for state in (PickupState.REQUESTED, PickupState.FETCHING):
+            ready_for(name=f"To fetch {state}", email="x@example.org", title="Emma").state = state
+        db.commit()
+
+        assert [pickup.id for pickup in notifications.ready_for_patrons(db, now())] == [held.id]
+
+    def test_a_copy_past_its_date_is_not_selected_before_its_lapse_is_stored(self, db, ready_for):
+        """Telling a patron to collect a copy already back on its shelf sends them to an empty counter."""
+        ready_for(name="Ada", email="ada@example.org", title="Dune", expires_at=a_minute_ago())
+
+        assert notifications.ready_for_patrons(db, now()) == []
+
+    def test_a_trashed_copy_is_not_selected(self, db, ready_for):
+        pickup = ready_for(name="Ada", email="ada@example.org", title="Dune")
+        pickup.book.deleted_at = now()
+        db.commit()
+
+        assert notifications.ready_for_patrons(db, now()) == []
+
+
+class TestTheLastDayToCollect:
+    def test_a_copy_lapsing_at_midnight_names_the_day_before_it(self):
+        """`ready_until` without opening hours lapses at the start of the next day."""
+        midnight = datetime(2026, 12, 9, 0, 0)
+
+        assert notifications._last_day(midnight, UTC).isoformat() == "2026-12-08"
+
+    def test_a_copy_lapsing_at_closing_time_names_that_day_where_the_library_is(self):
+        # 18:00 in Berlin on 8 December is 17:00 UTC.
+        closing = datetime(2026, 12, 8, 17, 0)
+
+        assert notifications._last_day(closing, ZoneInfo("Europe/Berlin")).isoformat() == "2026-12-08"
+
+
+async def test_a_tick_beats_for_the_ready_notice(db, monkeypatch):
+    await _tick_once(monkeypatch)
+    db.expire_all()
+    assert settings_store.heartbeats(db)[Ticker.PICKUP_READY].ok is True
+
+
+# ── The lapsing notice (ticket 845 phase 2) ───────────────────────────────────
+
+
+@pytest.fixture
+def told_ready(db, ready_for):
+    """A copy for a new patron, told ready two days ago, lapsing in `hours` unless told otherwise."""
+
+    def _told(*, name: str = "Ada", title: str = "Dune", hours: int = 12) -> Pickup:
+        pickup = ready_for(
+            name=name,
+            email=f"{name.lower()}@example.org",
+            title=title,
+            expires_at=now() + timedelta(hours=hours),
+        )
+        pickup.patron_notified_at = now() - timedelta(days=2)
+        db.commit()
+        return pickup
+
+    return _told
+
+
+class TestTheLapsingNotice:
+    async def test_a_copy_told_ready_is_reminded_the_day_before_it_lapses(
+        self, ready_mail_on, told_ready, sent_mail
+    ):
+        told_ready(title="Dune")
+
+        assert await notifications.run_lapsing_notices(ready_mail_on) == 1
+
+        [(_config, subject, body, _thread)] = sent_mail
+        assert (subject, "Dune: collect by" in body) == (
+            "1 book waiting for you goes back on the shelf soon",
+            True,
+        )
+
+    async def test_a_reminded_copy_is_stamped_and_not_reminded_again(
+        self, ready_mail_on, told_ready, sent_mail
+    ):
+        pickup = told_ready()
+
+        await notifications.run_lapsing_notices(ready_mail_on)
+        assert await notifications.run_lapsing_notices(ready_mail_on) == 0
+
+        ready_mail_on.refresh(pickup)
+        assert (len(sent_mail), pickup.lapsing_notified_at is not None) == (1, True)
+
+    async def test_nothing_is_reminded_while_the_pickup_mails_are_off(
+        self, patron_mail_on, told_ready, sent_mail
+    ):
+        """Owner, Q251: the lapsing mail is the pickup mails' second notice, under their switch."""
+        told_ready()
+
+        assert await notifications.run_lapsing_notices(patron_mail_on) == 0
+        assert sent_mail == []
+
+    async def test_a_ready_mail_sent_inside_the_lead_stands_in_for_the_reminder(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        """The ready mail already named the last day; a second mail within the hour repeats it."""
+        ready_for(name="Ada", email="ada@example.org", title="Dune", expires_at=now() + timedelta(hours=12))
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert (await notifications.run_lapsing_notices(ready_mail_on), len(sent_mail)) == (0, 1)
+
+    async def test_a_ready_mail_sent_before_the_lead_leaves_the_reminder_to_come(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        pickup = ready_for(
+            name="Ada", email="ada@example.org", title="Dune", expires_at=now() + timedelta(days=5)
+        )
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        ready_mail_on.refresh(pickup)
+        assert (pickup.patron_notified_at is not None, pickup.lapsing_notified_at) == (True, None)
+
+
+class TestTheLapsingNoticeSelection:
+    def test_a_copy_lapsing_past_the_lead_is_not_selected_yet(self, db, told_ready):
+        told_ready(hours=36)
+
+        assert notifications.lapsing_for_patrons(db, now(), 1) == []
+
+    def test_a_longer_lead_reaches_a_copy_further_off(self, db, told_ready):
+        pickup = told_ready(hours=36)
+
+        assert [row.id for row in notifications.lapsing_for_patrons(db, now(), 2)] == [pickup.id]
+
+    def test_a_copy_never_told_ready_is_not_selected(self, db, ready_for):
+        """A reminder about a copy the patron never heard was ready reads as the first notice."""
+        ready_for(name="Ada", email="ada@example.org", title="Dune", expires_at=now() + timedelta(hours=12))
+
+        assert notifications.lapsing_for_patrons(db, now(), 1) == []
+
+    def test_a_copy_past_its_date_is_not_selected(self, db, told_ready):
+        pickup = told_ready()
+        pickup.expires_at = a_minute_ago()
+        db.commit()
+
+        assert notifications.lapsing_for_patrons(db, now(), 1) == []
+
+    def test_the_lead_is_read_from_the_library_setting(self, db):
+        settings_store.set_value(db, SettingKey.PICKUP_LAPSING_LEAD_DAYS, "4")
+
+        assert notifications.lapsing_lead_days(db) == 4
+
+
+async def test_a_tick_beats_for_the_lapsing_and_the_due_soon_notices(db, monkeypatch):
+    await _tick_once(monkeypatch)
+    db.expire_all()
+    beats = settings_store.heartbeats(db)
+    assert (beats[Ticker.PICKUP_LAPSING].ok, beats[Ticker.DUE_SOON].ok) == (True, True)
+
+
+# ── The due soon notice (ticket 845 phase 3) ──────────────────────────────────
+
+
+@pytest.fixture
+def due_soon_on(db):
+    """The due soon notice on, over a mail server, with every other notice left off."""
+    settings_store.set_value(db, SettingKey.DUE_SOON_PATRON_MAIL_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+    return db
+
+
+class TestTheDueSoonNotice:
+    async def test_each_patron_is_mailed_their_own_loans_falling_due(
+        self, due_soon_on, lend_to_patron, sent_mail
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        lend_to_patron(name="Bo", email="bo@example.org", title="Emma", days_late=-2)
+
+        assert await notifications.run_due_soon_notices(due_soon_on) == 2
+
+        ada = _ready_mail(sent_mail)[("ada@example.org",)]
+        assert ("Dune: due" in ada, "Emma" in ada) == (True, False)
+
+    async def test_the_subject_carries_a_count_and_no_title(self, due_soon_on, lend_to_patron, sent_mail):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+
+        await notifications.run_due_soon_notices(due_soon_on)
+
+        assert [subject for _config, subject, _body, _thread in sent_mail] == ["1 book is due back soon"]
+
+    async def test_a_told_loan_is_stamped_and_not_mailed_again(self, due_soon_on, lend_to_patron, sent_mail):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+
+        await notifications.run_due_soon_notices(due_soon_on)
+        assert await notifications.run_due_soon_notices(due_soon_on) == 0
+
+        due_soon_on.refresh(loan)
+        assert (len(sent_mail), loan.due_soon_notified_at is not None) == (1, True)
+
+    async def test_a_failed_mail_leaves_the_loan_to_be_tried_again(
+        self, due_soon_on, lend_to_patron, monkeypatch
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        _mail_to(monkeypatch, failing=("ada@example.org",))
+
+        assert await notifications.run_due_soon_notices(due_soon_on) == 0
+
+        due_soon_on.refresh(loan)
+        assert loan.due_soon_notified_at is None
+
+    async def test_nothing_is_mailed_while_its_switch_is_off_though_the_overdue_notice_is_on(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        """Owner, Q252: the due soon mail has its own switch, off by default."""
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+
+        assert await notifications.run_due_soon_notices(patron_mail_on) == 0
+        assert sent_mail == []
+
+
+class TestTheDueSoonNoticeSelection:
+    def test_a_loan_falling_due_within_the_days_is_selected(self, db, lend_to_patron):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+
+        assert [row.id for row in notifications.due_soon_for_patrons(db, now(), 3)] == [loan.id]
+
+    def test_a_loan_falling_due_later_is_not_selected_yet(self, db, lend_to_patron):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-5)
+
+        assert notifications.due_soon_for_patrons(db, now(), 3) == []
+
+    def test_an_overdue_loan_is_left_to_the_overdue_notice(self, db, lend_to_patron):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=1)
+
+        assert notifications.due_soon_for_patrons(db, now(), 3) == []
+
+    def test_a_reading_room_loan_is_never_selected(self, db, lend_to_patron):
+        """Owner, Q252: a reading room loan is for the day, and the desk sees it at closing."""
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-1)
+        loan.in_building = True
+        db.commit()
+
+        assert notifications.due_soon_for_patrons(db, now(), 3) == []
+
+    def test_a_returned_loan_is_not_selected(self, db, lend_to_patron):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        loan.returned_at = now()
+        db.commit()
+
+        assert notifications.due_soon_for_patrons(db, now(), 3) == []
+
+    def test_a_loan_claimed_returned_is_not_selected(self, db, lend_to_patron):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        loan.claimed_returned_at = now()
+        loan.claimed_by_user_id = loan.loaned_by_user_id
+        db.commit()
+
+        assert notifications.due_soon_for_patrons(db, now(), 3) == []
+
+    def test_a_loan_on_a_trashed_book_is_not_selected(self, db, lend_to_patron):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        loan.book.deleted_at = now()
+        db.commit()
+
+        assert notifications.due_soon_for_patrons(db, now(), 3) == []
+
+    def test_a_loan_renewed_since_it_was_told_is_selected_again(self, db, lend_to_patron):
+        """The renewal moved the date, so the patron is told the new one."""
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        loan.due_soon_notified_at = now() - timedelta(days=10)
+        loan.renewed_at = now() - timedelta(days=5)
+        db.commit()
+
+        assert [row.id for row in notifications.due_soon_for_patrons(db, now(), 3)] == [loan.id]
+
+    def test_a_loan_told_since_its_last_renewal_is_not_selected(self, db, lend_to_patron):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        loan.renewed_at = now() - timedelta(days=10)
+        loan.due_soon_notified_at = now() - timedelta(days=5)
+        db.commit()
+
+        assert notifications.due_soon_for_patrons(db, now(), 3) == []
+
+    def test_the_days_are_read_from_the_library_setting(self, db):
+        settings_store.set_value(db, SettingKey.DUE_SOON_DAYS, "5")
+
+        assert notifications.due_soon_days(db) == 5
+
+
+# ── The patron notices in the library's language (ticket 845) ─────────────────
+
+
+class TestEachPatronNoticeIsRecordedLikeTheOverdueNotice:
+    """Ticket 845 phase 4, owner Q253: a health row and a tally per patron notice."""
+
+    @staticmethod
+    def _row(db, sender: OverdueSender) -> dict:
+        return next(entry for entry in notifications.health(db, now()) if entry["sender"] is sender)
+
+    async def test_a_delivered_ready_notice_counts_one_notice_sent_under_its_sender(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        ready_for(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert TestEachNoticeIsCounted._counted(ready_mail_on) == [("notice_sent", "pickup_ready", 1)]
+
+    async def test_a_failed_due_soon_notice_counts_one_notice_failed_under_its_sender(
+        self, due_soon_on, lend_to_patron, monkeypatch
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        _mail_to(monkeypatch, failing=("ada@example.org",))
+
+        await notifications.run_due_soon_notices(due_soon_on)
+
+        assert TestEachNoticeIsCounted._counted(due_soon_on) == [("notice_failed", "due_soon", 1)]
+
+    async def test_a_delivered_lapsing_notice_reads_as_working_in_its_health_row(
+        self, ready_mail_on, told_ready, sent_mail
+    ):
+        told_ready()
+
+        await notifications.run_lapsing_notices(ready_mail_on)
+
+        row = self._row(ready_mail_on, OverdueSender.PICKUP_LAPSING)
+        assert (row["sent"], row["last_run_at"] is not None) == (True, True)
+
+    async def test_an_unreachable_server_is_recorded_against_the_notice_that_tried_it(
+        self, due_soon_on, lend_to_patron, monkeypatch
+    ):
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        _mail_to(monkeypatch, failing=("ada@example.org",))
+
+        await notifications.run_due_soon_notices(due_soon_on)
+
+        row = self._row(due_soon_on, OverdueSender.DUE_SOON)
+        assert (row["reason"], row["failures"]) == (OverdueNotifyReason.UNREACHABLE, 1)
+
+    async def test_a_patron_with_no_usable_address_breaks_the_ready_row_at_once(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        """As the overdue notice reports one: a configuration fault an admin can fix."""
+        ready_for(name="Ada", email="not an address", title="Dune")
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        row = self._row(ready_mail_on, OverdueSender.PICKUP_READY)
+        assert (row["reason"], row["broken"]) == (OverdueNotifyReason.NO_ADDRESS, True)
+
+    async def test_a_run_with_nothing_to_send_leaves_the_record_alone(self, ready_mail_on):
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert self._row(ready_mail_on, OverdueSender.PICKUP_READY)["last_run_at"] is None
+
+    async def test_a_no_address_row_clears_once_its_pickup_leaves_the_selection(
+        self, ready_mail_on, ready_for, sent_mail
+    ):
+        """The unaddressed patron's copy lapses; nothing else names the row fixed."""
+        pickup = ready_for(name="Ada", email="not an address", title="Dune")
+        await notifications.run_ready_notices(ready_mail_on)
+        ready_mail_on.delete(pickup)
+        ready_mail_on.commit()
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        assert self._row(ready_mail_on, OverdueSender.PICKUP_READY)["sent"] is None
+
+    async def test_an_unreachable_server_stays_recorded_through_a_run_with_nothing_to_send(
+        self, due_soon_on, lend_to_patron, monkeypatch
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        _mail_to(monkeypatch, failing=("ada@example.org",))
+        await notifications.run_due_soon_notices(due_soon_on)
+        due_soon_on.delete(loan)
+        due_soon_on.commit()
+
+        await notifications.run_due_soon_notices(due_soon_on)
+
+        assert self._row(due_soon_on, OverdueSender.DUE_SOON)["reason"] == OverdueNotifyReason.UNREACHABLE
+
+    def test_the_pickup_switch_owns_the_ready_and_the_lapsing_record(self):
+        assert notifications.senders_for(SettingKey.PICKUP_PATRON_MAIL_ENABLED) == (
+            OverdueSender.PICKUP_READY,
+            OverdueSender.PICKUP_LAPSING,
+        )
+
+    def test_no_patron_notice_is_ever_a_channel_of_the_digest(self, ready_mail_on, due_soon_on):
+        """Handed to `run_digest`, one would be sent the household's overdue digest."""
+        assert set(notifications._enabled(ready_mail_on)) & notifications._NOTICES == set()
+
+
+class TestThePatronNoticesInGerman:
+    """Each notice in German, read whole, since the catalogue tests check keys and placeholders only."""
+
+    async def test_the_ready_notice_is_written_in_german(self, ready_mail_on, ready_for, sent_mail):
+        settings_store.set_value(ready_mail_on, SettingKey.DEFAULT_LOCALE, "de")
+        ready_for(name="Ada", email="ada@example.org", title="Dune", expires_at=datetime(2030, 12, 9, 12))
+
+        await notifications.run_ready_notices(ready_mail_on)
+
+        [(_config, subject, body, _thread)] = sent_mail
+        assert (subject, body.splitlines()) == (
+            "1 Buch liegt zur Abholung bereit",
+            [
+                "Guten Tag Ada,",
+                "",
+                "Die Bibliothek hat dieses Buch zur Abholung zurückgelegt:",
+                "",
+                "Dune: abholbar bis 9. Dezember 2030",
+                "",
+                "Bitte das Buch an der Ausleihe abholen. Nach diesem Tag geht es zurück ins Regal.",
+            ],
+        )
+
+    async def test_the_lapsing_notice_is_written_in_german(self, ready_mail_on, told_ready, sent_mail):
+        settings_store.set_value(ready_mail_on, SettingKey.DEFAULT_LOCALE, "de")
+        told_ready(title="Dune")
+
+        await notifications.run_lapsing_notices(ready_mail_on)
+
+        [(_config, subject, body, _thread)] = sent_mail
+        lines = body.splitlines()
+        assert (subject, lines[2], lines[-1]) == (
+            "1 zurückgelegtes Buch geht bald zurück ins Regal",
+            "Zur Erinnerung: Dieses zurückgelegte Buch wurde noch nicht abgeholt:",
+            "Bitte das Buch bis zu diesem Tag an der Ausleihe abholen, sonst geht es zurück ins Regal.",
+        )
+
+    async def test_the_due_soon_notice_is_written_in_german(self, due_soon_on, lend_to_patron, sent_mail):
+        settings_store.set_value(due_soon_on, SettingKey.DEFAULT_LOCALE, "de")
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune", days_late=-2)
+        loan.due_at = datetime.combine(now().date() + timedelta(days=2), datetime.min.time()) + timedelta(
+            hours=12
+        )
+        due_soon_on.commit()
+
+        await notifications.run_due_soon_notices(due_soon_on)
+
+        [(_config, subject, body, _thread)] = sent_mail
+        lines = body.splitlines()
+        due = mail_text.long_date(mail_text.Voice(Locale.DE), loan.due_at.date())
+        assert (subject, lines[2], lines[4], lines[-1]) == (
+            "1 Buch ist bald fällig",
+            "Zur Erinnerung: Dieses ausgeliehene Buch ist bald fällig:",
+            f"Dune: fällig am {due}",
+            "Bitte das Buch bis dahin zurückbringen oder die Bibliothek um eine Verlängerung bitten.",
+        )

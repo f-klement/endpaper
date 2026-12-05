@@ -11,7 +11,12 @@ import { makeUser, resetIds } from "../../factories";
 import { answersOf } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema } from "../../schemaPage";
-import { mockApi, renderWithProviders, type MockApi } from "../../utils";
+import {
+  mockApi,
+  onALibraryWithAnImprint,
+  renderWithProviders,
+  type MockApi,
+} from "../../utils";
 
 type OnSignIn = NonNullable<React.ComponentProps<typeof LoginPage>["onSignIn"]>;
 
@@ -603,5 +608,15 @@ describe("LoginPage over any answer the schema permits", () => {
         },
       ),
     ).toBe(PROFILE.runs);
+  });
+});
+
+describe("the legal pages under the form", () => {
+  it("links the library's imprint on a library", async () => {
+    onALibraryWithAnImprint(api);
+    renderWithProviders(<LoginPage onSignIn={vi.fn<OnSignIn>()} />);
+    expect(
+      await screen.findByRole("link", { name: "Imprint" }),
+    ).toHaveAttribute("href", "/legal/imprint");
   });
 });

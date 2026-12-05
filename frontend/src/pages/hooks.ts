@@ -1,7 +1,10 @@
 /**
- * Hooks that belong to no single page: the session, going back, a write
- * pressed on one row of a list, returning a loan, where a picked file is, and
- * re-checking the files saved from a re-picked folder.
+ * Hooks that belong to no single page: the session, going back, a screen left
+ * idle, a write pressed on one row of a list, returning a loan, where a picked
+ * file is, re-checking the files saved from a re-picked folder, printing
+ * labels, and reading the library's legal pages. A library card prints here
+ * too, though only the patrons page asks: its plan shares the label plan's
+ * debounce, ration and retry, which live here.
  *
  * The session is hoisted to this level because App gates routing on it and
  * LoginPage writes it, so it belongs to neither.
@@ -23,13 +26,23 @@
  */
 
 import {
+  keepPreviousData,
   useMutation,
   useMutationState,
   useQueryClient,
+  type InvalidateQueryFilters,
   type QueryClient,
   type UseMutationOptions,
 } from "@tanstack/react-query";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffectEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import {
@@ -39,23 +52,78 @@ import {
 } from "../api/generated/endpoints/auth/auth";
 import {
   getListDigitalReferencesQueryKey,
+  useBulkAction,
   getListMissingDigitalReferencesQueryKey,
   listDigitalReferencesUnderRoot,
   sweepDigitalReferences,
 } from "../api/generated/endpoints/books/books";
-import { getReturnLoanMutationOptions } from "../api/generated/endpoints/loans/loans";
+import {
+  getLabelPdfUrl,
+  useConfirmLabelsPrinted,
+  useListLabelStocks,
+  useListPrinterProfiles,
+  usePlanLabels,
+} from "../api/generated/endpoints/labels/labels";
+import { useListCategories } from "../api/generated/endpoints/fees/fees";
+import { useGetPublicLegalPages } from "../api/generated/endpoints/library/library";
+import {
+  getApproveLoanRequestMutationOptions,
+  getCancelLoanRequestMutationOptions,
+  getDeclineLoanRequestMutationOptions,
+  getReturnLoanMutationOptions,
+} from "../api/generated/endpoints/loans/loans";
+import {
+  getCardPdfUrl,
+  getFindPatronsQueryKey,
+  getPlanCardsQueryKey,
+  getSearchPatronsQueryKey,
+  useCreatePatron,
+  useFindPatrons,
+  usePlanCards,
+  useRegisterPatron as useRegisterPatronAtTheDesk,
+  useSearchPatrons,
+} from "../api/generated/endpoints/patrons/patrons";
+import { useReadyPickup } from "../api/generated/endpoints/pickups/pickups";
+import { useListClassificationSchemes } from "../api/generated/endpoints/settings/settings";
 import {
   AuthMode,
+  BulkAction,
+  LabelKind,
+  LabelRefusal,
+  type CardPlanOut,
+  type CardRequest,
+  type ClassificationSchemeOut,
+  type LabelPlanOut,
+  type LabelRequest,
+  type LabelsPrintedOut,
+  type LabelStockOut,
+  type LegalPages,
+  type LoanRequestOut,
+  type PlannedLabel,
+  type PrinterProfileOut,
   type DigitalReferenceIn,
   type DigitalReferenceOut,
+  type PatronCategoryOut,
+  type PatronCreate,
+  type PatronFoundOut,
+  type PatronOut,
+  type PatronRegisteredOut,
   type SightingIn,
   type UserOut,
 } from "../api/generated/model";
 import { useInvalidate } from "../api/invalidate";
-import { clearSession, setSession } from "../api/mutator";
+import {
+  ApiError,
+  clearSession,
+  downloadFile,
+  setSession,
+} from "../api/mutator";
+import { retryQuery } from "../api/query-client";
+import { useTranslation, type MessageKey, type Translate } from "../i18n";
 import { referenceFor } from "../lib/digitalReference";
 import { partialMd5 } from "../lib/fileDigest";
 import { inChunks, reportEach } from "../lib/fileLanding";
+import { calendarToday } from "./types";
 
 const USER_KEY = "user";
 
@@ -306,6 +374,60 @@ export function useGoBack(fallback = "/"): () => void {
   }, [key, navigate, fallback]);
 }
 
+/** What counts as somebody at the screen. Captured, so a control that stops one still counts. */
+const ACTIVITY = [
+  "pointerdown",
+  "keydown",
+  "input",
+  "wheel",
+  "touchstart",
+] as const;
+
+interface IdleOptions {
+  armAtOnce?: boolean;
+  onTouch?: () => void;
+}
+
+/**
+ * Call `onIdle` once `waitMs` passes after the last touch or key.
+ *
+ * **Armed by activity, not by the clock**, unless `armAtOnce`: an untouched
+ * Lectern is left alone rather than clearing and asking the server again every
+ * two minutes all night. A patron's page arms at once, because a session that
+ * survived a reload (Q52) must still end when nobody touches it.
+ *
+ * `onTouch` runs on every touch, so a page can tell its server it is in use
+ * by the same measure of use the timer keeps.
+ */
+export function useIdleTimer(
+  onIdle: () => void,
+  waitMs: number,
+  { armAtOnce = false, onTouch }: IdleOptions = {},
+): void {
+  const idle = useEffectEvent(onIdle);
+  const touch = useEffectEvent(() => onTouch?.());
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => idle(), waitMs);
+    };
+    const touched = () => {
+      arm();
+      touch();
+    };
+    for (const name of ACTIVITY)
+      window.addEventListener(name, touched, { capture: true, passive: true });
+    if (armAtOnce) arm();
+    return () => {
+      clearTimeout(timer);
+      for (const name of ACTIVITY)
+        window.removeEventListener(name, touched, { capture: true });
+    };
+  }, [waitMs, armAtOnce]);
+}
+
 /** The fields of a write's variables that hold a number, which a row id is. */
 type RowKey<TVariables> = {
   [K in keyof TVariables]-?: TVariables[K] extends number ? K : never;
@@ -432,6 +554,125 @@ export function useLoanReturn(): UseLoanReturnResult {
     markReturned: (loanId) => returning.mutate({ loanId }),
     error: returning.error,
   };
+}
+
+export interface UseLoanRequestDecisionsResult {
+  /** The requests with an answer on its way, so their buttons wait. */
+  busyIds: ReadonlySet<number>;
+  approve: (requestId: number) => void;
+  decline: (requestId: number) => void;
+  /** Withdraw a request, which only the member who asked may do. */
+  cancel: (requestId: number) => void;
+  error: unknown;
+}
+
+/**
+ * The `code` of the 409 refusing to approve a copy marked never lent without
+ * the acknowledgement; `NOT_LENDABLE` in `backend/routers/loans.py`.
+ */
+const NOT_LENDABLE = "not_lendable";
+
+/**
+ * The `code` of the 409 an answer meets on a request already closed;
+ * `REQUEST_CLOSED` in `backend/routers/loans.py`.
+ */
+const REQUEST_CLOSED = "request_closed";
+
+/**
+ * The `code` of the 409 an approval meets when its copy went out, or was put
+ * aside for another pickup, while the request waited; `COPY_TAKEN_MEANWHILE`
+ * in `backend/routers/loans.py`.
+ */
+const COPY_TAKEN_MEANWHILE = "copy_taken_meanwhile";
+
+/**
+ * The `code` of the 409 an approval meets when the copy is put aside for
+ * another borrower; `HELD_FOR_ANOTHER` in `backend/routers/loans.py`.
+ */
+const HELD_FOR_ANOTHER = "held_for_another";
+
+/** The refusals an answer words itself, by the `code` the server sent. */
+const DECISION_REFUSALS: Record<string, MessageKey> = {
+  [NOT_LENDABLE]: "loanRequests.approveNotForLoan",
+  [REQUEST_CLOSED]: "loanRequests.closed",
+  [COPY_TAKEN_MEANWHILE]: "loanRequests.copyTaken",
+  [HELD_FOR_ANOTHER]: "loanRequests.heldForAnother",
+};
+
+function refusalCode(error: unknown): string | undefined {
+  return error instanceof ApiError ? error.code : undefined;
+}
+
+/**
+ * Answering a request to lend a copy on an approval shelf, or withdrawing it.
+ *
+ * Both the book page and the loans page draw the queue and answer through
+ * this, so what an answer makes stale is named once: the queue and the loans
+ * through `loans()`, and the book through `book()`, since an approval puts the
+ * copy aside.
+ *
+ * **A copy marked never lent is refused once, then approved**: the admin
+ * presses approve again on the request just refused, and that press carries
+ * the acknowledgement, as a lend on the book page does. The owner may mark
+ * the copy after the member asked, so the member's own acknowledgement is not
+ * the admin's.
+ */
+export function useLoanRequestDecisions(): UseLoanRequestDecisionsResult {
+  const { t } = useTranslation();
+  const [lastApproved, setLastApproved] = useState<number | null>(null);
+  const invalidate = useInvalidate();
+  const answered = (request: LoanRequestOut) => {
+    invalidate.loans();
+    invalidate.book(request.book_id);
+  };
+  const approving = useRowWrite(
+    getApproveLoanRequestMutationOptions,
+    "requestId",
+    answered,
+  );
+  const declining = useRowWrite(
+    getDeclineLoanRequestMutationOptions,
+    "requestId",
+    answered,
+  );
+  const cancelling = useRowWrite(
+    getCancelLoanRequestMutationOptions,
+    "requestId",
+    answered,
+  );
+  // The request whose approval was just refused for want of the
+  // acknowledgement, so the next press on it gives one.
+  const refusedOnce =
+    refusalCode(approving.error) === NOT_LENDABLE ? lastApproved : null;
+
+  return {
+    busyIds: new Set([
+      ...approving.pendingRows,
+      ...declining.pendingRows,
+      ...cancelling.pendingRows,
+    ]),
+    approve: (requestId) => {
+      const acknowledged = requestId === refusedOnce;
+      setLastApproved(requestId);
+      approving.mutate({
+        requestId,
+        data: acknowledged ? { acknowledge_not_lendable: true } : undefined,
+      });
+    },
+    decline: (requestId) => declining.mutate({ requestId }),
+    cancel: (requestId) => cancelling.mutate({ requestId }),
+    error: inAnswerersWords(
+      approving.error ?? declining.error ?? cancelling.error,
+      t,
+    ),
+  };
+}
+
+/** A refusal of an answer in the reader's language; any other error as it came. */
+function inAnswerersWords(error: unknown, t: Translate): unknown {
+  const code = refusalCode(error);
+  const key = code ? DECISION_REFUSALS[code] : undefined;
+  return key ? new Error(t(key)) : error;
 }
 
 // ── Where a picked file is ──────────────────────────────────────────────────
@@ -818,4 +1059,609 @@ function refreshReferences(
   void queryClient.invalidateQueries({
     queryKey: getListMissingDigitalReferencesQueryKey(),
   });
+}
+
+/** The paths of the two patron searches: the admin's register and the desk's. */
+const PATRON_SEARCH_PATHS: ReadonlySet<unknown> = new Set([
+  getSearchPatronsQueryKey()[1],
+  getFindPatronsQueryKey()[1],
+]);
+
+/**
+ * Every patron search, whatever its term: the admin's register search and
+ * the member's desk search, matched by method and path.
+ *
+ * **Both paths**, because the two live under different prefixes
+ * (`/api/patrons/search`, `/api/patron-search`), so no one key prefix holds
+ * both, and a patron written while the desk search is cached would otherwise
+ * show stale there until the cache aged out. Matched on the key's first two
+ * elements rather than the generated key whole, which with no body ends in
+ * `undefined` and so matches no search's body.
+ */
+export const EVERY_PATRON_SEARCH: InvalidateQueryFilters = {
+  predicate: ({ queryKey }) =>
+    queryKey[0] === "POST" && PATRON_SEARCH_PATHS.has(queryKey[1]),
+};
+
+/**
+ * The key every card plan shares, whatever its body, cut for
+ * `EVERY_PATRON_SEARCH`'s reason.
+ *
+ * Dropped by each write that changes what a plan answers: a patron edited or
+ * erased (the name, the number), a card replaced (the bars), the library
+ * profile (the name every card prints, whose absence is the 409) and the
+ * settings (the valid until line, which can turn a fit into a refusal), and a
+ * label sheet saved, which a card job may name. A cached plan outliving one
+ * shows an old barcode, or a refusal the admin has already fixed.
+ */
+export const EVERY_CARD_PLAN = getPlanCardsQueryKey().slice(0, 2);
+
+/**
+ * How many matches one patron search asks for: the endpoint's own ceiling.
+ *
+ * A full page is the only sign more exist, since the endpoint returns no
+ * total (a count of matching people is itself something it declines to say).
+ */
+export const PATRON_SEARCH_LIMIT = 50;
+
+export interface UsePatronSearchResult {
+  /** The matches, or empty while there is no term or no answer yet. */
+  patrons: PatronOut[];
+  /** True once a term has been sent, so "no match" and "not asked" differ. */
+  hasTerm: boolean;
+  isLoading: boolean;
+  /** The search came back as full as it may, so there may be more. */
+  isCapped: boolean;
+  /**
+   * The reader's calendar day when the matches arrived, `YYYY-MM-DD`, which
+   * decides whether a registration has expired.
+   *
+   * Taken from the answer's own timestamp rather than a clock read during
+   * render, so a render stays pure and every row is judged against one day.
+   */
+  today: string;
+  error: unknown;
+  refetch: () => void;
+}
+
+/**
+ * The patrons matching `term`, which arrives trimmed from the search box.
+ *
+ * Shared by the patron register and the loan form, which find a patron the
+ * same way. The term goes in a POST body, never a URL, so no proxy or server
+ * request log records whom staff looked up.
+ *
+ * Disabled while the term is empty, because the endpoint refuses an empty one
+ * and an empty one would otherwise be a request whose only answer is a 422.
+ */
+export function usePatronSearch(term: string): UsePatronSearchResult {
+  const hasTerm = term !== "";
+  const query = useSearchPatrons(
+    { q: term, limit: PATRON_SEARCH_LIMIT },
+    { query: { enabled: hasTerm, retry: false } },
+  );
+  const patrons = hasTerm ? (query.data ?? []) : [];
+  return {
+    patrons,
+    hasTerm,
+    isLoading: hasTerm && query.isPending,
+    isCapped: patrons.length >= PATRON_SEARCH_LIMIT,
+    today: calendarToday(new Date(query.dataUpdatedAt)),
+    error: hasTerm ? query.error : null,
+    refetch: () => void query.refetch(),
+  };
+}
+
+export interface UseRegisterPatronResult {
+  /** Register a patron; `onDone` receives who was stored and their whole card. */
+  register: (
+    body: PatronCreate,
+    onDone: (patron: PatronRegisteredOut) => void,
+  ) => void;
+  isRegistering: boolean;
+  error: unknown;
+  /** Forget the last refusal, as the form closes or opens anew. */
+  reset: () => void;
+}
+
+/**
+ * Register a patron, from the register or from the loan form: an admin at
+ * the register's door, a member at the desk's (Q231).
+ *
+ * `onDone` is handed the stored patron, so the loan form lends to the patron
+ * it has just registered rather than finding them again. Every search is
+ * invalidated, since a new patron may match any term.
+ *
+ * **A member's body goes as it is**: the desk's door reads no fee terms
+ * (`PatronRegister`), and the form offers a member none to set.
+ */
+export function useRegisterPatron(asAdmin: boolean): UseRegisterPatronResult {
+  const queryClient = useQueryClient();
+  const mutation = {
+    onSuccess: () => void queryClient.invalidateQueries(EVERY_PATRON_SEARCH),
+  };
+  const create = useCreatePatron({ mutation });
+  const desk = useRegisterPatronAtTheDesk({ mutation });
+  const used = asAdmin ? create : desk;
+  return {
+    register: (body, onDone) =>
+      used.mutate({ data: body }, { onSuccess: onDone }),
+    isRegistering: used.isPending,
+    error: used.error,
+    reset: used.reset,
+  };
+}
+
+export interface UseDeskPatronSearchResult {
+  /** The matches, or empty while there is no term or no answer yet. */
+  patrons: PatronFoundOut[];
+  /** True once a term has been sent, so "no match" and "not asked" differ. */
+  hasTerm: boolean;
+  isLoading: boolean;
+  /** More matched than the server shows; there is no next page to ask for. */
+  more: boolean;
+  /** The reader's calendar day when the matches arrived, as `usePatronSearch` takes it. */
+  today: string;
+  error: unknown;
+  refetch: () => void;
+}
+
+/**
+ * A member's search at the desk (Q138): the name, the whole card or its last
+ * four, capped by the server with no paging. The patrons page and the loan
+ * form both ask it.
+ *
+ * The term goes in a POST body for `usePatronSearch`'s reason. Disabled while
+ * the term is empty, which the endpoint would refuse.
+ */
+export function useDeskPatronSearch(term: string): UseDeskPatronSearchResult {
+  const hasTerm = term !== "";
+  const query = useFindPatrons(
+    { q: term },
+    { query: { enabled: hasTerm, retry: false } },
+  );
+  const answer = hasTerm ? query.data : undefined;
+  return {
+    patrons: answer?.patrons ?? [],
+    hasTerm,
+    isLoading: hasTerm && query.isPending,
+    more: answer?.more ?? false,
+    today: calendarToday(new Date(query.dataUpdatedAt)),
+    error: hasTerm ? query.error : null,
+    refetch: () => void query.refetch(),
+  };
+}
+
+/**
+ * The patron categories the patron form offers, or `undefined` where it
+ * offers none: in a household, where fees do not exist and every fee route
+ * is 404, and while the list has not arrived or was refused.
+ *
+ * Retired ones are left out: the server refuses one on a patron. The list
+ * shares its key with the fees screen's, so a category added there is
+ * offered here without a reload.
+ */
+export function usePatronCategories(
+  libraryMode: boolean,
+): PatronCategoryOut[] | undefined {
+  const list = useListCategories({
+    query: { enabled: libraryMode, retry: false },
+  });
+  return useMemo(
+    () => list.data?.filter((category) => category.retired_at == null),
+    [list.data],
+  );
+}
+/** What a print job asks for beside the copies: everything the dialog sets. */
+export type LabelChoices = Omit<LabelRequest, "book_ids">;
+
+/**
+ * How long the dialog's inputs stand still before a plan is asked for. Typing
+ * "12" into the start position is one plan, not two, so the ration
+ * (`ratelimit.LABEL_PLAN_LIMIT`) counts a person's changes, not keystrokes.
+ */
+export const LABEL_PLAN_DEBOUNCE_MS = 400;
+
+export interface LabelSheets {
+  stocks: LabelStockOut[] | undefined;
+  /** Offered beside the sheets; a job names none until one is chosen. */
+  profiles: PrinterProfileOut[] | undefined;
+  schemes: ClassificationSchemeOut[] | undefined;
+  /** Until the sheets and the schemes have answered or one has failed. */
+  isLoading: boolean;
+  /** The first of those two to fail: the dialog cannot name a job without both. */
+  error: unknown;
+}
+
+/**
+ * What a print job may name: the sheets the label doors take, the printer
+ * profiles, and the classification schemes a spine may print. Asked for
+ * rather than written into the dialog, so it offers exactly what the doors
+ * accept. The profiles are not waited on: a job prints without one.
+ */
+export function useLabelSheets(): LabelSheets {
+  const stocks = useListLabelStocks();
+  const profiles = useListPrinterProfiles();
+  const schemes = useListClassificationSchemes();
+  return {
+    stocks: stocks.data,
+    profiles: profiles.data,
+    schemes: schemes.data,
+    isLoading: stocks.isLoading || schemes.isLoading,
+    error: stocks.error ?? schemes.error,
+  };
+}
+
+export interface UseLabelPrintResult {
+  /** What the sheets will hold for the settled choices; absent until asked. */
+  plan: LabelPlanOut | undefined;
+  /**
+   * Until the inputs settle and the plan for them answers, including while a
+   * job just made whole or unwhole waits out the debounce: the plan shown
+   * then is the previous job's, and must not be printed.
+   */
+  isPlanning: boolean;
+  planError: unknown;
+  /** Number every copy refused `no_accession`; the plan is asked again. */
+  assign: () => void;
+  isAssigning: boolean;
+  assignError: unknown;
+  /** The PDF for the plan shown, saved as a download. */
+  download: () => void;
+  isFetchingFile: boolean;
+  fileError: unknown;
+  /** The last PDF saved, for the member to confirm; null before any. */
+  downloaded: DownloadedLabels | null;
+  /**
+   * Stamp these copies' labels of the downloaded kind as printed. Only on the
+   * member's word: a saved PDF may have jammed or never been printed.
+   */
+  confirm: (bookIds: readonly number[]) => void;
+  isConfirming: boolean;
+  confirmError: unknown;
+  /** What the last confirmation stamped; absent until one answers. */
+  confirmed: LabelsPrintedOut | undefined;
+}
+
+/** The labels of one saved PDF, as the plan placed them. */
+export interface DownloadedLabels {
+  /** Counted from one per dialog, so a second download starts a fresh list. */
+  job: number;
+  kind: LabelKind;
+  labels: PlannedLabel[];
+}
+
+/**
+ * The print dialog's requests: the plan for what is chosen, the assign action,
+ * the PDF, and the member's word that its labels came out.
+ *
+ * `choices` is null while the dialog cannot yet name a whole job, such as a
+ * start position outside the sheet; nothing is asked then. **The plan may be
+ * asked again while the dialog is open without anybody touching it**: every
+ * book write drops it (`invalidate.ts`, `LIBRARY_WIDE`), so a copy numbered
+ * or trashed elsewhere moves the list under the reader, which is the point.
+ */
+export function useLabelPrint(
+  bookIds: readonly number[],
+  choices: LabelChoices | null,
+): UseLabelPrintResult {
+  const invalidate = useInvalidate();
+  const asked =
+    choices === null ? null : { ...choices, book_ids: [...bookIds] };
+  const settled = useSettled(asked, LABEL_PLAN_DEBOUNCE_MS);
+  const plan = usePlanLabels(settled ?? EMPTY_JOB, {
+    query: {
+      enabled: settled !== null,
+      placeholderData: keepPreviousData,
+      retry: retryUnlessRationed,
+    },
+  });
+  const assigning = useBulkAction({
+    mutation: { onSuccess: () => invalidate.catalogue() },
+  });
+  const confirming = useLabelConfirm();
+  const file = useLabelFile(settled, settledLabels(plan), confirming.reset);
+  const unsettled = JSON.stringify(asked) !== JSON.stringify(settled);
+
+  return {
+    plan: settled === null ? undefined : plan.data,
+    isPlanning: unsettled || (settled !== null && plan.isFetching),
+    planError: plan.error,
+    assign: () => {
+      const unnumbered = unnumberedIn(plan.data);
+      if (unnumbered.length === 0) return;
+      assigning.mutate({
+        data: { book_ids: unnumbered, action: BulkAction.assign_accession },
+      });
+    },
+    isAssigning: assigning.isPending,
+    assignError: assigning.error,
+    ...file,
+    confirm: (ids) => confirmDownloaded(file.downloaded, ids, confirming.stamp),
+    isConfirming: confirming.isPending,
+    confirmError: confirming.error,
+    confirmed: confirming.data,
+  };
+}
+
+/**
+ * The labels a download may list: none from a placeholder plan, which is the
+ * previous choices' labels kept on screen while the new plan loads; handed to
+ * the download it would list labels the PDF of the new job does not hold. The
+ * button's gate stops that today, but the pairing is the hook's to keep right
+ * for any caller.
+ */
+function settledLabels(plan: {
+  isPlaceholderData: boolean;
+  data?: LabelPlanOut;
+}): PlannedLabel[] | undefined {
+  return plan.isPlaceholderData ? undefined : plan.data?.labels;
+}
+
+/** The copies the plan refused for want of an accession number. */
+function unnumberedIn(plan: LabelPlanOut | undefined): number[] {
+  return (plan?.refused ?? [])
+    .filter((row) => row.reason === LabelRefusal.no_accession)
+    .map((row) => row.book_id);
+}
+
+/** Stamp the chosen copies under the downloaded sheet's kind, if any. */
+function confirmDownloaded(
+  downloaded: DownloadedLabels | null,
+  ids: readonly number[],
+  stamp: (data: { book_ids: number[]; kind: LabelKind }) => void,
+): void {
+  if (downloaded === null || ids.length === 0) return;
+  stamp({ book_ids: [...ids], kind: downloaded.kind });
+}
+
+/**
+ * The confirm door, `POST /api/labels/printed`. The catalogue is dropped on
+ * success, so a library filtered to copies with no label yet loses the ones
+ * just stamped.
+ */
+function useLabelConfirm() {
+  const invalidate = useInvalidate();
+  const stamping = useConfirmLabelsPrinted({
+    mutation: { onSuccess: () => invalidate.catalogue() },
+  });
+  return {
+    stamp: (data: { book_ids: number[]; kind: LabelKind }) =>
+      stamping.mutate({ data }),
+    reset: stamping.reset,
+    isPending: stamping.isPending,
+    error: stamping.error,
+    data: stamping.data,
+  };
+}
+
+/**
+ * The plan's retry: the shared one, except a 429 is shown at once. The dialog
+ * says how long `Retry-After` asks for; a retry behind "Laying out the sheet"
+ * would only hold that back.
+ */
+function retryUnlessRationed(failureCount: number, error: unknown): boolean {
+  if (error instanceof ApiError && error.status === 429) return false;
+  return retryQuery(failureCount, error);
+}
+
+/** Never sent: the plan's key while the query is off. */
+const EMPTY_JOB: LabelRequest = {
+  book_ids: [],
+  kind: LabelKind.spine,
+  stock: "",
+  scheme: "",
+};
+
+/** `value` once it has stood unchanged for `ms`, compared by its JSON. */
+function useSettled<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value);
+  const key = JSON.stringify(value);
+  useEffect(() => {
+    // Read back from the key rather than closed over, so the effect depends
+    // on the value's content and not on a new object every render.
+    const timer = setTimeout(() => setSettled(JSON.parse(key) as T), ms);
+    return () => clearTimeout(timer);
+  }, [key, ms]);
+  return settled;
+}
+
+/**
+ * The PDF door, for the job the plan describes, saved as a download.
+ *
+ * **A download, not a tab.** A blob URL opened in a tab is a document that
+ * inherits the app's CSP, `object-src 'none'` (`middleware.py`), under which
+ * a browser's PDF viewer may draw nothing, and a blank tab reports no
+ * failure to fall back from. A download renders nothing here, so no policy
+ * of this page applies to it.
+ */
+function useLabelFile(
+  job: LabelRequest | null,
+  labels: PlannedLabel[] | undefined,
+  onStart: () => void,
+): Pick<
+  UseLabelPrintResult,
+  "download" | "isFetchingFile" | "fileError" | "downloaded"
+> {
+  const [isFetchingFile, setIsFetchingFile] = useState(false);
+  const [fileError, setFileError] = useState<unknown>(null);
+  const [downloaded, setDownloaded] = useState<DownloadedLabels | null>(null);
+  const jobs = useRef(0);
+
+  return {
+    download: () => {
+      if (job === null) return;
+      // The labels are read now, with the job: the plan may be asked again
+      // while the PDF is fetched, and the list confirmed must be this sheet's.
+      const placed = labels ?? [];
+      onStart();
+      setIsFetchingFile(true);
+      setFileError(null);
+      setDownloaded(null);
+      downloadFile(getLabelPdfUrl(), `endpaper-${job.kind}-labels.pdf`, job)
+        .then(() => {
+          jobs.current += 1;
+          setDownloaded({ job: jobs.current, kind: job.kind, labels: placed });
+        })
+        .catch(setFileError)
+        .finally(() => setIsFetchingFile(false));
+    },
+    isFetchingFile,
+    fileError,
+    downloaded,
+  };
+}
+
+/** What a card job asks for beside the patrons: the sheet the dialog sets. */
+export type CardChoices = Omit<CardRequest, "patron_ids">;
+
+export interface CardSheets {
+  stocks: LabelStockOut[] | undefined;
+  /** Offered beside the sheets; a job names none until one is chosen. */
+  profiles: PrinterProfileOut[] | undefined;
+  /** Until the sheets have answered or failed. */
+  isLoading: boolean;
+  /** The sheets' failure: the dialog cannot name a job without them. */
+  error: unknown;
+}
+
+/**
+ * What a card job may name: the label doors' sheets and printer profiles,
+ * since a card prints on the same stocks (`routers.labels.sheet`). No scheme:
+ * a card carries no call number.
+ */
+export function useCardSheets(): CardSheets {
+  const stocks = useListLabelStocks();
+  const profiles = useListPrinterProfiles();
+  return {
+    stocks: stocks.data,
+    profiles: profiles.data,
+    isLoading: stocks.isLoading,
+    error: stocks.error,
+  };
+}
+
+export interface UseCardPrintResult {
+  /** What the sheets will hold for the settled choices; absent until asked. */
+  plan: CardPlanOut | undefined;
+  /** As the label dialog's: the plan shown meanwhile must not be printed. */
+  isPlanning: boolean;
+  planError: unknown;
+  /** The PDF for the plan shown, saved as a download. */
+  download: () => void;
+  isFetchingFile: boolean;
+  fileError: unknown;
+}
+
+/**
+ * The card dialog's requests: the plan for what is chosen and the PDF.
+ *
+ * The plan is debounced and rationed exactly as a label plan is, on the same
+ * counters (`label_plan_limiter`, `label_limiter`). Nothing is stamped
+ * afterwards, unlike a label job: the server keeps no record that a card was
+ * printed or handed over, so there is nothing to confirm.
+ */
+export function useCardPrint(
+  patronIds: readonly number[],
+  choices: CardChoices | null,
+): UseCardPrintResult {
+  const asked =
+    choices === null ? null : { ...choices, patron_ids: [...patronIds] };
+  const settled = useSettled(asked, LABEL_PLAN_DEBOUNCE_MS);
+  const plan = usePlanCards(settled ?? EMPTY_CARD_JOB, {
+    query: {
+      enabled: settled !== null,
+      placeholderData: keepPreviousData,
+      retry: retryUnlessRationed,
+    },
+  });
+  const [isFetchingFile, setIsFetchingFile] = useState(false);
+  const [fileError, setFileError] = useState<unknown>(null);
+  const unsettled = JSON.stringify(asked) !== JSON.stringify(settled);
+
+  return {
+    plan: settled === null ? undefined : plan.data,
+    isPlanning: unsettled || (settled !== null && plan.isFetching),
+    planError: plan.error,
+    download: () => {
+      if (settled === null) return;
+      setIsFetchingFile(true);
+      setFileError(null);
+      // A download, not a tab, for the reason `useLabelFile` gives. The
+      // server names the file by the date, never by a patron.
+      downloadFile(getCardPdfUrl(), "endpaper-cards.pdf", settled)
+        .catch(setFileError)
+        .finally(() => setIsFetchingFile(false));
+    },
+    isFetchingFile,
+    fileError,
+  };
+}
+
+/** Never sent: the card plan's key while the query is off. */
+const EMPTY_CARD_JOB: CardRequest = { patron_ids: [], stock: "" };
+
+/**
+ * The library's legal pages and its address, from the public read: what
+ * `LegalFooter` and the Lectern link to (ticket 872). Only `enabled` in
+ * library mode: a household publishes none, and the read is rationed by the
+ * public catalogue's limiter, so a household's every page view would spend a
+ * stranger's allowance on a 404.
+ *
+ * It is not retried, for the same ration. With `askAgainAfterFailureMs` a
+ * failed read is asked again that often until it answers: a screen that never
+ * remounts nor regains focus, as a Lectern, would otherwise lose its links for
+ * good to one refusal.
+ */
+export function usePublicLegalPages(
+  enabled: boolean,
+  askAgainAfterFailureMs?: number,
+): PublicLegalPages {
+  const read = useGetPublicLegalPages({
+    query: {
+      enabled,
+      retry: false,
+      staleTime: 60_000,
+      refetchInterval: (query) =>
+        query.state.status === "error"
+          ? (askAgainAfterFailureMs ?? false)
+          : false,
+    },
+  });
+  return { pages: read.data, failed: read.isError };
+}
+
+export interface PublicLegalPages {
+  /** Undefined until answered, where the read failed, and while not asked. */
+  pages: LegalPages | undefined;
+  /** The read failed: a 404 in a household, or no answer. */
+  failed: boolean;
+}
+
+export interface UseMakeReadyResult {
+  /** Put the copy on the counter: the inbox's Ready, from the copy in hand. */
+  ready: () => void;
+  isPending: boolean;
+  /** The date it waits on the counter until, once the server answered. */
+  readyUntil: string | null;
+  error: unknown;
+}
+
+/**
+ * Ready on a copy just put aside for the next in its queue (ticket 843): the
+ * desk return and the inbox's put back both hand the copy over in hand, so
+ * the member marks it ready there rather than walking it to the inbox. Drops
+ * every loan read (`invalidate.loans`), the inbox and its count among them.
+ */
+export function useMakeReady(pickupId: number): UseMakeReadyResult {
+  const invalidate = useInvalidate();
+  const mutation = useReadyPickup({
+    mutation: { onSettled: () => invalidate.loans() },
+  });
+  return {
+    ready: () => mutation.mutate({ pickupId }),
+    isPending: mutation.isPending,
+    readyUntil: mutation.data?.expires_at ?? null,
+    error: mutation.error,
+  };
 }

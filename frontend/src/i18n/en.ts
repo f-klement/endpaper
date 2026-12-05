@@ -18,6 +18,10 @@ export const en = {
   "nav.loans": "Loans",
   "nav.stats": "Stats",
   "nav.settings": "Settings",
+  "nav.patrons": "Patrons",
+  "nav.desk": "Desk",
+  "nav.deskWaiting": "{count} waiting",
+  "nav.libraryStats": "Library Statistics",
   "nav.menu": "Menu",
   // The trigger names the signed-in member, so the top bar says who you are
   // without opening anything.
@@ -71,6 +75,8 @@ export const en = {
   "ownership.owned": "On the shelf",
   "ownership.not_owned": "Not owned",
   "ownership.unknown": "Not confirmed",
+  "ownership.withdrawn": "Withdrawn",
+  "ownership.lost": "Lost",
   "ownership.label": "Ownership",
   "ownership.filterAll": "Any",
   "ownership.explain":
@@ -89,9 +95,15 @@ export const en = {
   // not inflect, so every phrase has to read for one and for several.
   "library.overdueBanner": "{count} loans need chasing.",
   "library.overdueBannerAction": "See them",
-  "library.channelBroken":
-    "Overdue reminders are not getting through on {channels}.",
+  "library.channelBroken": "Messages are not getting through on {channels}.",
   "library.channelBrokenAction": "Check the settings",
+  "library.vocabularyOffer":
+    "No subject vocabulary is copied here yet, so every subject lookup asks its source. A copy can be downloaded in the settings, under Subject vocabularies.",
+  "library.vocabularyOfferAction": "Open the settings",
+  "library.vocabularyOfferDismiss": "Dismiss",
+  "library.vocabularyLoading":
+    "A subject vocabulary is being copied here. Its progress is shown in the settings, under Subject vocabularies.",
+  "library.vocabularyLoadingAction": "Show the progress",
 
   // ── Library ─────────────────────────────────────────────────────────────
   "library.title": "Library",
@@ -112,6 +124,11 @@ export const en = {
   "library.viewTable": "Table",
   "library.viewList": "List",
   "library.loaned": "Loaned",
+  "library.originLabel": "Where the books came from",
+  "library.originAll": "Harvested or added",
+  "library.originHarvested": "Harvested",
+  "library.originAdded": "Added here",
+  "library.harvestRun": "Harvest run",
 
   "sort.title_asc": "Title A to Z",
   "sort.title_desc": "Title Z to A",
@@ -134,6 +151,25 @@ export const en = {
   "classification.scheme.lcsh": "Subject heading",
   "classification.kind.content": "Content type",
   "classification.kind.carrier": "Carrier type",
+  "pendingHeadings.section": "Suggested by a harvest",
+  "pendingHeadings.explain":
+    "A harvested record suggests these. None is on the book until it is confirmed.",
+  // A whole phrase for one, as `public.resultCountOne`: no plural engine here.
+  "pendingHeadings.confirm": "Confirm all {count}",
+  "pendingHeadings.confirmOne": "Confirm",
+  "pendingHeadings.discard": "Discard",
+  "pendingHeadings.discardConfirm":
+    "Discard these suggestions? A later harvest of the same record will not suggest them again.",
+  "pendingHeadings.discardConfirmOne":
+    "Discard this suggestion? A later harvest of the same record will not suggest it again.",
+  "headingField.section": "Add a heading",
+  "headingField.label": "Find a heading",
+  "headingField.placeholder": "Type the start of a heading",
+  "headingField.vocabulary": "Vocabulary",
+  "headingField.settingTitle": "Heading field",
+  "headingField.setting": "Offer headings from the local vocabularies",
+  "headingField.settingHint":
+    "On a book, a heading field offers headings from a loaded copy of a vocabulary as you type. It reads only the copy on this server.",
   "onlineLinks.section": "Online links",
   "onlineLinks.relation.resource": "The resource itself",
   "onlineLinks.relation.version": "A version of it",
@@ -141,21 +177,46 @@ export const en = {
   "onlineLinks.removeConfirm":
     "Remove the link {link}? Importing the record again puts it back.",
   "onlineLinks.relation.related": "Related",
+  "openAccess.section": "Free online copy",
+  "openAccess.ask": "Look for a free online copy",
+  "openAccess.asking": "Looking…",
+  "openAccess.askHint":
+    "Sends this book's ISBN to Crossref, and its DOI to Unpaywall. Nothing is kept until it is chosen below.",
+  "openAccess.noDoi": "Crossref registers no DOI for this book.",
+  "openAccess.doi": "DOI found: {doi}",
+  "openAccess.doiKept": "DOI {doi}, already on this book.",
+  "openAccess.notAsked":
+    "Unpaywall was not asked: an admin has not set a contact address for it in Settings.",
+  "openAccess.noCopy": "Unpaywall knows of no free copy.",
+  "openAccess.linkKept": "already a link on this book",
+  "openAccess.keepDoi": "Keep the DOI",
+  "openAccess.keepLink": "Keep the link",
+  "openAccess.keepBoth": "Keep both",
+  "openAccess.failed": "The free copy lookup failed.",
 
   // ── Book detail ─────────────────────────────────────────────────────────
   "book.uploadCover": "Upload Cover",
   "book.refreshMetadata": "Refresh Metadata",
+  "book.libraryLink": "Find it at my library",
   "book.refreshing": "Refreshing...",
   "book.by": "by {author}",
   "book.isbn": "ISBN: {isbn}",
   "book.pages": "{count} pages",
   "book.privateToggle": "Private (only visible to me)",
   "book.privateBadge": "Private",
+  "book.approvalCopyStaysPublic":
+    "A copy lent with an admin's approval stays public. An admin can file it elsewhere first.",
   "book.description": "Description",
   "book.categories": "Categories",
   "book.notFound": "Book not found.",
   "book.remove": "Move to Trash",
   "book.movedToTrash": "Moved to the trash.",
+  "book.refused.onLoanTrash":
+    "This copy is out on loan, so it was not moved to the trash. Return it first.",
+  // The way round is named, not only the refusal: a private copy may still
+  // change its own fields, and a public copy may change the description.
+  "book.descriptionShared":
+    "This copy is private, but its description (the title, the author and the other details) is shared with a copy somebody else can see, so it cannot be changed from here. Change it from a public copy, where there is one, or change only this copy's own fields.",
   "book.noTags": "No tags yet",
   "book.addTag": "+ Add",
   "book.removeTag": "Remove {tag}",
@@ -179,6 +240,7 @@ export const en = {
   "identifier.asin": "Amazon reference: {value}",
   "identifier.google_books": "Google Books reference: {value}",
   "identifier.calibre_uuid": "Calibre reference: {value}",
+  "identifier.doi": "DOI: {value}",
   "identifier.other": "{scheme} reference: {value}",
   // The chip's own sentence goes in the placeholder, and what that buys is a
   // control a reader can place: "Remove B00J4YQKHY" says nothing about which
@@ -301,8 +363,28 @@ export const en = {
     "Nothing is recorded and the camera stays closed until you start it.",
   "scan.notABook":
     "Read {code}, which is not a book barcode. Look for the one above the ISBN.",
+  "scan.printed.open": "Barcode will not scan? Read the printed number",
+  "scan.printed.close": "Scan the barcode instead",
+  "scan.printed.aim":
+    "Fill the box with the ISBN line, or the digits under the barcode",
+  "scan.printed.loading": "Loading the text reader...",
+  "scan.printed.read": "Read the number",
+  "scan.printed.reading": "Reading...",
+  "scan.printed.confirm":
+    "Check this against the number printed on the book before looking it up.",
+  "scan.printed.found": "Read ISBN {isbn}",
+  "scan.printed.lookUp": "Look it up",
+  "scan.printed.misread":
+    "Read {code}, but its check digit does not match, so a digit was misread. Hold the book still, closer to the light, and read again.",
+  "scan.printed.nothing":
+    "No ISBN in the box. Line the number up inside it and read again.",
+  "scan.printed.again": "Read again",
+  "scan.printed.unavailable":
+    "The text reader could not start in this browser. Type the ISBN below instead.",
   "scan.tryAgain": "Try again",
   "scan.cameraUnavailable": "Camera unavailable",
+  "scan.cameraUnloaded":
+    "The scanner did not load. Reloading the page brings it back; a typed ISBN still works.",
   "scan.orEnterManually": "Or enter ISBN manually:",
   "scan.isbnLabel": "ISBN",
   "scan.lookUp": "Look up",
@@ -371,6 +453,20 @@ export const en = {
   // sends somebody off to type a book in by hand.
   "search.slow.nothingAsked":
     "Nothing was searched. Every catalogue this library has switched on is a slow one.",
+  // Library mode only: which catalogues produced a candidate, by the names the
+  // settings list shows. A merged row names every catalogue that answered.
+  "search.source.from": "Source: {names}",
+  // Library mode only: a cataloguer narrows one lookup or one search to some of
+  // the catalogues this library asks. Never stored, so the hint says so.
+  "search.narrow.title": "Ask only some catalogues",
+  "search.narrow.chosen": "Asking only {names}",
+  "search.narrow.lookupHint":
+    "For the next ISBN scanned or typed. Nothing ticked asks every catalogue.",
+  "search.narrow.searchHint":
+    "For the next search only. Nothing ticked asks every catalogue.",
+  "search.narrow.asked": "Asked only {names}.",
+  "search.narrow.refused":
+    "The catalogues this library asks have changed, so nothing was asked. The choices offered are now up to date.",
 
   // ── Loans ───────────────────────────────────────────────────────────────
   "loans.title": "Loans",
@@ -384,12 +480,14 @@ export const en = {
   // English word order, and the borrower here is a name rather than a member.
   "loans.loanedToExternalBy": "Loaned to {name} (no account) by {by}",
   "loans.returnedOn": "Returned {date}",
+  "loans.lentPastLimit": "Lent past the loan limit by {by}",
   "loans.markReturned": "Mark Returned",
   "loans.updating": "Updating...",
   "loans.management": "Loan Management",
   "loans.loanTo": "Loan to...",
   "loans.loanToLabel": "Loan to",
   "loans.loanButton": "Loan",
+  "loans.askForApproval": "Ask an admin",
   "loans.markAsReturned": "Mark as Returned",
   "loans.badge": "Loaned to {name}",
   "loans.badgeExternal": "Loaned to {name}, who has no account",
@@ -399,6 +497,31 @@ export const en = {
   "loans.externalNameLabel": "Borrower's name",
   "loans.externalNamePlaceholder": "Who has it",
   "loans.couldNotLoad": "Could not load the loans.",
+  "loanRequests.title": "Waiting for approval",
+  "loanRequests.couldNotLoad": "Could not load the requests.",
+  "loanRequests.pending": "Waiting for an admin to approve.",
+  "loanRequests.approved": "Approved and lent.",
+  "loanRequests.beingFetched": "Approved, being fetched.",
+  "loanRequests.readyForPickup": "Approved and ready for pickup at the desk.",
+  "loanRequests.pickupCancelled": "Approved, then the pickup was cancelled.",
+  "loanRequests.pickupLapsed": "Approved, and not collected in time.",
+  "loanRequests.pickupNotFound":
+    "Approved, but the copy was not found on the shelf.",
+  "loanRequests.declined": "Declined by an admin.",
+  "loanRequests.cancelled": "Withdrawn.",
+  "loanRequests.askedBy": "Asked by {name}",
+  "loanRequests.for": "For {name}",
+  "loanRequests.forPatron": "For a registered patron",
+  "loanRequests.closed": "This request has already been answered or withdrawn.",
+  "loanRequests.copyTaken":
+    "This copy is out or put aside for another pickup, so it cannot be approved now.",
+  "loanRequests.heldForAnother":
+    "This copy is put aside for another reader, so it cannot be approved now.",
+  "loanRequests.approveNotForLoan":
+    "This copy is marked not for loan. Approve again to put it aside all the same.",
+  "loanRequests.approve": "Approve",
+  "loanRequests.decline": "Decline",
+  "loanRequests.cancel": "Withdraw the request",
 
   // ── Notes ───────────────────────────────────────────────────────────────
   "notes.title": "Notes",
@@ -447,6 +570,55 @@ export const en = {
   // The link opens away from this app, so it says so before it is pressed.
   "customFields.opensElsewhere": "Opens in a new tab",
 
+  // ── Classification schemes ──────────────────────────────────────────────
+  // The four built in schemes and a library's own. A rule is how a scheme's
+  // numbers sort on a shelf, chosen once because every stored key used it.
+  "schemes.title": "Classification schemes",
+  "schemes.explain":
+    "The schemes a book's classification may come from. Add your own to catalogue under a scheme Endpaper does not know; how its numbers sort is chosen once.",
+  "schemes.codeLabel": "Code",
+  "schemes.nameLabel": "Name",
+  "schemes.ruleLabel": "Sorts like",
+  "schemes.ruleGeneric": "Plain text",
+  "schemes.ruleDewey": "Dewey",
+  "schemes.ruleLcc": "Library of Congress",
+  "schemes.addButton": "Add scheme",
+  "schemes.renameLabel": "New name for {name}",
+  "schemes.deleteConfirm": "Delete {name}? This cannot be undone.",
+  // The count is of the books the reader can see, and says so: another
+  // member's private book blocks the delete too and is not counted. A whole
+  // phrase for one, as `public.resultCountOne`: no plural engine here.
+  "schemes.inUse":
+    "{count} books you can see still use this scheme, so it cannot be deleted.",
+  "schemes.inUseOne":
+    "1 book you can see still uses this scheme, so it cannot be deleted.",
+  "schemes.inUseUnseen":
+    "Books you cannot see still use this scheme, so it cannot be deleted.",
+
+  // ── Subject vocabularies ────────────────────────────────────────────────
+  // GND subjects and LCSH, each kept as a local copy where its licence allows.
+  // A lookup never waits on a copy: until one loads it asks the source live.
+  "vocabularies.title": "Subject vocabularies",
+  "vocabularies.explain":
+    "A local copy of a vocabulary answers subject lookups without asking its source each time. Until a copy is downloaded, and while it downloads, lookups ask the source live.",
+  "vocabularies.download": "Download",
+  "vocabularies.refresh": "Refresh",
+  "vocabularies.licence": "Licence: {licence}",
+  "vocabularies.licenceNone": "No licence declared",
+  "vocabularies.notCopyable":
+    "Its licence does not permit a local copy, so lookups always ask the source live.",
+  "vocabularies.notLoaded": "Not downloaded yet. Lookups ask the source live.",
+  "vocabularies.fetched": "Fetched {date}, {count} entries.",
+  "vocabularies.released": "Released by the source {date}.",
+  "vocabularies.releasedUnknown": "The source gave no release date.",
+  "vocabularies.phaseQueued": "Waiting to start",
+  "vocabularies.phaseFetching": "Downloading",
+  "vocabularies.phaseConverting": "Converting",
+  "vocabularies.phaseLoading": "Loading",
+  "vocabularies.phaseFailed": "The last download failed.",
+  "vocabularies.phasePercent": "{phase}: {percent}%",
+  "vocabularies.failedBecause": "The last download failed: {error}",
+
   // ── Quotes ──────────────────────────────────────────────────────────────
   "quotes.title": "Quotes",
   "quotes.none": "No quotes yet",
@@ -490,6 +662,281 @@ export const en = {
   "stats.overTime": "Books Added Over Time",
   "stats.couldNotLoad": "Could not load your stats.",
   "stats.loading": "Loading stats",
+  // The library statistics page, library mode only. A partial figure is one
+  // whose period reaches past the loan retention window.
+  "libraryStats.title": "Library Statistics",
+  "libraryStats.cashUpLink": "Cash up a day",
+  "cashUp.title": "Cash up",
+  "cashUp.back": "Back to the statistics",
+  "cashUp.day": "Day",
+  "cashUp.print": "Print",
+  "cashUp.loading": "Loading the cash up",
+  "cashUp.couldNotLoad": "Could not load the cash up.",
+  "cashUp.noCurrency": "No currency is chosen, so no fee is taken.",
+  "cashUp.taken": "Receipts taken",
+  "cashUp.voided": "Receipts voided",
+  "cashUp.totals": "Totals by till",
+  "cashUp.none": "None.",
+  "cashUp.receipt": "No.",
+  "cashUp.time": "Taken",
+  "cashUp.method": "Paid by",
+  "cashUp.till": "Till",
+  "cashUp.total": "Total",
+  "cashUp.voidedAt": "Voided",
+  "cashUp.takenTotal": "Taken",
+  "cashUp.voidedTotal": "Voided",
+  "cashUp.net": "Net",
+  "cashUp.refunded": "Refunds given",
+  "cashUp.refundsVoided": "Refunds voided",
+  "cashUp.refundedTotal": "Refunded",
+  "cashUp.givenAt": "Given",
+  "cashUp.givenAs": "Given as",
+  "cashUp.till.desk": "Desk",
+  "cashUp.till.station": "Station",
+  "libraryStats.loading": "Loading the statistics",
+  "libraryStats.couldNotLoad": "Could not load the statistics.",
+  "libraryStats.chooseDays": "Choose a first and a last day.",
+  "libraryStats.periodLabel": "Period",
+  "libraryStats.period.day": "Day",
+  "libraryStats.period.week": "Week",
+  "libraryStats.period.month": "Month",
+  "libraryStats.period.quarter": "Quarter",
+  "libraryStats.period.year": "Year",
+  "libraryStats.period.custom": "Custom",
+  "libraryStats.comparisonLabel": "Compared with",
+  "libraryStats.comparison.previous": "the period before",
+  "libraryStats.comparison.lastYear": "the same period last year",
+  "libraryStats.comparison.none": "nothing",
+  "libraryStats.to": "to",
+  "libraryStats.from": "From",
+  "libraryStats.until": "Until",
+  "libraryStats.earlier": "Earlier",
+  "libraryStats.later": "Later",
+  "libraryStats.change": "{change} against the comparison",
+  "libraryStats.changePoints":
+    "{change} percentage points against the comparison",
+  "libraryStats.partial":
+    "May be short: loans older than the retention period are no longer kept.",
+  "libraryStats.metric.copiesHeld": "Copies held",
+  "libraryStats.metric.titlesHeld": "Titles held",
+  "libraryStats.metric.issues": "Loans issued",
+  "libraryStats.metric.overdueNow": "Overdue now",
+  "libraryStats.metric.validCards": "Valid library cards",
+  "libraryStats.metric.processingBacklog": "Copies waiting to be processed",
+  "libraryStats.part.late1to7": "Up to 7 days late",
+  "libraryStats.part.late8to30": "8 to 30 days late",
+  "libraryStats.part.late31to90": "31 to 90 days late",
+  "libraryStats.part.lateOver90": "Over 90 days late",
+  "libraryStats.part.unnumbered": "No number",
+  "libraryStats.part.unlabelled": "No spine label",
+  "libraryStats.part.unclassified": "No classification",
+  "libraryStats.part.unshelved": "No shelf location",
+  "libraryStats.part.isbn": "No ISBN",
+  "libraryStats.part.author": "No author",
+  "libraryStats.part.year": "No year",
+  "libraryStats.part.language": "No language",
+  "libraryStats.part.cover": "No cover",
+  "libraryStats.part.subject": "No subject",
+  "libraryStats.part.description": "No description",
+  "libraryStats.part.hand": "Made by hand",
+  "libraryStats.part.import": "Imported",
+  "libraryStats.part.harvest": "Harvested",
+  "libraryStats.part.typedCatalogue": "A catalogue added here",
+  "libraryStats.part.catalogue": "A catalogue",
+  "libraryStats.part.unknown": "Unknown",
+  "libraryStats.part.titles": "Titles",
+  "libraryStats.part.existingOnly": "An existing number only",
+  "libraryStats.part.nearDuplicates": "Spelled like another",
+  "libraryStats.part.locations": "Locations",
+  "libraryStats.part.expected": "Expected",
+  "libraryStats.part.sightings": "Sightings",
+  "libraryStats.part.station": "Stations",
+  "libraryStats.part.visitor": "Visitor devices",
+  "libraryStats.part.expiring": "Expiring soon",
+  "libraryStats.part.pending": "Waiting to join",
+  "libraryStats.part.revoked": "Revoked",
+  "libraryStats.part.printedSpine": "Spine labels printed",
+  "libraryStats.part.printedItem": "Item labels printed",
+  "libraryStats.part.withoutSpine": "No spine label",
+  "libraryStats.part.withoutItem": "No item label",
+  "libraryStats.part.database": "Database",
+  "libraryStats.part.covers": "Covers",
+  "libraryStats.part.oldestReturned": "Oldest loan kept",
+  "libraryStats.metric.missingFields": "Titles missing a field",
+  "libraryStats.metric.recordOrigin": "Where the records came from",
+  "libraryStats.metric.editedHere": "Records edited here",
+  "libraryStats.metric.authorityWork": "Headings to confirm",
+  "libraryStats.metric.copyIdentity": "Copies without an accession number",
+  "libraryStats.metric.classificationCoverage": "Titles classified",
+  "libraryStats.metric.locationHygiene": "Shelf locations",
+  "libraryStats.metric.stocktakes": "Stocktakes closed",
+  "libraryStats.metric.missingAtStocktake": "Missing at stocktake",
+  "libraryStats.metric.misplaced": "Misplaced copies",
+  "libraryStats.metric.foundBySearch": "Ticked by search",
+  "libraryStats.metric.unknownCodes": "Unknown codes read",
+  "libraryStats.metric.notCheckedLately": "Locations not checked in a year",
+  "libraryStats.metric.devices": "Devices joined",
+  "libraryStats.metric.labels": "Labels printed",
+  "libraryStats.metric.storage": "Storage used",
+  "libraryStats.metric.retention": "Loans due for deletion",
+  "libraryStats.metric.copiesPerTitle": "Titles by copies held",
+  "libraryStats.metric.stockByFormat": "Copies by format",
+  "libraryStats.metric.stockAge": "Age of the stock",
+  "libraryStats.metric.condition": "Copies by condition",
+  "libraryStats.metric.notForLoan": "Copies not freely lent",
+  "libraryStats.metric.ownershipStates": "Copies by ownership",
+  "libraryStats.metric.turnover": "Turnover",
+  "libraryStats.metric.loansPerCopy": "Copies by loans in the period",
+  "libraryStats.metric.neverLent": "Copies never lent",
+  "libraryStats.metric.deadStock": "Copies not lent in two years",
+  "libraryStats.metric.onLoan": "Copies on loan now",
+  "libraryStats.metric.renewals": "Renewals",
+  "libraryStats.metric.loansWithRenewals": "Loans and renewals",
+  "libraryStats.metric.returns": "Returns",
+  "libraryStats.metric.lateReturns": "Late returns",
+  "libraryStats.metric.loanTime": "Mean loan time",
+  "libraryStats.metric.renewalsRefused": "Renewals refused",
+  "libraryStats.metric.activeBorrowers": "Active borrowers",
+  "libraryStats.metric.newRegistrations": "New registrations",
+  "libraryStats.metric.cardsLapsed": "Cards lapsed",
+  "libraryStats.metric.erasures": "Patrons erased",
+  "libraryStats.metric.cardsByCategory": "Valid cards by category",
+  "libraryStats.metric.catchment": "Valid cards by postcode area",
+  "libraryStats.metric.selfService": "Valid cards with an account",
+  "libraryStats.metric.reachable": "Valid cards with an email address",
+  "libraryStats.metric.feeExempt": "Valid cards exempt from fees",
+  "libraryStats.metric.approvalRequests": "Approval requests filed",
+  "libraryStats.metric.feesCharged": "Fees charged",
+  "libraryStats.metric.feesSettled": "Fees settled",
+  "libraryStats.metric.feesOutstanding": "Fees owed",
+  "libraryStats.metric.feesAccruing": "Fees running on open loans",
+  "libraryStats.metric.feeCollectionRate":
+    "Collected against charged this period",
+  "libraryStats.hidden": "hidden",
+  "libraryStats.part.oneCopy": "One copy",
+  "libraryStats.part.twoCopies": "Two copies",
+  "libraryStats.part.threeOrFourCopies": "3 or 4 copies",
+  "libraryStats.part.fiveOrMoreCopies": "5 or more copies",
+  "libraryStats.part.noLoan": "Not lent",
+  "libraryStats.part.oneLoan": "Once",
+  "libraryStats.part.twoToFourLoans": "2 to 4 times",
+  "libraryStats.part.fiveToNineLoans": "5 to 9 times",
+  "libraryStats.part.tenOrMoreLoans": "10 times or more",
+  "libraryStats.part.published0to4": "Published in the last 5 years",
+  "libraryStats.part.published5to9": "Published 5 to 9 years ago",
+  "libraryStats.part.published10to19": "Published 10 to 19 years ago",
+  "libraryStats.part.published20plus": "Published 20 or more years ago",
+  "libraryStats.part.publishedUnknown": "Year of publication unknown",
+  "libraryStats.part.addedUnder1": "Added within a year",
+  "libraryStats.part.added1to4": "Added 1 to 4 years ago",
+  "libraryStats.part.added5to9": "Added 5 to 9 years ago",
+  "libraryStats.part.added10plus": "Added 10 or more years ago",
+  "libraryStats.part.neverLent": "Never lent",
+  "libraryStats.part.inUse": "In use by its owner",
+  "libraryStats.part.reserved": "On a shelf not for loan",
+  "libraryStats.part.restricted": "On a shelf for admins only",
+  "libraryStats.part.approval": "Lent with approval",
+  "libraryStats.part.issues": "Loans",
+  "libraryStats.part.copies": "Copies",
+  "libraryStats.part.idle12": "Not lent in a year",
+  "libraryStats.part.idle24": "Not lent in two years",
+  "libraryStats.part.idle36": "Not lent in three years",
+  "libraryStats.part.lendable": "Copies that may be lent",
+  "libraryStats.part.renewals": "Renewals",
+  "libraryStats.part.returned": "Returned",
+  "libraryStats.part.renewalsExhausted": "No renewals left",
+  "libraryStats.part.renewedJustNow": "Renewed a moment before",
+  "libraryStats.part.wanted": "Somebody waiting",
+  "libraryStats.part.noLoanPeriod": "No loan period",
+  "libraryStats.part.readingRoom": "Reading room loan",
+  "libraryStats.part.claimedReturned": "Claimed returned",
+  "libraryStats.part.noFormat": "No format recorded",
+  "libraryStats.part.noCategory": "In no category",
+  "libraryStats.part.noPostcode": "No postcode recorded",
+  "libraryStats.part.hiddenGroups": "Other groups",
+  "libraryStats.part.withAccount": "With an account",
+  "libraryStats.part.withoutAccount": "Without an account",
+  "libraryStats.part.withEmail": "With an email address",
+  "libraryStats.part.withoutEmail": "Without an email address",
+  "libraryStats.part.exempt": "Exempt from fees",
+  "libraryStats.part.liable": "Paying fees",
+  "libraryStats.part.renewed": "Cards renewed",
+  "libraryStats.part.approved": "Approved",
+  "libraryStats.part.declined": "Declined",
+  "libraryStats.part.cancelled": "Withdrawn",
+  "libraryStats.part.decisionMinutes": "Mean wait for a decision",
+  "libraryStats.part.feeOverdue": "Overdue",
+  "libraryStats.part.feeManual": "Charged by hand",
+  "libraryStats.part.feeCard": "Card fee",
+  "libraryStats.part.feeReplacement": "Replacement of a lost copy",
+  "libraryStats.part.feeProcessing": "Processing of a lost copy",
+  "libraryStats.part.voided": "Voided",
+  "libraryStats.part.refunded": "Refunded",
+  "libraryStats.part.waived": "Waived",
+  "libraryStats.part.writtenOff": "Written off",
+  "libraryStats.part.owed30": "Up to 30 days old",
+  "libraryStats.part.owed90": "31 to 90 days old",
+  "libraryStats.part.owed365": "91 to 365 days old",
+  "libraryStats.part.owedOver365": "Over a year old",
+  "libraryStats.collections.title": "Use by collection",
+  "libraryStats.collections.none": "No copy is held.",
+  "libraryStats.collections.collection": "Collection",
+  "libraryStats.collections.unfiled": "Filed in no collection",
+  "libraryStats.collections.copies": "Copies",
+  "libraryStats.collections.issues": "Loans",
+  "libraryStats.collections.turnover": "Turnover",
+  "libraryStats.collections.relativeUse": "Relative use",
+  "libraryStats.collections.idle": "Not lent in {months} months",
+  "libraryStats.mostLent.title": "Lent most in the period",
+  "libraryStats.mostLent.none": "Nothing was lent in the period.",
+  "libraryStats.mostLent.book": "Title",
+  "libraryStats.mostLent.loans": "Loans",
+  "libraryStats.weeding.title": "Weeding list",
+  "libraryStats.weeding.horizon": "Not lent in",
+  "libraryStats.weeding.months": "{count} months",
+  "libraryStats.weeding.none": "Every copy was lent within that time.",
+  "libraryStats.weeding.shown": "{shown} of {total} copies shown",
+  "libraryStats.weeding.download": "Download CSV",
+  "libraryStats.weeding.fileName": "weeding-list",
+  "libraryStats.weeding.book": "Title",
+  "libraryStats.weeding.accession": "Accession number",
+  "libraryStats.weeding.location": "Location",
+  "libraryStats.weeding.collection": "Collection",
+  "libraryStats.weeding.added": "Added",
+  "libraryStats.weeding.lastLent": "Last lent",
+  "libraryStats.weeding.never": "Never",
+  "libraryStats.weeding.loans": "Loans in all",
+  "libraryStats.weeding.condition": "Condition",
+  "libraryStats.partialStocktake":
+    "May be short: a stocktake was closed before this was counted.",
+  "libraryStats.tabsLabel": "Statistics",
+  "libraryStats.tab.overview": "Overview",
+  "libraryStats.tab.collection": "Collection",
+  "libraryStats.tab.circulation": "Circulation",
+  "libraryStats.tab.patrons": "Patrons",
+  "libraryStats.tab.requests": "Requests",
+  "libraryStats.tab.money": "Money",
+  "libraryStats.tab.catalogue": "Catalogue",
+  "libraryStats.tab.stocktake": "Stocktake",
+  "libraryStats.tab.devices": "Devices",
+  "libraryStats.tab.system": "System",
+  "libraryStats.walks.title": "Stocktakes closed in the period",
+  "libraryStats.walks.none": "No stocktake was closed in the period.",
+  "libraryStats.walks.location": "Location or collection",
+  "libraryStats.walks.started": "Started",
+  "libraryStats.walks.closed": "Closed",
+  "libraryStats.walks.expected": "Expected",
+  "libraryStats.walks.seen": "Seen",
+  "libraryStats.walks.missing": "Missing",
+  "libraryStats.walks.misplaced": "Misplaced",
+  "libraryStats.walks.unknown": "Unknown codes",
+  "libraryStats.walks.sightings": "Sightings",
+  "libraryStats.walks.bySearch": "By search",
+  // A report closed before the copies seen were kept: the cell is unknown, not nought.
+  "libraryStats.walks.notKept": "Not kept",
+  "libraryStats.unchecked.none": "Every location was checked within the year.",
+  "libraryStats.unchecked.never": "Never checked",
+  "libraryStats.unchecked.last": "Last checked {date}",
 
   // Both counts ride in parentheses, the pattern `fallback.keepAllForNow`
   // names: inside the sentence they read "the 1 of 1 books". The first says
@@ -661,12 +1108,39 @@ export const en = {
   "settings.public.confirmIndexing":
     "Search engines are told to stay away until you allow them separately.",
   "settings.public.confirmAction": "Publish",
+  "settings.protocols.title": "Protocols for other libraries",
+  "settings.protocols.sruLabel": "Serve this catalogue over SRU",
+  "settings.protocols.sruHint":
+    "Another library's software can search the published catalogue at /sru and read its records as MARCXML. It sees exactly what a visitor sees.",
+  "settings.protocols.sruNeedsPublishing":
+    "Publish the catalogue first. SRU serves only a published catalogue.",
+  "settings.protocols.oaiLabel":
+    "Let aggregators harvest this catalogue over OAI-PMH",
+  "settings.protocols.oaiHint":
+    "A union catalogue or aggregator can collect the published records at /oai. It sees the same records a visitor sees, plus the day each one last changed and which have left the catalogue.",
+  "settings.protocols.oaiNeedsPublishing":
+    "Publish the catalogue first. OAI-PMH serves only a published catalogue.",
+  "settings.protocols.oaiNeedsAddress":
+    "Enter a repository contact address below first. OAI-PMH shows it to every aggregator.",
+  "settings.protocols.oaiAddressLabel": "Repository contact address",
+  "settings.protocols.oaiAddressHint":
+    "Every aggregator is shown this address. Use a role address rather than a person's.",
+  "settings.protocols.oaiAddressSave": "Save address",
+  "settings.availability.label":
+    "Show whether a book is on the shelf or on loan",
+  "settings.availability.hint":
+    "Each published record says on the shelf or on loan. A visitor never sees who has a book or when it is due back.",
+  "settings.availability.confirmShown":
+    "Shown as well: whether each book is on the shelf or on loan, never who has it or when it is due back.",
   "settings.lending.title": "Lending",
   "settings.lending.summary":
     "Reminders for books that are late, and where they are sent.",
   "settings.data.title": "Data and accounts",
   "settings.data.summary":
     "The whole library out and back in again, and accounts for seeing it the way an ordinary member does.",
+  "settings.devices.title": "Devices",
+  "settings.devices.summary":
+    "The phones and computers joined to the library, when each was last seen, and the printers each one has.",
   "settings.about.summary":
     "Which version is running, where the source is, and how to support the project.",
 
@@ -802,6 +1276,10 @@ export const en = {
     "No books are loaded on this device right now, so there is nothing real to preview. Visit your library and come back.",
   "appearance.mode": "Light and dark",
   "appearance.palette": "Palette",
+  "appearance.paletteName.morocco": "Morocco",
+  "appearance.paletteName.emerald": "Emerald Green",
+  "appearance.paletteName.mauveine": "Mauveine",
+  "appearance.paletteName.cyanotype": "Cyanotype",
   "appearance.attribution": "Colours from {source}.",
   "appearance.attributionOwn": "This project's own colours.",
   "appearance.constructedLight":
@@ -815,11 +1293,17 @@ export const en = {
   "appearance.wallpaperSurpriseHint": "A different one every visit.",
   "appearance.family.morris": "William Morris",
   "appearance.family.papers": "Decorated papers",
+  "appearance.family.ornament": "Other traditions",
   "appearance.licences": "Where these come from",
   "appearance.licencesPalettes":
     "The palettes below are used under the MIT licence, with their values taken from each project's own repository. None of these projects endorses this one.",
   "appearance.licencesMorris":
     "The Morris pattern names identify the historical designs the drawings are after. This project is not affiliated with, or endorsed by, Morris & Co.",
+  "appearance.licencesSoftware":
+    "Endpaper is built on other people's open source software, and ships their licences:",
+  "appearance.licencesThirdParty": "Third party notices",
+  "appearance.licencesEngine":
+    "The printed ISBN reader's text recognition engine",
   "settings.language": "Language",
   "settings.languageHint": "Applies to you on this device.",
   "settings.defaultLanguage": "Default language for new visitors",
@@ -967,6 +1451,154 @@ export const en = {
   "settings.resetRequestsCodeExpires": "The code stops working at {time}.",
   "settings.resetRequestsCodeFor":
     "Read this code to {name}. It is shown once and stops working at {time}.",
+  "settings.stations": "Scanning stations",
+  "settings.stationsHint":
+    "Join a phone or a second desk as a scanning station. It acts as the member you choose, can use the scan page and nothing else, and every book it adds is public.",
+  "settings.stationsEmpty": "No stations yet.",
+  "settings.stationsFailed": "Could not change that station.",
+  "settings.stationsMember": "Acts as",
+  "settings.stationsLabel": "Station name",
+  "settings.stationsLabelPlaceholder": "Shelf phone",
+  "settings.stationsShow": "Show a code",
+  "settings.stationsConfirm":
+    "The code joins one device as {name}, for the scan page only, until you revoke it, a restore ends it, or 30 days pass. Show it only to that device, never on a screen the public can see.",
+  "settings.stationsConfirmShow": "Show the code",
+  "settings.stationsCancel": "Cancel",
+  "settings.stationsQr": "Code that joins {name}",
+  "settings.stationsScan":
+    "Scan this with the station's camera. It joins the station as {name}, works once and stops working at {time}.",
+  "settings.stationsPending": "Waiting for the code to be scanned",
+  "settings.stationsEnrolled": "Joined {date}, acts as {name}",
+  "settings.stationsEnded":
+    "Ended by a restore or by time. Show a new code to use it again.",
+  "settings.stationsRevoke": "Revoke",
+  "settings.stationsRevokeFor": "Revoke {name}",
+  "settings.stationsKind": "What the code joins",
+  "settings.stationsKindStation": "Scanning station",
+  "settings.stationsKindLectern": "Lectern for visitors",
+  "settings.stationsLecternConfirm":
+    "The code joins one computer as a Lectern. It shows the catalogue in the building to whoever stands at it, and nothing else, until you revoke it, a restore ends it, or 90 days pass. Show it only to that computer, never on a screen the public can see.",
+  "settings.stationsLecternScan":
+    "Open this address on the Lectern, or scan the code with its camera. It works once and stops working at {time}.",
+  "settings.stationsLecternEnrolled": "Lectern, joined {date}, pass ends {end}",
+  "settings.devicesUnderProxy":
+    "No device joins while a proxy signs people in to this library, so there is nothing to list here.",
+  "settings.devicesTitle": "A device asking to join",
+  "settings.devicesHint":
+    "A device that asked for an admin shows a code. Type it here to see what the device says it is before joining it.",
+  "settings.devicesCode": "The code the device shows",
+  "settings.devicesFind": "Find the device",
+  "settings.devicesFailed": "Could not join that device.",
+  "settings.devicesApproved": "{name} is joined.",
+  "settings.devicesAskedStation":
+    "Asks to be a scanning station, from {address}. The ask lapses at {time}.",
+  "settings.devicesAskedLectern":
+    "Asks to be a Lectern, from {address}. The ask lapses at {time}.",
+  "settings.devicesApprove": "Join this device",
+  "settings.devicesOnline": "Online now",
+  "settings.devicesLastSeen": "Last seen {ago}",
+  "settings.devicesNeverSeen": "Not seen since it joined",
+  "settings.devicesPrinterChip": "{name}, {load}",
+  "settings.devicesWriteFailed": "Could not change that device.",
+  "settings.devicesName": "Name",
+  "settings.devicesRename": "Rename",
+  "settings.devicesReported": "What it reports",
+  "settings.devicesReportedNever": "It has not reported itself yet.",
+  "settings.devicesReportedAt": "Reported {ago}",
+  "settings.devicesBrowser": "Browser: {browser}",
+  "settings.devicesBrowserUnknown": "Browser: not said",
+  "settings.devicesCameras": "Cameras: {count}",
+  "settings.devicesCamerasUnknown": "Cameras: not said",
+  "settings.devicesWedge": "Scanner input last seen {ago}",
+  "settings.devicesWedgeNever": "No scanner input seen",
+  "settings.devicesPrinters": "Printers",
+  "settings.devicesPrintersNone": "No printer declared.",
+  "settings.devicesPrinterName": "Printer name",
+  "settings.devicesPrinterLoad": "Loaded with",
+  "settings.devicesPaper": "{size} paper",
+  "settings.devicesDeclare": "Declare a printer",
+  "settings.devicesRemove": "Remove",
+  "settings.devicesRemoveFor": "Remove {name}",
+  // The device landing: what a signed out browser on a library install sees
+  // first. Each door says what it is for and who has to be there.
+  "landing.title": "How is this device used?",
+  "landing.hint": "Sign in, or set this device up for the library.",
+  "landing.staff": "Staff sign in",
+  "landing.staffHint": "Sign in with an account of this library.",
+  "landing.station": "This is a scanning station",
+  "landing.stationHint":
+    "A phone or tablet at the shelves or the desk, for scanning books.",
+  "landing.lectern": "This is a Lectern",
+  "landing.lecternHint": "A computer where visitors search the catalogue.",
+  "landing.needsAdmin": "An admin joins it",
+  "landing.stationSteps":
+    "Or an admin in the room opens Settings, Data and accounts, and shows a code for a scanning station there. Scan that code with this device's camera. It works once, for a few minutes.",
+  "landing.lecternSteps":
+    "Or an admin in the room opens Settings, Data and accounts, and shows a code for a Lectern there. Open the address it carries on this computer. It works once, for a few minutes.",
+  "landing.askHint":
+    "An admin anywhere can join this device: it shows a code, which the admin types in Settings, Data and accounts.",
+  "landing.askLabel": "A name for this device",
+  "landing.ask": "Ask an admin",
+  "landing.asking": "Asking",
+  "landing.askWaiting":
+    "Give this code to an admin. This page carries on by itself once they join the device.",
+  "landing.askCode": "Code {code}",
+  "landing.askAgain": "Ask again",
+  "landing.askLapsed":
+    "No admin joined this device in time. Ask again for a new code.",
+  "landing.askBusy": "Too many devices are asking now. Try again later.",
+  "landing.askNotHttps":
+    "A device can ask to be joined only when this library is served over HTTPS.",
+  "landing.askUnderProxy":
+    "Devices are not joined while a proxy signs people in to this library.",
+  "landing.askFailed": "Could not ask an admin. Try again.",
+  "landing.back": "Back to the choices",
+  "landing.otherWays": "Use this device another way",
+  "station.joining": "Joining this device as a scanning station",
+  "station.noCode":
+    "This address carries no code. Scan the code an admin shows you.",
+  "station.notHttps":
+    "A scanning station needs this library to be served over HTTPS.",
+  "station.underProxy":
+    "Stations are not available while a proxy signs people in to this library.",
+  "station.refused":
+    "This code does not join a station. Ask an admin to show a new one.",
+  "station.banner": "Scanning station: {label}",
+  "station.leave": "Leave this station",
+  "station.leaveFailed": "Could not leave. Try again.",
+  "station.ended":
+    "This station no longer works. Ask an admin to join it again.",
+  "station.signInInstead": "Sign in as yourself",
+  "station.modes": "What this station shows",
+  "station.scanning": "Scanning",
+  "station.catalogue": "Catalogue",
+  "station.pickups": "Pickups",
+  "lectern.joining": "Joining this computer as a Lectern",
+  "lectern.noCode":
+    "This address carries no code. Open the address an admin shows you.",
+  "lectern.notHttps": "A Lectern needs this library to be served over HTTPS.",
+  "lectern.underProxy":
+    "Lecterns are not available while a proxy signs people in to this library.",
+  "lectern.refused":
+    "This code does not join a Lectern. Ask an admin to show a new one.",
+  "lectern.notJoined":
+    "This computer is not a Lectern. An admin joins it from Settings.",
+  "lectern.passEnded": "This terminal's pass has ended. Please tell the staff.",
+  "lectern.pass": "{label}, pass ends {date}",
+  "lectern.welcome": "Welcome screen",
+  "catalogueFilters.label": "Narrow the catalogue",
+  "catalogueFilters.anyTag": "Any tag",
+  "catalogueFilters.anyFormat": "Any format",
+  "catalogueFilters.anySeries": "Any series",
+  "visit.search": "Search the catalogue...",
+  "visit.searchLabel": "Search the catalogue",
+  "visit.copyIn": "Only titles on the shelf now",
+  "visit.copiesIn": "{in} of {copies} in",
+  "visit.noCopies": "No copy on the shelves",
+  "visit.places": "Shelf: {places}",
+  "visit.closedTitle": "No catalogue here",
+  "visit.closedHint":
+    "The catalogue in the building answers only while library mode is on.",
   "settings.verification": "Account confirmation",
   "settings.verificationHint":
     "Confirming an account says that the address on it belongs to that person. It is recorded with your name on it.",
@@ -1050,6 +1682,46 @@ export const en = {
     "failed in a way the app did not expect. The server log names the cause.",
   "settings.overdueRowNothingSent": "nothing was sent.",
 
+  // ── The patron's own overdue notice (#24) ───────────────────────────────
+  //
+  // One mail per patron about the loans that patron holds. It goes to the
+  // borrower, so it names a private book they hold (owner, 2026-11-22).
+  "settings.overdueSenderPatronMail": "Patron email",
+  "settings.overdueSenderPickupReady": "Ready to collect email",
+  "settings.overdueSenderPickupLapsing": "Goes back soon email",
+  "settings.overdueSenderDueSoon": "Due soon email",
+  "settings.overdueNotSentNoAddress":
+    "Nothing was sent: a patron with an overdue loan has no usable email address. Add one to their record, or switch the patron email off.",
+  "settings.overdueRowNoAddress": "a patron has no usable email address.",
+  "settings.patronMail": "Email to each patron",
+  "settings.patronMailEnable":
+    "Email each patron about their own overdue loans",
+  "settings.patronMailHint":
+    "One message to each patron, at the address on their record, listing only the loans that patron holds. It uses the mail server above, and a loan is chased at most once per reminder interval. The first run mails every patron with a loan overdue, however long ago it fell due. Switching library mode on turns this and the household email on, once, unless you have set either yourself; switching it off changes neither.",
+  "settings.public.modeTurnsOnNotices":
+    "The first time it is switched on, it also turns on the overdue emails to each patron and to the household, unless you have set them yourself. Both are under Lending.",
+  "settings.patronMailPrivacyNote":
+    "This one goes to the patron holding the book, so it names a private book they borrowed, and never anybody else's loan. A patron with no email address is reported here rather than skipped.",
+  "settings.pickupMailEnable":
+    "Email each patron when a copy put aside for them is ready",
+  "settings.pickupMailHint":
+    "One message, once, at the address on their record, naming each copy waiting for them at the desk and the last day to collect it. It names a private book too, since the copy is put aside for that patron alone, and never anybody else's. It uses the mail server above. A patron with no usable address is not told, and that is reported here. Library mode does not turn this on. The same switch sends a reminder before a copy goes back on the shelf, to a patron already told it is ready.",
+  "settings.pickupLapsingDays":
+    "Days before a copy goes back to remind the patron",
+  "settings.pickupLapsingDaysHint":
+    "A copy whose ready email went out within this many days of its last day is not reminded again, since that email named the day.",
+  "settings.dueSoonMailEnable": "Email each patron before their loans fall due",
+  "settings.dueSoonMailHint":
+    "One message to each patron, at the address on their record, naming each loan falling due and its date. A loan is named once; a renewal names it again with its new date. It names a private book too, since the patron holds it, and never anybody else's. Never sent for a reading room loan. It uses the mail server above. Library mode does not turn this on.",
+  "settings.dueSoonDays": "Days before the due date to email the patron",
+  "settings.dueSoonDaysHint":
+    "A loan already overdue is left to the overdue email. A loan lent for fewer days than this is told within an hour of checkout.",
+  "settings.daysSave": "Save days",
+  "settings.holds.title": "Holds",
+  "settings.holds.pauseMaxDays": "Longest pause of a hold, in days",
+  "settings.holds.pauseMaxDaysHint":
+    "A patron, or an admin for them, may pause a hold this many days ahead at most. A paused hold keeps its place in line, so a long pause holds up everyone behind it.",
+
   // ── In app reminders, and whether a channel is working ──────────────────
   //
   // The one channel that needs nothing obtained first, and the standing record
@@ -1063,7 +1735,7 @@ export const en = {
   "settings.inAppPrivacyNote":
     "This one has a reader, so the rule above does not apply to it: each person sees the overdue loans they lent or borrowed, including their own private books, and never anybody else's. In library mode each person sees every overdue loan in the library instead, and still never a private book somebody else added.",
   "settings.senderHealthNotYet":
-    "Not run yet. Reminders go out on the hour, and only when something is overdue.",
+    "Not run yet. These go out on the hour, and only when there is something to send.",
   "settings.senderHealthWorking": "Working. Last run on {when}.",
   "settings.senderHealthFailedOnce":
     "The last attempt failed: {detail} It will be tried again.",
@@ -1146,6 +1818,38 @@ export const en = {
   "settings.goodreadsEnable": "Show Goodreads lookup links",
   "settings.goodreadsHint":
     "Adds a link next to each title that searches Goodreads.",
+  "settings.openAccess.title": "Open access",
+  "settings.openAccess.addressLabel": "Contact address for Unpaywall",
+  "settings.openAccess.addressHint":
+    "Unpaywall asks every caller for one, and it leaves this server with each lookup, whether a member starts it from a book page or a run over the library asks it. Use a role address rather than a person's. Empty means only Crossref is asked.",
+  "settings.openAccess.addressSave": "Save address",
+  "settings.linkResolver.title": "Library link resolver",
+  "settings.linkResolver.addressLabel": "Link resolver address (OpenURL)",
+  "settings.linkResolver.addressHint":
+    'Every book page then links to it as "Find it at my library", carrying the book\'s title, ISBN and DOI. An http or https address. Empty means no such link.',
+  "settings.linkResolver.addressSave": "Save address",
+  "settings.openAccessRun.title": "Free online copies for the whole library",
+  "settings.openAccessRun.hint":
+    "Asks Crossref, then Unpaywall, about every held book you can see that has an ISBN and no DOI, one book a second. It runs on the server while you do other things. A server restart ends it and drops its offers, and it is started again here.",
+  "settings.openAccessRun.start": "Start a run",
+  "settings.openAccessRun.stop": "Stop the run",
+  "settings.openAccessRun.state.running": "Running",
+  "settings.openAccessRun.state.stopping": "Stopping",
+  "settings.openAccessRun.state.finished": "Finished",
+  "settings.openAccessRun.state.stopped": "Stopped",
+  "settings.openAccessRun.state.failed": "Ended early",
+  "settings.openAccessRun.progress":
+    "{done} of {total} books asked, {failed} refused by a service.",
+  "settings.openAccessRun.none": "No offers to review.",
+  "settings.openAccessRun.keepDoi": "Keep DOIs",
+  "settings.openAccessRun.keepLink": "Keep links",
+  "settings.openAccessRun.keep": "Keep",
+  "settings.openAccessRun.keepSelected": "Keep the selected",
+  "settings.openAccessRun.selectAll": "Select every offer",
+  "settings.openAccessRun.select": "Select {title}",
+  "settings.openAccessRun.noCopy": "No free copy known",
+  "settings.openAccessRun.accepted": "{kept} kept, {notKept} not kept.",
+  "settings.openAccessRun.failed": "The run could not be started or changed.",
 
   // ── Rating and reading dates ────────────────────────────────────────────
   "rating.label": "Your rating",
@@ -1233,9 +1937,501 @@ export const en = {
   "collections.delete": "Delete",
   "collections.deleteConfirm":
     'Delete "{name}"? The {count} books in it stay in the library, with no collection.',
+  "collections.deleteRestrictedConfirm":
+    'Delete "{name}"? The {count} books in it stay in the library, with no collection, and every member can then see those that are not private.',
   "collections.browse": "Show these books",
+  "collections.reserved": "Not for loan",
+  "collections.markReserved": "Mark not for loan",
+  "collections.markOpen": "Lend as usual",
+  "collections.restricted": "Admins only",
+  "collections.markRestricted": "Mark admins only",
+  "collections.markUnrestricted": "Show to every member",
+  "collections.approval": "Lent with an admin's approval",
+  "collections.readingRoom": "Reading room: lent for the day",
+  "collections.markApproval": "Lend with an admin's approval",
+  "collections.markReadingRoom": "Lend in the reading room only",
+  "collections.unrestrictConfirm":
+    'Show "{name}" to every member? Every copy on it that is not private becomes visible to them.',
   "collections.couldNotLoad": "Could not load the collections.",
   "collections.saving": "Filing...",
+
+  // ── Patrons ─────────────────────────────────────────────────────────────
+  // A library's word for the people who borrow from it. Never "customer" or
+  // "user": a reader in a library would notice.
+  "patrons.title": "Patrons",
+  "patrons.explain":
+    "The people who borrow from this library without an account in it. Members find and register them here at the desk; only an admin changes one.",
+  "patrons.search": "Search patrons",
+  "patrons.searchPlaceholder": "Name, email or card number",
+  "patrons.searchHint":
+    "Search by name, email or card number to find a patron.",
+  "patrons.noMatch": "No patron matches that search.",
+  "patrons.capped":
+    "Showing the first {count}. A narrower search finds the rest.",
+  "patrons.couldNotLoad": "Could not search the patrons.",
+  "patrons.couldNotSave": "Could not save the patron.",
+  "patrons.couldNotDelete": "Could not delete the patron.",
+  "patrons.new": "New patron",
+  "patrons.newTitle": "Register a patron",
+  "patrons.editTitle": "Edit {name}",
+  "patrons.register": "Register",
+  "patrons.registering": "Registering...",
+  "patrons.surname": "Surname",
+  "patrons.givenNames": "Given names",
+  "patrons.cardNumber": "Card number",
+  "patrons.cardNumberHint":
+    "Letters and digits, joined by at most a full stop, a slash or a hyphen. Letters are saved as capitals.",
+  "patrons.cardNumberIssuedHint":
+    "Leave it empty and a number is issued. A card from another system: letters and digits, joined by at most a full stop, a slash or a hyphen.",
+  // A typed card number a scanner would read as a copy or a book (owner Q62).
+  "patrons.refused.cardCopyShaped":
+    "This card number reads like a copy's number or an ISBN, so a scanner would take it for a book. Choose another.",
+  "patrons.contact": "Contact",
+  "patrons.email": "Email",
+  "patrons.phone": "Phone",
+  "patrons.address": "Address",
+  "patrons.street": "Street",
+  "patrons.houseNumber": "House number",
+  "patrons.postcode": "Postcode",
+  "patrons.city": "City",
+  "patrons.forgetsReturnedLoans": "Forgets returned loans",
+  "patrons.forgetsReturnedLoansHint":
+    "Each loan loses this patron when it comes back; loans already back lose them on saving. The patron can set this on their own card too.",
+  "patrons.expiresOn": "Registered until",
+  // The patron's fee terms, drawn only in library mode. The category is an
+  // admin's word and never reaches the patron.
+  "patrons.fees": "Fees",
+  "patrons.category": "Category",
+  "patrons.noCategory": "No category",
+  "patrons.feeExempt": "No fees",
+  "patrons.feeExemptHint":
+    "No overdue fee is charged to this patron, whatever the rules say.",
+  "patrons.refused.categoryUnavailable":
+    "This category is retired or no longer exists. Choose another.",
+  "patrons.card": "Card {number}",
+  "patrons.expiredOn": "Registration expired on {date}",
+  "patrons.validUntil": "Registered until {date}",
+  "patrons.noExpiry": "No expiry date",
+  // A member at the desk (Q138): the name, the whole card or its last four,
+  // never an email or a card prefix, and a row shows the card's tail alone.
+  "patrons.desk.explain":
+    "Find the patron at the desk by name, by the whole card number or by its last four characters.",
+  "patrons.desk.searchPlaceholder": "Name or card number",
+  "patrons.desk.searchHint":
+    "Search by name, by the whole card number or by its last four characters.",
+  "patrons.desk.more":
+    "More patrons match than are shown. A narrower search finds them.",
+  "patrons.desk.cardTail": "Card ending {digits}",
+  "patrons.cardFeeDue": "Card fee due",
+  // Says it cannot be undone, what survives (the loan dates) and what a desk
+  // loses that it may not expect: who holds a book still out with them.
+  "patrons.deleteConfirm":
+    "Delete {name}? Their record is erased, and that cannot be undone. Their loans keep the dates each book went out and came back, and no longer name them. A book still out with them stays recorded as out, with no borrower.",
+
+  // ── Library cards ───────────────────────────────────────────────────────
+  // Printed on the server; the dialog names each patron who gets no card and
+  // why. No plural engine, so each count rides after a colon or in brackets.
+  "cards.title": "Print library cards",
+  "cards.print": "Print card",
+  "cards.select": "Select {name} for printing a card",
+  "cards.selected": "Selected for cards: {count}",
+  "cards.printSelected": "Print their cards",
+  "cards.clearSelection": "Clear the selection",
+  "cards.planning": "Laying out the cards...",
+  "cards.summary": "Cards to print: {count}. Sheets: {pages}.",
+  "cards.skipped": "No longer registered: {count}.",
+  "cards.refusedTitle": "No card for these ({count})",
+  // The layout cannot tell a long name from a small sheet, so it blames neither.
+  "cards.refusal.doesNotFit": "Does not fit a card on this sheet",
+  "cards.refusal.cannotDraw":
+    "Name holds characters the card font cannot print",
+  "cards.planFailed": "The cards could not be laid out.",
+  "cards.stock": "Card sheet",
+  "cards.startAt": "Start at card",
+  "cards.startAtOutOfRange": "This sheet holds cards 1 to {count}.",
+  "cards.sheetsFailed": "The card sheets could not be loaded.",
+  "cards.noLibraryName": "A card carries the library's name, and none is set.",
+  "cards.setLibraryName": "Set the library name",
+  // Printed before the registration's end date, while the library prints it.
+  "cards.validUntil": "Valid until",
+  "cards.replace": "Replace lost card",
+  // Says it cannot be undone and what stays: the loans name the patron, not
+  // the number.
+  "cards.replaceConfirm":
+    "Replace the card of {name}? Card {number} stops lending at once and for good, and a new number is issued. Their loans and requests stay.",
+  "cards.couldNotReplace": "Could not replace the card.",
+  "cards.registered": "{name} is registered, with card {number}.",
+  "cards.replaced":
+    "{name} has a new card, {number}. The old card no longer lends: keep it if it is handed in.",
+  "cards.printNow": "Print the card",
+  "cards.notNow": "Not now",
+
+  // ── A patron's own account, at the desk ─────────────────────────────────
+  // The desk invites; the patron chooses a username and a password from a
+  // code. The desk never sees a password, and sees a code only on a slip.
+  "patronAccount.title": "Account",
+  "patronAccount.none": "No account",
+  "patronAccount.invitedByMail": "Invited until {date}, by mail",
+  "patronAccount.invitedBySlip": "Invited until {date}, by slip",
+  "patronAccount.holds": "Account {username}",
+  "patronAccount.lastSignIn": "last signed in {date}",
+  "patronAccount.neverSignedIn": "not signed in yet",
+  "patronAccount.inviteByMail": "Invite by mail",
+  "patronAccount.printSlip": "Print an invite slip",
+  "patronAccount.close": "Close account",
+  "patronAccount.withdraw": "Withdraw the invite",
+  "patronAccount.closeConfirm":
+    "Close the account of {name}? They can no longer sign in. The patron and their loans stay, and the desk can invite them again.",
+  "patronAccount.withdrawConfirm":
+    "Withdraw the invite to {name}? The code they hold stops working.",
+  "patronAccount.mailed":
+    "The invite is on its way. The code is in the patron's mailbox alone.",
+  "patronAccount.couldNotInvite": "Could not invite the patron.",
+  "patronAccount.couldNotClose": "Could not close the account.",
+  "patronAccount.resetByMail": "Send a reset by mail",
+  "patronAccount.printResetSlip": "Print a reset slip",
+  "patronAccount.resetMailed":
+    "The reset is on its way. The code is in the patron's mailbox alone.",
+  "patronAccount.couldNotReset": "Could not send the reset.",
+  "patronAccount.notOffered":
+    "Patron accounts need library mode, a secure (https) address and this app's own sign in.",
+
+  // ── A patron's fees, at the desk ────────────────────────────────────────
+  // Taking money is a desk gesture; waiving, charging by hand and voiding are
+  // judgements, offered only in an admin's own session.
+  "patronFees.title": "Fees",
+  "patronFees.show": "Show fees",
+  "patronFees.hide": "Hide fees",
+  "patronFees.couldNotLoad": "Could not load the fees.",
+  "patronFees.notInUse": "Fees are not in use.",
+  "patronFees.owed": "Owed: {amount}",
+  "patronFees.nothingOwed": "Nothing owed",
+  "patronFees.overdue": "Late return of {title}",
+  "patronFees.overdueUntitled": "Late return",
+  "patronFees.withheldTitle": "a copy not shown to you",
+  "patronFees.days": "Days late: {late}, charged: {charged}",
+  "patronFees.left": "{owed} of {amount} left",
+  "patronFees.takePayment": "Take payment",
+  "patronFees.waive": "Waive",
+  "patronFees.addCharge": "Add a charge",
+  "patronFees.receipts": "Receipts",
+  "patronFees.receiptLine": "No. {id}, {date}: {total}, {method}",
+  "patronFees.voided": "voided",
+  "patronFees.print": "Print",
+  "patronFees.void": "Void",
+  "patronFees.method.cash": "Cash",
+  "patronFees.method.card": "Card",
+  "patronFees.method.transfer": "Bank transfer",
+  "patronFees.method.other": "Other",
+  "patronFees.payTitle": "Take a payment from {name}",
+  "patronFees.amount": "Amount ({currency})",
+  "patronFees.paidBy": "Paid by",
+  "patronFees.pay": "Pay",
+  "patronFees.paying": "Paying…",
+  "patronFees.badAmount":
+    "An amount above zero is needed, with no more decimals than the currency has.",
+  "patronFees.reason": "Reason",
+  "patronFees.waiveTitle": "Waive a fee",
+  "patronFees.waiveAmount":
+    "Amount to waive ({currency}); empty waives all that is left",
+  "patronFees.chargeTitle": "Add a charge for {name}",
+  "patronFees.voidTitle": "Void receipt No. {id}",
+  "patronFees.voidExplain": "What the receipt paid is owed again.",
+  "patronFees.saving": "Saving…",
+  "patronFees.couldNotPay": "Could not take the payment.",
+  "patronFees.couldNotSave": "Could not save.",
+  "patronFees.dueBack": "{amount} due back",
+  "patronFees.giveRefund": "Give refund",
+  "patronFees.refunds": "Refunds",
+  "patronFees.refundLine": "{date}: {amount} given back, {method}",
+  "patronFees.refundTitle": "Give a refund to {name}",
+  "patronFees.refundedAs": "Given back as",
+  "patronFees.refunding": "Giving back…",
+  "patronFees.couldNotRefund": "Could not give the refund.",
+  "patronFees.voidRefundTitle": "Void a refund",
+  "patronFees.voidRefundExplain":
+    "What the refund gave back is due back again.",
+  // Worded by the refusal's code, so a German desk does not read the
+  // server's English sentence.
+  "patronFees.refused.overpaid": "That is more than is owed.",
+  "patronFees.refused.overwaived": "That is more than is left of this fee.",
+  "patronFees.refused.feeSettled": "Nothing is left of this fee.",
+  "patronFees.refused.feesNotInForce": "Fees are not switched on.",
+  "patronFees.refused.receiptVoided": "This receipt is voided already.",
+  "patronFees.refused.anonymised": "This no longer names a patron.",
+  "patronFees.refused.mixedCurrencies":
+    "These fees are in more than one currency. Take each currency separately.",
+  "patronFees.refused.feeNotOwed":
+    "One of these fees is no longer owed. Close this and look at the bill again.",
+  "patronFees.refused.requestKeyTaken":
+    "This payment could not be matched. Close this and take it again.",
+  "patronFees.refused.overRefund": "That is more than is due back.",
+  "patronFees.refused.notRefundable": "This fee is not this patron's.",
+  "patronFees.refused.refundVoided": "This refund is voided already.",
+  "patronFees.refused.refunded":
+    "A refund gave back what this receipt paid. Void the refund first.",
+  // The receipt the patron takes home. What prints is the receipt alone.
+  "patronReceipt.dialogTitle": "Receipt",
+  "patronReceipt.number": "Receipt No. {id}",
+  "patronReceipt.taken": "{date}, taken by {user}",
+  "patronReceipt.patron": "{name}, card {card}",
+  "patronReceipt.due": "Due {date}",
+  "patronReceipt.returned": "returned {date}",
+  "patronReceipt.withheldTitle": "a copy not shown here",
+  "patronFees.handCharge": "Charge: {reason}",
+  "patronFees.manual": "Charge by hand",
+  "patronFees.cardFee": "Yearly card fee",
+  "patronFees.replacement": "Replacement of a lost copy",
+  "patronFees.processing": "Processing of a lost copy",
+  "patronFees.replacementOf": "Replacement of {title}",
+  "patronFees.processingOf": "Processing of {title}",
+  "patronReceipt.total": "Total",
+  "patronReceipt.method": "Paid by: {method}",
+  "patronReceipt.voided": "Voided on {date}",
+  "patronReceipt.print": "Print",
+  // The slip the desk prints and hands over. It names no library: there is
+  // no library name setting yet.
+  "patronSlip.dialogTitle": "Invite slip",
+  "patronSlip.showsOnce":
+    "This code is shown once. Print the slip now: closing this window loses it, and a new slip ends this code.",
+  "patronSlip.print": "Print",
+  "patronSlip.heading": "Your library account",
+  "patronSlip.explain":
+    "With this code you choose a username and a password of your own.",
+  "patronSlip.code": "Your code",
+  "patronSlip.validUntil": "Valid until {date}, once.",
+  "patronSlip.goTo": "Enter it at this address:",
+  "patronSlip.askTheDesk": "Ask at the desk where to enter it.",
+  "patronSlip.resetDialogTitle": "Reset slip",
+  "patronSlip.resetHeading": "Your library password",
+  "patronSlip.resetExplain":
+    "With this code you set a new password for your account.",
+
+  // ── Joining: a patron redeems their invite ──────────────────────────────
+  "patronJoin.title": "Open your library account",
+  "patronJoin.explain":
+    "Enter the code from your invite, then choose a username and a password.",
+  "patronJoin.code": "Invite code",
+  "patronJoin.username": "Username",
+  "patronJoin.usernameHint":
+    "3 to 32 letters or digits, with a full stop, an underscore or a hyphen between them. It cannot be changed later.",
+  "patronJoin.password": "Password",
+  "patronJoin.passwordHint":
+    "At least {count} characters. Not a common password, your username or your card number.",
+  "patronJoin.passwordAgain": "Password again",
+  "patronJoin.mismatch": "The two passwords differ.",
+  "patronJoin.submit": "Open account",
+  "patronJoin.submitting": "Opening...",
+  "patronJoin.done": "Your account {username} is open.",
+  "patronJoin.badCode":
+    "This code does not open an account. It may have expired or been used already; ask at the desk for a new one.",
+  "patronJoin.taken": "That username is taken. Choose another.",
+  "patronJoin.tooCommon":
+    "That password is one of the most common. Choose another.",
+  "patronJoin.isUsername": "The password may not be your username.",
+  "patronJoin.isCardNumber": "The password may not be your card number.",
+  "patronJoin.notOffered": "This library does not offer patron accounts.",
+  "patronJoin.couldNotJoin": "Could not open the account.",
+
+  // ── A patron's own page at home ─────────────────────────────────────────
+  // One sentence for every refused sign in, as the server gives one answer.
+  "patron.title": "Your library account",
+  "patron.explain":
+    "Sign in with the username and password you chose when you opened your account.",
+  "patron.username": "Username",
+  "patron.password": "Password",
+  "patron.signIn": "Sign in",
+  "patron.signingIn": "Signing in...",
+  "patron.forgot": "Forgot your password?",
+  "patron.notRecognised": "Username or password not recognised.",
+  "patron.tooMany": "Too many attempts. Try again later, or ask at the desk.",
+  "patron.notOffered": "This library does not offer patron accounts.",
+  "patron.couldNotSignIn": "Could not sign in.",
+  "patron.hello": "Hello, {name}",
+  "patron.helloNoName": "Hello",
+  "patron.passwordSetInvite":
+    "Password chosen when the account was opened, on {date}.",
+  "patron.passwordSetMail": "Password set by a reset mail on {date}.",
+  "patron.passwordSetDesk": "Password set at the desk on {date}.",
+  "patron.passwordSetSelf": "Password changed on {date}.",
+  "patron.validUntil": "Card valid until {date}.",
+  "patron.couldNotLoad": "Could not load the account.",
+  "patron.idle": "This page signs out after {count} minutes without use.",
+  "patron.signOut": "Sign out",
+  "patron.signingOut": "Signing out...",
+
+  // ── A patron's own fees ─────────────────────────────────────────────────
+  // Effects only: never who took a payment or waived a fee, never a category.
+  "patron.fees.couldNotLoad": "Could not load the fees.",
+  "patron.fees.blocked":
+    "There are fees to settle on your card. Please see the desk.",
+  "patron.fees.manual": "A charge from the desk",
+  "patron.fees.charged": "Charged on {date}: {amount}",
+  "patron.fees.paid": "{amount} paid",
+  "patron.fees.waived": "{amount} waived",
+  "patron.fees.left": "{amount} left",
+  "patron.fees.settled": "Settled",
+  "patron.fees.late": "Late, still out",
+  "patron.fees.soFar": "Built up so far: {amount}",
+  "patron.fees.soFarExplain":
+    "The fee is charged when the item comes back or is renewed, and can grow until then.",
+
+  // ── A patron's own loans ────────────────────────────────────────────────
+  // What the card shows of a copy: its title and author, never where it stands.
+  "patron.loans.title": "On loan",
+  "patron.loans.none": "Nothing on loan.",
+  "patron.loans.couldNotLoad": "Could not load the loans.",
+  "patron.loans.removed": "A removed item",
+  "patron.loans.due": "Due {date}",
+  "patron.loans.noDue": "No due date",
+  "patron.loans.overdue": "Overdue",
+  "patron.loans.renewalsLeft": "Renewals left: {count}",
+  "patron.loans.renew": "Renew",
+  "patron.loans.renewing": "Renewing...",
+  "patron.loans.renewTitle": "Renew {title}",
+  "patron.loans.refused.renewalsExhausted":
+    "This loan has been renewed as often as the library allows.",
+  "patron.loans.refused.readingRoom":
+    "This was lent for the day in the reading room and is not renewed.",
+  "patron.loans.refused.noLoanPeriod":
+    "Loans here have no due date, so there is nothing to renew.",
+  "patron.loans.refused.renewedJustNow": "This loan was renewed a moment ago.",
+  "patron.loans.refused.claimedReturned":
+    "This loan is reported as returned, so it cannot be renewed. Please ask at the desk.",
+  "patron.loans.refused.feeBlocked":
+    "There are fees to settle on your card. Please see the desk.",
+  "patron.loans.refused.wanted":
+    "Somebody is waiting for this title, so this loan cannot be renewed. Please bring it back by its due date.",
+  "patron.loans.refused.gone":
+    "This loan is no longer on the card. It may have come back.",
+  "patron.loans.refused.other": "Could not renew. Please ask at the desk.",
+  "patron.history.title": "Returned",
+  "patron.history.none": "Nothing returned yet.",
+  "patron.history.forgotten":
+    "Returned loans are forgotten when they come back.",
+  "patron.history.dates": "Borrowed {loaned}, returned {returned}",
+  "patron.history.kept": "The library keeps returned loans for {count} days.",
+  "patron.history.more": "The latest {shown} of {total}.",
+  "patron.forget.label": "Forget my returned loans",
+  "patron.forget.explain":
+    "Each loan leaves this card when it comes back, and loans already back leave at once. The library still counts them, without a name.",
+  "patron.forget.confirm":
+    "Forget {count} returned loans now? Their names leave this card for good and cannot be brought back.",
+  "patron.forget.couldNotSave": "Could not change this setting.",
+  // The titles a patron waits for: their own place as a number, nobody else's.
+  "patron.waiting.title": "Waiting for",
+  "patron.waiting.none": "Not waiting for anything.",
+  "patron.waiting.couldNotLoad": "Could not load the waiting list.",
+  "patron.waiting.position": "Number {position} in line",
+  "patron.waiting.since": "Waiting since {date}",
+  "patron.waiting.notWantedAfter": "Not wanted after {date}",
+  "patron.waiting.suspendedUntil":
+    "Paused until {date}. The place in line is kept.",
+  "patron.waiting.changeDates": "Pause or set an end date",
+  "patron.waiting.changeDatesFor": "Pause or set an end date for {title}",
+  "patron.waiting.datesFor": "Dates for {title}",
+  "patron.waiting.pauseUntil": "Paused until",
+  "patron.waiting.wantedUntil": "Not wanted after",
+  "patron.waiting.datesHint":
+    "Leave a date empty for none. While paused, your place in line is kept and the copy goes to the next reader.",
+  "patron.waiting.datePast": "The not wanted after date cannot be in the past.",
+  "patron.waiting.pauseAfterEnd":
+    "The pause cannot run past the not wanted after date.",
+  "patron.waiting.pauseTooLong":
+    "The pause is longer than the library allows. Choose an earlier day.",
+  "patron.waiting.couldNotSave": "Could not save the dates. Please try again.",
+  "patron.waiting.leave": "Leave the queue",
+  "patron.waiting.leaveTitle": "Leave the queue for {title}",
+  "patron.waiting.leaveAgain": "Tap again to leave",
+  "patron.waiting.leaveSure": "Tap again to leave the queue for {title}",
+  "patron.waiting.leaving": "Leaving...",
+  "patron.waiting.couldNotLeave":
+    "Could not leave the queue. Please try again.",
+
+  // ââ A patron who forgot their password ââââââââââââââââââââââââââââââââââ
+  // One answer to every request, as the server gives one whatever matched.
+  "patronReset.title": "Set a new password",
+  "patronReset.requestExplain":
+    "Enter your username or the email address on your library record, and a code for a new password is mailed there.",
+  "patronReset.name": "Username or email address",
+  "patronReset.ask": "Send a code",
+  "patronReset.asking": "Sending...",
+  "patronReset.answer":
+    "If an account matches, a code is on its way to its email address. No email on file? Ask at the desk.",
+  "patronReset.haveCode": "I have a code",
+  "patronReset.resetExplain":
+    "Enter the code from your mail or from the desk's slip, then choose a new password.",
+  "patronReset.code": "Reset code",
+  "patronReset.password": "New password",
+  "patronReset.set": "Set password",
+  "patronReset.setting": "Setting...",
+  "patronReset.done":
+    "Your new password is set. Every device signed in to your account is signed out.",
+  "patronReset.toSignIn": "Sign in",
+  "patronReset.askForCode": "I need a code",
+  "patronReset.backToSignIn": "Back to sign in",
+  "patronReset.badCode":
+    "This code does not set a password. It may have expired or been used already; ask for a new one.",
+  "patronReset.tooMany":
+    "Too many attempts. Try again later, or ask at the desk.",
+  "patronReset.notOffered": "This library does not offer patron accounts.",
+  "patronReset.couldNotAsk": "Could not send the request.",
+  "patronReset.couldNotSet": "Could not set the password.",
+
+  // ── Lending to a patron ─────────────────────────────────────────────────
+  // The loan form's two doors to the register, and what a loan says of a
+  // patron. An admin reads the patron's name and card on every loan, filled
+  // per viewer by the server; every other reader is told "a registered patron"
+  // and no more. The admin's patron record lists the books the patron has out.
+  "loans.borrowerPatron": "A registered patron",
+  "loans.patronExisting": "Existing patron",
+  "loans.patronNew": "New patron",
+  "loans.patronFindTitle": "Find a patron",
+  "loans.patronChange": "Choose another",
+  "loans.badgePatron": "Loaned to a registered patron",
+  "loans.loanedToPatronBy": "Loaned to a registered patron by {by}",
+  "loans.badgeNamedPatron": "Loaned to {name}, card {card}",
+  "loans.loanedToNamedPatronBy": "Loaned to {name}, card {card}, by {by}",
+  "patrons.openLoans": "Books out",
+  "patrons.outSince": "Out since {date}",
+
+  // ── The staff record (Q132, Q133) ───────────────────────────────────────
+  "patronRecord.open": "Staff record",
+  "patronRecord.openFor": "Open the staff record of {name}",
+  "patronRecord.title": "Staff record: {name}",
+  "patronRecord.couldNotLoad": "Could not load the record.",
+  "patronRecord.category": "Category: {name}",
+  "patronRecord.feeExempt": "Exempt from fees",
+  "patronRecord.hasAccount": "Has an account of their own",
+  "patronRecord.noAccount": "No account of their own",
+  "patronRecord.nothingOut": "No books out",
+  // Q132: the desk learns the patron has a copy out, never which.
+  "patronRecord.unseenCopy": "A copy you cannot see",
+  "patronRecord.due": "Due {date}",
+  "patronRecord.overdue": "Overdue",
+  "patronRecord.history": "Returned",
+  "patronRecord.noHistory": "No returned loans are kept.",
+  "patronRecord.returned": "Out {out}, back {back}",
+  "patronRecord.historyMore":
+    "Only the latest {count} returned loans are listed. More are kept.",
+  "patronRecord.blocksLending":
+    "Owes enough that no further loan is allowed until something is paid.",
+  "patronRecord.feeLine": "{what}: {owed}",
+  "patronRecord.export": "Export for an access request",
+  "patronRecord.exporting": "Exporting...",
+  "patronRecord.exportExplain":
+    "Contact, account, sign ins, loans, fees, payments, requests and staff notes, as one JSON file that also says what it leaves out and why.",
+  "patronRecord.couldNotExport": "Could not export the record.",
+  // Q133: the label stops anybody writing what they would not show.
+  "patronNotes.title": "Staff notes",
+  "patronNotes.mayAsk": "The patron may ask to read this.",
+  "patronNotes.add": "Add a note",
+  "patronNotes.edit": "Edit the note",
+  "patronNotes.none": "No notes.",
+  "patronNotes.byline": "{writer}, {date}",
+  "patronNotes.edited": "Edited {date}",
+  "patronNotes.deleteConfirm": "Delete this note? That cannot be undone.",
+  "patronNotes.couldNotSave": "Could not save the note.",
 
   // ── Authors ─────────────────────────────────────────────────────────────
   "authors.title": "Authors",
@@ -1321,6 +2517,10 @@ export const en = {
   "duplicates.notYours":
     "Not added by you. It can be the one kept, but only the member who added it or an admin can fold it into another.",
   "duplicates.couldNotLoad": "Could not check for duplicates.",
+  "duplicates.onLoan":
+    "Out on loan. It can be the one kept, but it can be folded into another only once it is returned.",
+  "duplicates.refused.onLoan":
+    "A copy went out on loan while this page was open, so nothing was merged. It is marked below: keep that one, or return it first.",
 
   // ── Bulk actions ────────────────────────────────────────────────────────
   "bulk.more": "More actions",
@@ -1331,7 +2531,10 @@ export const en = {
   "bulk.setCollection": "Put in a collection",
   "bulk.clearCollection": "Take out of every collection",
   "bulk.delete": "Delete",
-  "bulk.deleteConfirm": "Delete {count} books? This cannot be undone.",
+  "bulk.deleteConfirm":
+    "Move {count} books to the trash? A copy out on loan stays where it is.",
+  "bulk.deleteResult":
+    "{updated} moved to the trash, {unchanged} left because out on loan, {skipped} skipped.",
   "bulk.chooseTag": "Choose a tag",
   "bulk.locationPrompt": "Where are these books?",
   "bulk.apply": "Apply",
@@ -1346,6 +2549,7 @@ export const en = {
   "rapid.lookingUp": "Looking up...",
   "rapid.reading": "{name} is being read...",
   "rapid.notFound": "Not found: {isbn}",
+  "rapid.listed": "Waiting for the lookup: {isbn}",
   "rapid.notReached": "Catalogues not reached: {isbn}",
   "rapid.duplicate": "Already scanned",
   "rapid.alreadyInLibrary": "Already in the library",
@@ -1402,6 +2606,27 @@ export const en = {
   "rapid.nothingScanned": "Nothing scanned yet",
 
   // ── Adding books from their files ───────────────────────────────────────
+  // ── A pasted or uploaded list of ISBNs ──────────────────────────────────
+  "isbnList.title": "Add from a list of ISBNs",
+  "isbnList.explain":
+    "Paste ISBNs or pick a text file of them, separated by lines, spaces or commas; a list may bring the queue's entries that wait for a lookup up to {limit}, picked files not yet looked up included. Each one is looked up in the catalogues at the same pace as picked files, and the books wait in the queue for you to review before anything is added.",
+  "isbnList.pasteLabel": "ISBNs",
+  "isbnList.submit": "Look these up",
+  "isbnList.fileLabel": "Or pick a text or CSV file",
+  "isbnList.queued": "ISBNs queued for the lookup: {count}",
+  "isbnList.invalid":
+    "Not ISBNs, because the check digit does not match, so not looked up: {count}",
+  "isbnList.repeated": "Written more than once, queued once: {count}",
+  "isbnList.ignored":
+    "Words and numbers that are not shaped like an ISBN, passed over: {count}",
+  "isbnList.tooMany":
+    "This list holds {count} ISBNs, and one list may hold {limit}. Split it and hand it over in parts.",
+  "isbnList.invalidMore": "And {count} more, not shown.",
+  "isbnList.noRoom":
+    "This list holds {count} ISBNs, and {room} more can join the queue now: what waits there for a lookup, picked files included, may reach {limit}. Hand over fewer, or the rest once the queue has been looked up.",
+  "isbnList.fileTooLarge": "This file is too large to be a list of ISBNs.",
+  "isbnList.fileUnreadable": "This file could not be read.",
+
   "file.title": "Add from a file",
   // **The last sentence says what the press does and not only what it refuses.**
   // "Never uploaded" was the whole of it, and it stayed true when a folder pick
@@ -1457,7 +2682,7 @@ export const en = {
   // to the same public catalogues a title search and a scanned barcode reach.
   // The tags are file content rather than a name, which is why they are named.
   "fallback.pace":
-    "The file names, any ISBN a file states, the title and author an audiobook's tags name (or its folder name, where it has none), and the ISBN of any scanned barcode that reached no catalogue are sent to the catalogues Endpaper searches; the files are not. Paced, so that one folder cannot spend a whole library's budget at once. Roughly {minutes} min.",
+    "The file names, any ISBN a file states, the title and author an audiobook's tags name (or its folder name, where it has none), the ISBN of any scanned barcode that reached no catalogue, and any ISBN from a list are sent to the catalogues Endpaper searches; the files are not. Paced, so that one folder cannot spend a whole library's budget at once. Roughly {minutes} min.",
   // **Written to stand alone, because that is how it usually renders.** The bulk
   // keep clears the queue, so nothing is waiting and the paragraph above is off
   // the screen: every fact this press discloses is in this string on its own,
@@ -1468,6 +2693,7 @@ export const en = {
   "fallback.paceAgain":
     "The same file names, audiobook tags and audiobook folder names go to the same catalogues a second time, and the files themselves still do not. Paced the same way. Roughly {minutes} min.",
   "fallback.stop": "Stop looking up",
+  "fallback.progress": "Asked {done} of {total}",
   "fallback.searching": "Asking the catalogues...",
   "fallback.fromTheName": "From the file name",
   "fallback.notInCatalogues":
@@ -1539,6 +2765,11 @@ export const en = {
   // ── Loan due dates ──────────────────────────────────────────────────────
   "loans.dueDate": "Due back",
   "loans.dueOn": "Due {date}",
+  "loans.readingRoom": "Reading room",
+  "loans.readingRoomBackBy": "Reading room, back by {time}",
+  "loans.backBy": "Back by {time}",
+  "loans.readingRoomDue":
+    "Lent for the day in the reading room: due back at closing.",
   "loans.noDueDate": "No date",
   "loans.overdue": "Overdue",
   "loans.overdueSince": "Overdue since {date}",
@@ -1602,13 +2833,245 @@ export const en = {
   "copy.condition.fair": "Fair",
   "copy.condition.poor": "Poor",
   "copy.condition.ex_library": "Ex-library",
+  "copy.condition.damaged": "Damaged",
   "copy.price": "Price paid",
   "copy.priceInvalid": "Write a price like 12.99, or leave it empty.",
   "copy.currency": "Currency",
   "copy.purchasedAt": "Bought on",
   "copy.purchaseSource": "Bought from",
+  "copy.acquisition": "Acquired by",
+  "copy.acquisition.unset": "Not recorded",
+  "copy.acquisition.bought": "Purchase",
+  "copy.acquisition.donated": "Donation",
+  "copy.acquisition.exchanged": "Exchange",
+  "copy.acquisition.deposit": "Deposit",
+  "copy.acquisition.other": "Other",
   "copy.save": "Save copy details",
   "copy.purchaseSourcePlaceholder": "The Oxfam on the high street",
+  "copy.existingNumber": "Existing number",
+  "copy.existingNumberHint":
+    "The number already stamped or written in this copy, if it has one. A scan finds the copy by it.",
+  "copy.existingNumberShape":
+    "Use letters and digits, with a dot, a slash or a hyphen between them.",
+  "copy.existingNumberMisread":
+    "This reads as an accession number, a library card or an ISBN, so a scan would misread it.",
+  "copy.existingNumberTaken": "Another copy already carries this number.",
+
+  // ── Accession numbers ───────────────────────────────────────────────────
+  "accession.label": "Accession number",
+  "accession.pencil": "Pencil it inside the cover until a label is printed.",
+  "accession.assign": "Give accession numbers",
+
+  // ── Printing labels ─────────────────────────────────────────────────────
+  // The print dialog, opened from the library's selection and from one copy.
+  // No plural engine here, so each count rides after a colon or in brackets.
+  "labels.print": "Print labels",
+  "labels.printOne": "Print a label",
+  "labels.title": "Print labels",
+  "labels.kind": "Label",
+  "labels.kind.spine": "Spine label",
+  "labels.kind.item": "Item label with barcode",
+  "labels.scheme": "Classification",
+  "labels.stock": "Label sheet",
+  "labels.stockOption": "{name}: {count} a sheet, {width} by {height} mm",
+  "labels.startAt": "Start at label",
+  "labels.startAtHint":
+    "Counted across from the top left, so a sheet already partly used can go through again.",
+  "labels.startAtOutOfRange": "This sheet holds labels 1 to {count}.",
+  "labels.authorMark": "Author mark under the call number",
+  "labels.callNumber": "Call number above the barcode",
+  "labels.location": "Shelf location",
+  "labels.planning": "Laying out the sheet...",
+  "labels.summary": "Labels to print: {count}. Sheets: {pages}.",
+  "labels.skipped": "Could not be found: {count}.",
+  "labels.refusedTitle": "No label for these ({count})",
+  "labels.refusal.notOwned": "Not owned",
+  "labels.refusal.withdrawn": "Withdrawn",
+  "labels.refusal.lost": "Lost",
+  "labels.refusal.noCallNumber": "No number in this classification",
+  "labels.refusal.noAccession": "No accession number yet",
+  "labels.refusal.doesNotFit": "Too long for this label",
+  "labels.refusal.cannotDraw": "Holds characters the label font cannot print",
+  "labels.assignFailed": "The accession numbers could not be given.",
+  "labels.download": "Download the PDF",
+  "labels.printFailed": "The PDF could not be made.",
+  "labels.planFailed": "The sheet could not be laid out.",
+  "labels.sheetsFailed": "The label sheets could not be loaded.",
+  "labels.tooMany": "Too many requests. Try again in {seconds} seconds.",
+  "labels.profile": "Printer",
+  "labels.noProfile": "No printer profile",
+  "labels.filterLabel": "Labels",
+  "labels.filterAll": "Labels: any",
+  "labels.filterNoSpine": "No spine label yet",
+  "labels.filterNoItem": "No item label yet",
+  "labels.confirmTitle": "Which labels came out of the printer?",
+  "labels.confirmHint":
+    "Untick any that jammed or were not printed. Only the ticked copies are marked.",
+  "labels.printedOne": "{title}, sheet {page}, label {slot}",
+  "labels.markPrinted": "Mark {count} as printed",
+  "labels.markedPrinted": "Marked as printed: {count}.",
+  "labels.notMarked": "Not marked: {count}.",
+  "labels.confirmFailed": "The labels could not be marked as printed.",
+  "labelSetup.title": "Label sheets and printers",
+  "labelSetup.explain":
+    "Sheets of your own beside the built in ones, and how far each printer misses a sheet. Every member who prints labels is offered both.",
+  "labelSetup.stocksTitle": "Label sheets",
+  "labelSetup.stockSummary":
+    "{count} a sheet, {width} by {height} mm, {symbology}",
+  "labelSetup.builtIn": "Built in",
+  "labelSetup.name": "Name",
+  "labelSetup.symbology": "Barcode",
+  "labelSetup.pageWidth": "Page width (mm)",
+  "labelSetup.pageHeight": "Page height (mm)",
+  "labelSetup.columns": "Labels across",
+  "labelSetup.rows": "Labels down",
+  "labelSetup.labelWidth": "Label width (mm)",
+  "labelSetup.labelHeight": "Label height (mm)",
+  "labelSetup.left": "Left margin (mm)",
+  "labelSetup.top": "Top margin (mm)",
+  "labelSetup.pitchAcross": "Pitch across (mm)",
+  "labelSetup.pitchDown": "Pitch down (mm)",
+  "labelSetup.cornerRadius": "Corner radius (mm)",
+  "labelSetup.addStock": "Add sheet",
+  "labelSetup.profilesTitle": "Printer profiles",
+  "labelSetup.profilesExplain":
+    "Print a calibration page, measure how far the outlines sit from the cut labels, and enter that here. Up to 5 mm either way.",
+  "labelSetup.noProfiles": "No printer profile yet.",
+  "labelSetup.profileSummary": "{right} mm right, {down} mm down",
+  "labelSetup.right": "Right (mm)",
+  "labelSetup.down": "Down (mm)",
+  "labelSetup.addProfile": "Add printer",
+  "labelSetup.calibrationTitle": "Calibration page",
+  "labelSetup.calibrationExplain":
+    "One sheet with every label's outline and a cross on each corner. Print it on the sheet itself.",
+  "labelSetup.calibrate": "Download a calibration page",
+  "libraryProfile.title": "Name and opening hours",
+  "libraryProfile.explain":
+    "Anyone who reaches this address can read the name and the hours while library mode is on: the Lectern shows them before anybody signs in.",
+  "libraryProfile.name": "Library name",
+  "libraryProfile.nameHint": "Printed at the top of every library card.",
+  "libraryProfile.timeZone": "Library time zone",
+  "libraryProfile.timeZoneHint":
+    "The hours, due dates and late days are read in this zone. Filled in from the server's; correct it if the library is elsewhere.",
+  "libraryProfile.showHours": "Publish opening hours",
+  "libraryProfile.showHoursHint":
+    "When off, no hours are shown anywhere and saving removes the table. When on, each day takes up to two spans; a day with none is closed.",
+  "libraryProfile.addSpan": "Add a span",
+  "libraryProfile.removeSpan": "Remove this span",
+  "libraryProfile.opens": "Opens",
+  "libraryProfile.closes": "Closes",
+  "libraryProfile.closed": "Closed",
+  "libraryProfile.exceptionsTitle": "Holidays and closures",
+  "libraryProfile.exceptionsExplain":
+    "A date listed here replaces its weekday. Dates more than 400 days past are removed when you save.",
+  "libraryProfile.exceptionDate": "Date",
+  "libraryProfile.addException": "Add a date",
+  "libraryProfile.removeException": "Remove this date",
+  "libraryProfile.preview": "As a Lectern shows it: {line}",
+  "libraryProfile.faultClosesFirst": "A span here closes before it opens.",
+  "libraryProfile.faultOverlap": "Two spans here overlap.",
+  "libraryProfile.faultRepeatedDay": "This date is listed twice.",
+  "libraryProfile.fixMarked": "Correct the marked days to save.",
+  "libraryProfile.refused":
+    "The server refused these hours or this time zone. Reload the page and check them.",
+  "libraryProfile.save": "Save name and hours",
+  // A whole phrase for one, as `public.resultCountOne`: no plural engine here.
+  "libraryProfile.moveOffer":
+    "The library is closed on {count} days ahead. Loans due on them can move to the next open day.",
+  "libraryProfile.moveOfferOne":
+    "The library is closed on one day ahead. Loans due on it can move to the next open day.",
+  "libraryProfile.move": "Move those loans",
+  "libraryProfile.moved": "{count} loans moved to the next open day.",
+  "libraryProfile.movedOne": "One loan moved to the next open day.",
+  "libraryProfile.movedNone": "No loan out was due on those days.",
+  "legal.imprint": "Imprint",
+  "legal.privacy": "Privacy notice",
+  "legal.accessibility": "Accessibility statement",
+  "legal.links": "About this library",
+  "legal.address": "Address",
+  "legal.unwritten": "This page has not been written yet.",
+  "legal.elsewhere": "This page is published at {link}.",
+  "legal.conformanceFull":
+    "This website is fully compliant with the accessibility requirements.",
+  "legal.conformancePartial":
+    "This website is partially compliant with the accessibility requirements.",
+  "legal.conformanceNone":
+    "This website is not compliant with the accessibility requirements.",
+  "legalPages.title": "Legal pages and address",
+  "legalPages.explain":
+    "Anyone can read these while library mode is on: the public catalogue, the sign in, join and password reset pages and the Lectern link to them. Write a page here, or give the address where the library already publishes it. A page with neither is not linked.",
+  "legalPages.address": "Postal address",
+  "legalPages.addressHint": "One line of the address to a line.",
+  "legalPages.text": "Text",
+  "legalPages.textHint":
+    "Plain text or markdown: a heading starts with #, a list item with a hyphen; **bold** and [words](https://...) work too.",
+  "legalPages.link": "Or the address where it is published",
+  "legalPages.linkHint":
+    "Starts with http:// or https://. Where given, the link goes there rather than to the text.",
+  "legalPages.conformance": "Conformance status",
+  "legalPages.conformanceUnset": "Not stated",
+  "legalPages.conformanceFull": "Fully compliant",
+  "legalPages.conformancePartial": "Partially compliant",
+  "legalPages.conformanceNone": "Not compliant",
+  "legalPages.conformanceMissing":
+    "A published accessibility statement must state its conformance status. Choose one once an audit or a self assessment says which.",
+  "legalPages.refused":
+    "The server refused these pages. A link must start with http:// or https://.",
+  "legalPages.save": "Save legal pages",
+  "openingHours.openToday": "Open today {spans}",
+  "openingHours.closedToday": "Closed today",
+  "openingHours.span": "{opens} to {closes}",
+
+  // ── The Lectern's welcome screen ────────────────────────────────────────
+  "settings.welcome.title": "Welcome screen",
+  "settings.welcome.summary":
+    "What a Lectern shows while nobody is using it: up to five pictures, or a pattern with the time.",
+  "welcome.prompt": "Search the catalogue",
+  "welcomeSettings.public":
+    "Anyone who can reach this address can see these pictures, the library's name and today's opening hours.",
+  "welcomeSettings.imagesTitle": "Pictures",
+  "welcomeSettings.imagesExplain":
+    "Up to five, shown in this order. Drag one to move it.",
+  "welcomeSettings.add": "Add a picture",
+  "welcomeSettings.full":
+    "Five pictures is the most the screen shows. Delete one to add another.",
+  "welcomeSettings.reading": "Preparing the picture...",
+  "welcomeSettings.unreadable":
+    "This browser cannot read that picture. Save it as a JPEG or PNG and pick it again.",
+  "welcomeSettings.tooLarge":
+    "That picture is too large to send, even made smaller. Save it at a smaller size and pick it again, or pick another.",
+  "welcomeSettings.picture": "Picture {number}",
+  "welcomeSettings.editFraming": "Frame picture {number}",
+  "welcomeSettings.moveUp": "Move picture {number} up",
+  "welcomeSettings.moveDown": "Move picture {number} down",
+  "welcomeSettings.delete": "Delete picture {number}",
+  "welcomeSettings.deleteConfirm":
+    "Delete picture {number}? It leaves the welcome screen at once and cannot be undone.",
+  "welcomeSettings.fit.fill": "Fill",
+  "welcomeSettings.fit.fit": "Fit",
+  "welcomeSettings.fit.stretch": "Stretch",
+  "welcomeSettings.fitLabel": "How the picture meets the screen",
+  "welcomeSettings.fitHint.fill":
+    "Covers the screen. Tap or drag on either frame to choose the point that stays in view; the arrow keys move it too.",
+  "welcomeSettings.fitHint.fit":
+    "Shows the whole picture, with the pattern beside it where the shapes differ.",
+  "welcomeSettings.fitHint.stretch":
+    "Shows the whole picture across the whole screen, out of proportion where the shapes differ.",
+  "welcomeSettings.zoom": "Zoom",
+  "welcomeSettings.editorTitle": "Framing",
+  "welcomeSettings.wide": "On a wide screen",
+  "welcomeSettings.tall": "On a portrait screen",
+  "welcomeSettings.screenTitle": "On the screen",
+  "welcomeSettings.showName": "The library's name",
+  "welcomeSettings.showHours": "Today's opening hours",
+  "welcomeSettings.showPrompt": "The invitation to search the catalogue",
+  "welcomeSettings.profileHint":
+    "The name and the hours are set under Your library.",
+  "welcomeSettings.interval": "Seconds each picture stays",
+  "welcomeSettings.intervalHint":
+    "Between 15 and 600. A single picture stays until somebody touches the screen.",
+  "welcomeSettings.pattern": "Pattern without a picture",
+  "welcomeSettings.preview": "Preview",
 
   // ── More than one copy of the same book ─────────────────────────────────
   "copies.title": "Copies",
@@ -1626,6 +3089,23 @@ export const en = {
   "copies.addFailed": "That copy could not be added.",
   "copies.loadFailed": "The other copies of this book could not be loaded.",
   "copies.badge": "{count} copies",
+
+  // ── Further images of this copy ─────────────────────────────────────────
+  // The images panel on the book page, beside the files.
+  "coverImages.title": "More images",
+  "coverImages.hint":
+    "The back, the spine, a dust jacket: images of this copy kept beside the cover the shelf shows.",
+  "coverImages.alt": "Image {number} of {title}",
+  "coverImages.add": "Add an image",
+  "coverImages.adding": "Adding...",
+  "coverImages.shelve": "Show on the shelf",
+  "coverImages.shelveFor": "Show image {number} on the shelf",
+  "coverImages.remove": "Remove",
+  "coverImages.removeFor": "Remove image {number}",
+  "coverImages.removeConfirm":
+    "Remove this image? Nothing brings an uploaded image back.",
+  "coverImages.loadFailed": "This copy's images could not be loaded.",
+  "coverImages.failed": "The images could not be changed.",
 
   // ── Where this copy's files are, and a file held in another format ──────
   // The Files panel on the book page and the copy offer on the scan queue.
@@ -1654,11 +3134,11 @@ export const en = {
     "The files saved from this folder could not all be checked or marked. What was already done is kept.",
   "rapid.heldInAnotherFormat":
     "Already in the library in another format, so the file was not attached to it.",
-  // **True of both cases the server answers alike**: a tie between Books
-  // outside one copy group, and a holder hidden from this member. It names
-  // neither, so this sentence cannot either.
+  // A tie between Books outside one instance: the server names neither, so
+  // this sentence cannot either. A Book this member cannot see refuses
+  // nothing, so it is never the reason.
   "rapid.heldUnnamed":
-    "Already in the catalogue as more than one book, or as one you cannot see, so it was not added.",
+    "Already in the catalogue as more than one book, so it was not added.",
   "rapid.recordDiffers":
     "The catalogue lists this ISBN under another title, which may be a different book, so it is kept as the file describes it.",
   "rapid.keptTheFile": "Kept as the file describes it.",
@@ -1677,7 +3157,15 @@ export const en = {
   "lending.in_use": "Using it myself right now",
   "lending.never": "Never lent",
   "lending.neverWarning": "This book is marked as never lent.",
+  "lending.reservedWarning":
+    "This book stands on a reserved shelf and is not for loan.",
   "lending.lendAnyway": "Lend it anyway",
+  "lending.approvalWarning":
+    "This copy is lent only with an admin's approval. Lending it sends a request to an admin, and once they approve, the copy is put aside for collection at the desk.",
+  "lending.refusedNotForLoan":
+    'This book is not for loan. To lend it all the same, tick "Lend it anyway" and lend it again.',
+  "lending.refusedAlreadyRequested":
+    "You have already asked an admin to lend this copy, and the request is waiting for an answer.",
   // Access requests: an ebook, or an audiobook carrying a digital reference, is
   // requested and granted rather than lent.
   "access.title": "Access to this copy",
@@ -1733,6 +3221,11 @@ export const en = {
     "{count} rows are marked as deleted in this file's {column} column and will not be imported.",
   "import.excludedNoColumn":
     "No column in this file marks a row as deleted, so every row is on its way.",
+  // A whole phrase for one, as `public.resultCountOne`: no plural engine here.
+  "import.descriptionsWithheld":
+    "{count} descriptions were left as they were: each belongs to a private copy of yours whose description is shared with copies other members can see. Change them from a public copy, where there is one.",
+  "import.descriptionsWithheldOne":
+    "1 description was left as it was: it belongs to a private copy of yours whose description is shared with copies other members can see. Change it from a public copy, where there is one.",
   "import.excludedResult":
     "{count} rows were marked as deleted in this file and were not imported.",
   "import.readAs": "Read as a {service} export.",
@@ -1754,8 +3247,6 @@ export const en = {
     "{total} records in the file, {readable} this app can store.",
   "marc.alreadyHeld":
     "{count} are already on this shelf and will be filled in rather than added.",
-  "marc.blocked":
-    "{count} carry an ISBN that belongs to a book this account cannot see, and will be left alone.",
   "marc.inTrash":
     "{count} carry an ISBN that only a book in the trash holds, and will be left alone until it is put back, or deleted for good by the member who added it, or by an admin if nobody did.",
   "marc.ambiguous":
@@ -1768,7 +3259,7 @@ export const en = {
   "marc.confirmMatchedOnly": "Fill in {count} records already here",
   "marc.result": "{rowsRead} records read, {matched} matched, {created} added.",
   "marc.resultSkipped":
-    "{count} records were left out: no title, or an ISBN that belongs to a book this account cannot see.",
+    "{count} records were left out because they have no title.",
   "marc.resultInTrash":
     "{count} records carry an ISBN that only a book in the trash holds, and nothing was written for them. Put it back, or have the member who added it, or an admin if nobody did, delete it for good, and import again:",
   "marc.resultAmbiguous":
@@ -1817,8 +3308,7 @@ export const en = {
   "calibre.filesLeft":
     "Files whose location another book in your library already holds, so they were left there: {count}.",
   // `rapid.heldUnnamed` says why it names neither case.
-  "calibre.heldUnnamed":
-    "already in the catalogue as more than one book, or as one you cannot see",
+  "calibre.heldUnnamed": "already in the catalogue as more than one book",
   "calibre.failureNotADatabase": "That file is not a SQLite database.",
   "calibre.failureDamaged":
     "That copy is damaged. A copy taken while the library was being written to looks like this: take another one.",
@@ -2078,6 +3568,10 @@ export const en = {
   "error.sessionEnded.message":
     "The sign-in portal ended this session, and reloading did not bring it back. Sign in again to carry on.",
   "error.sessionEnded.action": "Sign in again",
+  "error.unloaded.code": "Not loaded",
+  "error.unloaded.title": "This screen did not load",
+  "error.unloaded.message":
+    "The connection dropped, or Endpaper was updated after this tab opened. Reloading fetches the current version.",
   "error.backToLibrary": "Back to the library",
   "error.reload": "Reload the page",
 
@@ -2088,12 +3582,14 @@ export const en = {
   "public.title": "Catalogue",
   "public.skipToContent": "Skip to the catalogue",
   "public.signIn": "Sign in",
+  "public.setUpDevice": "Set up this device",
   "public.search": "Search this catalogue...",
   "public.searchLabel": "Search this catalogue",
   "public.resultCount": "{count} books",
   "public.resultCountOne": "1 book",
   "public.noResults": "Nothing found",
-  "public.noResultsHint": "Try fewer words, or a different spelling.",
+  "public.noResultsHint":
+    "Try fewer words, a different spelling, or fewer filters.",
   "public.emptyHint": "This catalogue has nothing in it yet.",
   "public.loadMore": "Show more",
   "public.backToCatalogue": "Back to the catalogue",
@@ -2107,6 +3603,37 @@ export const en = {
   "public.fact.pages": "Pages",
   "public.fact.format": "Format",
   "public.fact.series": "Series",
+  "public.fact.location": "Location",
+  "public.availability.on_shelf": "On the shelf",
+  "public.availability.on_loan": "On loan",
+  "public.availability.not_for_loan": "Not for loan",
+  "public.request.ask": "Ask for it at the desk",
+  "public.request.joinQueue": "Join the queue",
+  "public.request.asked":
+    "Asked for. It will be put aside for you at the desk.",
+  "public.request.askedReadingRoom":
+    "Asked for. A copy will be put aside for you at the desk, to read in the reading room on the day it is collected.",
+  "public.request.queued":
+    "Every copy is out. You are number {position} in line, and a copy is put aside for you at the desk when one comes back.",
+  "public.request.leftQueue": "You have left the queue.",
+  "public.request.withdraw": "Withdraw the request",
+  "public.request.withdrawn": "Withdrawn. The copy is back for others.",
+  "public.request.withdrawnUnknown": "Your request is withdrawn.",
+  "public.request.refused.card_expired":
+    "Your library card has expired. Please see the desk.",
+  "public.request.refused.fee_blocked":
+    "There are fees to settle on your card. Please see the desk.",
+  "public.request.refused.request_limit":
+    "You have reached your limit. Please see the desk.",
+  "public.request.refused.already_requested":
+    "You have already asked for this title.",
+  "public.request.refused.already_has_it": "You have this title out already.",
+  "public.request.refused.not_holdable":
+    "This title is not lent, so it cannot be asked for.",
+  "public.request.refused.no_copy_in":
+    "No copy of this title can be put aside just now.",
+  "public.request.refused.other":
+    "The request did not go through. Please try again.",
   "origin.label": "Record source",
   "origin.unknown": "Unknown",
   "origin.manual": "Typed by hand",
@@ -2116,6 +3643,9 @@ export const en = {
   "origin.opds_import": "Library server import",
   "origin.calibre_import": "Calibre library import",
   "origin.store_import": "Store or device import",
+  "origin.typed_catalogue": "A catalogue this library added",
+  "origin.typed_catalogue_removed":
+    "A catalogue this library added and has since removed",
   "origin.modified.label": "Changed here",
   "origin.modified.yes": "Yes, since it arrived",
   "origin.modified.no": "No",
@@ -2130,6 +3660,113 @@ export const en = {
   "providers.moveUp": "Move {name} up",
   "providers.moveDown": "Move {name} down",
   "providers.moved": "{name} moved to position {position} of {total}.",
+  "providers.test": "Test",
+  "providers.testLabel": "Test {name}",
+  "providers.testing": "Testing",
+  "providers.testFailed": "The test could not be run.",
+  "providers.disposition.answered": "Answered: it holds ISBN {isbn}.",
+  "providers.disposition.answered_nothing":
+    "Replied, with no record for ISBN {isbn}.",
+  "providers.disposition.refused":
+    "Refused: it replied with an error when asked about ISBN {isbn}.",
+  "providers.disposition.unreachable":
+    "Unreachable: no reply in time when asked about ISBN {isbn}.",
+  "providers.fork.bound": "Each request to it waits up to {timeout} seconds.",
+  "providers.fork.edited": "Changed by this library.",
+  "providers.fork.shipped": "As shipped: {timeout} seconds.",
+  "providers.fork.noShipped": "This release ships no bound for it.",
+  "providers.fork.measured":
+    "Measured: nine lookups in ten answered within {p90} seconds.",
+  "providers.fork.notMeasured": "Its lookup time was not measured.",
+  "providers.fork.label": "Timeout for {name}, in seconds, at most {ceiling}",
+  "providers.fork.save": "Set timeout",
+  "providers.fork.saveLabel": "Set the timeout for {name}",
+  "providers.fork.revert": "Back to shipped",
+  "providers.fork.revertLabel": "Put {name} back on its shipped timeout",
+  "providers.fork.failed": "The timeout could not be changed.",
+  "providers.fork.notMeasuredList":
+    "This list is no longer the one shipped, so the advice above about order and timing was not measured for it.",
+  "providers.fork.reset": "Back to the measured default",
+  "providers.fork.resetConfirm":
+    "Go back to the shipped order and switches, and drop every timeout this library set? Picked catalogues stay as they are.",
+  "providers.history.title": "Changes to this configuration",
+  "providers.history.empty": "Nothing has been changed yet.",
+  "providers.history.failed": "The history could not be loaded.",
+  "providers.history.forked":
+    "{actor} set the timeout of {name} to {after} seconds.",
+  "providers.history.fork_edited":
+    "{actor} changed the timeout of {name} from {before} to {after} seconds.",
+  "providers.history.fork_reverted":
+    "{actor} put {name} back on its shipped timeout.",
+  "providers.history.list_reset":
+    "{actor} went back to the measured default list.",
+  "providers.history.plan_changed":
+    "{actor} changed the order or the switches of the list.",
+  "providers.history.picked": "{actor} picked {name}.",
+  "providers.history.dropped": "{actor} dropped {name}.",
+  "providers.history.added": "{actor} added the catalogue {name}.",
+  "providers.history.removed": "{actor} removed the catalogue {name}.",
+  "providers.history.enabled": "{actor} switched {name} on.",
+  "providers.history.disabled": "{actor} switched {name} off.",
+  "providers.history.restored":
+    "{actor} restored the catalogue configuration from a backup.",
+  "providers.history.unknown":
+    "{actor} made a change this version cannot describe.",
+  "registry.title": "More catalogues",
+  "registry.hint":
+    "National and union catalogues this release ships, each checked answering on the date shown. A picked one is asked last: when a book is looked up by its ISBN and no other catalogue answered.",
+  "registry.aged":
+    "This list was checked on {date} and is due for a recheck, so an entry may no longer answer.",
+  "registry.evidence": "{country}, {host}. Checked on {date}: {answer}",
+  "catalogues.added.title": "Catalogues added by address",
+  "catalogues.added.hint":
+    "A catalogue this release does not ship, typed in by its address. It is asked only when a book is looked up by its ISBN, and only at a public internet address.",
+  "catalogues.added.empty": "No catalogue has been added.",
+  "catalogues.added.failed": "The added catalogues could not be loaded.",
+  "catalogues.added.summary": "{protocol} at {address}. Added on {date}.",
+  "catalogues.added.remove": "Remove",
+  "catalogues.added.removeLabel": "Remove {name}",
+  "catalogues.added.removeConfirm":
+    "Remove {name}? It is no longer asked, and the change history keeps its settings.",
+  "catalogues.added.addTitle": "Add a catalogue",
+  "catalogues.added.label": "Name",
+  "catalogues.added.address": "Address",
+  "catalogues.added.protocol": "Protocol",
+  "catalogues.added.reader": "Record format",
+  "catalogues.added.reader.marc_plain": "MARC 21",
+  "catalogues.added.reader.marc_gnd": "MARC 21 with GND authority links",
+  "catalogues.added.reader.dublin_core_bare": "Dublin Core",
+  "catalogues.added.reader.unimarc": "UNIMARC",
+  "catalogues.added.isbnIndex": "ISBN index",
+  "catalogues.added.timeout": "Timeout in seconds",
+  "catalogues.added.lookupRecords": "Records read from one answer",
+  "catalogues.added.retriesAsIsbn10":
+    "Ask again with the ten digit ISBN when the thirteen digit one finds nothing",
+  "catalogues.added.sruVersion": "SRU version",
+  "catalogues.added.queryLanguage": "Query language",
+  "catalogues.added.recordSchema": "Record schema",
+  "catalogues.added.recordCharset": "Character set",
+  "catalogues.added.add": "Add catalogue",
+  "catalogues.added.adding": "Checking the address...",
+  "catalogues.added.addFailed": "The catalogue could not be added.",
+  "catalogues.added.refused.unparseable":
+    "That address does not read as one host.",
+  "catalogues.added.refused.scheme":
+    "A catalogue address starts with http:// or https://.",
+  "catalogues.added.refused.credentials":
+    "A catalogue address carries no user name or password.",
+  "catalogues.added.refused.query":
+    "A catalogue address carries no query or fragment; the ISBN index says what to ask.",
+  "catalogues.added.refused.port":
+    "That port is not one this server connects to: 80, 443, 210, or 1024 and above.",
+  "catalogues.added.refused.z3950_unmeasured":
+    "This build does not offer Z39.50 catalogues added by address yet.",
+  "catalogues.added.refused.not_public":
+    "That host answers at an address this server will not connect to. Every address it answers at must be a public internet address.",
+  "catalogues.added.refused.unresolvable": "Nobody answers for that host name.",
+  "catalogues.added.refused.row":
+    "These settings do not make a catalogue this server can ask. Check the ISBN index, the SRU version and the record schema.",
+  "catalogues.added.refused.other": "The server refused these settings.",
   "providers.name.open_library": "Open Library",
   "providers.name.google_books": "Google Books",
   "providers.name.dnb": "German National Library",
@@ -2148,6 +3785,10 @@ export const en = {
   "providers.name.sbn": "Italian National Library Service",
   "providers.name.porbase": "PORBASE",
   "providers.name.oszk": "National Széchényi Library",
+  "providers.name.snk": "Slovak National Library",
+  "providers.name.nls": "National Library of Scotland",
+  "providers.name.nli": "National Library of Israel",
+  "providers.name.csic": "CSIC Library Network",
   "providers.name.bnf": "National Library of France",
   "providers.name.loc": "Library of Congress",
   "providers.status.needsKey":
@@ -2186,6 +3827,27 @@ export const en = {
   // not given a paragraph about something it does not have.
   "providers.slowLegend":
     "A catalogue marked slow cannot answer a title search inside the deadline the quick search allows, so it is left out of that one and asked only when somebody asks for it. It answers a scan exactly as the others do.",
+  // How each catalogue is asked, for a policy about which catalogues may
+  // receive readers' queries. Protocol and schema names are technical terms and
+  // stay as they are in both catalogues.
+  "providers.how.sru": "SRU {version}",
+  "providers.how.z3950": "Z39.50",
+  "providers.how.bespoke": "Its own JSON API",
+  "providers.how.schema": "Record schema: {schema}",
+  "providers.how.noSchema": "No record schema named",
+  "providers.how.encrypted": "Encrypted",
+  "providers.how.unencrypted": "Not encrypted",
+  "providers.how.apiKey": "Needs an API key",
+  "providers.how.login": "Needs a login",
+  "providers.how.supplies": "Supplies {schemes}",
+  "providers.scheme.ddc": "Dewey",
+  "providers.scheme.lcc": "Library of Congress Classification",
+  "providers.scheme.gnd": "GND",
+  "providers.scheme.lcsh": "Library of Congress Subject Headings",
+  "providers.confirm.lastSupplier":
+    "Of the catalogues that can answer, only {name} supplies {schemes}. Books looked up from now on will not get them. Switch it off?",
+  "providers.confirm.allOff":
+    "After this, no catalogue that can answer is left switched on, so looking up a book will find nothing and every book is catalogued by hand. Switch it off?",
   // ── Highlights: marked on a reading device, imported from KOReader ──────
   "highlights.title": "Highlights",
   "highlights.private": "Only visible to me",
@@ -2215,6 +3877,608 @@ export const en = {
     "It records no fingerprint of its book, so it cannot be matched.",
   "highlights.outcomeEmpty": "It holds no highlights.",
   "highlights.outcomeFailed": "The import of this file failed.",
+  "harvest.title": "Harvest another catalogue",
+  "harvest.explain":
+    "Reads the records of another library system over OAI-PMH into this catalogue. A harvested book belongs to nobody and is always public, and its subject headings arrive unconfirmed, as suggestions.",
+  "harvest.switchLabel": "Harvest from the repository below",
+  "harvest.switchHint":
+    "Turning it off stops the next harvest. Books already harvested stay.",
+  "harvest.needsAddress": "Enter the repository address below first.",
+  "harvest.addressLabel": "Repository address",
+  "harvest.addressHint":
+    "This is the one setting that makes the server connect to an address somebody typed. It may be on your own network, over http or https, with no username, password, query or fragment.",
+  "harvest.addressSave": "Save address",
+  "libraryCard.title": "Library cards",
+  "libraryCard.explain":
+    "A card carries the library's name, the patron's name and the card number as a barcode, and nothing else about the patron. Cards are printed from the patron register.",
+  "libraryCard.validUntil": "Print the registration's end date",
+  "libraryCard.validUntilHint":
+    "Only on the cards of patrons registered until a date. A card is kept past a renewal, and a printed date then reads as lapsed.",
+  "libraryAddress.title": "Library web address",
+  "libraryAddress.explain":
+    "The address patrons reach this library at, such as https://library.example.org. A patron's invite mail and slip carry a link built from it. Left empty, they carry the code alone.",
+  "libraryAddress.label": "Web address",
+  "libraryAddress.hint":
+    "An https address with no username, password, query or fragment.",
+  "libraryAddress.save": "Save address",
+  "lcp.title": "Readium LCP",
+  "lcp.experimental":
+    "Experimental: verified against the test profile only. Works with a Readium LCP server; not certified.",
+  "lcp.explain":
+    "The library's own License Server and Status Server, which issue and track a licence for each lent ebook. LCP stays off until every setting is filled.",
+  "lcp.version": "Server version",
+  "lcp.versionChoose": "Choose a version",
+  "lcp.versionV1": "v1: a License Server beside a Status Server",
+  "lcp.versionV2": "v2: one server answering both",
+  "lcp.licenseServer": "License Server address",
+  "lcp.statusServer": "Status Server address",
+  "lcp.statusServerV2": "A v2 server answers status at its own address.",
+  "lcp.addressHint":
+    "An http or https address with no username, query or fragment. It may be on your own network. Over http the password travels unencrypted, so use https unless the server is on this machine or a network you trust.",
+  "lcp.username": "Username",
+  "lcp.password": "Password",
+  "lcp.passwordStored":
+    "A password is stored and never shown. Leave the field empty to keep it.",
+  "lcp.passwordNone": "No password is stored.",
+  "lcp.passwordPlaceholder": "Enter the password",
+  "lcp.passwordShow": "Show the LCP password",
+  "lcp.passwordHide": "Hide the LCP password",
+  "lcp.passwordSave": "Save the password",
+  "lcp.passwordRemove": "Remove the stored password",
+  "lcp.provider": "Provider URI",
+  "lcp.providerHint":
+    "An absolute URI naming the library as the provider, such as https://library.example.org.",
+  "lcp.save": "Save LCP settings",
+  "lcp.configured": "Configured: every setting is filled.",
+  "lcp.notConfigured":
+    "Not configured: LCP stays off until every setting is filled.",
+  "lcp.test": "Test the servers",
+  "lcp.outcome.answered": "Every server answered.",
+  "lcp.outcome.refused": "A server refused the username or password.",
+  "lcp.outcome.unreachable": "A server could not be reached.",
+  "lcp.outcome.unexpected": "A server answered something Endpaper cannot read.",
+  "origin.oai_harvest": "OAI-PMH harvest",
+  "harvestRun.title": "Harvest now",
+  "harvestRun.explain":
+    "Reads the repository above and shows what a harvest would add and fill in. Nothing is written until you confirm.",
+  "harvestRun.setLabel": "Set (optional)",
+  "harvestRun.setHint":
+    "Harvest only this set, spelled as the repository names it. Leave it empty for the whole repository.",
+  "harvestRun.read": "Read the repository",
+  "harvestRun.reading": "Reading the repository...",
+  "harvestRun.repository": "Repository: {name}",
+  "harvestRun.previewTitle":
+    "{seen} records read, {readable} this app can store.",
+  "harvestRun.wouldAdd": "{count} are new here and will be added.",
+  "harvestRun.deleted":
+    "{count} records are marked deleted by the repository. No book is removed for them.",
+  "harvestRun.headingsPreview":
+    "The records listed below carry {count} headings and shelf notations. A harvest writes none of them. It suggests them on the books it creates from these records, and on books an earlier harvest created from the same records, for an admin to confirm or discard there. A book found by ISBN, or by author and title, gets no suggestions.",
+  "harvestRun.addedBooks": "Show the books this harvest added",
+  "harvestRun.readDublinCore":
+    "Read as Dublin Core, because the repository offers no MARCXML this app can ask for. Dublin Core carries less: no headings or shelf notations, no series, and no roles for the people it names, so the books it adds are thinner.",
+  "harvestRun.truncatedPreview":
+    "The run stopped before the end of the repository, at a limit or because the repository was busy, so these counts cover only part of it. Once this is harvested, the next run can carry on from where it stopped.",
+  "harvestRun.confirm": "Harvest {count} records",
+  "harvestRun.importing": "Harvesting...",
+  "harvestRun.resultHeadings":
+    "Headings and shelf notations suggested, waiting on their books for an admin to confirm or discard: {count}.",
+  "harvestRun.truncatedResult":
+    "The harvest stopped before the end of the repository, at a limit or because the repository was busy. What was read is kept, and the next run can carry on from where this one stopped.",
+  "harvestRun.off":
+    "The harvester is off, or no repository address is stored. Turn it on and save the address above.",
+  "harvestRun.running":
+    "A harvest is already running. Wait until it finishes, then try again.",
+  "harvestRun.lostRace":
+    "Another change to the same books met this harvest, and nothing was harvested. Harvest again.",
+  "harvestRun.resumable":
+    "The harvest of {date} stopped before the end of the repository, after reading {count} records in that run. The next run can carry on from where it stopped.",
+  "harvestRun.resumableSet":
+    "It read the set {set}, and carrying on reads that set too.",
+  "harvestRun.carryOn": "Carry on from where it stopped",
+  "harvestRun.notResumable":
+    "That run can no longer be carried on: the repository has been harvested since, or the run was not cut short. Nothing was harvested.",
+  "harvestRun.repositoryChanged":
+    "The stored repository is not the one this page read, and nothing was harvested. Read the repository again.",
+  // ── The circulation desk ────────────────────────────────────────────────
+  "desk.title": "Circulation desk",
+  "desk.mode.return": "Return",
+  "desk.mode.renew": "Renew",
+  "desk.mode.checkout": "Check out",
+  "desk.code": "Accession number or ISBN",
+  "desk.card": "Library card",
+  "desk.cardHeld": "Card ending {last}",
+  "desk.cameraOn": "Use the camera",
+  "desk.cameraOff": "Close the camera",
+  "desk.done": "Done.",
+  "desk.found": "Found. The copy is back on the shelf.",
+  "desk.held":
+    "Put the copy aside for collection: held for {surname}, {initial}.",
+  "desk.heldOneName": "Put the copy aside for collection: held for {surname}.",
+  "desk.heldReadingRoom":
+    "It is to be read in the reading room: lent for the day once collected.",
+  "desk.requested":
+    "Sent to an admin for approval. Once they approve, the copy is put aside for collection.",
+  "desk.choose": "This code names several copies. Pick the one in hand.",
+  "desk.pick": "This one",
+  "desk.in": "On the shelf",
+  "desk.out": "Out",
+  "desk.overdue": "Overdue",
+  "desk.failed": "The desk could not do that. Try again.",
+  "desk.lendAnyway": "Lend it anyway",
+  "desk.askAnAdmin": "Ask an admin to lend past the loan limit.",
+  "desk.refused.notOut": "This copy is not out.",
+  "desk.refused.loanLimit":
+    "This card holds as many loans as the loan rule allows.",
+  "desk.refused.cardWithdrawn":
+    "This card was replaced: keep it and ask for the current one.",
+  "desk.refused.renewalsExhausted":
+    "This loan has been renewed as often as the loan rule allows.",
+  "desk.refused.readingRoom":
+    "A reading room loan is for the day and is not renewed.",
+  "desk.refused.claimedReturned":
+    "This loan is claimed returned: withdraw the claim before renewing it.",
+  "desk.refused.wanted":
+    "Somebody is waiting for this title, so this loan cannot be renewed.",
+  "desk.refused.noLoanPeriod":
+    "The loan rule sets no loan period, so there is nothing to renew.",
+  "desk.refused.notLendable": "This copy is not for loan.",
+  "desk.refused.reservedAtAStation":
+    "This copy is on a reserved shelf and is not lent at a station.",
+  "desk.refused.restricted":
+    "This copy is on a restricted shelf and is not lent.",
+  "desk.refused.approvalAtAStation":
+    "This copy is lent only with an admin's approval and not at a station.",
+  "desk.refused.digitalCopy": "A digital copy is not lent at the desk.",
+  "desk.refused.alreadyOut":
+    "This copy is still on loan. Return it before lending it again.",
+  "desk.refused.heldForAnother": "This copy is set aside for another reader.",
+  "desk.refused.alreadyRequested":
+    "A request to lend this copy is already waiting for an admin.",
+  "desk.refused.notFound":
+    "Nothing on the shelf carries that code, or no patron carries that card.",
+  "desk.refused.unreadable":
+    "That code is no accession number, ISBN or existing number a copy could carry.",
+  "desk.refused.cardHere": "That is a library card.",
+  "desk.refused.cardFirst": "Scan the card first.",
+  "desk.refused.notYours": "You may renew only a loan made to you.",
+  "desk.refused.renewedJustNow":
+    "This loan was renewed a moment ago, so it was not renewed again.",
+  "desk.refused.feesDue":
+    "This card owes fees at the library's limit. Lend anyway only after asking about them.",
+  "desk.fees.due": "Fees due",
+  "desk.fees.open": "Pay fees",
+  "desk.fees.panel": "Payment",
+  "desk.fees.loading": "Loading the bill.",
+  "desk.fees.failed": "The payment could not be taken. Try again.",
+  "desk.fees.billFailed": "The bill could not be read. Try again.",
+  "desk.fees.owed": "Owed: {amount}",
+  "desk.fees.amount": "Amount paid",
+  "desk.fees.method": "Paid by",
+  "desk.fees.method.cash": "Cash",
+  "desk.fees.method.card": "Card",
+  "desk.fees.method.transfer": "Bank transfer",
+  "desk.fees.method.other": "Other",
+  "desk.fees.invalidAmount":
+    "Type an amount above zero, with no more decimals than the currency has.",
+  "desk.fees.pay": "Take payment",
+  "desk.fees.cancel": "Cancel",
+  "desk.pickups": "Pickups",
+  "desk.pickupsWaiting": "Pickups: {count} waiting",
+  "pickups.title": "Pickups",
+  "pickups.backToDesk": "Back to the desk",
+  "pickups.tab.toFetch": "To fetch",
+  "pickups.tab.onTheCounter": "On the counter",
+  "pickups.tab.toPutBack": "To put back",
+  "pickups.tab.toFill": "To fill",
+  "pickups.tabCount": "{label} ({count})",
+  "pickups.sort.label": "Order",
+  "pickups.sort.shelf": "By shelf",
+  "pickups.sort.surname": "By surname",
+  "pickups.empty.toFetch": "Nothing to fetch.",
+  "pickups.empty.onTheCounter": "Nothing waits on the counter.",
+  "pickups.empty.toPutBack": "Nothing to put back.",
+  "pickups.empty.toFill": "Nothing to fill.",
+  "pickups.fillLoadFailed": "Could not load the titles to fill.",
+  "pickups.inLineSince": "In line since {date}",
+  "pickups.loadFailed": "Could not load the pickups.",
+  "pickups.actionFailed": "That did not go through. Try again.",
+  "pickups.beingFetched": "Being fetched",
+  "pickups.noShelf": "No shelf recorded",
+  "pickups.accession": "No. {accession}",
+  "pickups.card": "Card {card}",
+  "pickups.cardEnding": "Card ending {digits}",
+  "pickups.readyUntil": "Ready until {date}",
+  "pickups.requestedOn": "Asked for on {date}",
+  "pickups.verb.fetch": "Fetch",
+  "pickups.verb.ready": "Ready",
+  "pickups.verb.notFound": "Not found",
+  "pickups.verb.cancel": "Cancel",
+  "pickups.verb.putBack": "Put back",
+  "pickups.verb.fill": "Fill",
+  "pickups.passedOn": "Not found. Another copy is in, and is now to fetch.",
+  "pickups.nothingElseIn": "Not found, and no other copy is in.",
+  "pickups.refused.notToFetch":
+    "Somebody is fetching this copy already, or it is no longer to fetch.",
+  "pickups.refused.notLive": "This pickup is already closed.",
+  "pickups.refused.nothingToPutBack": "This copy has nothing to put back.",
+  "pickups.refused.nothingIn": "No copy of this title is in any more.",
+  "scanModes.label": "What a scan does here",
+  "scanModes.acquire": "Acquire",
+  "scanModes.circulate": "Desk",
+  "scanModes.maintain": "Maintain",
+  "scanModes.hint.acquire": "Scanning adds to the catalogue.",
+  "scanModes.hint.circulate": "Scanning lends and returns.",
+  "scanModes.hint.maintain": "Scanning opens the record.",
+  "scanModes.stocktake": "Stocktake",
+  "scanModes.hint.stocktake": "Scanning checks what stands on a shelf.",
+  "stocktake.title": "Stocktake",
+  "stocktake.location": "Shelf to check",
+  "stocktake.chooseLocation": "Choose a shelf",
+  "stocktake.locations": "Locations",
+  "stocktake.collections": "Collections",
+  "stocktake.unnamedCollection": "Collection (no longer shown)",
+  "stocktake.collectionNamed": "{name} (collection)",
+  "stocktake.markedReserved": "{name} (not for loan)",
+  "stocktake.markedRestricted": "{name} (admins only)",
+  "stocktake.markedBoth": "{name} (not for loan, admins only)",
+  "stocktake.noLocations":
+    "No copy has a shelf or a collection yet, so there is nothing to check.",
+  "stocktake.start": "Start checking",
+  "stocktake.startFailed": "The stocktake could not be started. Try again.",
+  "stocktake.carryOn": "Carry on checking",
+  "stocktake.openEntry": "{location}, started {date}",
+  "stocktake.checking": "Checking {location}",
+  "stocktake.checked": "{location}, checked on {date}",
+  "stocktake.loadFailed": "The stocktake could not be loaded.",
+  "stocktake.scanned": "Scanned: {count}",
+  "stocktake.waiting": "Not sent yet: {count}",
+  "stocktake.sendFailed":
+    "The last scans could not be sent. This device keeps them until they are.",
+  "stocktake.refused.closed":
+    "This walk was closed on another device. Scans not recorded: {count}.",
+  "stocktake.refused.full":
+    "This walk takes no more scans: it holds as many as one walk may. Scans not recorded: {count}. Close it, and check the rest of the shelf in a new walk.",
+  "stocktake.refused.gone":
+    "This walk no longer exists. Scans not recorded: {count}.",
+  "stocktake.refused.refused":
+    "The server refused these scans. Scans not recorded: {count}.",
+  "stocktake.sendAgain": "Send them again",
+  "stocktake.close": "Close and keep the result",
+  "stocktake.closeFailed": "The stocktake could not be closed. Try again.",
+  "stocktake.another": "Check another shelf",
+  "stocktake.list.missing": "Missing: expected here and not seen",
+  "stocktake.list.onLoan": "Not seen, and out on loan",
+  "stocktake.list.unexpected": "Seen here, though shelved elsewhere",
+  "stocktake.list.seenWhileOut":
+    "Seen here, though recorded as on loan: a return never recorded",
+  "stocktake.list.unknown": "Codes no copy in this catalogue carries",
+  "stocktake.none": "None.",
+  "stocktake.shelvedAt": "Shelved at {location}",
+  "stocktake.noShelf": "No shelf recorded",
+  "stocktake.fileHere": "File these here",
+  "stocktake.fileWhich": "Tick the copies to file on {location}",
+  "stocktake.fileWhichCollection":
+    "Tick the copies to file in the collection {name}",
+  "stocktake.fileTicked": "File the ticked copies here ({count})",
+  "stocktake.matchedByIsbn":
+    "Matched by its ISBN alone: this may be another copy of the title.",
+  "stocktake.fileFailed": "These could not be filed here. Try again.",
+  "stocktake.foundBySearch": "Found by search",
+  "stocktake.search.title": "Find a copy without a code",
+  "stocktake.search.label": "A copy without a code: its title, author or ISBN",
+  "stocktake.search.submit": "Search",
+  "stocktake.search.failed": "The search failed. Try again.",
+  "stocktake.search.none": "No owned copy matches.",
+  "stocktake.search.number": "Number {number}",
+  "stocktake.search.unnumbered": "No number yet: choosing it gives one",
+  "stocktake.search.oldNumber": "Old number {number}",
+  "stocktake.search.choose": "Choose",
+  "stocktake.search.ticked": "Ticked as seen here",
+  "stocktake.search.tickFailed": "This copy could not be ticked. Try again.",
+  "scan.labelInAcquisition":
+    "That is a label: this copy is already in the catalogue, so it is not looked up again.",
+  "scan.openInMaintenance": "Open it in maintenance",
+  "maintain.title": "Maintenance",
+  "maintain.tab.correct": "Correct",
+  "maintain.open": "Open the record",
+  "maintain.notFound": "Not in this catalogue.",
+  "maintain.lookUpInstead": "Look this ISBN up to add it",
+  "maintain.choose": "This code names several copies. Pick the one to correct.",
+  "maintain.failed": "The record could not be opened. Try again.",
+  "maintain.backToScanning": "Back to scanning",
+  "maintain.thisCopy": "This copy",
+  "maintain.markDamaged": "Mark damaged",
+  "maintain.markWithdrawn": "Withdraw",
+  "maintain.reinstate": "Put back on the shelf",
+  "maintain.returnFirst":
+    "This copy is out on loan. Return it before withdrawing it.",
+  "maintain.refused.onLoan":
+    "This copy is out on loan, so it was not withdrawn. Return it first.",
+  "maintain.refused.withdrawn":
+    "This copy is withdrawn and is not lent. Put it back on the shelf first.",
+  "settings.circulation.title": "Circulation desk",
+  "settings.circulation.period": "Loan period in days (blank for no due date)",
+  "settings.circulation.renewals": "Renewals allowed",
+  "settings.circulation.limit":
+    "Loans one patron may hold (blank for no limit)",
+  "settings.circulation.requestLimit":
+    "Requests one patron may have open (blank for no limit)",
+  "settings.circulation.saveRule": "Save the loan rule",
+  "settings.circulation.keptForever": "Returned loans are kept for ever.",
+  "settings.circulation.keptFor": "Returned loans are kept for {days} days.",
+  // A whole phrase for one, as `public.resultCountOne`: no plural engine here.
+  "settings.circulation.keptForOne": "Returned loans are kept for 1 day.",
+  "settings.circulation.byDefault": "That is this mode's default.",
+  "settings.circulation.notYetConfirmed":
+    "Nothing is deleted until a period has been applied here.",
+  "settings.circulation.notScheduled":
+    "The hourly overdue reminder is off on this server, so nothing deletes them on a schedule. Delete them by hand below, or from a scheduled job.",
+  "settings.circulation.keepForever": "Keep every returned loan",
+  "settings.circulation.days": "Days to keep a returned loan",
+  "settings.circulation.saveRetention": "Save the retention period",
+  "settings.circulation.confirmCount":
+    "Returned loans this period deletes: {count}. This cannot be undone.",
+  "settings.circulation.confirm": "Apply this period",
+  "settings.circulation.failed": "The circulation settings could not be saved.",
+  "settings.circulation.pruneNow": "Delete expired loans now",
+  "settings.circulation.pruned": "Returned loans deleted: {count}",
+  "settings.loanTerms.title": "Loan terms per category",
+  "settings.loanTerms.explain":
+    "A patron category borrows under the circulation desk's loan rule unless it has terms of its own. Its own terms start as a copy of that rule, and changing the rule later leaves them as they are.",
+  "settings.loanTerms.none":
+    "No patron categories yet. Add them under Library, in the fees card.",
+  "settings.loanTerms.members": "Category members and admins borrow under",
+  "settings.loanTerms.own": "Its own terms",
+  "settings.loanTerms.default": "The default terms",
+  "settings.loanTerms.optIn": "Give it its own terms",
+  "settings.loanTerms.edit": "Change its terms",
+  "settings.loanTerms.save": "Save its terms",
+  "settings.loanTerms.clear": "Return to the default",
+  "settings.loanTerms.unreadable":
+    "Each box takes a whole number, the renewals from 0 and the others from 1.",
+  "settings.loanTerms.changedMeanwhile":
+    "These terms were changed meanwhile and have been read again. Check them and save once more.",
+  "settings.shelfTerms.title": "Loan terms per collection",
+  "settings.shelfTerms.order":
+    "A loan follows the first of these that has terms set: the borrower's category on the copy's collection, the collection for every borrower, the borrower's category, the default. A collection sets the loan period and renewals only; the limits stay with the category.",
+  "settings.shelfTerms.none":
+    "No collections yet. Every copy borrows under its borrower's category or the default.",
+  "settings.shelfTerms.key": "{collection}, {who}",
+  "settings.shelfTerms.days": "{days} days, renewals: {renewals}",
+  // A whole phrase for one, as `settings.circulation.keptForOne`.
+  "settings.shelfTerms.oneDay": "1 day, renewals: {renewals}",
+  "settings.shelfTerms.noDueDate": "No due date, renewals: {renewals}",
+  "settings.shelfTerms.fallsBack": "From {source}: {terms}",
+  "settings.shelfTerms.collection": "Collection",
+  "settings.shelfTerms.everyBorrower": "Every borrower",
+  "settings.shelfTerms.unreadable":
+    "These terms could not be read. The collection may have been removed; reload the page.",
+  "settings.shelfTerms.from.builtIn": "the built in terms",
+  "settings.shelfTerms.from.default": "the default terms",
+  "settings.shelfTerms.from.category": "the terms of {category}",
+  "settings.shelfTerms.from.collection": "the terms of {collection}",
+  "settings.shelfTerms.clear": "Clear its own terms",
+  "settings.circulationStatistics.title": "Loan statistics",
+  "settings.circulationStatistics.intro":
+    "What loans leave behind once retention or a purge deletes them: counts per month and per copy, with no borrower and no day. A loan is counted only once it is deleted, so recent years are partial, and a private copy's loans are not counted.",
+  "settings.circulationStatistics.empty":
+    "Nothing counted yet. A loan is counted when retention or a purge deletes it.",
+  "settings.circulationStatistics.year": "Year",
+  "settings.circulationStatistics.byMonth": "By month",
+  "settings.circulationStatistics.byItem": "Most loaned copies",
+  "settings.circulationStatistics.month": "Month",
+  "settings.circulationStatistics.item": "Copy",
+  "settings.circulationStatistics.issued": "Loans",
+  "settings.circulationStatistics.renewed": "Renewals",
+  "settings.circulationStatistics.returnedLate": "Returned late",
+  "settings.circulationStatistics.untitledItem": "An unnamed copy (#{id})",
+  "settings.circulationStatistics.failed":
+    "The loan statistics could not be loaded.",
+  // ── First run: household or library ─────────────────────────────────────
+  "firstRun.title": "Set up this installation",
+  "firstRun.intro":
+    "Choose once how this installation is used. Every choice can be changed later in Settings.",
+  "firstRun.household": "Household",
+  "firstRun.householdHint":
+    "The books of a home, shared with family and friends.",
+  "firstRun.library": "Library",
+  "firstRun.libraryHint":
+    "A collection catalogued for readers and lent to card holders.",
+  "firstRun.kindTitle": "What kind of library?",
+  "firstRun.kind.public": "Public library",
+  "firstRun.kind.publicHint": "Its catalogue is online for anyone.",
+  "firstRun.kind.school": "School or institution",
+  "firstRun.kind.schoolHint":
+    "Lends to its own members, and the catalogue stays inside.",
+  "firstRun.kind.archive": "Archive",
+  "firstRun.kind.archiveHint": "A reading room: nothing is lent.",
+  "firstRun.kind.private": "Private collection",
+  "firstRun.kind.privateHint":
+    "Lends to a few trusted borrowers, with no online catalogue.",
+  "firstRun.optionsTitle": "Options",
+  "firstRun.optionsHint":
+    "Filled in by the kind of library. Each one can be changed before Done, and later on its own screen.",
+  "firstRun.option.public_catalogue_enabled": "Catalogue online",
+  "firstRun.option.public_catalogue_enabledHint":
+    "Anyone can search the catalogue without an account.",
+  "firstRun.option.public_availability_enabled": "Show on shelf or on loan",
+  "firstRun.option.public_availability_enabledHint":
+    "The online catalogue says whether a copy is in.",
+  "firstRun.option.public_catalogue_indexing_enabled":
+    "Let search engines index it",
+  "firstRun.option.public_catalogue_indexing_enabledHint":
+    "A page a search engine has indexed cannot be taken back.",
+  "firstRun.option.overdue_patron_mail_enabled": "Remind card holders by mail",
+  "firstRun.option.overdue_patron_mail_enabledHint":
+    "A borrower with an overdue loan is sent a reminder.",
+  "firstRun.publishTitle": "Put the catalogue online?",
+  "firstRun.publishBody":
+    "Anyone on the internet can then search this library's catalogue.",
+  "firstRun.publishConfirm": "Put it online",
+  "firstRun.householdTitle": "Run as a household?",
+  "firstRun.householdBody":
+    "The online catalogue goes offline and card holders can no longer sign in. Nothing is deleted, so switching back restores it.",
+  "firstRun.householdConfirm": "Run as a household",
+  "firstRun.failed": "The choice could not be saved.",
+  "settings.runSetup": "Run the setup again",
+  // The patron validation door, in Settings, Your library. Admin only and
+  // library mode only.
+  "patronValidation.title": "Patron validation for EZproxy",
+  "patronValidation.explain":
+    "A proxy such as EZproxy can ask whether a patron's card number or username and password are valid, and learns yes or no and nothing more. An expired card answers no. Each EZproxy server that asks is a caller with its own secret.",
+  "patronValidation.switch": "Answer EZproxy's checks",
+  "patronValidation.switchHint":
+    "Answers only over HTTPS and while patron accounts are offered. Off, the check address answers as if it did not exist.",
+  "patronValidation.none":
+    "No caller yet: until one is added, every check is refused.",
+  "patronValidation.added": "added {date}",
+  "patronValidation.lastAsked": "last asked {date}",
+  "patronValidation.neverAsked": "never asked",
+  "patronValidation.remove": "Withdraw",
+  "patronValidation.removeLabel": "Withdraw {name}",
+  "patronValidation.removeConfirm":
+    "Withdraw {name}? Its secret stops working at once.",
+  "patronValidation.nameLabel": "New caller's name",
+  "patronValidation.addButton": "Add caller",
+  "patronValidation.shownOnce":
+    "Copy the secret for {name} now: it is shown only this once. A lost secret is not recovered: withdraw the caller and add another.",
+  "patronValidation.secret": "Secret",
+  "patronValidation.userTxt": "Line for user.txt",
+  "patronValidation.keepIp":
+    "Keep ip=^i in the line: without the patron's address, one person typing wrong at the login page can use up the caller's whole minute.",
+  "patronValidation.nameTaken": "Another caller already has that name.",
+  "patronValidation.tooMany":
+    "There are as many callers as there may be. Withdraw one to add another.",
+  "patronValidation.couldNotLoad":
+    "The patron validation settings could not be loaded.",
+  "patronValidation.couldNotSave":
+    "The patron validation settings could not be changed.",
+  // The fees screen, in Settings, Your library. Admin only and
+  // library mode only, so a household never reads any of it.
+  "fees.title": "Overdue fees",
+  "fees.explain":
+    "Charge patrons for books returned late, by rules set here. A loan keeps the rule it was lent or last renewed under.",
+  "fees.inForce": "Overdue fees are being charged.",
+  "fees.notInForce": "No overdue fee is being charged.",
+  "fees.enabled": "Charge overdue fees",
+  "fees.enabledHint":
+    "Needs a currency and the library's time zone, set with the library's name and hours. A loan already out when this is switched on is charged nothing until it is renewed.",
+  "fees.currency": "Currency",
+  "fees.currencyHint":
+    "A three letter ISO 4217 code, such as EUR. It cannot be changed while a rule or the lending limit carries an amount.",
+  "fees.blockAt": "Lending limit in {currency}",
+  "fees.blockAtHint":
+    "Unpaid fees at this amount or above stop a checkout at the desk until somebody confirms it. Empty for no limit.",
+  "fees.blockAtNeedsCurrency":
+    "Save a currency first: the lending limit is an amount in it.",
+  "fees.unreadableAmount":
+    "This amount cannot be read. Use digits, {separator} before the decimals, and no more decimals than the currency has.",
+  "fees.refused.settings":
+    "These settings were refused. Check the currency code and the limit; fees switch on only with a currency, and once the library's time zone is saved with its name and hours.",
+  "fees.refused.currencyInUse":
+    "Rules, the lending limit or the charges for a lost copy carry amounts in the current currency. Remove them before changing it; to clear the limit, put the stored currency back first.",
+  "fees.categories.title": "Patron categories",
+  "fees.categories.explain":
+    "A category decides which rules a patron is charged under, such as children or staff. Patrons see the terms they are charged, never the category's name.",
+  "fees.categories.none":
+    "No categories yet. Every patron is charged under the rules for every patron.",
+  "fees.categories.patronsNone": "no patrons",
+  "fees.categories.patronsOne": "1 patron",
+  "fees.categories.patrons": "{count} patrons",
+  "fees.categories.newLabel": "New category",
+  "fees.categories.add": "Add",
+  "fees.categories.rename": "Rename",
+  "fees.categories.renameLabel": "New name for {name}",
+  "fees.categories.retire": "Retire",
+  "fees.categories.retireConfirm":
+    "Retire {name}? Its rules stop applying, and it can no longer be given to a patron.",
+  "fees.categories.inUseOne":
+    "1 patron is in this category. Move them to another first; nothing was changed.",
+  "fees.categories.inUse":
+    "{count} patrons are in this category. Move them to another first; nothing was changed.",
+  "fees.categories.nameTaken": "Another category already has this name.",
+  "fees.categories.retired": "This category is retired.",
+  "fees.categories.refused": "This name was refused. Use 1 to 40 characters.",
+  "fees.categories.loanTerms": "Set each category's loan terms under Lending.",
+  "fees.categories.forMembers":
+    "Members and admins borrow under this category. Name another for them under Lending first; nothing was changed.",
+  "fees.rules.title": "Rules",
+  "fees.rules.explain":
+    "Each cell is the rule for a patron category borrowing from a collection. A cell with no rule of its own is charged as the next one: the category's, then the collection's, then the rule for every patron.",
+  "fees.rules.needsCurrency": "Save a currency before setting a rule.",
+  "fees.rules.everyPatron": "Every patron",
+  "fees.rules.everyCollection": "Every collection",
+  "fees.rules.key": "{patrons}, {collection}",
+  "fees.rules.free": "Free",
+  "fees.rules.nothing": "Nothing charged",
+  "fees.rules.fallsThrough": "As {key}",
+  "fees.rules.perDay": "{amount} a day",
+  "fees.rules.perWeek": "{amount} a week",
+  "fees.rules.graceOne": "first day free",
+  "fees.rules.grace": "first {count} days free",
+  "fees.rules.cap": "at most {amount}",
+  "fees.rules.skipClosed": "closed days not counted",
+  "fees.rules.amount": "Amount in {currency}",
+  "fees.rules.per": "Charged",
+  "fees.rules.day": "per late day",
+  "fees.rules.week": "per started late week",
+  "fees.rules.graceDays": "Free late days",
+  "fees.rules.capLabel": "At most per loan, in {currency}",
+  "fees.rules.capNone": "No cap",
+  "fees.rules.skipClosedDays": "Do not count days the library is closed",
+  "fees.rules.freeOrRemove":
+    "Make free stops the lookup at this cell, so it is free even where the next rule charges. Remove takes its rule away, so the cell is charged as the next one.",
+  "fees.rules.save": "Save rule",
+  "fees.rules.makeFree": "Make free",
+  "fees.rules.remove": "Remove",
+  "fees.rules.unreadable.amount":
+    "The amount cannot be read. Use digits, {separator} before the decimals, and no more decimals than the currency has.",
+  "fees.rules.unreadable.grace": "Free late days are a whole number, 0 to 30.",
+  "fees.rules.unreadable.cap":
+    "The cap cannot be read. Use digits, {separator} before the decimals, and no more decimals than the currency has.",
+  "fees.rules.refused":
+    "This rule was refused: an amount, the cap or the free days are outside what a rule may hold.",
+  "fees.history.title": "Rule history",
+  "fees.history.none": "No rule has been replaced or removed yet.",
+  "fees.history.row": "{key}: {terms}. In force from {from} to {to}.",
+  "fees.history.goneCategory": "A category no longer listed",
+  "fees.history.goneCollection": "A collection no longer listed",
+
+  "holds.queue.title": "Waiting for this title",
+  "holds.queue.couldNotLoad": "Could not load the queue.",
+  "holds.queue.couldNotCancel": "Could not cancel the hold.",
+  "holds.queue.entry": "{position}. {name}, {card}",
+  "holds.queue.placed": "since {date}",
+  "holds.queue.cancel": "Cancel hold",
+  "holds.queue.confirmCancel": "Cancel this hold for good",
+  "holds.place.title": "Place a hold",
+  "holds.place.search": "Find a title to hold",
+  "holds.place.searchPlaceholder": "Title, author or ISBN",
+  "holds.place.couldNotFind": "Could not search the catalogue.",
+  "holds.place.noMatch": "No copy matches.",
+  "holds.place.place": "Place hold",
+  "holds.place.anyway": "Place anyway",
+  "holds.place.couldNotPlace": "Could not place the hold.",
+  "holds.place.queued":
+    "In the queue for this title: number {position} in line.",
+  "holds.place.queuedNoPlace": "In the queue for this title.",
+  "holds.place.putAside":
+    "A copy was in, so it is put aside for collection instead.",
+  "holds.place.putAsideReadingRoom":
+    "A copy was in, so it is put aside for collection instead, to read in the reading room.",
+  "holds.refused.notHoldable":
+    "No copy of this title can be lent, so it cannot be held.",
+  "holds.refused.alreadyHasIt":
+    "This patron has a copy of this title out or put aside already.",
+  "holds.refused.alreadyWaiting":
+    "This patron is already in this title's queue.",
+  "holds.refused.requestLimit":
+    "This patron has as many requests open as the loan rule allows.",
+  "holds.refused.lostRace":
+    "Another request changed this title meanwhile. Try again.",
+  "holds.refused.notWaiting":
+    "This hold no longer waits: it was filled, cancelled or ran out.",
 } as const;
 
 /** Every message key. Adding one here requires a German translation. */

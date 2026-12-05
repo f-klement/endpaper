@@ -8,12 +8,15 @@
  * `backend/tests/schemas/test_public.py`, on the model that decides.
  */
 
+import { QueryClient } from "@tanstack/react-query";
 import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
-import { Route, Routes } from "react-router-dom";
-import { beforeEach, describe, expect, it } from "vitest";
+import { Link, Route, Routes } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { Locale, type PublicBookOut } from "../../../src/api/generated/model";
+import { clearPatronToken, setPatronToken } from "../../../src/api/mutator";
+import { Locale, type LibraryBookOut } from "../../../src/api/generated/model";
 import { en, interpolate, type Translate } from "../../../src/i18n";
 import { PublicBookPage } from "../../../src/pages/PublicCataloguePage";
 import { publicFacts } from "../../../src/pages/PublicCataloguePage/PublicBookPage";
@@ -52,6 +55,11 @@ beforeEach(() => {
   localStorage.clear();
   api = mockApi();
   api.on(/\/api\/public\/books\/12/, { body: RECORD });
+  // The default answer: the library has not switched availability on.
+  api.on(/\/api\/public\/books\/12\/availability/, {
+    status: 404,
+    body: { detail: "Not found" },
+  });
 });
 
 function render() {
@@ -87,6 +95,32 @@ describe("PublicBookPage", () => {
     expect(screen.getByText("by Frank Herbert")).toBeInTheDocument();
     expect(screen.getByText("Space opera")).toBeInTheDocument();
     expect(screen.getByText("A desert planet.")).toBeInTheDocument();
+  });
+
+  it("says a book is on loan where the library shows it", async () => {
+    api.on(/\/api\/public\/books\/12\/availability/, {
+      body: { status: "on_loan" },
+    });
+    render();
+    expect(await screen.findByText("On loan")).toBeInTheDocument();
+  });
+
+  it("says a book is not for loan where every copy is on a reserved shelf", async () => {
+    api.on(/\/api\/public\/books\/12\/availability/, {
+      body: { status: "not_for_loan" },
+    });
+    render();
+    expect(await screen.findByText("Not for loan")).toBeInTheDocument();
+  });
+
+  it("draws the record and no availability while the library hides it", async () => {
+    render();
+    await screen.findByRole("heading", { name: "Dune" });
+    expect(api.calls.some((call) => call.url.endsWith("/availability"))).toBe(
+      true,
+    );
+    expect(screen.queryByText("On the shelf")).not.toBeInTheDocument();
+    expect(screen.queryByText("On loan")).not.toBeInTheDocument();
   });
 
   it("reads the bibliographic facts as pairs", async () => {
@@ -160,12 +194,382 @@ describe("PublicBookPage", () => {
   });
 });
 
+const REQUESTS = /\/api\/patron\/requests/;
+
+function refuse(code: string) {
+  api.on(
+    REQUESTS,
+    { status: 409, body: { detail: { message: "Server words", code } } },
+    "POST",
+  );
+}
+
+async function ask() {
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Ask for it at the desk" }),
+  );
+}
+
+const WITHDRAW = /\/api\/patron\/requests\/withdraw/;
+
+/** The patron's ask answered as a place in the title's queue. */
+function queued(position: number) {
+  api.on(
+    REQUESTS,
+    {
+      status: 201,
+      body: {
+        requested_at: "2026-11-30T10:00:00Z",
+        in_building: false,
+        outcome: "hold",
+        position,
+      },
+    },
+    "POST",
+  );
+}
+
+function filed() {
+  api.on(
+    REQUESTS,
+    { status: 201, body: { requested_at: "2026-11-30T10:00:00Z" } },
+    "POST",
+  );
+}
+
+describe("PublicBookPage for a signed in patron", () => {
+  beforeEach(() => {
+    setPatronToken("patron-jwt");
+  });
+
+  afterEach(() => {
+    clearPatronToken();
+  });
+
+  it("offers no button to a reader who is not a signed in patron", async () => {
+    clearPatronToken();
+    render();
+    await screen.findByRole("heading", { name: "Dune" });
+    expect(
+      screen.queryByRole("button", { name: "Ask for it at the desk" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers to join the queue where the library shows every copy out", async () => {
+    api.on(/\/api\/public\/books\/12\/availability/, {
+      body: { status: "on_loan" },
+    });
+    queued(1);
+    render();
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Join the queue" }),
+    );
+
+    expect(api.lastCall(REQUESTS, "POST")?.body).toEqual({ book_id: 12 });
+  });
+
+  it("shows a reader who is not signed in no button and no count where every copy is out", async () => {
+    clearPatronToken();
+    api.on(/\/api\/public\/books\/12\/availability/, {
+      body: { status: "on_loan" },
+    });
+    render();
+
+    expect(await screen.findByText("On loan")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /queue|ask/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/in line|waiting/i)).not.toBeInTheDocument();
+    expect(api.calls.some((call) => call.url.includes("/api/patron/"))).toBe(
+      false,
+    );
+  });
+
+  it("asks for the record's title and says it will be put aside", async () => {
+    api.on(
+      REQUESTS,
+      { status: 201, body: { requested_at: "2026-11-30T10:00:00Z" } },
+      "POST",
+    );
+    render();
+    await ask();
+
+    expect(
+      await screen.findByText(
+        "Asked for. It will be put aside for you at the desk.",
+      ),
+    ).toBeInTheDocument();
+    expect(api.lastCall(REQUESTS, "POST")?.body).toEqual({ book_id: 12 });
+    expect(
+      screen.queryByRole("button", { name: "Ask for it at the desk" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("tells the patron who asked that the copy put aside is read in the room", async () => {
+    api.on(
+      REQUESTS,
+      {
+        status: 201,
+        body: { requested_at: "2026-11-30T10:00:00Z", in_building: true },
+      },
+      "POST",
+    );
+    render();
+    await ask();
+
+    expect(
+      await screen.findByText(
+        "Asked for. A copy will be put aside for you at the desk, to read in the reading room on the day it is collected.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says a title already asked for is, and offers no second ask", async () => {
+    refuse("already_requested");
+    render();
+    await ask();
+
+    expect(
+      await screen.findByText("You have already asked for this title."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Ask for it at the desk" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["card_expired", "Your library card has expired. Please see the desk."],
+    [
+      "fee_blocked",
+      "There are fees to settle on your card. Please see the desk.",
+    ],
+    ["request_limit", "You have reached your limit. Please see the desk."],
+    ["already_has_it", "You have this title out already."],
+    ["not_holdable", "This title is not lent, so it cannot be asked for."],
+    ["no_copy_in", "No copy of this title can be put aside just now."],
+    ["something_new", "The request did not go through. Please try again."],
+  ])(
+    "words the refusal %s in its own words and stays askable",
+    async (code, words) => {
+      refuse(code);
+      render();
+      await ask();
+
+      expect(await screen.findByText(words)).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Ask for it at the desk" }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it("rereads the availability once the title is asked for", async () => {
+    api.on(/\/api\/public\/books\/12\/availability/, {
+      body: { status: "on_shelf" },
+    });
+    filed();
+    render();
+    await screen.findByText("On the shelf");
+    api.on(/\/api\/public\/books\/12\/availability/, {
+      body: { status: "on_loan" },
+    });
+    await ask();
+
+    expect(await screen.findByText("On loan")).toBeInTheDocument();
+  });
+
+  it("withdraws a request asked for and offers the ask again", async () => {
+    filed();
+    api.on(WITHDRAW, { status: 204, body: null }, "POST");
+    render();
+    await ask();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Withdraw the request" }),
+    );
+
+    expect(
+      await screen.findByText("Withdrawn. The copy is back for others."),
+    ).toBeInTheDocument();
+    expect(api.lastCall(WITHDRAW, "POST")?.body).toEqual({ book_id: 12 });
+    expect(
+      screen.getByRole("button", { name: "Ask for it at the desk" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says a withdrawal that did not go through and keeps the withdraw", async () => {
+    refuse("already_requested");
+    api.on(
+      WITHDRAW,
+      { status: 404, body: { detail: "No request for this title" } },
+      "POST",
+    );
+    render();
+    await ask();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Withdraw the request" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "The request did not go through. Please try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Withdraw the request" }),
+    ).toBeInTheDocument();
+  });
+
+  it("carries no answer over to the next record", async () => {
+    api.on(/\/api\/public\/books\/13/, {
+      body: { ...RECORD, id: 13, title: "Dune Messiah" },
+    });
+    api.on(/\/api\/public\/books\/13\/availability/, {
+      status: 404,
+      body: { detail: "Not found" },
+    });
+    filed();
+    renderWithProviders(
+      <>
+        <Link to="/catalogue/13">Next record</Link>
+        <Routes>
+          <Route path="/catalogue/:id" element={<PublicBookPage />} />
+        </Routes>
+      </>,
+      { route: "/catalogue/12" },
+    );
+    await ask();
+    await screen.findByText(
+      "Asked for. It will be put aside for you at the desk.",
+    );
+    await userEvent.click(screen.getByRole("link", { name: "Next record" }));
+    await screen.findByRole("heading", { name: "Dune Messiah" });
+
+    expect(
+      screen.queryByText(
+        "Asked for. It will be put aside for you at the desk.",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it("tells a patron who joined the queue their own place in line", async () => {
+    queued(3);
+    render();
+    await ask();
+
+    expect(
+      await screen.findByText(
+        "Every copy is out. You are number 3 in line, and a copy is put aside for you at the desk when one comes back.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Withdraw the request" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says the patron left the queue once they withdraw a place in it", async () => {
+    queued(3);
+    api.on(WITHDRAW, { status: 204, body: null }, "POST");
+    render();
+    await ask();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Withdraw the request" }),
+    );
+
+    expect(
+      await screen.findByText("You have left the queue."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Withdrawn. The copy is back for others."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("claims neither a copy nor a place for a withdrawal after a refused ask", async () => {
+    refuse("already_requested");
+    api.on(WITHDRAW, { status: 204, body: null }, "POST");
+    render();
+    await ask();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Withdraw the request" }),
+    );
+
+    expect(
+      await screen.findByText("Your request is withdrawn."),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("Withdrawn. The copy is back for others."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("asks for the patron's Waiting list again once the title is asked for", async () => {
+    queued(1);
+    // Kept with no observer, which the test client's `gcTime: 0` would drop.
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    queryClient.setQueryData(["/api/patron/holds"], { waiting: [] });
+    renderWithProviders(
+      <Routes>
+        <Route path="/catalogue/:id" element={<PublicBookPage />} />
+      </Routes>,
+      { route: "/catalogue/12", queryClient },
+    );
+    await ask();
+    await screen.findByText(/You are number 1 in line/);
+
+    expect(
+      queryClient.getQueryState(["/api/patron/holds"])?.isInvalidated,
+    ).toBe(true);
+  });
+
+  it("words the place in line in German for a German reader", async () => {
+    queued(2);
+    renderWithProviders(
+      <Routes>
+        <Route path="/catalogue/:id" element={<PublicBookPage />} />
+      </Routes>,
+      { route: "/catalogue/12", locale: Locale.de },
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "An der Theke zurücklegen lassen",
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Alle Exemplare sind ausgeliehen. Platz 2 in der Warteschlange; sobald ein Exemplar zurückkommt, wird es an der Theke zurückgelegt.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("words a refusal in German for a German reader", async () => {
+    refuse("request_limit");
+    renderWithProviders(
+      <Routes>
+        <Route path="/catalogue/:id" element={<PublicBookPage />} />
+      </Routes>,
+      { route: "/catalogue/12", locale: Locale.de },
+    );
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "An der Theke zurücklegen lassen",
+      }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Das Limit ist erreicht. Bitte an der Theke fragen.",
+      ),
+    ).toBeInTheDocument();
+  });
+});
+
 /** The English catalogue, as the page's own translator reads it. */
 const english: Translate = (key, params) =>
   interpolate(en[key], params ?? {}, Locale.en);
 
-function factsOf(overrides: Partial<PublicBookOut> = {}): [string, string][] {
-  return publicFacts({ ...RECORD, ...overrides } as PublicBookOut, english);
+function factsOf(overrides: Partial<LibraryBookOut> = {}): [string, string][] {
+  return publicFacts({ ...RECORD, ...overrides } as LibraryBookOut, english);
 }
 
 describe("publicFacts", () => {
@@ -180,6 +584,23 @@ describe("publicFacts", () => {
       ["Series", "Dune 1"],
       ["Record source", "Library of Congress"],
     ]);
+  });
+
+  it("draws every place the title stands on one location line", () => {
+    expect(factsOf({ locations: ["SHELF 12", "SHELF 14"] })).toContainEqual([
+      "Location",
+      "SHELF 12, SHELF 14",
+    ]);
+  });
+
+  it("draws no location line for a title no held copy places", () => {
+    expect(factsOf({ locations: [] }).map(([label]) => label)).not.toContain(
+      "Location",
+    );
+  });
+
+  it("draws no location line for a record without the key", () => {
+    expect(factsOf().map(([label]) => label)).not.toContain("Location");
   });
 
   it("leaves out a fact the record does not carry", () => {

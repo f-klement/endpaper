@@ -19,7 +19,7 @@ function renderFields(overrides: Partial<FieldsProps> = {}) {
       purchasedAt: "2026-11-07",
     }),
     onChange: vi.fn<FieldsProps["onChange"]>(),
-    collections: [{ id: 4, name: "Paperbacks" }],
+    collections: [{ id: 4, name: "Paperbacks", access: "open" }],
     privacyCarried: false,
     ...overrides,
   } satisfies FieldsProps;
@@ -35,6 +35,16 @@ describe("CarriedFields", () => {
     expect(screen.getByLabelText("Ownership")).toHaveValue("owned");
     expect(screen.getByLabelText("Bought from")).toHaveValue("Oxfam");
     expect(screen.getByLabelText("Bought on")).toHaveValue("2026-11-07");
+  });
+
+  it("offers no withdrawn ownership to a copy being added", () => {
+    renderFields();
+    expect(
+      screen.queryByRole("option", { name: "Withdrawn" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Not confirmed" }),
+    ).toBeInTheDocument();
   });
 
   it("clears the collection to none", async () => {

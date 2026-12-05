@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { UserOut } from "../../api/generated/model";
 import { usePublishedCatalogue } from "../../app/hooks";
 import { useTranslation } from "../../i18n";
+import { LegalFooter } from "../components";
 import { readStoredUser } from "../hooks";
 import BackgroundUploader from "./components/BackgroundUploader";
 import ConfirmPanel from "./components/ConfirmPanel";
@@ -20,9 +21,15 @@ import { Icon } from "../../components";
 
 interface LoginPageProps {
   onSignIn: (user: UserOut, token: string) => void;
+  /**
+   * Drawn under the card, for a caller that offers other ways in. A library's
+   * device landing passes its way back to the doors; a household passes
+   * nothing, and the page is the one it always was.
+   */
+  below?: ReactNode;
 }
 
-export default function LoginPage({ onSignIn }: LoginPageProps) {
+export default function LoginPage({ onSignIn, below }: LoginPageProps) {
   const { t } = useTranslation();
   const form = useLoginForm(onSignIn);
   const background = useLoginBackground();
@@ -69,6 +76,8 @@ export default function LoginPage({ onSignIn }: LoginPageProps) {
 
         <ActiveCard form={form} />
 
+        {below}
+
         {form.isDirectoryLogin && (
           <p className="text-center text-xs text-paper-600 mt-4 dark:text-paper-400">
             {t("login.directoryHint")}
@@ -85,6 +94,8 @@ export default function LoginPage({ onSignIn }: LoginPageProps) {
             </Link>
           </p>
         )}
+
+        <LegalFooter className="mt-6" />
 
         {isAdmin && (
           <BackgroundUploader

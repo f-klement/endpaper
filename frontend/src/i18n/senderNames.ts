@@ -24,6 +24,10 @@ export const SENDER_LABELS: Record<OverdueSender, MessageKey> = {
   [OverdueSender.webhook]: "settings.overdueSenderWebhook",
   [OverdueSender.email]: "settings.overdueSenderEmail",
   [OverdueSender.telegram]: "settings.overdueSenderTelegram",
+  [OverdueSender.patron_mail]: "settings.overdueSenderPatronMail",
+  [OverdueSender.pickup_ready]: "settings.overdueSenderPickupReady",
+  [OverdueSender.pickup_lapsing]: "settings.overdueSenderPickupLapsing",
+  [OverdueSender.due_soon]: "settings.overdueSenderDueSoon",
 };
 
 /**
@@ -55,4 +59,5 @@ export const SENDER_ROW_REASONS: Record<OverdueNotifyReason, MessageKey> = {
   [OverdueNotifyReason.misconfigured]: "settings.overdueRowMisconfigured",
   [OverdueNotifyReason.in_app_only]: "settings.overdueRowInAppOnly",
   [OverdueNotifyReason.unexpected]: "settings.overdueRowUnexpected",
+  [OverdueNotifyReason.no_address]: "settings.overdueRowNoAddress",
 };

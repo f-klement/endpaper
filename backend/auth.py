@@ -1,22 +1,27 @@
-"""Passwords and tokens: hashing, the session and cover tokens, and the dependencies that resolve
-the signed in member.
+"""Passwords and tokens: hashing, the session, cover, station and patron tokens, and the
+dependencies that resolve the signed in member.
 """
 
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy import inspect, or_, update
 from sqlalchemy.orm import Session
 
+import logs
 import settings_store
 from config import auth_mode, secret_key
 from database import get_db
-from enums import AuthMode
-from models import User, is_switch_target
+from enums import AuthMode, StationKind
+from models import Station, User, is_switch_target
 from refusals import refuses
+from shelf import join_station, joined_station
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week
@@ -59,6 +64,109 @@ COVER_COOKIE_PATH = "/covers"
 # anything. The token itself is unaffected: the app keeps working from
 # localStorage, and only the covers go quiet until the next sign-in.
 COVER_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24
+
+# ── The station token ─────────────────────────────────────────────────────────
+#
+# A device joined as a scanning station (`stations.py`) holds a token minted
+# with `scope: station` and a `station` claim naming its row. It acts as the
+# member the admin enrolled it for, **on the handlers marked `station_route` and
+# nowhere else**: `get_current_user` accepts it only when the matched endpoint
+# carries the mark, so every route nobody marked refuses it by default, the
+# same strict default the cover token has. A route is widened by a decorator at
+# its own site, and `tests/routers/test_stations.py` pins the marked set, so a
+# widening is a failing test rather than a silent one.
+#
+# The refusal is a 401, as the cover token's is, rather than a 403 that would
+# be more exact: `get_current_user` is in every route's dependency tree, so a
+# 403 raised there would be declared on every route in the schema.
+STATION_SCOPE = "station"
+
+# Longer than a session's week, because a station is a device at a shelf or a
+# desk that nobody signs in at, and shorter than for ever, because a phone left
+# in a drawer should stop being a credential on its own. What makes the length
+# tolerable is that it is not the only end: the row is read on every request,
+# so a revocation, a restore and a password reset on the member each end it at
+# once.
+STATION_TOKEN_DAYS = 30
+
+# ── The Lectern's token ───────────────────────────────────────────────────────
+#
+# A Lectern, the catalogue terminal for visitors (ticket 825), is a `stations`
+# row of kind `visitor` and holds a token minted with `scope: visitor` and a
+# `visitor` claim naming that row. **It acts as nobody**: `sub` is the admin who
+# joined it, because the claims check requires a subject, and nothing here ever
+# resolves it to that admin. `get_current_user` asks for no scope and
+# `_station_user` for `station`, so both refuse it by omission, and the one
+# dependency that accepts it is `get_visit_caller`, on `/api/visit`.
+VISITOR_SCOPE = "visitor"
+
+# Three times a station's, because a public computer sits in a reading room
+# where an admin rarely is, and renewing it is a station phone's chore (Q21 of
+# ticket 825). What bounds the length is what the token reaches: the public
+# catalogue's rows plus where they stand, on one revocable row.
+LECTERN_PASS_DAYS = 90
+
+#: How often a joined device's `last_seen_at` is written at most. A station
+#: scanning a shelf makes a request a second; a write per request would be a
+#: write per scan, and the admin's list needs only to the minute.
+SEEN_EVERY: Final = timedelta(minutes=1)
+
+# ── A patron's token ──────────────────────────────────────────────────────────
+#
+# A patron signed in (ticket 826) holds a token minted with `scope: patron`, a
+# `sub` naming a `patron_accounts` row and a `patron_session` claim naming the
+# `patron_sessions` row. **A `sub` here is never a `users.id`**, and nothing
+# reads it as one: `get_current_user`, `_station_user` and `get_visit_caller`
+# each ask for another scope and refuse it by omission. The one reader is
+# `routers.patron.signed_in_patron`, through `patron_claims`, on the session
+# routes under `/api/patron`. No `username` claim, for the Lectern token's
+# reason: a token on a public screen is readable by anybody at it.
+PATRON_SCOPE = "patron"
+PATRON_SESSION_CLAIM = "patron_session"
+
+#: Which scope each kind of joined device's token carries. The claim naming its
+#: row is spelled as the scope, so a token cannot name a row of the other kind
+#: under the claim its own scope reads.
+DEVICE_SCOPES: Final = {StationKind.STATION: STATION_SCOPE, StationKind.VISITOR: VISITOR_SCOPE}
+
+_STATION_MARK = "__endpaper_station__"
+
+
+def station_route[F: Callable[..., Any]](handler: F) -> F:
+    """Mark a handler as one a station's token may call.
+
+    Returns the handler itself rather than a wrapper, so FastAPI registers the
+    function the mark is on and `get_current_user` reads it off the matched
+    endpoint.
+    """
+    setattr(handler, _STATION_MARK, True)
+    return handler
+
+
+def is_station_route(endpoint: object) -> bool:
+    """Whether `endpoint` carries the `station_route` mark."""
+    return getattr(endpoint, _STATION_MARK, False) is True
+
+
+def request_is_https(request: Request) -> bool:
+    """Whether the browser's connection was secure, not ours to the proxy.
+
+    A Secure cookie is silently dropped over plain HTTP, so a LAN deployment
+    without a certificate would lose its covers with nothing to explain why.
+    The forwarded header is what carries the browser's side of it.
+
+    **Stations are refused on plain HTTP on the strength of this**, and what it
+    can and cannot tell is the bound of that refusal. A client can send the
+    forwarded header itself, so this does not stop somebody determined to put
+    their own token on the wire in the clear. It does stop the honest case, the
+    app's own pages on a plain HTTP address, which is the one that leaks a
+    bearer token to everybody on the network.
+    """
+    # A chain of proxies sends a comma list with the browser's side first, and
+    # some send it upper case; a bare equality refused every enrolment behind them.
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",", 1)[0]
+    return request.url.scheme == "https" or forwarded.strip().lower() == "https"
+
 
 # bcrypt hashes at most the first 72 bytes of a password and ignores the rest.
 # The C implementation truncates silently; the Python binding raises instead, so
@@ -106,12 +214,82 @@ def create_access_token(db: Session, user_id: int, username: str) -> str:
     return _encode(db, user_id, username, scope=None)
 
 
-def _encode(db: Session, user_id: int, username: str, *, scope: str | None) -> str:
+def create_station_token(db: Session, station: Station, username: str) -> str:
+    """Mint the token a joined station holds, for the member it acts as.
+
+    Takes the row rather than its id, so the claim names a station that exists,
+    and ends when the row's pass does.
+    """
+    return _encode_device(db, station, username)
+
+
+def create_lectern_token(db: Session, station: Station) -> str:
+    """Mint the token a joined Lectern holds. It names no account.
+
+    **No `username` claim**: the token sits in a public computer's storage,
+    where anybody with the browser's tools can read its payload, and the
+    admin who joined it is nothing a visitor needs to learn.
+    """
+    return _encode_device(db, station, None)
+
+
+def create_patron_token(db: Session, account_id: int, session_id: int, ends_at: datetime) -> str:
+    """Mint a signed in patron's token. `ends_at` is the session's cap, naive UTC.
+
+    The row decides whether the token still works; the expiry only stops a
+    token outliving the cap if the row's check were ever skipped.
+    """
+    return _encode(
+        db, account_id, None, scope=PATRON_SCOPE, ends_at=ends_at, claims={PATRON_SESSION_CLAIM: session_id}
+    )
+
+
+def patron_claims(token: str, db: Session) -> tuple[int, int] | None:
+    """The account and session ids a genuine patron token names, or None.
+
+    Genuine means signed, of `scope: patron`, and minted since the last
+    restore, so a restore ends every patron session as it ends every other.
+    """
+    payload = _token_claims(token, db, PATRON_SCOPE)
+    if payload is None:
+        return None
+    session_id = payload.get(PATRON_SESSION_CLAIM)
+    # `isascii()` beside `isdigit()`, or a superscript digit passes the check
+    # and `int()` raises on it (`TestAnAlphanumericPredicateIsAlwaysNarrowedToAscii`).
+    sub = str(payload["sub"])
+    if not isinstance(session_id, int) or not (sub.isascii() and sub.isdigit()):
+        return None
+    return int(sub), session_id
+
+
+def _encode_device(db: Session, station: Station, username: str | None) -> str:
+    # Without it a pending row would fall back to a session's week rather than
+    # fail, minting a token for a code nobody redeemed.
+    if station.expires_at is None:
+        raise ValueError("A device that has not joined has no pass to mint a token for.")
+    scope = DEVICE_SCOPES[StationKind(station.kind)]
+    return _encode(
+        db, station.user_id, username, scope=scope, ends_at=station.expires_at, claims={scope: station.id}
+    )
+
+
+def _encode(
+    db: Session,
+    user_id: int,
+    username: str | None,
+    *,
+    scope: str | None,
+    lifetime: timedelta = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    ends_at: datetime | None = None,
+    claims: Mapping[str, object] | None = None,
+) -> str:
+    """A signed token. `ends_at`, naive UTC as the columns store it, wins over
+    `lifetime`, so a device's token ends exactly when its row's pass does.
+    `claims` adds a scope's own, such as the row a device token names."""
     issued = datetime.now(UTC)
-    expire = issued + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = ends_at.replace(tzinfo=UTC) if ends_at is not None else issued + lifetime
     payload: dict[str, object] = {
         "sub": str(user_id),
-        "username": username,
         "exp": expire,
         # When this token was minted. `epoch` beside it ends every session in the
         # library at once and is what a restore bumps; this is what lets
@@ -129,8 +307,11 @@ def _encode(db: Session, user_id: int, username: str, *, scope: str | None) -> s
         "iat": issued.timestamp(),
         "epoch": settings_store.token_epoch(db),
     }
+    if username is not None:
+        payload["username"] = username
     if scope is not None:
         payload["scope"] = scope
+    payload.update(claims or {})
     return jwt.encode(payload, secret_key(), algorithm=ALGORITHM)
 
 
@@ -185,6 +366,11 @@ def _user_from_token(token: str, db: Session, *, scope: str | None = None) -> Us
     payload = _token_claims(token, db, scope)
     if payload is None:
         return None
+    return _live_user(db, payload)
+
+
+def _live_user(db: Session, payload: dict[str, Any]) -> User | None:
+    """The account genuine claims name, if a token this old may still act as it."""
     user = db.get(User, int(payload["sub"]))
     if user is None:
         return None
@@ -203,6 +389,90 @@ def _user_from_token(token: str, db: Session, *, scope: str | None = None) -> Us
     if not session_is_live(db, user, issued_at if isinstance(issued_at, int | float) else None):
         return None
     return user
+
+
+def _station_user(request: Request, token: str, db: Session) -> User | None:
+    """The member a station's token acts as, on a route it may call; else None.
+
+    The route is asked first, so a station token anywhere else is refused
+    before the database is read. Then the row: a station revoked, never
+    enrolled, or enrolled for somebody else than the token names is no
+    station. The member last, through the same liveness rule a session meets,
+    so a password reset on the member ends their stations too.
+
+    On success the request's Session is marked with the station's id
+    (`shelf.join_station`), which is what narrows every Shelf the request
+    builds and what `enrolled_station` reads.
+    """
+    if not is_station_route(request.scope.get("endpoint")):
+        return None
+    payload = _token_claims(token, db, STATION_SCOPE)
+    if payload is None:
+        return None
+    station = _live_device(db, payload, StationKind.STATION)
+    if station is None:
+        return None
+    user = _live_user(db, payload)
+    if user is not None:
+        join_station(db, station.id)
+        _mark_seen(db, station)
+    return user
+
+
+def _live_device(db: Session, payload: dict[str, Any], kind: StationKind) -> Station | None:
+    """The joined row of `kind` genuine claims of that kind name, or None.
+
+    Enrolled, unrevoked, of the token's own kind, its pass not yet ended, and
+    joined for the subject the claims name. **The pass is read off the row**, so
+    a lapse ends the device on the request it happens rather than when the
+    token's own `exp` says.
+    """
+    row_id = payload.get(DEVICE_SCOPES[kind])
+    if not isinstance(row_id, int):
+        return None
+    station = db.get(Station, row_id)
+    if station is None or not _is_live(station, kind):
+        return None
+    return station if str(station.user_id) == payload["sub"] else None
+
+
+def _mark_seen(db: Session, station: Station) -> None:
+    """Write when `station` was seen, at most once per `SEEN_EVERY`.
+
+    Skipped without a statement while the row's own stamp is fresh, so a burst
+    of scans costs one write a minute. **The UPDATE repeats the test**, so two
+    requests racing past the read write once between them rather than twice.
+    Committed at once: the request may end in a rollback, and the device was
+    seen whatever the request then did.
+    """
+    from accounts import now  # circular at module scope, as in `_live_user`
+
+    current = now()
+    seen = station.last_seen_at
+    if seen is not None and current - seen < SEEN_EVERY:
+        return
+    db.execute(
+        update(Station)
+        .where(
+            Station.id == station.id,
+            or_(Station.last_seen_at.is_(None), Station.last_seen_at <= current - SEEN_EVERY),
+        )
+        .values(last_seen_at=current)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+
+
+def _is_live(station: Station, kind: StationKind) -> bool:
+    from accounts import now  # circular at module scope, as in `_live_user`
+
+    return (
+        station.kind == kind
+        and station.enrolled_at is not None
+        and station.revoked_at is None
+        and station.expires_at is not None
+        and station.expires_at > now()
+    )
 
 
 def _switch_session(token: str | None, db: Session, *, scope: str | None = None) -> User | None:
@@ -283,18 +553,84 @@ def get_current_user_for_cover(
     return user
 
 
+def _credentials_refused() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 @refuses(401)
 def get_current_user(
     request: Request,
     token: Annotated[str | None, Depends(oauth2_scheme)],
     db: Annotated[Session, Depends(get_db)],
 ) -> User:
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+    user = _current_user(request, token, db)
+    if user is None:
+        raise _credentials_refused()
+    _bind_member(user)
+    return user
 
+
+def _bind_member(user: User) -> None:
+    """Name `user` on the request's records, read off its identity key rather than `user.id`.
+
+    A station's seen mark commits, which expires `user`, so reading the attribute
+    would cost the request a SELECT its route never asked for; the Lectern listing's
+    statement count pins that. A user not yet flushed has no identity key.
+    """
+    identity = inspect(user).identity
+    logs.bind_member(user.id if identity is None else identity[0])
+
+
+@dataclass(frozen=True)
+class VisitCaller:
+    """Who is reading the catalogue in the building, as far as `/api/visit` needs to know."""
+
+    #: The Lectern asking, or None for a member's session or a station.
+    lectern: Station | None
+    #: What the visit limit counts under: the device row, or the member. Never
+    #: the address, which every terminal behind one building's NAT shares.
+    key: str
+
+
+@refuses(401)
+def get_visit_caller(
+    request: Request,
+    token: Annotated[str | None, Depends(oauth2_scheme)],
+    db: Annotated[Session, Depends(get_db)],
+) -> VisitCaller:
+    """A joined Lectern, or whoever `get_current_user` accepts on this route.
+
+    **The one dependency that accepts a Lectern's token**, and it is on the
+    visit router alone (`routers/visit.py`), so the token reaches nothing else.
+    Refused under proxy auth, as a station's is: the upstream owns identity.
+    """
+    lectern = _lectern(token, db)
+    if lectern is not None:
+        return VisitCaller(lectern=lectern, key=f"lectern:{lectern.id}")
+    user = _current_user(request, token, db)
+    if user is None:
+        raise _credentials_refused()
+    _bind_member(user)
+    station = joined_station(db)
+    return VisitCaller(lectern=None, key=f"station:{station}" if station is not None else f"member:{user.id}")
+
+
+def _lectern(token: str | None, db: Session) -> Station | None:
+    if token is None or auth_mode() is AuthMode.PROXY:
+        return None
+    payload = _token_claims(token, db, VISITOR_SCOPE)
+    lectern = _live_device(db, payload, StationKind.VISITOR) if payload is not None else None
+    if lectern is not None:
+        _mark_seen(db, lectern)
+    return lectern
+
+
+def _current_user(request: Request, token: str | None, db: Session) -> User | None:
+    """The account this request acts as, or None. `get_current_user`'s rules."""
     if auth_mode() is AuthMode.PROXY:
         # Imported here rather than at module scope: auth_backends imports this
         # module for verify_password, so a top-level import would be circular.
@@ -307,23 +643,31 @@ def get_current_user(
         switched = _switch_session(token, db)
         if switched is not None:
             return switched
-
-        proxied = user_from_proxy_headers(db, request)
-        if proxied is None:
-            raise credentials_exception
-        return proxied
+        return user_from_proxy_headers(db, request)
 
     if token is None:
-        raise credentials_exception
+        return None
 
     # Through the one helper rather than decoding again here. This route used
     # to carry its own copy of the same checks, which meant the epoch check
     # landed on the cover route and not on this one: the difference between a
     # restore ending every session and ending none of them.
-    user = _user_from_token(token, db)
-    if user is None:
-        raise credentials_exception
-    return user
+    #
+    # A station's token is asked for only once a full one has been refused, and
+    # only outside proxy auth: under a proxy the upstream owns identity, so the
+    # proxy branch above never reaches here, and `stations.py` refuses to enrol.
+    return _user_from_token(token, db) or _station_user(request, token, db)
+
+
+def enrolled_station(
+    db: Annotated[Session, Depends(get_db)], _caller: Annotated[User, Depends(get_current_user)]
+) -> int | None:
+    """The id of the station this request came from, or None for a session.
+
+    Takes `get_current_user` so FastAPI resolves it first: that is the one
+    writer of the mark read here, and the order is what makes reading it safe.
+    """
+    return joined_station(db)
 
 
 @refuses(403)

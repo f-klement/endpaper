@@ -12,8 +12,8 @@ answered from disk. Measured on the running deployment: `/api/books/1` returned
 401 with no identity header and `/covers/1.jpg` returned 404, which is
 `StaticFiles` reporting a missing file rather than anything refusing the caller.
 
-Cover files are named `<book_id>.<ext>` (see the upload handler), so the id is
-an integer a caller can simply count through. Any signed-in member could
+Cover files were named `<book_id>.<ext>` then, so the id was
+an integer a caller could simply count through. Any signed-in member could
 therefore fetch the cover of **another member's private book**, and
 `visible_to()` never ran. That is a hole in the single rule the whole data
 model is built around, and the only thing containing it was the reverse proxy
@@ -21,12 +21,13 @@ at the edge, which decides who is a member and has no opinion about which books
 a member may see.
 
 Serving covers through a route fixes it the same way every other book endpoint
-is fixed: by asking for the book, and letting `book_for_read` decide. A missing
-file and an invisible book are both 404, which is the house rule (a 403 would
-confirm the id exists).
+is fixed: by asking for the book, and letting `book_for_cover`, the read rule of
+`book_for_read`, decide. A missing file and an invisible book are both 404,
+which is the house rule (a 403 would confirm the id exists).
 
-Cover files are still files, named by book id; the decision and what it costs
-are in `docs/decisions.md`, and `cover_store` is what knows the name. The guard
+Cover files are still files, named by instance id since the cover moved to the
+instance, and asked for by the copy, whose instance's file is served; the decision and
+what it costs are in `docs/decisions.md`, and `cover_store` is what knows the name. The guard
 is the dependency, not the sink, which is why moving the bytes around changes
 nothing here.
 
@@ -51,13 +52,17 @@ from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 
 import cover_store
-from dependencies import BookForCover
+import settings_store
+import welcome
+from config import WELCOME_NAME_PATTERN
+from dependencies import BookForCover, DbSession, RowId
 from refusals import refuses
 
 router = APIRouter(prefix="/covers", tags=["covers"])
 
-# Long, because the content at a given URL never changes: a re-upload writes a
-# new extension or the same bytes, and the cache buster is the filename itself.
+# Long, because the content at a given URL never changes: a cover written over
+# its own name is recorded under a new `?v=` (`covers.replaced_url`), and a
+# further image's name is its row's id, which is never issued twice.
 # `private` and not `public`: a shared cache in front of this must not serve one
 # member's cover to another, which is the whole point of the route existing.
 #
@@ -178,13 +183,13 @@ def _not_found() -> HTTPException:
     `dependencies._not_found` records: a shared exception object accumulates a
     frame on its `__traceback__` at every raise and never releases it.
 
-    **This route is the worst place in the app to get that wrong.** It has five
-    raise sites, and a cover 404 is ordinary rather than exceptional: every
+    **This route is the worst place in the app to get that wrong.** Every route
+    here raises it, and a cover 404 is ordinary rather than exceptional: every
     `<img>` on every page hits it, and a book with no stored cover answers 404
     by design.
 
-    Three of the five pinned a `Session` and the `User` the cover cookie
-    resolved to. The other two are in `get_login_background`, which is public:
+    The raises on a book's routes pinned a `Session` and the `User` the cover
+    cookie resolved to. The ones in `get_login_background` are public:
     measured, `GET /covers/login_bg.png` answers 404 with no `Authorization`
     header and no cookie. Those pinned no identity and needed no session at all,
     which is the sharper half: an unauthenticated caller could grow that object
@@ -193,9 +198,9 @@ def _not_found() -> HTTPException:
     return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cover not found")
 
 
-# Declared BEFORE the book route. `book_id` is typed `int`, so "login_bg" would
+# Declared BEFORE the cover route. `book_id` is typed `int`, so "login_bg" would
 # not match it anyway, but relying on that is relying on a coincidence of
-# parsing: if the book route ever took a string id this would silently start
+# parsing: if the cover route ever took a string id this would silently start
 # resolving as a book and 401 the login page.
 #
 # **The name in this path is the one `cover_store` writes**, and this decorator
@@ -249,6 +254,47 @@ def get_login_background(
     )
 
 
+#: The one type a welcome image is served as: the one format it is stored in.
+_WELCOME_MEDIA_TYPE: Final = _MEDIA_TYPES[cover_store.WELCOME_EXTENSION]
+
+
+# Declared before the cover route for the login background's reason. The path
+# is built from the names `cover_store` writes, so the two cannot drift apart.
+@router.get(
+    f"/{cover_store.WELCOME_PREFIX}{{token}}.{cover_store.WELCOME_EXTENSION}",
+    response_class=Response,
+    responses={
+        200: {"content": {_WELCOME_MEDIA_TYPE: {}}},
+        206: {"content": {_WELCOME_MEDIA_TYPE: {}, _MULTIPART_BYTERANGES: {}}},
+    },
+)
+@refuses(404)
+def get_welcome_image(
+    token: Annotated[str, PathParam(pattern=WELCOME_NAME_PATTERN)],
+    db: DbSession,
+) -> FileResponse:
+    """One image of the Lectern's welcome screen. Public while library mode is
+    on, as the screen's own read is; 404 in a household.
+
+    **404 unless the screen lists the token now**, so an image an admin removed
+    stops being served with the write that removed it, not when its file goes.
+    """
+    path = cover_store.welcome_image_to_serve(token)
+    if path is None or not settings_store.library_mode(db) or not welcome.is_listed(db, token):
+        raise _not_found()
+
+    return FileResponse(
+        path,
+        media_type=_WELCOME_MEDIA_TYPE,
+        # `immutable`: a token is spent once, so these bytes never change at
+        # this address, and a rotating Lectern asks for nothing after one round.
+        # `private`: a shared cache in front of the server would go on serving
+        # an image to anybody for a day after it was removed, or after library
+        # mode went off, and a Lectern is one browser, so sharing gains nothing.
+        headers={"Cache-Control": "private, max-age=86400, immutable"},
+    )
+
+
 @router.get(
     "/{book_id}.{extension}",
     response_class=Response,
@@ -262,12 +308,16 @@ def get_cover(
     book: BookForCover,
     extension: Annotated[str, PathParam(pattern=r"^[A-Za-z]{3,4}$")],
 ) -> FileResponse:
-    """The cover for a book the caller may see.
+    """The shelf cover of a copy the caller may see, which is its instance's.
 
     `book_id` is consumed by the `BookForCover` dependency rather than by this
     function: declaring it as a path parameter of the route is what lets the
-    dependency resolve the book and apply `visible_to()` before any of this
-    runs. An invisible book raises 404 there and never reaches this body.
+    dependency resolve the copy through `Shelf` before any of this runs. An
+    invisible copy raises 404 there and never reaches this body.
+
+    **Keyed by the copy, served from the instance** (owner, Q225): the file is
+    the instance's, but the URL names the copy, so it shows no instance id and
+    a URL issued before the cover moved still names the copy it named.
 
     `FileResponse` rather than reading the bytes here, which is half the reason
     covers are files: it can hand the file off to the kernel, where reading a
@@ -285,7 +335,46 @@ def get_cover(
     # that no type in the table is one a browser executes.
     # `TestTheMediaTypesAreNotDocuments` is what makes the lookup total: its keys
     # are exactly the extensions `cover_store` will hand back.
-    path = cover_store.cover_to_serve(book.id, extension)
+    path = cover_store.cover_to_serve(book.instance_id, extension)
+    if path is None:
+        raise _not_found()
+
+    return FileResponse(
+        path,
+        media_type=_MEDIA_TYPES[path.suffix.lstrip(".")],
+        headers={"Cache-Control": _CACHE_CONTROL},
+    )
+
+
+# A different shape from the route above (a further segment), so neither can
+# match the other's path whatever the declaration order.
+@router.get(
+    "/{book_id}/images/{image_id}.{extension}",
+    response_class=Response,
+    responses={
+        200: {"content": _DECLARED_CONTENT},
+        206: {"content": _DECLARED_PARTIAL_CONTENT},
+    },
+)
+@refuses(404)
+def get_cover_image(
+    book: BookForCover,
+    image_id: RowId,
+    extension: Annotated[str, PathParam(pattern=r"^[A-Za-z]{3,4}$")],
+) -> FileResponse:
+    """A further image of a book the caller may see: a back cover, a spine.
+
+    The same read rule as the cover, through the same dependency, and then the
+    image has to be one of **this** book's: an image id is a counter too, and
+    naming a visible book beside another book's image id answers 404 as an
+    invisible book does.
+    """
+    # Through the relationship rather than a query of its own: the rows carry
+    # no member, so the book is their whole privacy (`models.CoverImage`).
+    image = next((held for held in book.cover_images if held.id == image_id), None)
+    if image is None or image.extension != extension.lower():
+        raise _not_found()
+    path = cover_store.image_slot_to_serve(image.id, image.extension)
     if path is None:
         raise _not_found()
 

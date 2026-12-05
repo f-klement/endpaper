@@ -223,20 +223,47 @@ async function turn(): Promise<void> {
 const PATIENCE = 50;
 
 /**
- * Whether `client` has nothing in flight for two turns running, within
- * `PATIENCE` turns. Two, because a query one answer enables starts on the
- * turn after that answer lands. A turn at a time, in order, by recursion.
+ * Whether `client` has nothing in flight and nothing changed in its caches
+ * for two turns running, within `PATIENCE` turns. Two, because a query one
+ * answer enables starts on the turn after that answer lands.
+ *
+ * **A turn in which a cache changed is not quiet, though nothing is in
+ * flight at its end.** A stubbed answer can be asked for and land inside one
+ * turn, and its observers hear of it a turn later. Counted on `isFetching`
+ * alone, such a turn reads as quiet and the page is judged before it draws
+ * the answer.
  */
-async function settles(
-  client: QueryClient,
+async function settles(client: QueryClient): Promise<boolean> {
+  let changed = false;
+  const note = () => {
+    changed = true;
+  };
+  const unsubscribe = [
+    client.getQueryCache().subscribe(note),
+    client.getMutationCache().subscribe(note),
+  ];
+  const quietTurn = async () => {
+    changed = false;
+    await turn();
+    return !changed && client.isFetching() + client.isMutating() === 0;
+  };
+  try {
+    return await quietFor(quietTurn);
+  } finally {
+    for (const each of unsubscribe) each();
+  }
+}
+
+/** Whether `quietTurn` answers true twice running within `PATIENCE` turns. By recursion, a turn at a time. */
+async function quietFor(
+  quietTurn: () => Promise<boolean>,
   turns = 0,
   quiet = 0,
 ): Promise<boolean> {
   if (quiet === 2) return true;
   if (turns === PATIENCE) return false;
-  await turn();
-  const idle = client.isFetching() + client.isMutating() === 0;
-  return settles(client, turns + 1, idle ? quiet + 1 : 0);
+  const still = await quietTurn();
+  return quietFor(quietTurn, turns + 1, still ? quiet + 1 : 0);
 }
 
 /**
@@ -244,7 +271,7 @@ async function settles(
  * page settling after it, so a step acts on what the one before it asked
  * for. Settled once, after the last, Show more is pressed before the search
  * has answered, and the public catalogue's reach that it was pressed misses
- * at some seeds. By recursion, as `settles` is.
+ * at some seeds. By recursion, a step at a time.
  */
 async function stepThrough(
   page: HTMLElement,
@@ -259,7 +286,7 @@ async function stepThrough(
     step(page);
   });
   if (!(await settles(client))) {
-    problems.push(`still asking ${PATIENCE} turns after step ${at}`);
+    problems.push(`not quiet after ${PATIENCE} turns, step ${at}`);
   }
   return stepThrough(page, rest, client, problems, at + 1);
 }
@@ -372,7 +399,7 @@ export async function overSchema(
       { queryClient: client, route, locale },
     );
     if (!(await settles(client))) {
-      problems.push(`still asking after ${PATIENCE} turns`);
+      problems.push(`not quiet after ${PATIENCE} turns`);
     }
     if (uses !== undefined) {
       await stepThrough(container, uses, client, problems);

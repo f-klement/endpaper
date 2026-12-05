@@ -38,6 +38,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from types import MappingProxyType
@@ -53,6 +54,7 @@ import decoders
 import fetch
 import google_books
 import identity
+import logs
 import marc_fields
 import sources
 import targets
@@ -62,19 +64,26 @@ from authors import join_authors
 from bibliographic import (
     LANGUAGES,
     credit_line,
+    earliest_year,
     flip_catalogue_name,
     is_a_disc,
     is_physical_book,
     is_placeholder_title,
+    isbn_among_identifiers,
     pages_from_extent,
     split_title_statement,
     strip_isbd_punctuation,
+    two_letter_language,
 )
 from catalogue import Heading, Record, Subject, uncontrolled
+from deadline import in_, left
 from enums import (
     Capability,
     CatalogueSource,
     ClassificationScheme,
+    CredentialKind,
+    Disposition,
+    RegisteredCatalogue,
 )
 from isbn import parse as parse_isbn
 from isbn import registration_group
@@ -182,15 +191,26 @@ class Lookup:
     """What the chain came back with, and from where."""
 
     outcome: Outcome
-    #: The typed draft, or None where nothing was found. `catalogue.Record`
-    #: rather than a dictionary since 2026-08-27: every source used to invent
-    #: its own keys here and every consumer used to guess which were present.
+    #: The typed draft, or None where nothing was found. A `catalogue.Record`
+    #: rather than a dictionary, so no source invents its own keys and no
+    #: consumer guesses which are present.
     record: Record | None = None
     #: Which source answered, for the log line and the cache entry.
     source: str = ""
     #: Every source that was tried, in order, with its own outcome. Kept so a
     #: failure can be explained rather than only reported.
     attempts: list[tuple[str, Outcome]] = field(default_factory=list)
+    #: Whether the target replied and the reply was a no: a diagnostic, an HTTP
+    #: error status, a Z39.50 refusal, or bytes no reader could take.
+    #:
+    #: **Read by `probe` alone, and only on an answer that is not `FOUND` or
+    #: `NOT_FOUND`.** `UNAVAILABLE` folds a host that said no into a host that
+    #: never replied, which is right for a scan, where either way nobody knows
+    #: yet, and wrong for an admin choosing a catalogue: a refusal is a wrong
+    #: database name or a missing login, and silence is a host that is down.
+    #: `z3950.py` keeps the two apart for that reason, and this carries the split
+    #: out of the door rather than a second door re-deriving it.
+    refused: bool = False
 
     @property
     def found(self) -> bool:
@@ -309,8 +329,8 @@ _OPEN_LIBRARY_SUBJECT_KEYS: Final = (
 #: Fiction, Short Stories, War, Art, History, Language, Science). At twelve the
 #: worst case over the same nine books is **4**, and the matches are the ones a
 #: person would have picked: Pride and Prejudice resolves to Fiction and
-#: Romance (and to Classic as well, until the matcher stopped reading a tag
-#: name inside a longer word: see `match_subjects_to_tags`).
+#: Romance, and not to Classic, since the matcher does not read a tag name
+#: inside a longer word: see `match_subjects_to_tags`.
 #:
 #: Edition subjects are taken first, so the printing's own cataloguer beats the
 #: work's crowd where both have something to say.
@@ -367,7 +387,7 @@ def _open_library_classifications(record: dict[str, Any]) -> list[Heading]:
 
     **Only the first LC value.** The repeats are one call number written
     several ways (`QB45.Z43 1998`, `QB45 .Z43 1998`, `QB45`), not several
-    assertions, and `uq_classifications_book_scheme_number` cannot collapse
+    assertions, and `uq_classifications_instance_scheme_number` cannot collapse
     them because they differ by a character. Storing all three would spend
     three of a book's eight rows saying one thing.
 
@@ -428,9 +448,9 @@ def _open_library_year(raw: object) -> int | None:
 def _year_in(text: str) -> int | None:
     """The first run of four digits in free text, as a year.
 
-    Every reader in this module whose source writes its date as prose rather
-    than a code reads it this way: Open Library's `publish_date`, a Dublin Core `date` and a MODS
-    `dateIssued`, each joined into one string first where the record repeats it.
+    Open Library's `publish_date` and a MODS `dateIssued` are read this way,
+    joined into one string first where the record repeats it. A Dublin Core
+    `date` is read by `bibliographic.earliest_year`.
     """
     match = re.search(r"\d{4}", text)
     return int(match.group()) if match else None
@@ -531,7 +551,12 @@ async def _open_library_author(client: httpx.AsyncClient, key: str | None) -> st
             return None
         name = _open_library_object(response).get("name")
     except httpx.HTTPError, ValueError:
-        logger.info("Open Library author %s did not answer", key, exc_info=True)
+        logger.info(
+            "Open Library author %s did not answer",
+            key,
+            exc_info=True,
+            extra=logs.event("catalogue.part_failed", source="open_library", part="author", record_key=key),
+        )
         return None
     return name if isinstance(name, str) else None
 
@@ -564,7 +589,12 @@ async def _open_library_work(client: httpx.AsyncClient, key: str | None) -> dict
             return {}
         return _open_library_object(response)
     except httpx.HTTPError, ValueError:
-        logger.info("Open Library work %s did not answer", key, exc_info=True)
+        logger.info(
+            "Open Library work %s did not answer",
+            key,
+            exc_info=True,
+            extra=logs.event("catalogue.part_failed", source="open_library", part="work", record_key=key),
+        )
         return {}
 
 
@@ -581,19 +611,29 @@ async def _open_library(isbn: str) -> Lookup:
     extra calls costs that field and not the record.
     """
     try:
-        async with fetch.catalogue_client() as client:
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
             response = await fetch.get(client, f"{_OPEN_LIBRARY}/isbn/{isbn}.json")
             missed = _open_library_miss(response.status_code)
             if missed is not None:
-                return Lookup(missed, source="open_library")
+                # A status is a reply, so anything but a miss is a refusal.
+                return Lookup(missed, source="open_library", refused=True)
             data = _open_library_object(response)
             if not data:
                 # A 200 carrying no object at all is a fault at the other end
                 # rather than an absence, so it is `UNAVAILABLE` and not
                 # `NOT_FOUND`: the difference is whether the reader is told to
                 # type the book in by hand or to try again.
-                logger.info("Open Library answered %s with no record object", isbn)
-                return Lookup(Outcome.UNAVAILABLE, source="open_library")
+                logger.info(
+                    "Open Library answered %s with no record object",
+                    isbn,
+                    extra=logs.event(
+                        "catalogue.lookup_refused",
+                        source="open_library",
+                        isbn=isbn,
+                        reason="no_record_object",
+                    ),
+                )
+                return Lookup(Outcome.UNAVAILABLE, source="open_library", refused=True)
 
             # The work first, because it is the fallback for the author: an
             # edition record names one on a minority of records and the work
@@ -603,9 +643,19 @@ async def _open_library(isbn: str) -> Lookup:
                 client,
                 _open_library_author_key(data.get("authors")) or _open_library_work_author_key(work),
             )
-    except httpx.HTTPError, ValueError:
-        logger.warning("Open Library lookup failed for %s", isbn, exc_info=True)
-        return Lookup(Outcome.UNAVAILABLE, source="open_library")
+    except (httpx.HTTPError, ValueError) as failure:
+        # A body that does not parse, or one `fetch` refused, is a reply; any
+        # other transport error is silence. `_FETCH_REPLIES` says which.
+        refused = isinstance(failure, (ValueError, *_FETCH_REPLIES))
+        logger.warning(
+            "Open Library lookup failed for %s",
+            isbn,
+            exc_info=True,
+            extra=logs.event(
+                "catalogue.lookup_failed", source="open_library", isbn=isbn, protocol="json", replied=refused
+            ),
+        )
+        return Lookup(Outcome.UNAVAILABLE, source="open_library", refused=refused)
 
     publishers = data.get("publishers", [])
 
@@ -670,11 +720,26 @@ async def _google_books(isbn: str, api_key: str) -> Lookup:
         # `google_books` raises one exception type for every refusal, so the
         # message is the only thing carrying which one it was.
         outcome = Outcome.RATE_LIMITED if "rate limiting" in str(error) else Outcome.UNAVAILABLE
-        logger.info("Google Books declined %s: %s", isbn, error)
-        return Lookup(outcome, source="google_books")
-    except httpx.HTTPError, ValueError:
-        logger.warning("Google Books lookup failed for %s", isbn, exc_info=True)
-        return Lookup(Outcome.UNAVAILABLE, source="google_books")
+        logger.info(
+            "Google Books declined %s: %s",
+            isbn,
+            error,
+            extra=logs.event("catalogue.lookup_refused", source="google_books", isbn=isbn, outcome=outcome),
+        )
+        # Every `GoogleBooksError` is raised on a status or a body Google sent,
+        # a rejected key among them, so it is a refusal and never silence.
+        return Lookup(outcome, source="google_books", refused=True)
+    except (httpx.HTTPError, ValueError) as failure:
+        refused = isinstance(failure, (ValueError, *_FETCH_REPLIES))
+        logger.warning(
+            "Google Books lookup failed for %s",
+            isbn,
+            exc_info=True,
+            extra=logs.event(
+                "catalogue.lookup_failed", source="google_books", isbn=isbn, protocol="json", replied=refused
+            ),
+        )
+        return Lookup(Outcome.UNAVAILABLE, source="google_books", refused=refused)
 
     if fields is None:
         return Lookup(Outcome.NOT_FOUND, source="google_books")
@@ -701,10 +766,24 @@ async def _google_volume(volume_id: str, api_key: str) -> Lookup:
         fields = await google_books.lookup_by_volume_id(volume_id, api_key)
     except google_books.GoogleBooksError as error:
         outcome = Outcome.RATE_LIMITED if "rate limiting" in str(error) else Outcome.UNAVAILABLE
-        logger.info("Google Books declined volume %s: %s", volume_id, error)
+        logger.info(
+            "Google Books declined volume %s: %s",
+            volume_id,
+            error,
+            extra=logs.event(
+                "catalogue.lookup_refused", source="google_books", volume_id=volume_id, outcome=outcome
+            ),
+        )
         return Lookup(outcome, source="google_books")
     except httpx.HTTPError, ValueError:
-        logger.warning("Google Books volume lookup failed for %s", volume_id, exc_info=True)
+        logger.warning(
+            "Google Books volume lookup failed for %s",
+            volume_id,
+            exc_info=True,
+            extra=logs.event(
+                "catalogue.lookup_failed", source="google_books", volume_id=volume_id, protocol="json"
+            ),
+        )
         return Lookup(Outcome.UNAVAILABLE, source="google_books")
 
     if fields is None:
@@ -909,11 +988,10 @@ def _parsed(body: str) -> ElementTree.Element:
 #
 # The public SRU endpoint needs no key and no registration.
 #
-# **MARC21 rather than Dublin Core.** This block used to say the opposite: that
-# Dublin Core was already the shape we wanted and MARC would mean a subfield
-# parser for the same five values. That was true as far as it went, and what it
-# missed is that the crosswalk into Dublin Core drops every identifier the
-# record holds. Measured against ISBN 9783446249974 on 2026-08-23:
+# **MARC21 rather than Dublin Core.** Dublin Core looks like the shape we want,
+# and MARC means a subfield parser for the same five values, but the crosswalk
+# into Dublin Core drops every identifier the record holds. Measured against
+# ISBN 9783446249974 on 2026-08-23:
 #
 #   | schema     | bytes  | GND identifiers                       |
 #   |------------|--------|---------------------------------------|
@@ -1200,10 +1278,8 @@ def _k10plus_record(
 # holds. The 3 of 50 is evidence, and it is a floor: ten well known presses lean
 # towards the books the German catalogues are most likely to hold too.
 #
-# **The order it was used to justify is superseded.** This sample also put the
-# ÖNB ahead of Open Library in the fallback tier, and #115 reversed that on a
-# wider one. The measurement, the frames and the reason are in the chain comment
-# below and in `sources.DEFAULT_ORDER`, and are not repeated here.
+# **This sample does not set the fallback order.** The order is in the chain
+# comment below and in `sources.DEFAULT_ORDER`, measured on a wider sample.
 #
 # Mean lookup latency over that sample: DNB 0.210s, ÖNB 0.240s, K10plus 0.390s.
 # Superseded as a ranking by `sources.MEASURED`, which times all five free
@@ -1417,14 +1493,11 @@ def _k10plus_record(
 # than a leak being open, and `z3950.pqf_term` is the whole reason that is
 # true.
 #
-# **The second reason this paragraph used to give was itself false.** It said
-# the shape was "not reachable through `parse_isbn`, which yields thirteen
-# ASCII digits or nothing". `parse_isbn` gated on `str.isdigit()` alone, which
-# is true of every Unicode digit, so it yielded thirteen characters that were
-# not all ASCII: `POST /api/books` stored an ISBN ending in an Arabic-Indic
-# zero. The sentence is true now, since `isbn.is_valid_isbn13` narrows to
-# ASCII, and it is written down this way because the code was defensible while
-# one of the two reasons for it was not.
+# **The shape is also unreachable through `parse_isbn`, which yields thirteen
+# ASCII digits or nothing**, but only because `isbn.is_valid_isbn13` narrows to
+# ASCII. `str.isdigit()` alone is true of every Unicode digit, and gating on it
+# let `POST /api/books` store an ISBN ending in an Arabic-Indic zero. So the
+# reason to rely on is `z3950.pqf_term`, not this one.
 #
 # The attribute was then the same defect one level up: a local `@attr 1=7`
 # beside `z3950.USE_ISBN`, in a module whose `isbn_query` already names this
@@ -1494,11 +1567,6 @@ def _dc_says_online(extent: str | None, online: re.Pattern[str]) -> bool:
     pins every reader as a door of its own.
     """
     return extent is not None and online.search(extent) is not None
-
-
-def _dc_language(values: list[str]) -> str | None:
-    """The first Dublin Core `language` value through the shared table, or None."""
-    return LANGUAGES.get((values or [""])[0].lower())
 
 
 def _nkp_claims_isbn(record: ElementTree.Element, isbn: str) -> bool:
@@ -1595,8 +1663,8 @@ def _nkp_record(record: ElementTree.Element, isbn: str, *, source: str) -> Recor
         subtitle=subtitle,
         author=flip_catalogue_name(contributors[0]) if contributors else None,
         publisher=strip_isbd_punctuation(publisher) if publisher else None,
-        year=_year_in(" ".join(_dc_text(record, "date"))),
-        language=_dc_language(_dc_text(record, "language")),
+        year=earliest_year(_dc_text(record, "date")),
+        language=two_letter_language(_dc_text(record, "language")),
         page_count=pages_from_extent(extent),
         cover_url=covers.open_library_url(isbn),
         # The un-namespaced dialect, and it has no more room for a stamp than
@@ -2281,6 +2349,50 @@ def _nkp_title(raw: str) -> tuple[str, str | None] | None:
 #     `d`, a subunit, on 7; `refuses_component_parts` refuses `a` and `b`, so
 #     the 7 are read. The largest rendered answer was 9,993 bytes.
 
+# **The SNK, the Slovak National Library, over its Z39.50 server**: PQF on use
+# attribute 7, MARC21, read by `_dnb_record`. Measured on 2026-11-17, later
+# than the three above and by the same method, through `_lookup_one` on its own
+# row, one lookup at a time, over 700 ISBNs: the 500, the Polish, Danish and
+# Hungarian frames, and fifty Slovak ISBNs drawn from Wikidata by publisher
+# country, Slovakia, seed 20261116, from a pool of 120. The Slovak fifty are
+# not committed: the sample's Czech frame already holds `978-80`, and a frame
+# is committed only for a remit the sample holds nothing of
+# (`sources.TAIL_MARGINAL`).
+#
+#   * **16 of the 500**: 10 of the fifty Czech ISBNs, where the NKP answers 49,
+#     and 6 Austrian and German editions, each held by a source still asked
+#     about it, so it carries the `978-80` remit. It adds no book of the 500
+#     to the fifteen other sources that need no credential.
+#   * **On the fifty Slovak ISBNs it answers 27**, where those fifteen answer
+#     16 between them; **16 are books none of them holds**, all in `978-80`.
+#     Twenty of the fifty are in one `978-1` block that nothing asked holds.
+#   * **The index matches the ISBN-10 form too**, the BN_PL's way, so the row
+#     does not retry: 6 books were found by the thirteen digit search alone
+#     though every record fetched for them states only the ten digit form in
+#     `020`. Measured with the row retrying, the second search ran on 652
+#     lookups and found nothing.
+#   * Lookup latency over the 700, measured with that retry on: median
+#     0.060s, p90 0.069s, max 0.511s. The retry cost about 0.02s a miss, so
+#     these and the committed `seconds_snk` stand as an upper bound.
+#   * **It closes a connection at the door once about eight have arrived from
+#     one address within a minute.** One new connection every 1.5s was
+#     accepted eight times and then refused for half a minute; every 7.5s, one
+#     in eight was refused; every 8.2s, none. 22 of the 700 lookups were
+#     refused that way at open and answered when asked again 20 to 30s later.
+#     The refusal is a lost connection, `Unreachable`, so here it is
+#     `UNAVAILABLE` for this source and the walk goes on, as the OSZK's is:
+#     a household looking up, refreshing or enriching books the leading pair
+#     misses, `978-80` ones or `979` ones or any whose group cannot be named,
+#     faster than one each seven seconds or so between all its members will
+#     see some lookups report the SNK unavailable rather than the book
+#     missing, cached for `_MISS_TTL_SECONDS`. `METADATA_LIMIT` is per member
+#     and far above it.
+#   * UTF-8, `a` in leader/09 on 93 of 93 rendered records. Leader/07 is `m`
+#     on 88 and `b` on 5, articles about the book carrying no ISBN that
+#     `refuses_component_parts` refuses; every lookup that returned one found
+#     the book in another record. The largest rendered answer was 43,312
+#     bytes, five records, about 2% of `z3950.MAX_RESPONSE_BYTES`.
+
 # ── The chain ─────────────────────────────────────────────────────────────────
 #
 # Ranked by measurement, not reputation. Ten ISBNs across five languages, each
@@ -2299,7 +2411,7 @@ def _nkp_title(raw: str) -> tuple[str, str | None] | None:
 # **Open Library is the broadest and the worst.** It answered nine times and
 # each answer was thin, and it is five times slower than anything else, with
 # one lookup over three seconds. It belongs in the chain and it does not
-# belong first, which is where it used to be for every non-German ISBN.
+# belong first.
 #
 # **The two catalogues that were fast were also the most complete**, and they
 # miss different books: the DNB is the German legal deposit library, K10plus is
@@ -2331,19 +2443,20 @@ def _nkp_title(raw: str) -> tuple[str, str | None] | None:
 # **What this chain covers without a Google Books key, which is what a default
 # install runs.** Three sources need a credential (`sources.NEEDS_A_KEY`), two
 # of them ship the login their library publishes and Google Books does not, so
-# the chain most deployments actually run is the seventeen sources a stock install
-# asks. Measured over 500 domestic ISBNs across ten frames, it answers 441 and
+# the chain most deployments actually run is the sources a stock install asks
+# (`sources.STOCK_INSTALL_ASKS`). Measured over 500 domestic ISBNs across ten frames, it answers 441 and
 # misses 59, and outside German language publishing it misses 55 of 400.
 #
-# The twelve books between that and the fifteen sources that need nothing, which
+# The twelve books between that and the sources that need no credential, which
 # answer 429 and miss 71, are the two credentialled rows above: the Argentine
-# one uniquely adds 4 and the Uruguayan one 8. Of the fifteen, the Polish,
+# one uniquely adds 4 and the Uruguayan one 8. Of those, the Polish,
 # Swedish and Nordic rows add three books to the 395 the first seven answered,
 # an Italian edition only LIBRIS holds, a Brazilian book only the Royal Danish
 # Library and BIBSYS hold and a Greek one only Melinda holds; the sample has no
 # Polish or Nordic frame, and each row's block says what it adds there. The
-# three Z39.50 rows add 31 more, the SBN 15 Italian books and PORBASE 16
-# Portuguese ones.
+# Z39.50 rows add 31 more, the SBN 15 Italian books and PORBASE 16 Portuguese
+# ones; the OSZK and the SNK add none, the sample having no Hungarian or Slovak
+# frame.
 #
 # The same 500 books
 # under the roster of three releases
@@ -2356,8 +2469,8 @@ def _nkp_title(raw: str) -> tuple[str, str | None] | None:
 
 #: The ISBN lookup adapter for a bespoke door that is handed no secret.
 #:
-#: **One table where there used to be seven entries in one**, and the split from
-#: `_KEYED_LOOKUPS` below is the whole of it: every SRU source shares
+#: **One table, split from `_KEYED_LOOKUPS` below**, and the split is the whole of
+#: it: every SRU source shares
 #: `_sru_lookup`, driven by its row, and what is left is the two catalogues with
 #: a JSON API of their own. They are keyed on the reader rather than on the
 #: source for the same reason the search tables are: a reader is what a row
@@ -2504,6 +2617,25 @@ def _first_isbn13(candidates: list[str]) -> str | None:
     return None
 
 
+def _search_failed(source: str, query: str, failure: BaseException, *, level: int = logging.WARNING) -> None:
+    """Log one catalogue's failed title search by the query's length and the failure's type.
+
+    **Neither the query nor the traceback**: the query is what a member typed, and a
+    failure's own message can repeat it (`targets.BadQuery` names the term) or name the
+    URL that carried it.
+    """
+    logger.log(
+        level,
+        "%s search failed for a query of %d characters: %s",
+        source,
+        len(query),
+        type(failure).__name__,
+        extra=logs.event(
+            "catalogue.search_failed", source=source, query_length=len(query), error=type(failure).__name__
+        ),
+    )
+
+
 async def _open_library_search(query: str, limit: int) -> list[Record]:
     params = {
         "q": query,
@@ -2511,13 +2643,19 @@ async def _open_library_search(query: str, limit: int) -> list[Record]:
         "fields": _OPEN_LIBRARY_SEARCH_FIELDS,
     }
     try:
-        response = await fetch.get_once(_OPEN_LIBRARY_SEARCH, params=params)
+        response = await fetch.get_once(_OPEN_LIBRARY_SEARCH, params=params, door=fetch.Door.SHIPPED)
         if response.status_code != 200:
-            logger.info("Open Library search returned %s", response.status_code)
+            logger.info(
+                "Open Library search returned %s",
+                response.status_code,
+                extra=logs.event(
+                    "catalogue.search_refused", source="open_library", status=response.status_code
+                ),
+            )
             return []
         payload = response.json()
-    except httpx.HTTPError, ValueError:
-        logger.warning("Open Library search failed for %r", query, exc_info=True)
+    except (httpx.HTTPError, ValueError) as failure:
+        _search_failed("open_library", query, failure)
         return []
 
     results: list[Record] = []
@@ -2557,7 +2695,7 @@ async def _open_library_search(query: str, limit: int) -> list[Record]:
 #: no book whose title depends on an unbalanced quote.
 #: CQL boolean keywords. A search for "black and white" must not become two
 #: terms joined by an operator. The characters that would do the same thing are
-#: `targets.CQL_STRUCTURE`, which this used to sit under a stale copy of.
+#: `targets.CQL_STRUCTURE`, which this does not copy.
 _CQL_KEYWORDS: Final = frozenset({"and", "or", "not", "prox"})
 
 #: Below this a term is noise in a catalogue index: initials, articles, and the
@@ -2651,26 +2789,16 @@ def _fullest_physical(
 #         cegueira" six. Those two counts are the evidence that belongs here,
 #         because they measure the path this source is actually on.
 #
-# **What this comment used to claim, and why it no longer does.** It said the LoC
-# "holds Spanish, Portuguese and Latin American printings", which is the sentence
-# `search`'s docstring retracts with a measurement: by ISBN it holds 25.0% of a
+# **The LoC does not hold Spanish, Portuguese and Latin American printings
+# wholesale.** `search`'s docstring measures it: by ISBN it holds 25.0% of a
 # Spanish sample and 55.3% of a Uruguayan one, and Uruguay is the only country
 # that separates from any other. Read the two together: the table there says which
 # countries it **holds**, the two counts above say the search **surfaces** them,
 # and those are different questions.
-#
-# It also said Spain and Portugal "have no usable free interface of their own",
-# and both halves are now measured false. **Spain has three reachable
-# catalogues** (the CSIC library network, and the ministry's CCPB and REBECA),
-# two of which answer SRU over plain HTTP; it is the Biblioteca Nacional
-# specifically that authenticates. **PORBASE is not gone**: its hostname was
-# retired and the national library publishes two live ones on another domain.
-# Neither is in the chain, so the Library of Congress is still the substitute
-# here, but it is a substitute for something that exists rather than for nothing.
 
-# The value is `targets.SEEDED[CatalogueSource.BNF].base_url`. It became a row on the
+# The value is `targets.SEEDED[CatalogueSource.BNF].base_url`. It is a row on the
 # catalogue targets table, and what is left here is the measurement.
-# The value is `targets.SEEDED[CatalogueSource.LOC].base_url`. It became a row on the
+# The value is `targets.SEEDED[CatalogueSource.LOC].base_url`. It is a row on the
 # catalogue targets table, and what is left here is the measurement.
 
 _MODS: Final = "{http://www.loc.gov/mods/v3}"
@@ -2721,7 +2849,7 @@ def _bnf_record(record: ElementTree.Element, *, source: str) -> Record | None:
     if not is_physical_book(extent, title) or _dc_says_online(extent, _BNF_ONLINE):
         return None
 
-    isbn = _bnf_isbn(texts("identifier"))
+    isbn = isbn_among_identifiers(texts("identifier"))
     # "M. J. Minard, Lettres modernes (Paris)" is publisher then place.
     publisher = next(iter(texts("publisher")), None)
 
@@ -2732,8 +2860,8 @@ def _bnf_record(record: ElementTree.Element, *, source: str) -> Record | None:
         subtitle=subtitle,
         author=_bnf_authors(texts("creator")),
         publisher=_without_trailing_place(publisher) if publisher else None,
-        year=_year_in(" ".join(texts("date"))),
-        language=_dc_language(texts("language")),
+        year=earliest_year(texts("date")),
+        language=two_letter_language(texts("language")),
         page_count=pages_from_extent(extent),
         cover_url=covers.open_library_url(isbn) if isbn else None,
         # Dublin Core names no vocabulary and carries no identifier, in either
@@ -2767,23 +2895,6 @@ def _bnf_says_printed(record: ElementTree.Element) -> bool:
     # And not printed, which is a separate question from not being printed:
     # the DCMI `text` on an ebook satisfies the first test. See the constant.
     return _dc_says_printed(kinds) and _BNF_NOT_PRINTED not in kinds
-
-
-def _bnf_isbn(identifiers: list[str]) -> str | None:
-    """The first ISBN among a BnF record's `dc:identifier` values.
-
-    They hold an ARK URL and sometimes "ISBN 0333532945", so the prefix is
-    dropped and anything that does not parse is passed over.
-    """
-    return next(
-        (
-            parsed
-            for value in identifiers
-            for parsed in [parse_isbn(value.replace("ISBN", "").strip())]
-            if parsed is not None
-        ),
-        None,
-    )
 
 
 def _without_trailing_place(publisher: str) -> str:
@@ -3221,10 +3332,9 @@ def _lcsh_parts(element: ElementTree.Element) -> list[str]:
 
 # ── The SRU door ──────────────────────────────────────────────────────────────
 #
-# One request builder and one dispatch over `targets.Target` rows, where there
-# used to be eleven near identical adapters: five ISBN lookups and six title
-# searches, differing in an index name, a version string, a record schema and a
-# page size. Adding an SRU catalogue is now a row in `targets.SEEDED` plus, only
+# One request builder and one dispatch over `targets.Target` rows, because the SRU
+# sources differ only in an index name, a version string, a record schema and a
+# page size. Adding an SRU catalogue is a row in `targets.SEEDED` plus, only
 # if its record format is genuinely new, a `Reader`.
 #
 # **What did not move.** The parsers, and every refusal in them. A row picks a
@@ -3313,7 +3423,12 @@ def _marc_lookup(root: ElementTree.Element, isbn: str, decoding: decoders.Decodi
         if record is not None
     ]
     if not books:
-        logger.info("%s matched %s only as a cross reference or a non-book", name, isbn)
+        logger.info(
+            "%s matched %s only as a cross reference or a non-book",
+            name,
+            isbn,
+            extra=logs.event("catalogue.source_missed", source=name, isbn=isbn, reason="no_book_record"),
+        )
         return Lookup(Outcome.NOT_FOUND, source=name)
 
     if decoding.requires_isbn_claim:
@@ -3480,6 +3595,18 @@ def _unimarc_renamed(codes: Mapping[str, str], subfields: _Subfields) -> _Subfie
     return [(codes[code], text) for code, text in subfields if code in codes]
 
 
+def _unimarc_isbn_qualifier(subfields: _Subfields) -> str | None:
+    """The first non empty `$b`, or None where there is none.
+
+    Wrapped in parentheses unless it already opens with one; one that does
+    is returned as it stands, closed or not.
+    """
+    qualifier = next((text for code, text in subfields if code == "b" and text), None)
+    if qualifier is not None and not qualifier.startswith("("):
+        return f"({qualifier})"
+    return qualifier
+
+
 def _unimarc_isbn(subfields: _Subfields) -> _Subfields:
     """`010` as `020`: hyphens out, and `$b` written inline after the number.
 
@@ -3487,9 +3614,7 @@ def _unimarc_isbn(subfields: _Subfields) -> _Subfields:
     qualifier `marc_fields.Subfields.isbn_is_qualified` already reads, so a
     number qualified `broch.` loses to a sibling stating none.
     """
-    qualifier = next((text for code, text in subfields if code == "b" and text), None)
-    if qualifier is not None and not qualifier.startswith("("):
-        qualifier = f"({qualifier})"
+    qualifier = _unimarc_isbn_qualifier(subfields)
     converted: _Subfields = []
     for code, text in subfields:
         if code == "a":
@@ -3553,15 +3678,19 @@ def _unimarc_name(subfields: _Subfields) -> _Subfields:
     PORBASE and `Redi $b , Riccardo` at the SBN, so each part is trimmed of it
     first.
     """
-    heading = _unimarc_name_heading(subfields)
+    heading = unimarc_name_heading(subfields)
     if heading is None:
         return []
     return [("a", heading), *_unimarc_name_qualifiers(subfields)]
 
 
-def _unimarc_name_heading(subfields: _Subfields) -> str | None:
+def unimarc_name_heading(subfields: list[tuple[str, str]]) -> str | None:
     """The first `$a` with every `$b` after it, or None where that `$a` is
-    missing or blank, so the name converts to nothing."""
+    missing or blank, so the name converts to nothing.
+
+    **A seam because a UNIMARC authority record spells a person the same way**:
+    `authority._bnp_person` reads the BNP's `200` through it, so a name reads
+    alike whether a book or the authority file carried it."""
     entry = [text.strip(" ,") for code, text in subfields if code == "a"][:1]
     if not entry or not entry[0]:
         return None
@@ -3636,6 +3765,13 @@ def _append_field(record: ElementTree.Element, tag: str, subfields: _Subfields) 
         ElementTree.SubElement(field, f"{_MARC21}subfield", {"code": code}).text = text
 
 
+def _append_form_of_item(converted: ElementTree.Element, datafield: ElementTree.Element) -> None:
+    """`106 $a` as `008`, the form of item at position 23."""
+    form = next((text[:1] for code, text in _unimarc_subfields(datafield) if code == "a"), "")
+    control = ElementTree.SubElement(converted, f"{_MARC21}controlfield", {"tag": "008"})
+    control.text = f"{form:>24}".ljust(40)
+
+
 def _marc21_from_unimarc(record: ElementTree.Element) -> ElementTree.Element | None:
     """One UNIMARC record as the MARC21 record the crosswalk makes of it.
 
@@ -3652,9 +3788,7 @@ def _marc21_from_unimarc(record: ElementTree.Element) -> ElementTree.Element | N
     for datafield in record.findall(f"{_MARC21}datafield"):
         tag = datafield.get("tag") or ""
         if tag == "106":
-            form = next((text[:1] for code, text in _unimarc_subfields(datafield) if code == "a"), "")
-            control = ElementTree.SubElement(converted, f"{_MARC21}controlfield", {"tag": "008"})
-            control.text = f"{form:>24}".ljust(40)
+            _append_form_of_item(converted, datafield)
         elif tag in _UNIMARC_FIELDS:
             marc21_tag, conversion = _UNIMARC_FIELDS[tag]
             _append_field(converted, marc21_tag, conversion(_unimarc_subfields(datafield)))
@@ -3792,10 +3926,10 @@ def _mods_search(root: ElementTree.Element, decoding: decoders.Decoding) -> list
 #: Which decoder reads a lookup response, by `decoders.Reader`.
 #:
 #: **Keyed on the reader and not on the source**, which is the whole change:
-#: four sources share `MARC_GND` and a fifth would add no entry here. A reader
-#: absent from this table is a target that answers a lookup with nothing able to
-#: parse the answer, and `resolve` is what turns that into a failure at load
-#: rather than a `KeyError` on the path that adds a book.
+#: every row whose reader is `MARC_GND` shares its entry, and another would add
+#: none. A reader absent from this table is a target that answers a lookup with
+#: nothing able to parse the answer, and `resolve` is what turns that into a
+#: failure at load rather than a `KeyError` on the path that adds a book.
 #:
 #: **The value type is the seam, and it is enforced by the type rather than by a
 #: comment.** A decoder takes a parsed record and a `decoders.Decoding`; a
@@ -3933,15 +4067,51 @@ async def _first_answer(forms: tuple[str, ...], ask: Callable[[str], Awaitable[L
     return answer
 
 
-async def _sru_lookup(target: targets.Target, isbn: str, credential: fetch.Credential | None) -> Lookup:
-    """One ISBN lookup against an SRU target, one request per form `_first_answer` asks for."""
+async def _sru_lookup(
+    target: targets.Target, isbn: str, credential: fetch.Credential | None, *, deadline: float | None
+) -> Lookup:
+    """One ISBN lookup against an SRU target, one request per form `_first_answer` asks for.
+
+    `deadline` is the row's own, from `_within_its_own_bound`, and every form
+    shares it: the bound is on the question, not on each request.
+    """
     return await _first_answer(
-        target.isbn_forms(isbn), lambda asked: _sru_ask(target, isbn, asked, credential)
+        target.isbn_forms(isbn), lambda asked: _sru_ask(target, isbn, asked, credential, deadline)
+    )
+
+
+#: The `fetch` refusals that are a reply from the target rather than its
+#: absence, which `Lookup.refused` records, at the SRU door and the bespoke
+#: one. A deadline and a refused address are not here: the first is silence,
+#: and the second never reached the host.
+_FETCH_REPLIES: Final = (
+    fetch.ResponseTooLarge,
+    fetch.RedirectedOffHost,
+    fetch.RedirectRefused,
+    fetch.TooManyRedirects,
+    fetch.UnrequestedEncoding,
+)
+
+
+def _lookup_failed(source: str, isbn: str, failure: BaseException, *, replied: bool, protocol: str) -> None:
+    """Log one catalogue's failed ISBN lookup, with its traceback.
+
+    `replied` tells a target that answered with something unreadable from one that did
+    not answer at all, which the message alone did not.
+    """
+    logger.warning(
+        "%s lookup failed for %s",
+        source,
+        isbn,
+        exc_info=failure,
+        extra=logs.event(
+            "catalogue.lookup_failed", source=source, isbn=isbn, protocol=protocol, replied=replied
+        ),
     )
 
 
 async def _sru_ask(
-    target: targets.Target, isbn: str, asked: str, credential: fetch.Credential | None
+    target: targets.Target, isbn: str, asked: str, credential: fetch.Credential | None, deadline: float | None
 ) -> Lookup:
     """One SRU request for `asked`, a form of `isbn`, read against `isbn` itself.
 
@@ -3959,19 +4129,25 @@ async def _sru_ask(
     name = target.source.value
     try:
         params = target.sru_params(target.isbn_query(asked), target.lookup_records)
-        response = await fetch.get_once(target.base_url, params=params, credential=credential)
+        response = await fetch.admit(target.door).get_once(
+            target.base_url, params=params, deadline=deadline, credential=credential
+        )
         if response.status_code == 429:
-            return Lookup(Outcome.RATE_LIMITED, source=name)
+            return Lookup(Outcome.RATE_LIMITED, source=name, refused=True)
         if response.status_code != 200:
-            return Lookup(Outcome.UNAVAILABLE, source=name)
+            return Lookup(Outcome.UNAVAILABLE, source=name, refused=True)
         root = _parsed(response.text)
+    except (ElementTree.ParseError, *_FETCH_REPLIES) as failure:
+        # It replied, with something this door will not read: not XML, too
+        # large, compressed unasked, or a redirect. A reply, so a refusal.
+        _lookup_failed(name, isbn, failure, replied=True, protocol="sru")
+        return Lookup(Outcome.UNAVAILABLE, source=name, refused=True)
     except (
         httpx.HTTPError,
-        ElementTree.ParseError,
         targets.BadQuery,
         z3950.BadQuery,
-    ):
-        logger.warning("%s lookup failed for %s", name, isbn, exc_info=True)
+    ) as failure:
+        _lookup_failed(name, isbn, failure, replied=False, protocol="sru")
         return Lookup(Outcome.UNAVAILABLE, source=name)
     answer = _LOOKUP_READERS[target.reader](root, isbn, target.decoding)
     if answer.outcome is not Outcome.NOT_FOUND:
@@ -3983,12 +4159,22 @@ async def _sru_ask(
     # a miss. See `_sru_refusal` for why the reader runs first, why the URI is
     # the only part of a diagnostic that is ever written down, and what `_worst`
     # then does with this one source's answer.
-    logger.warning("%s refused a lookup: %r", name, refusal)
-    return Lookup(Outcome.UNAVAILABLE, source=name)
+    logger.warning(
+        "%s refused a lookup: %r",
+        name,
+        refusal,
+        extra=logs.event("catalogue.lookup_refused", source=name, isbn=isbn, diagnostic=refusal),
+    )
+    return Lookup(Outcome.UNAVAILABLE, source=name, refused=True)
 
 
 async def _sru_search(
-    target: targets.Target, query: str, limit: int, credential: fetch.Credential | None
+    target: targets.Target,
+    query: str,
+    limit: int,
+    credential: fetch.Credential | None,
+    *,
+    deadline: float | None,
 ) -> list[Record]:
     """One title search against an SRU target.
 
@@ -4005,12 +4191,14 @@ async def _sru_search(
         return []
     try:
         params = target.sru_params(target.title_query(terms), target.search_records(limit))
-        response = await fetch.get_once(target.base_url, params=params, credential=credential)
+        response = await fetch.admit(target.door).get_once(
+            target.base_url, params=params, deadline=deadline, credential=credential
+        )
         if response.status_code != 200:
             return []
         root = _parsed(response.text)
-    except httpx.HTTPError, ElementTree.ParseError, targets.BadQuery:
-        logger.warning("%s search failed for %r", target.source.value, query, exc_info=True)
+    except (httpx.HTTPError, ElementTree.ParseError, targets.BadQuery) as failure:
+        _search_failed(target.source.value, query, failure)
         return []
     return _SEARCH_READERS[target.reader](root, target.decoding)
 
@@ -4019,6 +4207,17 @@ async def _sru_search(
 #: the seam raises, a record that is not XML or not UTF-8, and a query a row
 #: could not build. Each is "this source is unavailable", never a 500.
 _Z3950_FAILURES: Final = (z3950.Z3950Error, ElementTree.ParseError, UnicodeDecodeError, targets.BadQuery)
+
+#: The failures above that are a reply from the target rather than its absence,
+#: which `Lookup.refused` records. `Unreachable`, `DeadlineExceeded` and
+#: `Closed` are silence; `BadQuery` is ours and never left the process.
+_Z3950_REPLIES: Final = (
+    z3950.Refused,
+    z3950.Unrenderable,
+    z3950.ResponseTooLarge,
+    ElementTree.ParseError,
+    UnicodeDecodeError,
+)
 
 #: How many times one search is put again after a temporary refusal
 #: (a `z3950.Refused` marked `temporary`), on the same association and inside its deadline.
@@ -4069,6 +4268,13 @@ def _z3950_root(target: targets.Target, answer: z3950.Answer) -> ElementTree.Ele
                 wanted.value,
                 record.reported,
                 record.syntax.value,
+                extra=logs.event(
+                    "catalogue.record_dropped",
+                    reason="syntax",
+                    source=target.source.value,
+                    wanted=wanted.value,
+                    syntax=record.syntax.value,
+                ),
             )
             continue
         collection.append(_parsed(record.raw.decode()))
@@ -4077,13 +4283,27 @@ def _z3950_root(target: targets.Target, answer: z3950.Answer) -> ElementTree.Ele
     return collection
 
 
-async def _z3950_lookup(target: targets.Target, isbn: str) -> Lookup:
+def _z3950_association(
+    target: targets.Target, deadline: float | None
+) -> AbstractAsyncContextManager[z3950.Association]:
+    """`z3950.association` for `target`, through its own door.
+
+    **The association takes the admission, not a host it resolves itself**, so a
+    typed target is connected to the public literal `fetch.Admitted.literal`
+    classified, and a shipped one to its name. **The lookup and the title search
+    both open here.**
+    """
+    return z3950.association(target.z3950_target, admitted=fetch.admit(target.door), deadline=deadline)
+
+
+async def _z3950_lookup(target: targets.Target, isbn: str, *, deadline: float | None) -> Lookup:
     """One ISBN lookup through the Z39.50 seam, every form on one association.
 
     **Every bound arrives from the seam by construction**: the bytes across the
     records (`z3950.MAX_RESPONSE_BYTES`), their count (`targets.Target`
     refuses a row past `z3950.MAX_RECORDS`) and one deadline over the whole
-    association (`z3950.TIMEOUT_SECONDS`, under the fan out's own). The two
+    association (`z3950.TIMEOUT_SECONDS`, or the row's own `deadline` where it
+    has one, under the fan out's own). The two
     `fetch` bounds with no counterpart, a redirect off the host and a content
     encoding, name things the protocol does not have.
 
@@ -4096,13 +4316,14 @@ async def _z3950_lookup(target: targets.Target, isbn: str) -> Lookup:
     `z3950.association` names. A failure on any form is the whole lookup's.
     """
     try:
-        async with z3950.association(target.z3950_target) as open_:
+        async with _z3950_association(target, deadline) as open_:
             return await _first_answer(
                 target.isbn_forms(isbn), lambda asked: _z3950_ask(open_, target, isbn, asked)
             )
-    except _Z3950_FAILURES:
-        logger.warning("%s lookup failed for %s", target.source.value, isbn, exc_info=True)
-        return Lookup(Outcome.UNAVAILABLE, source=target.source.value)
+    except _Z3950_FAILURES as failure:
+        refused = isinstance(failure, _Z3950_REPLIES)
+        _lookup_failed(target.source.value, isbn, failure, replied=refused, protocol="z3950")
+        return Lookup(Outcome.UNAVAILABLE, source=target.source.value, refused=refused)
 
 
 async def _z3950_ask(open_: z3950.Association, target: targets.Target, isbn: str, asked: str) -> Lookup:
@@ -4112,15 +4333,18 @@ async def _z3950_ask(open_: z3950.Association, target: targets.Target, isbn: str
     into `UNAVAILABLE`.
     """
     answer = await _z3950_asked_through_temporary_refusals(
-        open_, target.isbn_query(asked), target.lookup_records
+        open_, isbn, target.isbn_query(asked), target.lookup_records
     )
     return _LOOKUP_READERS[target.reader](_z3950_root(target, answer), isbn, target.decoding)
 
 
 async def _z3950_asked_through_temporary_refusals(
-    open_: z3950.Association, pqf: str, records: int
+    open_: z3950.Association, isbn: str, pqf: str, records: int
 ) -> z3950.Answer:
-    """One search, put again up to `_TEMPORARY_REFUSAL_RETRIES` times on a temporary refusal.
+    """One search for `isbn`, put again up to `_TEMPORARY_REFUSAL_RETRIES` times on a temporary refusal.
+
+    Logged as `catalogue.lookup_retried`: Z39.50 calls the operation a search, but a
+    `catalogue.search_*` event is a member's title search and this is an ISBN lookup.
 
     The last refusal is raised as any other is, so a target still refusing is
     `UNAVAILABLE` and cached as today.
@@ -4131,11 +4355,19 @@ async def _z3950_asked_through_temporary_refusals(
         except z3950.Refused as refused:
             if not refused.temporary:
                 raise
-            logger.info("%s refused a search as temporary; asking again", open_.target.host)
+            logger.info(
+                "%s refused a lookup as temporary; asking again",
+                open_.target.host,
+                extra=logs.event(
+                    "catalogue.lookup_retried", host=open_.target.host, isbn=isbn, protocol="z3950"
+                ),
+            )
     return await z3950.search(open_, pqf, records=records)
 
 
-async def _z3950_search(target: targets.Target, query: str, limit: int) -> list[Record]:
+async def _z3950_search(
+    target: targets.Target, query: str, limit: int, *, deadline: float | None
+) -> list[Record]:
     """One title search through the Z39.50 seam, bounded as `_z3950_lookup` is.
 
     The query is `targets.Target.title_query`'s PQF phrase, and the record
@@ -4146,10 +4378,12 @@ async def _z3950_search(target: targets.Target, query: str, limit: int) -> list[
     if not terms or records < 1:
         return []
     try:
-        answer = await z3950.search_once(target.z3950_target, target.title_query(terms), records=records)
+        pqf = target.title_query(terms)
+        async with _z3950_association(target, deadline) as open_:
+            answer = await z3950.search(open_, pqf, records=records)
         root = _z3950_root(target, answer)
-    except _Z3950_FAILURES:
-        logger.warning("%s search failed for %r", target.source.value, query, exc_info=True)
+    except _Z3950_FAILURES as failure:
+        _search_failed(target.source.value, query, failure)
         return []
     return _SEARCH_READERS[target.reader](root, target.decoding)
 
@@ -4182,11 +4416,11 @@ def resolve(target: targets.Target) -> None:
     to know what code exists.
     """
     door = _DOORS[target.transport]
-    if target.needs_key and target.secret is targets.Secret.NONE and not door.carries_a_credential:
+    if target.credential_kind is CredentialKind.LOGIN and not door.carries_a_credential:
         # **The refusal the bespoke path did not have, and it is about the row
         # rather than about either capability**, which is why it is hoisted above
-        # both arms instead of written into one. A row needing a credential, naming
-        # no secret, and going out of a door that carries no login has nothing
+        # both arms instead of written into one. A row whose credential is a
+        # login, going out of a door that carries none, has nothing
         # that can supply one: a sealed login goes out of the SRU door and no
         # other, which `carries_a_credential` states and
         # `tests/test_metadata.py::TestWhichDoorCarriesALogin` measures at the
@@ -4239,13 +4473,14 @@ def carries_a_credential(target: targets.Target) -> bool:
     dropped without a word.
 
     **Public, and asked rather than restated, which is the whole reason it is a
-    function.** `routers/books.py` resolves a login only for the targets this
-    admits, and `tests/test_credentials.py` asks the same question of the roster.
-    Written out at both sites instead, the day a transport starts carrying one
-    would turn the test red and the edit it demands is to the test's own copy,
-    which greens the suite while the router still skips the row and the request
-    still goes out unauthenticated. That is #209 recurring with its own tripwire
-    green.
+    function.** No production code calls it: `resolve` reads the same `_DOORS`
+    column to refuse at boot a row whose credential is a login and whose door
+    carries none, which is what lets `settings_store.catalogue_logins` resolve a
+    login for every source in `sources.NEEDS_A_LOGIN` without filtering on this.
+    Its askers are `tests/test_credentials.py::TestASealedLoginNeedsATransportThatCarriesIt`,
+    over the roster, and `TestWhichDoorCarriesALogin` below, at the wire. A copy
+    of the rule written into a test instead would be the thing a red test asks
+    to be edited, and would green while the door still dropped the login.
 
     **Measured against the wire rather than stated**, by
     `tests/test_metadata.py::TestWhichDoorCarriesALogin`, which asks every seeded
@@ -4287,11 +4522,11 @@ async def _lookup_one(
 
     **A bespoke target is handed `api_key` and never a sealed login**, because
     that is where its secret lives: Google Books' key is an argument to its own
-    adapter. A row that needed a sealed login on a bespoke transport would be
-    resolved by the router and dropped here. `carries_a_credential` above is that
-    rule as a question anything may ask, and
-    `tests/test_credentials.py::TestASealedLoginNeedsATransportThatCarriesIt` is
-    the tripwire that asks it of the roster.
+    adapter. A row whose credential is a login on a bespoke transport never
+    reaches here: `resolve` refuses it at boot. `carries_a_credential` above is
+    that rule as a question a test may ask, and
+    `tests/test_credentials.py::TestASealedLoginNeedsATransportThatCarriesIt`
+    asks it of the roster.
 
     **Only the source the key belongs to, which is a narrower question than the
     one this used to ask.** `api_key` is Google Books' key, this deployment's
@@ -4334,11 +4569,113 @@ async def _lookup_one(
     read once rather than a branch at each call site, and the secret's `match`
     is `_bespoke_lookup`'s, the one door it concerns.
     """
-    return await _DOORS[target.transport].lookup(target, isbn, api_key, credential)
+    door = _DOORS[target.transport]
+    return await _within_its_own_bound(
+        target,
+        lambda ends: door.lookup(target, isbn, api_key, credential, ends),
+        Lookup(Outcome.UNAVAILABLE, source=target.source.value),
+    )
+
+
+async def probe(target: targets.Target, isbn: str, *, access: Access) -> Disposition:
+    """Ask one target about one ISBN exactly as a scan would, and say only how it answered.
+
+    **The same call a lookup makes, `_lookup_one`, and no second path.** So the
+    door, the row's own deadline, the byte cap, the redirect rule and the
+    identity check a reader applies are the ones a scan gets, and a bound added
+    to the door later reaches this without anybody remembering it. The owner's
+    rule for the test action, 2026-09-05: a second path is a second set of bounds
+    to forget.
+
+    **A disposition and never the record**, which is the other half of that rule.
+    What came back stays in this function: echoing it would make an admin's test
+    button an oracle for reading whatever the address serves. `isbn` must be
+    normalised already; the caller refuses one that is not.
+
+    **The key and the login arrive in one `Access`**, as at every other door
+    that sends one, so this cannot be handed a key the resolver never checked.
+    **Its plan is not consulted**, and that is the one way this differs from a
+    lookup: the caller names the target, because an admin tests a catalogue to
+    decide whether to switch it on. `catalogue_access.probe`, admin only and
+    rate limited, is the only caller in the application, which `tests/test_catalogue_access.py`
+    holds. A registry entry is never handed a login: `access.logins` is keyed by
+    the seeded roster alone.
+    """
+    login = access.logins.get(target.source) if isinstance(target.source, CatalogueSource) else None
+    return _disposition(await _lookup_one(target, isbn, access.api_key, credential=login))
+
+
+def _disposition(answer: Lookup) -> Disposition:
+    """What one target's answer says about the target, in `z3950.py`'s vocabulary.
+
+    A record that failed its identity check is `NOT_FOUND` by then, so it reads
+    as answered nothing: the target replied and gave nothing this build believes.
+    """
+    match answer.outcome:
+        case Outcome.FOUND:
+            return Disposition.ANSWERED
+        case Outcome.NOT_FOUND:
+            return Disposition.ANSWERED_NOTHING
+        case Outcome.RATE_LIMITED:
+            return Disposition.REFUSED
+        # `NO_SOURCES` is a chain's answer and one target never gives it; it is
+        # here so a new `Outcome` member is a mypy error at this match.
+        case Outcome.UNAVAILABLE | Outcome.NO_SOURCES:
+            return Disposition.REFUSED if answer.refused else Disposition.UNREACHABLE
+    assert_never(answer.outcome)
+
+
+async def _within_its_own_bound[T](
+    target: targets.Target, ask: Callable[[float | None], Awaitable[T]], missed: T
+) -> T:
+    """One question to one target, ended at `target.timeout_seconds` with `missed` as its answer.
+
+    **Applied here, at the seam every door sits behind, so one rule covers all
+    three.** The bespoke door's adapters hold their own clients and are reached
+    by nothing else; the SRU and Z39.50 doors are handed the same absolute
+    moment as `ask`'s argument, so `fetch`'s clock and the association's agree
+    with this one, and the Z39.50 client's own socket timeout is derived from
+    it rather than from `z3950.TIMEOUT_SECONDS`, which frees the association's
+    thread at the row's bound instead of up to ten seconds later.
+
+    **The fan out's deadline is the ceiling without being read here.** This
+    runs inside the caller's wait, so a bound longer than what is left of it is
+    never reached and the caller's cancellation arrives first, untouched:
+    `asyncio.timeout` converts only its own.
+
+    **`expired()` is what tells the row's bound from any other `TimeoutError`**,
+    which would otherwise be reported as this source missing its bound. A miss
+    costs this source's answer only, which is `missed`: `UNAVAILABLE` for a
+    lookup and no rows for a search, both of which every caller already handles.
+    """
+    ends = None if target.timeout_seconds is None else in_(target.timeout_seconds)
+    bound = asyncio.timeout(left(ends))
+    try:
+        async with bound:
+            return await ask(ends)
+    except TimeoutError:
+        if not bound.expired():
+            raise
+    logger.info(
+        "%s missed its own bound of %ss",
+        target.source.value,
+        target.timeout_seconds,
+        extra=logs.event(
+            "catalogue.deadline_missed",
+            source=target.source.value,
+            bound="source",
+            seconds=target.timeout_seconds,
+        ),
+    )
+    return missed
 
 
 async def _bespoke_lookup(
-    target: targets.Target, isbn: str, api_key: str, _credential: fetch.Credential | None
+    target: targets.Target,
+    isbn: str,
+    api_key: str,
+    _credential: fetch.Credential | None,
+    _deadline: float | None,
 ) -> Lookup:
     """The bespoke door's lookup, handed the key only where the row names it. See `_lookup_one`."""
     match target.secret:
@@ -4370,11 +4707,19 @@ async def _search_one(
     would have been handed Google's key by arriving, exactly as at the lookup
     door.
     """
-    return await _DOORS[target.transport].search(target, query, limit, api_key, credential)
+    door = _DOORS[target.transport]
+    return await _within_its_own_bound(
+        target, lambda ends: door.search(target, query, limit, api_key, credential, ends), []
+    )
 
 
 async def _bespoke_search(
-    target: targets.Target, query: str, limit: int, api_key: str, _credential: fetch.Credential | None
+    target: targets.Target,
+    query: str,
+    limit: int,
+    api_key: str,
+    _credential: fetch.Credential | None,
+    _deadline: float | None,
 ) -> list[Record]:
     """The bespoke door's search, handed the key on the lookup door's terms. See `_search_one`."""
     match target.secret:
@@ -4394,8 +4739,13 @@ class _Door:
     arguments it has no use for: the SRU door the key, the Z39.50 door both.
     """
 
-    lookup: Callable[[targets.Target, str, str, fetch.Credential | None], Awaitable[Lookup]]
-    search: Callable[[targets.Target, str, int, str, fetch.Credential | None], Awaitable[list[Record]]]
+    #: The last argument is the row's own deadline, an absolute moment or None,
+    #: which `_within_its_own_bound` already enforces around the call; a door
+    #: with a clock of its own hands it on so the two agree.
+    lookup: Callable[[targets.Target, str, str, fetch.Credential | None, float | None], Awaitable[Lookup]]
+    search: Callable[
+        [targets.Target, str, int, str, fetch.Credential | None, float | None], Awaitable[list[Record]]
+    ]
     #: Whether a sealed login handed to this door leaves the process. See
     #: `carries_a_credential`, which reads it.
     carries_a_credential: bool
@@ -4421,9 +4771,11 @@ class _Door:
 _DOORS: Final[Mapping[targets.Transport, _Door]] = MappingProxyType(
     {
         targets.Transport.SRU: _Door(
-            lookup=lambda target, isbn, _key, credential: _sru_lookup(target, isbn, credential),
-            search=lambda target, query, limit, _key, credential: _sru_search(
-                target, query, limit, credential
+            lookup=lambda target, isbn, _key, credential, ends: _sru_lookup(
+                target, isbn, credential, deadline=ends
+            ),
+            search=lambda target, query, limit, _key, credential, ends: _sru_search(
+                target, query, limit, credential, deadline=ends
             ),
             carries_a_credential=True,
             lookup_readers=lambda _target: _LOOKUP_READERS.keys(),
@@ -4432,8 +4784,10 @@ _DOORS: Final[Mapping[targets.Transport, _Door]] = MappingProxyType(
         # Which of the XML readers a Z39.50 row may name for its record syntax is
         # narrower still, and `targets.Target` refuses the rest.
         targets.Transport.Z3950: _Door(
-            lookup=lambda target, isbn, _key, _credential: _z3950_lookup(target, isbn),
-            search=lambda target, query, limit, _key, _credential: _z3950_search(target, query, limit),
+            lookup=lambda target, isbn, _key, _credential, ends: _z3950_lookup(target, isbn, deadline=ends),
+            search=lambda target, query, limit, _key, _credential, ends: _z3950_search(
+                target, query, limit, deadline=ends
+            ),
             carries_a_credential=False,
             lookup_readers=lambda _target: _LOOKUP_READERS.keys(),
             search_readers=lambda _target: _SEARCH_READERS.keys(),
@@ -4563,6 +4917,7 @@ _SECONDARY_SOURCES: Final = frozenset(
         "sbn",
         "porbase",
         "oszk",
+        "snk",
     }
 )
 _SECONDARY_PENALTY: Final = 1
@@ -4849,7 +5204,7 @@ async def title_search(
     # per search and a request nobody asked for if one ever ran.
     #
     # Both rosters hold only names in `sources.SEARCH_SOURCES`, which is
-    # derived from `answers_search` on the rows, so `targets.SEEDED[name]` here
+    # derived from `answers_search` on the rows, so `access.plan.target(name)` here
     # cannot miss and `_search_one` has a reader for whatever it finds:
     # `metadata.resolve` is what refuses a row that would not.
     harder_now = await _take_a_harder_slot(harder, access.plan)
@@ -4869,7 +5224,7 @@ async def title_search(
         tiers = await _within_deadline(
             [
                 _search_one(
-                    targets.SEEDED[name],
+                    access.plan.target(name),
                     trimmed,
                     limit,
                     access.api_key,
@@ -4937,17 +5292,16 @@ async def _take_a_harder_slot(harder: bool, plan: sources.Plan) -> bool:
 #: `_METERED_SEARCHES` below holds it.
 #:
 #: **Keyed on the reader and not on the source**, which is what makes the
-#: sharing possible: three sources name `MARC_GND` and a fourth would add no
-#: entry anywhere. What that costs is the guard: `set(this) | set(that) ==
-#: sources.SEARCH_SOURCES` cannot be restated against a reader keyed table, and
-#: `resolve` is the replacement. It asks the question the old one was really
-#: asking, one row at a time: this row says it answers a search, is there
-#: anything here that can read the answer.
+#: sharing possible: every row whose reader is `MARC_GND` shares one entry, and
+#: another would add none anywhere. What that costs is the guard:
+#: `set(this) | set(that) == sources.SEARCH_SOURCES` cannot be restated against a
+#: reader keyed table, and `resolve` is the replacement. It asks the question
+#: the old one was really asking, one row at a time: this row says it answers a
+#: search, is there anything here that can read the answer.
 #:
 #: **Module level and introspectable on purpose.** The guard that keeps this in
-#: step with the roster used to read the fan out with `ast`, as a list literal
-#: handed to `_within_deadline`, and it broke the moment the fan out stopped
-#: being a literal. A table a test can import cannot go stale that way.
+#: step with the roster imports this table; reading the fan out with `ast` would
+#: break the moment the fan out stopped being a literal.
 _FREE_SEARCHES: Final[dict[decoders.Reader, Callable[[str, int], Coroutine[Any, Any, list[Record]]]]] = {
     decoders.Reader.OPEN_LIBRARY: _open_library_search,
 }
@@ -4972,8 +5326,8 @@ async def _google_search(query: str, limit: int, api_key: str) -> list[Record]:
         return []
     try:
         found = await google_books.search(query, api_key, limit=limit)
-    except google_books.GoogleBooksError, httpx.HTTPError, ValueError:
-        logger.info("Google Books search unavailable for %r", query, exc_info=True)
+    except (google_books.GoogleBooksError, httpx.HTTPError, ValueError) as failure:
+        _search_failed("google_books", query, failure, level=logging.INFO)
         return []
     return [_google_record(item) for item in found]
 
@@ -4999,7 +5353,7 @@ _METERED_SEARCHES: Final[
 
 #: How long a search may take, whatever the catalogues do.
 #:
-#: Up to eight sources are asked at once, so the wall clock is the slowest of
+#: Every search source is asked at once, so the wall clock is the slowest of
 #: them, and one national catalogue having a bad afternoon was turning a 1.3s
 #: search into a 7s one. A deadline degrades the *results* instead of the latency: whatever
 #: has answered is ranked and returned, and the straggler is cancelled.
@@ -5052,9 +5406,9 @@ SEARCH_HARDER_DEADLINE_SECONDS: Final = 12.0
 #: open together. At that ceiling Little's law puts rate times wall clock in
 #: flight: 1.0/s x 4.0s is 4 searches on the default path, and 1.0/s x 12.0s
 #: would be 12 on this one, from one member, inside the limit, with no burst.
-#: Each holds one socket per source, so twelve is 96 sockets and, at the ~81 MB
-#: an eight source search costs by `fetch.MAX_RESPONSE_BYTES`' own honest figure,
-#: about 972 MB against a 512 MiB pod.
+#: Each holds one socket per search source and, at the ~81 MB a whole search
+#: costs by `fetch.MAX_RESPONSE_BYTES`' own honest figure, twelve is about
+#: 972 MB against a 512 MiB pod.
 #:
 #: **One, because a reader who asked is one reader.** It takes that sustained
 #: figure from 12 back to 1 and costs nothing when nobody searches hard.
@@ -5063,7 +5417,8 @@ SEARCH_HARDER_DEADLINE_SECONDS: Final = 12.0
 #: be worse than what it fixes: `auth.get_current_user` checks a database
 #: connection out before this runs and `get_db` returns it only after the
 #: response, so a request parked on this semaphore holds one of the pool's
-#: fifteen for as long as it waits. Fifteen waiters at 12.0s each is a pool
+#: fifteen for as long as it waits: `database.POOL_SIZE` and `POOL_OVERFLOW`, five
+#: and ten. Fifteen waiters at 12.0s each is a pool
 #: exhausted for minutes, which is a worse outage than the memory it saves. A
 #: caller that cannot have the slot runs the ordinary search instead, and the
 #: answer says which catalogues were asked, so it is a true answer rather than a
@@ -5130,7 +5485,13 @@ async def _within_deadline(
         # segment alone, so renaming the test reddens it and renaming the class,
         # or moving the file, does not.
         await asyncio.gather(*pending, return_exceptions=True)
-        logger.info("%d catalogue(s) missed the search deadline", len(pending))
+        logger.info(
+            "%d catalogue(s) missed the search deadline",
+            len(pending),
+            extra=logs.event(
+                "catalogue.deadline_missed", bound="search", seconds=deadline_seconds, missed=len(pending)
+            ),
+        )
 
     # Order restored: `asyncio.wait` returns a set, and the merge below reads
     # source precedence from the order rows arrive in.
@@ -5179,6 +5540,7 @@ _MATCH_PRECEDENCE: Final = (
     "sbn",
     "porbase",
     "oszk",
+    "snk",
 )
 
 
@@ -5287,9 +5649,9 @@ def _merge_slot(
 # have: `thingISBN` edition clustering, without LibraryThing's terms attached.
 # Open Library merges printings under a *work* and publishes the cluster.
 #
-# `GET /api/books/{id}/enrich/candidates` used to answer this with a free text
-# search for the book's own title and author, which is a guess that happens to
-# be right most of the time. The cluster is not a guess.
+# `GET /api/books/{id}/enrich/candidates` answers from that cluster when Open Library
+# has the book. A free text search for the book's own title and author is a guess
+# that happens to be right most of the time; the cluster is not a guess.
 
 #: How many sibling editions the cluster is asked for.
 #:
@@ -5466,13 +5828,18 @@ async def editions(
     if canonical is None or limit <= 0:
         return []
     try:
-        async with fetch.catalogue_client() as client:
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
             entries = await _open_library_cluster(client, canonical)
             if entries is None:
                 return []
             names = await _open_library_author_names(client, entries)
     except httpx.HTTPError, ValueError:
-        logger.warning("Open Library editions failed for %s", isbn, exc_info=True)
+        logger.warning(
+            "Open Library editions failed for %s",
+            isbn,
+            exc_info=True,
+            extra=logs.event("catalogue.editions_failed", source="open_library", isbn=isbn),
+        )
         return []
 
     records = [_open_library_edition(entry, names) for entry in entries if isinstance(entry, dict)]
@@ -5588,7 +5955,17 @@ async def _work_cluster(
             editions(isbn, limit, prefer_language, plan=plan), SEARCH_DEADLINE_SECONDS
         )
     except TimeoutError:
-        logger.info("Open Library's edition cluster missed the deadline for %s", isbn)
+        logger.info(
+            "Open Library's edition cluster missed the deadline for %s",
+            isbn,
+            extra=logs.event(
+                "catalogue.deadline_missed",
+                source="open_library",
+                bound="editions",
+                seconds=SEARCH_DEADLINE_SECONDS,
+                isbn=isbn,
+            ),
+        )
         return []
 
 
@@ -5616,39 +5993,49 @@ _MISS_TTL_SECONDS: Final = 5 * 60
 #: Bounded so a long scanning session cannot grow it without limit.
 _MAX_ENTRIES: Final = 2_000
 
-_cache: dict[str, tuple[float, Lookup]] = {}
+#: An ISBN and the chain that answered it.
+#:
+#: **The chain is in the key because a narrowed lookup asks a different one.** Keyed on
+#: the ISBN alone, a cataloguer asking only the DNB would be handed the record the full
+#: chain cached, built from catalogues they had just excluded, and a DNB only record would
+#: be served to every later full lookup with the other catalogues' fields missing.
+#: Neither contacts anything it should not, so a transport assertion passes both; the
+#: answer is still from the wrong catalogues. The picks are in it for the same reason:
+#: `sources.Plan.lookup_roster`.
+type _CacheKey = tuple[str, tuple[CatalogueSource | RegisteredCatalogue | targets.AddedCatalogue, ...]]
+
+_cache: dict[_CacheKey, tuple[float, Lookup]] = {}
 _cache_lock = asyncio.Lock()
 
 
-def _cached(isbn: str) -> Lookup | None:
-    entry = _cache.get(isbn)
+def _cached(key: _CacheKey) -> Lookup | None:
+    entry = _cache.get(key)
     if entry is None:
         return None
     expires_at, result = entry
     if expires_at < time.monotonic():
-        del _cache[isbn]
+        del _cache[key]
         return None
     return result
 
 
-def _remember(isbn: str, result: Lookup) -> None:
+def _remember(key: _CacheKey, result: Lookup) -> None:
     ttl = _HIT_TTL_SECONDS if result.found else _MISS_TTL_SECONDS
     if len(_cache) >= _MAX_ENTRIES:
         # Oldest first. Insertion order is good enough for a bound this size
         # and costs nothing to maintain.
-        for key in list(_cache)[: _MAX_ENTRIES // 4]:
-            del _cache[key]
-    _cache[isbn] = (time.monotonic() + ttl, result)
+        for oldest in list(_cache)[: _MAX_ENTRIES // 4]:
+            del _cache[oldest]
+    _cache[key] = (time.monotonic() + ttl, result)
 
 
 def clear_cache() -> None:
     """Drop every entry.
 
-    **Called whenever a setting changes which catalogues are asked**, because
-    this cache is keyed on the ISBN alone: a record a source supplied before it
-    was switched off would otherwise keep being served for the rest of its 24
-    hours, and "off means not asked" would be true on the wire and false on the
-    screen.
+    **Called whenever a setting changes which catalogues are asked.** The chain
+    in the key already keeps an entry made under the old list from being served
+    under the new one; clearing is what frees it, rather than leaving it to age
+    out of its 24 hours.
 
     That is three writes, not one, and the docstring used to name the wrong one:
     it said "for an admin who has just set a key", which was inverted by the
@@ -5703,10 +6090,16 @@ async def lookup(raw_isbn: str, *, access: Access) -> Lookup:
     if isbn is None:
         return Lookup(Outcome.NOT_FOUND, source="")
 
+    key = (isbn, access.plan.lookup_roster)
     async with _cache_lock:
-        hit = _cached(isbn)
+        hit = _cached(key)
     if hit is not None:
-        logger.debug("Cached lookup for %s from %s", isbn, hit.source)
+        logger.debug(
+            "Cached lookup for %s from %s",
+            isbn,
+            hit.source,
+            extra=logs.event("catalogue.lookup_cached", isbn=isbn, source=hit.source, outcome=hit.outcome),
+        )
         return hit
 
     attempts: list[tuple[str, Outcome]] = []
@@ -5738,14 +6131,15 @@ async def lookup(raw_isbn: str, *, access: Access) -> Lookup:
     # what `test_a_metered_source_with_a_remit_is_still_not_no_sources` pins.
     # The chain is the thing actually being asked about; `attempts` getting the
     # right answer is a coincidence of two rules that live elsewhere.
-    outcome = Outcome.NO_SOURCES if not access.plan.lookup_chain else _worst(attempts)
+    outcome = Outcome.NO_SOURCES if not access.plan.lookup_roster else _worst(attempts)
     missed = Lookup(outcome, source="", attempts=attempts)
     async with _cache_lock:
-        _remember(isbn, missed)
+        _remember(key, missed)
     logger.info(
         "No record for %s: %s",
         isbn,
         ", ".join(f"{name}={outcome.name.lower()}" for name, outcome in attempts),
+        extra=logs.event("catalogue.lookup_missed", isbn=isbn, outcome=outcome, attempts=dict(attempts)),
     )
     return missed
 
@@ -5762,7 +6156,7 @@ async def _lookup_together(isbn: str, access: Access, attempts: list[tuple[str, 
     fast = await asyncio.gather(
         *(
             _lookup_one(
-                targets.SEEDED[name],
+                access.plan.target(name),
                 isbn,
                 access.api_key,
                 credential=access.logins.get(name),
@@ -5787,8 +6181,13 @@ async def _lookup_together(isbn: str, access: Access, attempts: list[tuple[str, 
     # the search path builds and the one the cache and the log carry.
     found = Lookup(Outcome.FOUND, record=merged, source=merged.source, attempts=attempts)
     async with _cache_lock:
-        _remember(isbn, found)
-    logger.info("Resolved %s from %s", isbn, merged.source)
+        _remember((isbn, access.plan.lookup_roster), found)
+    logger.info(
+        "Resolved %s from %s",
+        isbn,
+        merged.source,
+        extra=logs.event("catalogue.lookup_resolved", isbn=isbn, source=merged.source),
+    )
     return found
 
 
@@ -5803,14 +6202,12 @@ async def _lookup_in_turn(isbn: str, access: Access, attempts: list[tuple[str, O
     one: it is a round trip that cannot answer, and the tail stops at the first
     hit so it is paid in front of whatever would have. `sources.SERVES_GROUPS`
     carries the measurement and the bound that keeps it from losing a book.
+
+    **Then the picks**, `sources.Plan.picked`, and the typed rows, `sources.Plan.added`, which end the tail.
     """
-    for name in access.plan.lookup_in_turn(registration_group(isbn)):
-        result = await _lookup_one(
-            targets.SEEDED[name],
-            isbn,
-            access.api_key,
-            credential=access.logins.get(name),
-        )
+    for target, login in _in_turn(isbn, access):
+        name = target.source.value
+        result = await _lookup_one(target, isbn, access.api_key, credential=login)
         attempts.append((name, result.outcome))
         if result.found and result.record is not None:
             # Open Library's own record carries a cover URL and Google's
@@ -5820,7 +6217,27 @@ async def _lookup_in_turn(isbn: str, access: Access, attempts: list[tuple[str, O
             record = result.record.with_cover(await covers.resolve(isbn, result.record.cover_url))
             found = Lookup(Outcome.FOUND, record=record, source=name, attempts=attempts)
             async with _cache_lock:
-                _remember(isbn, found)
-            logger.info("Resolved %s from %s", isbn, name)
+                _remember((isbn, access.plan.lookup_roster), found)
+            logger.info(
+                "Resolved %s from %s",
+                isbn,
+                name,
+                extra=logs.event("catalogue.lookup_resolved", isbn=isbn, source=name),
+            )
             return found
     return None
+
+
+def _in_turn(isbn: str, access: Access) -> tuple[tuple[targets.Target, fetch.Credential | None], ...]:
+    """What `_lookup_in_turn` asks, in order, each with the login it carries.
+
+    **A pick or a typed row carries no login**, whatever `access.logins` holds:
+    the logins are keyed by the seeded roster, a registry entry needing one is
+    refused at import, and a typed row cannot name one, so there is nothing
+    either could be owed. The typed rows come last, after the picks.
+    """
+    seeded = tuple(
+        (access.plan.target(name), access.logins.get(name))
+        for name in access.plan.lookup_in_turn(registration_group(isbn))
+    )
+    return seeded + tuple((target, None) for target in (*access.plan.picked, *access.plan.added))

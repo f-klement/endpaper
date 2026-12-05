@@ -17,6 +17,10 @@ import {
 import { SenderHealthLine, SettingsSection } from "../../../components";
 import SecretField from "../../components/SecretField";
 import ToggleField from "../../components/ToggleField";
+import DaysField from "./DaysField";
+
+/** The server's `MAX_REMINDER_DAYS`. */
+const REMINDER_MAX_DAYS = 365;
 
 /**
  * One sentence per way the digest sent nothing.
@@ -34,6 +38,7 @@ const REASON_LABELS: Record<OverdueNotifyReason, MessageKey> = {
   [OverdueNotifyReason.misconfigured]: "settings.overdueNotSentMisconfigured",
   [OverdueNotifyReason.in_app_only]: "settings.overdueNotSentInAppOnly",
   [OverdueNotifyReason.unexpected]: "settings.overdueNotSentUnexpected",
+  [OverdueNotifyReason.no_address]: "settings.overdueNotSentNoAddress",
 };
 
 interface OverdueSectionProps {
@@ -110,10 +115,17 @@ export default function OverdueSection({
         onSave={onSave}
       />
 
-      <ReminderDaysField
+      {/* How long to wait before chasing the same loan again. */}
+      <DaysField
+        id="overdue-reminder-days"
+        label="settings.overdueDays"
+        hint="settings.overdueDaysHint"
+        saveLabel="settings.overdueDaysSave"
         stored={settings.overdue_reminder_days}
+        fallback={7}
+        max={REMINDER_MAX_DAYS}
         isSaving={isSaving}
-        onSave={onSave}
+        onSave={(days) => onSave({ overdue_reminder_days: days })}
       />
 
       <div className="space-y-1.5 pt-1">
@@ -224,80 +236,6 @@ function WebhookSecretField({
       // which is the opposite.
       onClear={() => onSave({ overdue_webhook_secret: "" })}
     />
-  );
-}
-
-interface ReminderDaysFieldProps {
-  stored: number | undefined;
-  isSaving: boolean;
-  onSave: (patch: SettingsUpdate) => void;
-}
-
-/**
- * The draft as a number of days, or null when the server would refuse it.
- *
- * The server refuses anything outside these bounds with a 422, so the button
- * is withheld rather than offering a save that can only fail. Zero in
- * particular would mean resending the same list on every tick.
- */
-function reminderDays(draft: string): number | null {
-  return /^\d+$/.test(draft.trim()) &&
-    Number(draft) >= 1 &&
-    Number(draft) <= 365
-    ? Number(draft)
-    : null;
-}
-
-/** How long to wait before chasing the same loan again. */
-function ReminderDaysField({
-  stored,
-  isSaving,
-  onSave,
-}: ReminderDaysFieldProps) {
-  const { t } = useTranslation();
-  const [days, setDays] = useState(String(stored ?? 7));
-
-  const daysDirty = days !== String(stored ?? 7);
-  const parsedDays = reminderDays(days);
-
-  return (
-    <div className="space-y-1.5">
-      <label
-        htmlFor="overdue-reminder-days"
-        className="block text-xs font-medium text-paper-600 dark:text-paper-300"
-      >
-        {t("settings.overdueDays")}
-      </label>
-      {/* A draft with its own save, not a write per keystroke. Bound
-          straight to `settings` it would be a controlled field whose value
-          only changes after a round trip, so clearing it to type 14 snapped
-          back to the stored number and saved 714. It would also have saved
-          the 1 on the way to 14. */}
-      <div className="flex gap-2 items-center">
-        <input
-          id="overdue-reminder-days"
-          type="number"
-          min={1}
-          max={365}
-          value={days}
-          onChange={(event) => setDays(event.target.value)}
-          className="w-24 px-3 py-2 rounded-xl border border-paper-200 text-sm dark:border-paper-700"
-        />
-        {daysDirty && parsedDays !== null && (
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => onSave({ overdue_reminder_days: parsedDays })}
-            className="px-3 py-1.5 rounded-lg bg-accent-fill text-on-accent text-xs font-medium hover:bg-accent-fill-hover disabled:opacity-40 transition-colors"
-          >
-            {isSaving ? t("common.saving") : t("settings.overdueDaysSave")}
-          </button>
-        )}
-      </div>
-      <p className="text-xs text-paper-600 dark:text-paper-400">
-        {t("settings.overdueDaysHint")}
-      </p>
-    </div>
   );
 }
 

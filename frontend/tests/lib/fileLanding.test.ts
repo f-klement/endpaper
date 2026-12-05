@@ -214,7 +214,7 @@ describe("landing one book", () => {
   });
 
   it("answers a tie, and lands no file, for a duplicate naming no Book", async () => {
-    // Two Books outside one copy group carry the identifier, so naming the
+    // Two Books outside one instance carry the identifier, so naming the
     // lower would pick between two different Books.
     const tie = new ApiError("already", 409);
     const stubs = ports(() => Promise.reject(tie));

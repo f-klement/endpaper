@@ -100,14 +100,16 @@ class TestItLeavesEveryView:
 
     def test_it_is_gone_from_the_loans_list(self, client, admin, member, make_book):
         book = make_book(admin["headers"])
-        client.post(
+        loan = client.post(
             "/api/loans",
             json={"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]},
             headers=admin["headers"],
-        )
+        ).json()
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
 
-        assert client.get("/api/loans", headers=admin["headers"]).json()["total"] == 0
+        history = client.get("/api/loans", params={"active_only": False}, headers=admin["headers"])
+        assert history.json()["total"] == 0
 
     def test_fetching_it_directly_is_404(self, client, admin, trashed):
         res = client.get(f"/api/books/{trashed['id']}", headers=admin["headers"])
@@ -365,11 +367,9 @@ class TestPrivacy:
     def test_scanning_an_isbn_cannot_purge_another_members_private_book(
         self, client, admin, member, make_book, db
     ):
-        """The ISBN check sees every row, so this is the one path that could.
-
-        Purging it would destroy data the member never offered up, and the
-        409 would confirm the book exists either way.
-        """
+        """Purging it would destroy data the member never offered up. It is not
+        in the member's trash view, so it refuses nothing either (owner, Q222):
+        the member gets their own Book beside it."""
         book = make_book(admin["headers"], isbn="9780743273565", title="Private", is_private=True)
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
 
@@ -379,27 +379,27 @@ class TestPrivacy:
             headers=member["headers"],
         )
 
-        assert res.status_code == 409
+        assert res.status_code == 201, res.text
         assert db.get(Book, book["id"]) is not None
 
-    def test_your_own_trashed_book_is_kept_while_a_hidden_book_holds_the_isbn(
+    def test_your_own_trashed_book_is_purged_beside_a_hidden_book_holding_the_isbn(
         self, client, admin, member, make_book, db
     ):
-        """The add purges only when every holder is one the caller could purge
-        from their own trash. The hidden row holds the ISBN-10, as a row written
-        before canonicalisation does, so the purge would have freed nothing and
-        the insert would still collide."""
+        """The hidden row decides nothing (owner, Q222): the member's own
+        trashed holder is purged and the add creates, as if the hidden row were
+        not there. It holds the ISBN-10, as a row written before
+        canonicalisation does, and is left alone."""
         mine = make_book(member["headers"], isbn="9780743273565", title="Mine")
         client.delete(f"/api/books/{mine['id']}", headers=member["headers"])
-        db.add(
-            Book(
-                title="A diary",
-                isbn="0743273567",
-                is_private=True,
-                added_by_user_id=admin["user"]["id"],
-            )
+        diary = Book(
+            title="A diary",
+            isbn="0743273567",
+            is_private=True,
+            added_by_user_id=admin["user"]["id"],
         )
+        db.add(diary)
         db.commit()
+        diary_id = diary.id
 
         res = client.post(
             "/api/books",
@@ -407,8 +407,9 @@ class TestPrivacy:
             headers=member["headers"],
         )
 
-        assert res.status_code == 409
-        assert db.get(Book, mine["id"]) is not None
+        assert res.status_code == 201, res.text
+        assert db.query(Book).filter(Book.id == mine["id"]).count() == 0
+        assert db.query(Book).filter(Book.id == diary_id).count() == 1
 
     def test_a_public_trashed_book_is_shared_like_any_other(self, client, admin, member, make_book):
         """Public books are a shared shelf, in the trash as on it."""
@@ -584,56 +585,163 @@ class TestAnotherMembersTrashedHolderRefusesTheAdd:
 
 
 class TestALentBookGoingToTheTrash:
-    """The loan cannot simply be left open.
+    """A copy that is out is refused the trash (owner, Q229), as a withdrawal is.
 
-    A trashed book leaves the loans list, which is deliberate and tested
-    above. The loan row used to stay open anyway, and returning it 404s on a
-    book nobody can see, so the borrower still had it and there was no way left
-    to record it coming back.
+    Trashed, its loan could be neither returned nor charged: the return 404s
+    on a Book nobody can see.
     """
 
-    def test_the_open_loan_is_closed(self, client, admin, member, make_book, db):
+    def _lend(self, client, admin, member, book):
+        lent = {"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]}
+        return client.post("/api/loans", json=lent, headers=admin["headers"]).json()
+
+    def test_it_is_refused_and_its_loan_stays_open(self, client, admin, member, make_book, db):
         from models import Loan
+        from routers.books import COPY_ON_LOAN
 
         book = make_book(admin["headers"])
-        client.post(
-            "/api/loans",
-            json={"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]},
-            headers=admin["headers"],
-        )
+        self._lend(client, admin, member, book)
 
-        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+        res = client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
 
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, COPY_ON_LOAN)
         db.expire_all()
-        assert db.query(Loan).filter(Loan.book_id == book["id"], Loan.returned_at.is_(None)).count() == 0
+        assert db.get(Book, book["id"]).deleted_at is None
+        assert db.query(Loan).filter(Loan.book_id == book["id"]).one().returned_at is None
 
-    def test_restoring_it_does_not_reopen_the_loan(self, client, admin, member, make_book):
-        """The book comes back to the shelf, not to the borrower."""
+    def test_once_back_it_goes_and_returns_with_its_loan_history(self, client, admin, member, make_book):
         book = make_book(admin["headers"])
-        client.post(
-            "/api/loans",
-            json={"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]},
-            headers=admin["headers"],
-        )
-        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+        loan = self._lend(client, admin, member, book)
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
 
-        restored = client.post(f"/api/books/{book['id']}/restore", headers=admin["headers"]).json()
-
-        assert restored["active_loan"] is None
-
-    def test_it_can_be_lent_again_once_restored(self, client, admin, member, make_book):
-        book = make_book(admin["headers"])
-        client.post(
-            "/api/loans",
-            json={"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]},
-            headers=admin["headers"],
-        )
-        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+        assert client.delete(f"/api/books/{book['id']}", headers=admin["headers"]).status_code == 204
         client.post(f"/api/books/{book['id']}/restore", headers=admin["headers"])
 
-        res = client.post(
+        history = client.get("/api/loans", params={"active_only": False}, headers=admin["headers"]).json()
+        assert [row["id"] for row in history["items"]] == [loan["id"]]
+
+
+class TestAPurgedBookLeavesItsLoanCounts:
+    """A purge cascades the loans away, so it counts them into their months first."""
+
+    @classmethod
+    def _lend_and_purge(cls, client, admin, member, book) -> None:
+        cls._lend(client, admin, member, book)
+        cls._purge(client, admin, book)
+
+    @staticmethod
+    def _lend(client, admin, member, book) -> None:
+        lent = client.post(
             "/api/loans",
             json={"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]},
             headers=admin["headers"],
         )
-        assert res.status_code == 201
+        assert lent.status_code == 201
+        # Back at once: a copy that is out is refused the trash.
+        client.put(f"/api/loans/{lent.json()['id']}/return", headers=admin["headers"])
+
+    @staticmethod
+    def _purge(client, admin, book) -> None:
+        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+        purged = client.delete(f"/api/books/{book['id']}/permanent", headers=admin["headers"])
+        assert purged.status_code == 204
+
+    def test_the_count_and_the_title_outlive_the_book(self, client, admin, member, make_book, db):
+        from models import CirculationMonth, Loan
+
+        book = make_book(admin["headers"], title="Weeded")
+        self._lend_and_purge(client, admin, member, book)
+
+        db.expire_all()
+        assert db.query(Loan).filter(Loan.book_id == book["id"]).count() == 0
+        assert [(row.book_id, row.title, row.issued) for row in db.query(CirculationMonth)] == [
+            (book["id"], "Weeded", 1)
+        ]
+
+    def test_a_private_books_loans_go_with_it_and_add_no_row_and_no_total(
+        self, client, admin, member, make_book, db
+    ):
+        from models import CirculationMonth, Loan
+
+        book = make_book(admin["headers"], title="Diary", is_private=True)
+        self._lend_and_purge(client, admin, member, book)
+
+        db.expire_all()
+        assert db.query(Loan).filter(Loan.book_id == book["id"]).count() == 0
+        assert db.query(CirculationMonth).count() == 0
+        statistics = client.get("/api/loans/circulation/statistics", headers=admin["headers"]).json()
+        assert (statistics["years"], statistics["items"]) == ([], [])
+
+    def test_a_book_made_private_after_lending_leaves_no_row(self, client, admin, member, make_book, db):
+        from models import Book, CirculationMonth
+
+        book = make_book(admin["headers"], title="Diary")
+        self._lend(client, admin, member, book)
+        db.get(Book, book["id"]).is_private = True
+        db.commit()
+        self._purge(client, admin, book)
+
+        db.expire_all()
+        assert db.query(CirculationMonth).count() == 0
+
+    def test_a_book_made_public_after_lending_leaves_its_titled_row(
+        self, client, admin, member, make_book, db
+    ):
+        from models import Book, CirculationMonth
+
+        book = make_book(admin["headers"], title="Shared", is_private=True)
+        self._lend(client, admin, member, book)
+        db.get(Book, book["id"]).is_private = False
+        db.commit()
+        self._purge(client, admin, book)
+
+        db.expire_all()
+        assert [(row.book_id, row.title, row.issued) for row in db.query(CirculationMonth)] == [
+            (book["id"], "Shared", 1)
+        ]
+
+
+class TestACopyPutAsideStaysOutOfTheTrash:
+    """A copy put aside for a reader is out (Q100), and trash refuses a copy that is out (Q229)."""
+
+    @staticmethod
+    def _put_aside(db, book_id: int):
+        from enums import PickupState
+        from models import Patron
+        from tests.helpers import a_pickup
+
+        patron = Patron(card_number="T1", surname="Lee")
+        db.add(patron)
+        db.commit()
+        return a_pickup(db, book_id, PickupState.READY, patron_id=patron.id)
+
+    def test_a_delete_is_refused_and_the_pickup_stays_ready(self, client, admin, make_book, db):
+        from enums import PickupState
+        from models import Pickup
+
+        book = make_book(admin["headers"])
+        pickup = self._put_aside(db, book["id"])
+
+        response = client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+
+        db.expire_all()
+        assert (response.status_code, response.json()["detail"]["code"], db.get(Pickup, pickup.id).state) == (
+            409,
+            "copy_on_loan",
+            PickupState.READY,
+        )
+
+    def test_a_bulk_delete_leaves_it_where_it_was(self, client, admin, make_book, db):
+        book = make_book(admin["headers"])
+        other = make_book(admin["headers"])
+        self._put_aside(db, book["id"])
+
+        response = client.post(
+            "/api/books/bulk",
+            json={"book_ids": [book["id"], other["id"]], "action": "delete"},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        counted = (response.json()["updated"], response.json()["unchanged"])
+        assert (counted, db.get(Book, book["id"]).deleted_at) == ((1, 1), None)

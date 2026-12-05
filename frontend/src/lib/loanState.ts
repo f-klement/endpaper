@@ -31,9 +31,15 @@
  * one loan, so the card holds markup and this module holds what it says.
  */
 
-import type { LoanOut, Locale } from "../api/generated/model";
+import type {
+  FeeLoanOut,
+  LoanOut,
+  Locale,
+  PatronCardLoanOut,
+  RecordLoanOut,
+} from "../api/generated/model";
 import type { Translate } from "../i18n";
-import { numericDate } from "./date";
+import { hourMinute, numericDate } from "./date";
 
 /** A loan as a screen reads it. */
 export interface LoanState {
@@ -59,8 +65,14 @@ export interface LoanState {
  * differ, truthiness leaves the loan out rather than drawing the card as
  * returned and then handing an unusable value to a date formatter, and it is
  * what lets `returnedOn` promise something a caller can print.
+ *
+ * A fee's loan on a receipt, a loan on a patron's own card and a loan on a
+ * patron's record are the same loan and are read the same way; their column
+ * may also be absent, which reads as out.
  */
-export function loanState(loan: LoanOut): LoanState {
+export function loanState(
+  loan: LoanOut | FeeLoanOut | PatronCardLoanOut | RecordLoanOut,
+): LoanState {
   const returnedOn = loan.returned_at || null;
   return { isOpen: returnedOn === null, returnedOn };
 }
@@ -75,9 +87,7 @@ export function loanState(loan: LoanOut): LoanState {
  *
  * The count is 0 within the first day past the deadline, which says nothing,
  * so the date carries that case on its own, and the bare word carries a loan
- * flagged with no date at all. `days_overdue` is defaulted because the
- * generated type makes it optional; the server fills it on every loan a list
- * returns.
+ * flagged with no date at all.
  */
 export function overdueText(
   loan: LoanOut,
@@ -86,11 +96,27 @@ export function overdueText(
 ): string {
   if (!loan.due_at) return t("loans.overdue");
   const date = numericDate(loan.due_at, locale);
-  const days = loan.days_overdue ?? 0;
+  const days = loan.days_overdue;
   if (days > 0)
     return t(
       days === 1 ? "loans.overdueByOneDaySince" : "loans.overdueByDaysSince",
       { days, date },
     );
   return t("loans.overdueSince", { date });
+}
+
+/**
+ * What a reading room loan says in place of its due date: "Reading room, back
+ * by 18:00". **The hour, not the date**: the loan is lent for the day and due
+ * at that day's closing (ticket 848), so the date is today and the time is
+ * what the desk and the reader need. The bare mark where no due time came,
+ * which the server never sends for one, so a defaulted field draws no time.
+ */
+export function readingRoomText(
+  dueAt: string | null | undefined,
+  locale: Locale,
+  t: Translate,
+): string {
+  if (!dueAt) return t("loans.readingRoom");
+  return t("loans.readingRoomBackBy", { time: hourMinute(dueAt, locale) });
 }

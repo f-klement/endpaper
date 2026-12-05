@@ -11,6 +11,9 @@ This produces a **zip** holding two things:
     endpaper.json    every row of every table, in dependency order
     covers/          the uploaded cover images, byte for byte
 
+and a third for a table too large to hold whole, `_LINES`: its rows as JSON
+Lines in an entry of its own, which the manifest names in that table's place.
+
 JSON rather than a copy of the SQLite file, for one reason that matters: a file
 copy taken while the application is running is only consistent if it goes
 through SQLite's backup API, and a file restored underneath a running process
@@ -24,69 +27,137 @@ otherwise (merging, skipping conflicts) produces a database in a state neither
 the backup nor the original describes. It is admin-only and asks.
 """
 
+import hashlib
+import itertools
 import json
 import logging
 import zipfile
+from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import IO, Any, Final
 
 from sqlalchemy import (
+    Column,
     Date,
     DateTime,
     String,
     Table,
     delete,
+    func,
     select,
+    text,
     type_coerce,
     update,
 )
 from sqlalchemy.orm import Session
 
+import accession
+import classification_schemes
 import cover_store
 import covers
 import credentials
 import filing
+import harvest
+import roster_log
 import settings_store
+import shelf
 from config import ALLOWED_IMAGE_EXTENSIONS
 from database import Base
-from enums import VerificationProvenance
+from enums import ADDED_KEY, AuthoritySupplier, RecordOrigin, RosterAction, SettingKey, VerificationProvenance
+from migrations.versions.b02c2708987e_a_book_is_an_item_of_an_instance import MOVED, collapse
+from migrations.versions.c5a2e9f17d34_a_patron_has_a_surname_and_given_names import split_name
+from migrations.versions.d2f18f1aa623_the_cover_moves_to_the_instance import MOVED as MOVED_WITH_THE_COVER
+from migrations.versions.d2f18f1aa623_the_cover_moves_to_the_instance import move_cover
+from migrations.versions.e5d608a3183d_the_isbn_moves_to_the_instance import MOVED as MOVED_WITH_THE_ISBN
+from migrations.versions.e5d608a3183d_the_isbn_moves_to_the_instance import move_isbn
+from migrations.versions.fa51feae1ebc_headings_identifiers_and_links_move_to_the_instance import (
+    KEYS as MOVED_TO_THE_INSTANCE,
+)
+from migrations.versions.fa51feae1ebc_headings_identifiers_and_links_move_to_the_instance import move_children
 from models import (
     BLANK_IS_NULL,
     OPDS_CREDENTIAL_PREFIX,
     AccessRequest,
     AuthorAlias,
     AuthorIdentifier,
+    BalanceMonth,
     Book,
     BookIdentifier,
+    BorrowerYear,
+    CardFeeRule,
     CatalogueCredential,
+    CatalogueRosterEvent,
     CatalogueTarget,
+    CatalogueTargetFork,
+    CirculationMonth,
     Classification,
+    ClassificationSchemeRow,
     Collection,
+    CoverImage,
     CustomField,
     CustomFieldValue,
     DegradingEnum,
     DeletedHighlight,
+    DeviceAsk,
+    DigitalCopy,
+    DigitalLoan,
     DigitalReference,
+    Fee,
+    FeeRule,
+    FeeSettlement,
+    Harvest,
     Highlight,
+    Hold,
+    HoursMonth,
+    Instance,
     KosyncDocument,
     Loan,
+    LoanRequest,
+    LoanRule,
     MemberLogin,
     Note,
+    OaiTombstone,
     OnlineLink,
     OpdsServer,
     PasswordResetRequest,
+    Patron,
+    PatronAccount,
+    PatronCategory,
+    PatronCode,
+    PatronNote,
+    PatronSession,
+    PatronSignInFailure,
+    PendingHeading,
+    Pickup,
+    Printer,
     Quote,
     ReadingProgress,
     ReadwiseBook,
+    Receipt,
+    Refund,
+    RegisterMonth,
     Setting,
+    SnapshotMonth,
+    Station,
+    StockMonth,
+    Stocktake,
+    StocktakeSighting,
     Tag,
+    TallyDay,
+    TallyHour,
+    TallyMonth,
     User,
     UserBook,
+    ValidationCaller,
+    VocabularyCopy,
+    VocabularyLabel,
+    WithdrawnCardNumber,
     blank_as_none,
     book_tags,
     fold_collection_name,
+    fold_patron_name,
 )
 from uploads import SNIFF_BYTES, sniff_image_extension
 
@@ -101,7 +172,10 @@ logger = logging.getLogger("endpaper.backup")
 #: carry takes its database default, which is right for every one of them
 #: except `tags.is_predefined`; see `_repair_seeded_tags`.
 #: Still 1. The envelope has not changed: the manifest layout is the same, the
-#: table list is the same, and covers are the same files under `covers/`.
+#: table list is the same, and covers are the same files under `covers/`. The
+#: two keys added since, `_HIGHEST_ISSUED` and `_NULL_REQUEST_LIMIT_IS_NONE`, are
+#: optional both ways: a reader before each ignores it, and `_issued_marks` and
+#: `_convert_a_pre_request_limit_archive` restore an archive without it.
 FORMAT_VERSION = 1
 
 MANIFEST_NAME = "endpaper.json"
@@ -129,7 +203,32 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # existed restores with none, which is exactly the state it was
         # written in.
         ("collections", Collection),
+        # Before books, which carry a foreign key into it, and after users,
+        # whom a run names. Absent from `_REQUIRED_TABLES`: an archive taken
+        # before harvests existed restores with none.
+        ("harvests", Harvest),
+        # The catalogue roster as rows. No foreign key of its own, and before
+        # `instances`, whose `record_typed_catalogue` names a typed row (owner,
+        # Q219): inserted after them, every instance naming one is refused.
+        #
+        # **Carried since the day the table was created.**
+        # `main.seed_catalogue_targets` refills the seeded rows on the next
+        # start, so losing those costs no lookup; a typed row an admin added
+        # exists nowhere else, and an archive is supposed to hold the library.
+        #
+        # Absent from `_REQUIRED_TABLES`: an archive written before it restores
+        # with none, which is the state it was written in.
+        ("catalogue_targets", CatalogueTarget),
+        # Before books, each of which names its instance. Absent from
+        # `_REQUIRED_TABLES`; an archive taken before the split carries none,
+        # and `_convert_a_pre_split_archive` builds them from its books.
+        ("instances", Instance),
         ("books", Book),
+        # Before the headings, which carry a foreign key into it. Absent from
+        # `_REQUIRED_TABLES`, and an archive taken before it existed still
+        # restores its headings: `classification_schemes.restorable` supplies
+        # the rows they quote.
+        ("classification_schemes", ClassificationSchemeRow),
         # Straight after the books they hang off, and deliberately absent from
         # `_REQUIRED_TABLES`: an archive taken before classifications existed
         # restores with none, which is the state it was written in.
@@ -154,11 +253,115 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # Absent from `_REQUIRED_TABLES`, like every table added after
         # `FORMAT_VERSION` 1.
         ("readwise_books", ReadwiseBook),
+        # Before the loans, which carry a foreign key into it. The archive is
+        # the one place a patron's record leaves the database, and it is admin
+        # only like the patron routes. Absent from `_REQUIRED_TABLES`: an
+        # archive taken before patrons existed restores with none.
+        # Before `patrons`, whose `category_id` points at it. Absent from
+        # `_REQUIRED_TABLES`: an archive taken before categories restores with
+        # every patron uncategorised.
+        ("patron_categories", PatronCategory),
+        ("patrons", Patron),
+        # The overdue rules, current and superseded, after both their parents.
+        # Absent from `_REQUIRED_TABLES`: an archive taken before them restores
+        # with no rule, so nothing is charged.
+        ("fee_rules", FeeRule),
+        # The yearly card fee rules, current and superseded, after both their
+        # parents. Absent from `_REQUIRED_TABLES`: an archive taken before them
+        # restores with no card fee rule, so no card fee is charged.
+        ("card_fee_rules", CardFeeRule),
+        # Card numbers given up when a card was replaced. No foreign key and no
+        # patron, so anywhere; beside `patrons` because the minter reads both.
+        # Carried so a restore still refuses a replaced card at the desk. Absent
+        # from `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1.
+        ("withdrawn_card_numbers", WithdrawnCardNumber),
+        # A patron's own sign in and the codes the desk handed them, after both
+        # `patrons` and `users`. **Carried rather than dropped**, for
+        # `password_reset_requests`' reason: an archive already holds every
+        # password hash in the library, so a bcrypt hash discloses nothing new,
+        # and a restore that emptied these would sign every patron out of an
+        # account the desk then has to open again. A code's digest is keyed with
+        # `SECRET_KEY`, which no archive carries (`patron_access.code_digest`),
+        # so it cannot be searched offline; a restore under the same key keeps
+        # each invite live until its own date, and under another key ends it.
+        # Absent from `_REQUIRED_TABLES`, like every table added after
+        # `FORMAT_VERSION` 1.
+        ("patron_accounts", PatronAccount),
+        ("patron_codes", PatronCode),
+        # A patron signed in, and the counts that rest and hold a name, after
+        # `patron_accounts`. Carried for the same reason: a restore ends every
+        # session by the epoch already (`auth.patron_claims`), and one that
+        # emptied the counts would lift every hold.
+        ("patron_sessions", PatronSession),
+        ("patron_sign_in_failures", PatronSignInFailure),
+        # What staff wrote about a patron, after `patrons` and `users`. Carried, for
+        # the reason the record is: a note is part of it, and the admin's export
+        # of a patron reads it (Q133). Absent from `_REQUIRED_TABLES`, like every
+        # table added after `FORMAT_VERSION` 1.
+        ("patron_notes", PatronNote),
         ("loans", Loan),
+        # One charge to one patron, after `loans`, `patrons`, both rule tables
+        # and `users`, all of which it names. Absent from `_REQUIRED_TABLES`: an
+        # archive taken before fees restores with none owed.
+        ("fees", Fee),
+        # One payment, then each part of a fee settled, after `fees` and
+        # `patrons`, which they name. Absent from `_REQUIRED_TABLES`: an archive
+        # taken before them restores every fee owed in full.
+        ("receipts", Receipt),
+        ("fee_settlements", FeeSettlement),
+        # Money given back on a fee, after `fees`, `patrons` and `users`, which
+        # it names. Absent from `_REQUIRED_TABLES`: an archive taken before it
+        # restores every found copy's payment as due back in full.
+        ("refunds", Refund),
+        # The desk's loan terms, which nothing references, after
+        # `patron_categories`, which a category's own terms name. Absent from
+        # `_REQUIRED_TABLES`: an archive taken before it existed restores with
+        # no row, which reads as `circulation.DEFAULT_RULE`.
+        ("loan_rules", LoanRule),
+        # What deleted loans left, keyed on a Book id with no foreign key, so
+        # anywhere after `books`. Absent from `_REQUIRED_TABLES`: an archive
+        # taken before it existed restores with no counts.
+        ("circulation_months", CirculationMonth),
+        # The library statistics' event counts, which name no row of any other
+        # table, so anywhere. Absent from `_REQUIRED_TABLES`: an archive taken
+        # before they existed restores with no counts, and counting resumes at
+        # the restore, which `_resume_the_count` writes as the epoch.
+        ("tally_months", TallyMonth),
+        ("tally_days", TallyDay),
+        ("tally_hours", TallyHour),
+        # The years each patron borrowed in, after `patrons`, which it names.
+        # Absent from `_REQUIRED_TABLES`: an archive taken before it restores
+        # with no year. A whole year reads `borrower_years` wherever the
+        # tallies' epoch is before it, so an archive carrying that epoch and no
+        # years reads that year short and whole; with no epoch it reads the
+        # loans kept, partial past them.
+        ("borrower_years", BorrowerYear),
+        # The month end snapshots and their ledger: no foreign keys, so
+        # anywhere. Absent from `_REQUIRED_TABLES`: an archive taken before
+        # them restores with no history, and the next tick takes the month
+        # just ended. The ledger travels with the rows it vouches for, or a
+        # restored month would be taken twice.
+        ("snapshot_months", SnapshotMonth),
+        ("stock_months", StockMonth),
+        ("register_months", RegisterMonth),
+        ("hours_months", HoursMonth),
+        ("balance_months", BalanceMonth),
         # After the loans it replaces for a digital copy. Both parents are
         # inserted by here. Absent from `_REQUIRED_TABLES` for the reason
         # `quotes` is: an older archive restores with no requests.
         ("access_requests", AccessRequest),
+        # After the loans and the patrons a request names. Absent from
+        # `_REQUIRED_TABLES` for the reason `quotes` is: an older archive restores
+        # with no requests.
+        ("loan_requests", LoanRequest),
+        # After the loan requests and the loans a pickup names. Absent from
+        # `_REQUIRED_TABLES` for the reason `quotes` is: an older archive
+        # restores with no copy put aside.
+        ("pickups", Pickup),
+        # After the pickups one names, the instances and the patrons. Absent from
+        # `_REQUIRED_TABLES` for the reason `quotes` is: an older archive
+        # restores with nobody waiting.
+        ("holds", Hold),
         ("notes", Note),
         # After notes, which it is shaped after and has no relationship with.
         # Deliberately absent from `_REQUIRED_TABLES`: an archive taken before
@@ -187,6 +390,15 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # taken before this table existed restores with no references, which is
         # the state it was written in.
         ("digital_references", DigitalReference),
+        # After the file references, under the same parent, and after `users`,
+        # which the attestation names. The store's files are not in the archive:
+        # the operator backs up the store. Absent from `_REQUIRED_TABLES` for the
+        # reason `quotes` is.
+        ("digital_copies", DigitalCopy),
+        # After `books` and `users`, which it names. A loan's place is read
+        # against the clock, so a restored loan past its end is expired with
+        # nothing to run. Absent from `_REQUIRED_TABLES` for the reason `quotes` is.
+        ("digital_loans", DigitalLoan),
         # Beside the file references, which it hangs off the same parent as and
         # sits in the same position relative to: `books` is long since inserted
         # by here. A different claim about the same Book: a reference says where
@@ -213,6 +425,16 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # Absent from `_REQUIRED_TABLES` for their reason: an archive taken
         # before this table existed restores with none.
         ("online_links", OnlineLink),
+        # The rows naming a book's further images. The files ride in the
+        # archive's covers beside the shelf covers (`cover_store.files` lists
+        # both), so a restore writes each back under the name its row gives.
+        # Absent from `_REQUIRED_TABLES` for the links' reason: an archive taken
+        # before this table existed restores with none.
+        ("cover_images", CoverImage),
+        # A harvest's suggestions, settled ones included, since those are what
+        # stops the next run raising them again. After both parents, `books`
+        # and `harvests`. Absent from `_REQUIRED_TABLES` for the links' reason.
+        ("pending_headings", PendingHeading),
         # The author merge decisions. Its only foreign key is `users`, which is
         # first in this tuple, so it could sit anywhere after that; it is here
         # beside the other tables that hold what members decided rather than
@@ -250,26 +472,15 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # archive written before this restores with none, which is the state it
         # was written in.
         ("author_identifiers", AuthorIdentifier),
-        # The catalogue roster as rows. No foreign key of its own, so its
-        # position here is free; beside `settings` because it is the same kind
-        # of thing, a library wide configuration rather than anybody's data.
-        #
-        # **Here on the day the table was created**, for the reason the comment
-        # above gives, and with one difference worth stating: nothing reads
-        # these rows at runtime, so losing them costs no lookup. What it costs
-        # is #130, which is the ticket that puts them on a screen, and
-        # `main.seed_catalogue_targets` refills them on the next start anyway.
-        # The reason to be in this tuple regardless is that an archive is
-        # supposed to hold the library, and a row a household has edited is
-        # theirs the moment #130 ships.
-        #
-        # Absent from `_REQUIRED_TABLES` for the reason `author_identifiers` is:
-        # an archive written before this restores with none, which is the state
-        # it was written in.
-        ("catalogue_targets", CatalogueTarget),
-        # The sealed catalogue logins, straight after the rows they hang off.
-        # No foreign key between them, so the position is free; here because
-        # reading one without the other is meaningless.
+        # A library's overlays on seeded sources, and the history of every
+        # source configuration change (owner, Q215: carried in the backup). No
+        # foreign key on either, so the position is free. Absent from
+        # `_REQUIRED_TABLES`: an archive written before them restores with
+        # none, which is the state it was written in.
+        ("catalogue_target_forks", CatalogueTargetFork),
+        ("catalogue_roster_events", CatalogueRosterEvent),
+        # The sealed catalogue logins. No foreign key into the catalogue rows
+        # they hang off, so the position is free.
         #
         # **This is the table that makes the archive safe to hand around, and
         # the one that makes a restore onto a new machine incomplete.** The
@@ -338,6 +549,39 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # Absent from `_REQUIRED_TABLES`, like every table added after
         # `FORMAT_VERSION` 1.
         ("password_reset_requests", PasswordResetRequest),
+        # Joined scanning stations. Foreign keys to `users` only. Carried so
+        # the admin's list can name what a restore ended; inert, because the
+        # restore moves the token epoch, which kills every station token and
+        # every code still showing (`stations.redeem` refuses an old epoch).
+        # Absent from `_REQUIRED_TABLES`, like every table added after
+        # `FORMAT_VERSION` 1.
+        ("stations", Station),
+        # Devices waiting for an admin to type their code. No foreign key.
+        # Carried for the table's sake and inert, as `stations` is: the
+        # restore moves the token epoch, and `stations.waiting` and
+        # `stations.answer` refuse an ask from an earlier one. Absent from
+        # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1.
+        ("device_asks", DeviceAsk),
+        # Printers declared on a station. A foreign key to `stations` only, so
+        # after it. Carried so a restore keeps what an admin named and loaded;
+        # inert while its station is, which the restore ends with the epoch.
+        # Absent from `_REQUIRED_TABLES`, like every table added after
+        # `FORMAT_VERSION` 1.
+        ("printers", Printer),
+        # The proxies allowed to ask the patron validation door. No foreign
+        # key. Carried with the digest of each secret, so a restore keeps every
+        # proxy answering without a new secret in its configuration; the digest
+        # opens nothing, since the door compares a presented secret against it.
+        # Absent from `_REQUIRED_TABLES`, like every table added after
+        # `FORMAT_VERSION` 1.
+        ("validation_callers", ValidationCaller),
+        # Stocktakes and the codes scanned during an open one. Foreign keys to
+        # `users`, `collections` and to each other, so after `stations` and in
+        # this order. A sighting stores a code, never a book id, so nothing
+        # here depends on `books`. Absent from `_REQUIRED_TABLES`, like every
+        # table added after `FORMAT_VERSION` 1.
+        ("stocktakes", Stocktake),
+        ("stocktake_sightings", StocktakeSighting),
         # Members' own logins elsewhere, sealed. Its only foreign key is
         # `users`. **Carried for `catalogue_credentials`' reason and with its
         # cost**: the archive holds ciphertext and never the key, so a restore
@@ -345,6 +589,26 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # and its member enters it again on their account page. Absent from
         # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1.
         ("member_logins", MemberLogin),
+        # The records a harvester was told have gone. No foreign key, by design:
+        # a tombstone outlives its Book. Carried so a restore keeps telling a
+        # harvester what it told it before, and `harvest.wholesale` adds one for
+        # every record the restore itself takes away. Absent from
+        # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1.
+        ("oai_tombstones", OaiTombstone),
+        # The local copy of each subject vocabulary, which could be fetched
+        # again and is carried anyway (owner, 2026-11-20): a restore onto a
+        # machine with no route to the DNB or id.loc.gov still answers every
+        # lookup, and the copy is the release the library catalogued against
+        # rather than whatever the source publishes on the day of the restore.
+        #
+        # **What it costs is size**: both vocabularies loaded are of the order
+        # of a million label rows, so `vocabulary_labels` is in `_LINES` and is
+        # never held whole. Rows of a load in progress ride too, and the next
+        # load of that vocabulary removes them. No foreign key either way, so
+        # the position is free. Absent from `_REQUIRED_TABLES`, like every table
+        # added after `FORMAT_VERSION` 1.
+        ("vocabulary_copies", VocabularyCopy),
+        ("vocabulary_labels", VocabularyLabel),
         ("settings", Setting),
     )
 )
@@ -354,9 +618,9 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
 #:
 #: The two are not the same set, and conflating them breaks every backup the
 #: library already holds. `FORMAT_VERSION` promises that an archive taken
-#: before a schema change is still restorable, and `read_manifest` used to
-#: enforce presence of every entry in `_TABLES`, so **adding a table would have
-#: refused every older archive** with "the backup is missing: reading_progress".
+#: before a schema change is still restorable. Were `read_manifest` to enforce
+#: presence of every entry in `_TABLES`, **adding a table would refuse every
+#: older archive** with "the backup is missing: reading_progress".
 #: An absent table restores as empty instead, which is exactly right: there was
 #: no such data when the archive was written.
 #:
@@ -365,6 +629,30 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
 _REQUIRED_TABLES: frozenset[str] = frozenset(
     {"users", "tags", "books", "user_books", "loans", "notes", "settings"}
 )
+
+#: Tables whose rows are an entry of their own, one JSON object a line, rather
+#: than a list in the manifest; the manifest holds `{"lines": <entry>}` in the
+#: table's place. Read in batches on the way out and inserted in batches on the
+#: way back, so neither direction holds the table whole.
+#:
+#: **Measured 2026-11-20 over a million synthetic `vocabulary_labels` rows**
+#: (identifiers of 48 characters, labels of 25 to 40), tracemalloc peak and
+#: `ru_maxrss` in a pod: in the manifest, `build_archive` peaked at 915.5 and
+#: 1664.5 MiB and `restore` at 1133.3 and 2468.9 MiB, each an OOMKill in a pod
+#: limited to 512Mi. The figures as lines are beside `_write_lines`.
+#:
+#: The envelope is still `FORMAT_VERSION` 1: an older build reads such an
+#: archive and restores this table empty, which for a vocabulary copy is a
+#: download away, and no archive ever carried these tables in the manifest.
+_LINES: Final[dict[str, str]] = {"vocabulary_labels": "tables/vocabulary_labels.jsonl"}
+
+#: Rows read, and rows inserted, per statement for a table in `_LINES`.
+_LINES_BATCH: Final = 5000
+
+#: The longest line a restore reads, in bytes. A label row is under 2 KB at its
+#: widest (`ck_vocabulary_labels_bounds`); a line past this is refused rather
+#: than buffered to the end of an entry that may hold no newline at all.
+_LINE_MAX: Final = 64 * 1024
 
 #: A cover named anything else is not one of ours. Guards against a crafted
 #: archive writing outside the covers directory, which is what makes a zip a
@@ -423,18 +711,39 @@ def _parse_row(
     row: dict[str, Any],
     parsers: dict[str, type[date] | type[datetime]],
     table: Table,
+    filed_under: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     parsed = dict(row)
+    _refuse_a_structure(parsed, table)
     _drop_nuls(parsed, table)
     _parse_dates(parsed, parsers)
     _storable_cover(parsed)
     _blank_text_is_null(parsed, table)
     _blank_currency_is_null(parsed, table)
     _fold_name(parsed, table)
+    _fold_patron_names(parsed, table)
     _blank_tag_key(parsed, table)
-    _file_classification(parsed, table)
+    _unrecorded_supplier(parsed, table)
+    _file_classification(parsed, table, filed_under or {})
     _refuse_a_bad_credential(parsed, table)
     return parsed
+
+
+def _refuse_a_structure(parsed: dict[str, Any], table: Table) -> None:
+    """A row refused when a column of it holds a list or an object.
+
+    **No column in the schema holds either**, and only a hand edited archive can
+    bring one. Without this sqlite3 refuses the bind with `ProgrammingError`,
+    which is a 500 where this module's docstring promises 400, and pg8000 binds
+    it as JSON text, so Postgres stores the forged string `["x"]` as a
+    catalogue's key. First, so no later rule reads a structure as a value.
+
+    The column is named off the table rather than the row, so the message holds
+    no text the archive wrote, and no value, since a column may hold a secret.
+    """
+    for column in table.columns:
+        if isinstance(parsed.get(column.name), list | dict):
+            raise RestoreError(f"A row in {table.name!r} holds a list or an object in {column.name!r}.")
 
 
 def _drop_nuls(parsed: dict[str, Any], table: Table) -> None:
@@ -475,7 +784,7 @@ def _storable_cover(parsed: dict[str, Any]) -> None:
     """A row's `cover_url`, through the rule the ORM's validator applies.
 
     A restore inserts through Core, not the ORM, so `@validates` never fires
-    and `Book._store_covers_over_https` does not run. `covers.storable` is
+    and `Instance._store_covers_over_https` does not run. `covers.storable` is
     that validator's whole rule, called directly: an earlier version of this
     line repeated only the scheme upgrade, so an archive could still write
     `javascript:` or `//host` straight past every other guard. An archive is
@@ -483,9 +792,10 @@ def _storable_cover(parsed: dict[str, Any]) -> None:
     come from another deployment or been edited by hand.
 
     Dropped rather than refused, matching the ORM backstop: one odd cover is
-    not a reason to fail a whole restore. Only `books` has this column, so
-    testing for the name keeps `_parse_row`, which calls this for every table,
-    generic.
+    not a reason to fail a whole restore. Only `instances` has this column, and
+    a book row of an archive taken before the cover moved, which
+    `_convert_a_pre_cover_archive` cleans; testing for the name keeps
+    `_parse_row`, which calls this for every table, generic.
     """
     cover = parsed.get("cover_url")
     if isinstance(cover, str):
@@ -499,15 +809,16 @@ def _storable_cover(parsed: dict[str, Any]) -> None:
 
 
 def _blank_text_is_null(parsed: dict[str, Any], table: Table) -> None:
-    """A book's blank free text columns, stored as null as every ORM write does.
+    """A description's blank free text columns, stored as null as every ORM write does.
 
-    `Book._a_blank_is_null` is a `@validates` hook, which a Core insert never
+    `Instance._a_blank_is_null` is a `@validates` hook, which a Core insert never
     fires, so without this an archive taken before revision d3f8a1c6b250, or
     edited by hand, would put back the blanks that revision nulled. Keyed on
     the table rather than on the column names: the rule is a fact about
-    `books`, and a column of the same name elsewhere would not carry it.
+    `instances`, where every one of them lives, and a column of the same name
+    elsewhere would not carry it.
     """
-    if table.name == Book.__tablename__:
+    if table.name == Instance.__tablename__:
         for name in BLANK_IS_NULL:
             if name in parsed:
                 parsed[name] = blank_as_none(parsed[name])
@@ -552,13 +863,13 @@ def _fold_name(parsed: dict[str, Any], table: Table) -> None:
     """
     if "name_folded" in table.columns:
         written_name = parsed.get("name")
-        # Refused rather than skipped. A non-string here used to fall past the
-        # recompute and leave the archive's own fold standing, which is the
+        # Refused rather than skipped. A skipped non-string falls past the
+        # recompute and leaves the archive's own fold standing, which is the
         # trust this block exists to withhold. SQLite's TEXT affinity then
         # converts quietly: `{"name": 1}` and `{"name": true}` both insert as
         # the string `'1'`, so two collections a reader cannot tell apart pass
         # `uq_collections_name_folded` while their folds describe no name at
-        # all. Measured against the real column types before this line existed.
+        # all. Measured against the real column types.
         if not isinstance(written_name, str):
             raise RestoreError(
                 f"A row in {table.name!r} has a name that is not text: "
@@ -575,6 +886,42 @@ def _fold_name(parsed: dict[str, Any], table: Table) -> None:
                 f"{repr(written_name)[:120]}"
             )
         parsed["name_folded"] = fold_collection_name(written_name)
+
+
+def _fold_patron_names(parsed: dict[str, Any], table: Table) -> None:
+    """A patron's surname and given names, split from an older archive's one
+    name, and their folds recomputed rather than trusted.
+
+    An archive taken before revision c5a2e9f17d34 carries `name` alone, split
+    here by that revision's own `split_name`, for `collapse`'s reason. The
+    folds are `@validates` hooks a Core insert never fires, so they are
+    derived for `_fold_name`'s two reasons: an older archive has none, and a
+    hand edited one may carry a fold that no longer finds its patron.
+    """
+    if table.name != Patron.__tablename__:
+        return
+    name = parsed.pop("name", None)
+    if "surname" not in parsed and isinstance(name, str):
+        parsed["surname"], parsed["given_names"] = split_name(name)
+    surname, given_names = parsed.get("surname"), parsed.get("given_names")
+    if not isinstance(surname, str) or not isinstance(given_names, str | None):
+        raise RestoreError(f"A row in {table.name!r} has a name that is not text.")
+    parsed["surname_folded"] = fold_patron_name(surname)
+    parsed["given_names_folded"] = None if given_names is None else fold_patron_name(given_names)
+
+
+def _unrecorded_supplier(parsed: dict[str, Any], table: Table) -> None:
+    """An author identifier from an archive written before suppliers were
+    recorded, read as `unrecorded`.
+
+    **Decided by the key's presence, never its value**: an archive carrying the
+    key says what it knows, and one written before the column cannot. Without
+    this the insert fails on `asserted_by`, which has no default, and the
+    whole restore of an older archive answers 500. `checked_by` needs nothing:
+    absent is null, which is what such a row knows.
+    """
+    if table.name == "author_identifiers" and "asserted_by" not in parsed:
+        parsed["asserted_by"] = AuthoritySupplier.UNRECORDED.value
 
 
 def _blank_tag_key(parsed: dict[str, Any], table: Table) -> None:
@@ -608,13 +955,14 @@ def _blank_tag_key(parsed: dict[str, Any], table: Table) -> None:
         parsed["key"] = None
 
 
-def _file_classification(parsed: dict[str, Any], table: Table) -> None:
+def _file_classification(parsed: dict[str, Any], table: Table, filed_under: dict[str, Any]) -> None:
     """A classification's `sort_key`, recomputed from its number rather than trusted.
 
     The fourth derived column, and the one whose failure is silent rather
     than loud. `classifications.sort_key` is written by
-    `Classification._file_the_number`, which is a `@validates` hook and so
-    never fires here. Left to the archive it would restore whatever an
+    `models._file_the_numbers`, an ORM flush hook, which never fires
+    here. `filed_under` is each restored scheme's rule, by code, since the
+    rule is a column of the scheme's row. Left to the archive it would restore whatever an
     archive happened to hold, and a wrong key is not visible anywhere: the
     row is there, the number is right, and the book stands in the wrong place
     on one shelf order.
@@ -660,7 +1008,7 @@ def _file_classification(parsed: dict[str, Any], table: Table) -> None:
         # definition not a `str`.
         if not isinstance(number, str):
             raise RestoreError(f"A row in {table.name!r} has a number that is not text: {repr(number)[:120]}")
-        parsed["sort_key"] = filing.sort_key_for(parsed.get("scheme"), number)
+        parsed["sort_key"] = filing.sort_key_under(filed_under.get(parsed.get("scheme") or ""), number)
 
 
 def _refuse_a_bad_credential(parsed: dict[str, Any], table: Table) -> None:
@@ -722,14 +1070,33 @@ def _stored_values(db: Session, table: Table) -> list[dict[str, Any]]:
     wrong, which is exactly the moment a backup is opened". A value this build's
     enum does not know may be one the next build adds.
     """
-    columns = [
+    return [
+        {name: _serialise(value) for name, value in row._mapping.items()}
+        for row in db.execute(select(*_stored_columns(table)))
+    ]
+
+
+def _stored_columns(table: Table) -> list[Any]:
+    """A table's columns as `_stored_values` reads them, `DegradingEnum` read past."""
+    return [
         type_coerce(column, String).label(column.name) if isinstance(column.type, DegradingEnum) else column
         for column in table.columns
     ]
-    return [
-        {name: _serialise(value) for name, value in row._mapping.items()}
-        for row in db.execute(select(*columns))
-    ]
+
+
+def _write_lines(db: Session, table: Table, archive: zipfile.ZipFile, entry: str) -> None:
+    """One table into its `_LINES` entry, `_LINES_BATCH` rows at a time.
+
+    Measured 2026-11-20 over the rows the `_LINES` comment describes, each
+    phase its own process in a pod of one CPU: `build_archive` peaked at 140.5
+    MiB `ru_maxrss` (35.7 MiB traced) and `restore` at 196.1 MiB (26.6 MiB
+    traced), under the 512Mi limit those figures were an OOMKill against.
+    """
+    rows = db.execute(select(*_stored_columns(table)).execution_options(yield_per=_LINES_BATCH))
+    with archive.open(entry, "w", force_zip64=True) as out:
+        for row in rows:
+            line = json.dumps({name: _serialise(value) for name, value in row._mapping.items()})
+            out.write(line.encode() + b"\n")
 
 
 def build_archive(db: Session) -> bytes:
@@ -750,11 +1117,18 @@ def build_archive(db: Session) -> bytes:
         # `_settle_restored_accounts`'s rather than a second way of writing the
         # same thing.
         "created_at": datetime.now(UTC).replace(tzinfo=None).isoformat(),
+        _NULL_REQUEST_LIMIT_IS_NONE: True,
         "tables": {},
     }
 
     for name, _model, table in _TABLES:
-        manifest["tables"][name] = _stored_values(db, table)
+        manifest["tables"][name] = {"lines": _LINES[name]} if name in _LINES else _stored_values(db, table)
+    # **After the rows, never before.** No snapshot holds the rows and the
+    # counter together, so a copy created and purged while the tables are
+    # read is above a mark read first and absent from the rows, and a restore
+    # onto a fresh database would issue its id, and its code, again. Read
+    # last, the mark is at or above every id the rows saw.
+    manifest[_HIGHEST_ISSUED] = _highest_issued(db)
 
     # The tag association carries no model of its own, so it is read straight
     # from the table. Forgetting it loses every book's tags while looking like
@@ -764,6 +1138,8 @@ def build_archive(db: Session) -> bytes:
     buffer = BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(MANIFEST_NAME, json.dumps(manifest, indent=1))
+        for name, entry in _LINES.items():
+            _write_lines(db, Base.metadata.tables[name], archive, entry)
         for cover in cover_store.files():
             archive.write(cover, f"{COVERS_PREFIX}{cover.name}")
 
@@ -777,9 +1153,13 @@ class RestoreError(Exception):
 def read_manifest(data: bytes) -> dict[str, Any]:
     """Validate the archive and return its manifest.
 
-    Every check happens **before** the database is touched. A restore that
-    fails halfway leaves a library that is neither the backup nor what was
-    there before, which is worse than either.
+    Every check here happens **before** the database is touched. The rows
+    themselves, and each line of a `_LINES` entry, are read as `restore`
+    inserts them, after the deletes; a refusal there leaves the library whole
+    only because `restore` commits once, after every table is in. A restore
+    that failed halfway would leave a library that is neither the backup nor
+    what was there before, which is worse than either, so a commit between
+    tables would break this.
 
     **Every failure to read the archive is the archive's, and is a refusal.**
     The bytes are the caller's, so anything the zip reader, its three
@@ -956,6 +1336,388 @@ def _cover_bytes(archive: zipfile.ZipFile, entry: str) -> bytes | None:
         return header + handle.read()
 
 
+def _convert_a_pre_split_archive(tables: dict[str, Any]) -> list[dict[str, Any]]:
+    """An archive whose books carry their own description, rebuilt as instances.
+
+    An archive taken before revision b02c2708987e has no `instances` table and
+    carries each book's title and work details on the book row. Its books are
+    collapsed by that revision's own `collapse` (owner, Q189: the same rule
+    restores an old backup), imported rather than copied so the two can never
+    disagree: `tables` gains the instances and each book row its `instance_id`
+    in place of the moved columns. Returns the notes holding every losing value,
+    numbered above the archive's own, for `_insert_kept_values` once the users
+    and books they name are in. An archive already split returns none.
+
+    Each row's text is cleaned first, as `_parse_row` cleans an instance, since
+    the upgrade collapsed values the revisions before it had already cleaned:
+    a blank that won would otherwise be nulled after it had beaten a value.
+    """
+    books = tables.get("books") or []
+    # A row that is no object is left to the insert, which refuses it as in any
+    # archive: `in` would raise on a number and test a substring of a string.
+    if all("instance_id" in row for row in books if isinstance(row, dict)):
+        return []
+    _refuse_what_the_converter_cannot_read(tables, books)
+    described = Base.metadata.tables[Instance.__tablename__]
+    for row in books:
+        _drop_nuls(row, described)
+        _blank_text_is_null(row, described)
+    instances, items, notes = collapse(books, _lowest_id_admin(tables.get("users") or []))
+    _point_each_item_at_its_instance(books, items)
+    tables["instances"] = instances
+    return _numbered_after(notes, tables.get("notes") or [])
+
+
+def _convert_a_pre_isbn_archive(tables: dict[str, Any], kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An archive whose books carry their own ISBN, its ISBN moved to the instances.
+
+    An archive taken before revision e5d608a3183d carries `isbn` and
+    `copy_group` on each book row, whether it was taken before the split too
+    (`_convert_a_pre_split_archive` has run) or after it. Its ISBNs move by
+    that revision's own `move_isbn`, for `collapse`'s reason. Returns `kept`
+    and the notes holding every losing ISBN, numbered above both the archive's
+    notes and `kept`. An archive already moved returns `kept` as it is.
+    """
+    books = tables.get("books") or []
+    if not _carries_the_isbn_on_its_books(books):
+        return kept
+    _refuse_what_the_isbn_move_cannot_read(books)
+    moved, notes = move_isbn(books, _lowest_id_admin(tables.get("users") or []))
+    _put_each_isbn_on_its_instance(tables, books, moved)
+    return kept + _numbered_after(notes, [*(tables.get("notes") or []), *kept])
+
+
+def _carries_the_isbn_on_its_books(books: list[Any]) -> bool:
+    """Whether any book row still holds a column the ISBN move took off it."""
+    return any(name in row for row in _objects(books) for name in MOVED_WITH_THE_ISBN)
+
+
+def _refuse_what_the_isbn_move_cannot_read(books: list[Any]) -> None:
+    """Refuse, before anything is deleted, a pre move archive `move_isbn` cannot read.
+
+    Only a hand edited file reaches this. Inserted as it stands it fails
+    halfway with a 500.
+    """
+    if not all(_readable_before_the_isbn_moved(row) for row in books):
+        raise RestoreError(
+            "This backup was taken before copies of a book shared one ISBN, and a book in it"
+            " cannot be read: its id, instance, ISBN or adder is not what a backup writes."
+            " Nothing was changed."
+        )
+
+
+def _put_each_isbn_on_its_instance(
+    tables: dict[str, Any], books: list[Any], moved: list[dict[str, Any]]
+) -> None:
+    """Write each instance the ISBN `move_isbn` gave it, and strip the moved columns off the books."""
+    isbn_of = {row["id"]: row["isbn"] for row in moved}
+    for instance in _objects(tables.get("instances") or []):
+        instance["isbn"] = isbn_of.get(instance.get("id"))
+    for row in books:
+        for name in MOVED_WITH_THE_ISBN:
+            row.pop(name, None)
+
+
+def _readable_before_the_isbn_moved(row: Any) -> bool:
+    """A book row `move_isbn` can group, rank and note."""
+    return _an_item(row) and isinstance(row.get("isbn"), str | None)
+
+
+def _convert_a_pre_child_archive(tables: dict[str, Any], kept: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An archive whose headings, identifiers and links name a book, moved to the instances.
+
+    An archive taken before revision fa51feae1ebc carries `book_id` on each row
+    of `MOVED_TO_THE_INSTANCE`, whichever converter above has run. Its rows move
+    by that revision's own `move_children`, for `collapse`'s reason: a row of a
+    private copy of a public book reaches no instance and is noted for its
+    holder. Returns `kept` and those notes, numbered above both the archive's
+    notes and `kept`. An archive already moved returns `kept` as it is.
+    """
+    if not any(
+        "book_id" in row for table in MOVED_TO_THE_INSTANCE for row in _objects(tables.get(table) or [])
+    ):
+        return kept
+    books = tables.get("books") or []
+    _refuse_what_the_child_move_cannot_read(tables, books)
+    children = {table: tables.get(table) or [] for table in MOVED_TO_THE_INSTANCE}
+    moved, notes = move_children(books, children, _lowest_id_admin(tables.get("users") or []))
+    tables.update(moved)
+    return kept + _numbered_after(notes, [*(tables.get("notes") or []), *kept])
+
+
+#: Each archived cover file a converted archive restores, with the names it is
+#: written under; None where the archive needs no conversion and each file is
+#: written under its own name.
+Renamed = Mapping[str, list[str]] | None
+
+
+def _convert_a_pre_cover_archive(
+    tables: dict[str, Any], archive: zipfile.ZipFile, kept: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], Renamed]:
+    """An archive whose books carry their own cover, its cover moved to the instances.
+
+    An archive taken before revision d2f18f1aa623 carries `cover_url` on each
+    book row and each held cover as `covers/<book id>.<ext>`, whichever
+    converter above has run. Its covers move by that revision's own
+    `move_cover`, for `collapse`'s reason, comparing held files by the digest
+    of their archived bytes: a losing remote URL is noted for its holder, a
+    losing file whose bytes differ becomes a further image of its own item.
+    Returns `kept` and those notes, numbered above both the archive's notes and
+    `kept`, and the names each archived file is restored under. An archive
+    already moved returns `kept` as it is, and None.
+
+    Each cover is cleaned first, as `_parse_row` cleans an instance's, so an
+    unrenderable cover cannot win and then be dropped.
+    """
+    books = tables.get("books") or []
+    if not any("cover_url" in row for row in _objects(books)):
+        return kept, None
+    _refuse_what_the_cover_move_cannot_read(books)
+    for row in books:
+        _storable_cover(row)
+    covers, images, notes = move_cover(
+        books, _held_covers(archive), _lowest_id_admin(tables.get("users") or [])
+    )
+    renamed = _covers_on_the_instances(tables, covers)
+    _strip_the_moved_cover(books)
+    tables["cover_images"] = _further_images(tables.get("cover_images") or [], images, renamed)
+    return kept + _numbered_after(notes, [*(tables.get("notes") or []), *kept]), renamed
+
+
+def _covers_on_the_instances(tables: dict[str, Any], covers: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Give each archived instance the cover `move_cover` chose; the names its files take."""
+    cover_of = {row["id"]: row["cover_url"] for row in covers}
+    for instance in _objects(tables.get("instances") or []):
+        instance["cover_url"] = cover_of.get(instance.get("id"))
+    renamed: dict[str, list[str]] = {}
+    for row in covers:
+        if row["file"]:
+            renamed.setdefault(row["file"], []).append(f"{row['id']}.{_extension_of(row['file'])}")
+    return renamed
+
+
+def _strip_the_moved_cover(books: list[Any]) -> None:
+    """Take the columns the cover move placed on the instances off each archived book row."""
+    for row in books:
+        for name in MOVED_WITH_THE_COVER:
+            row.pop(name, None)
+
+
+def _refuse_what_the_cover_move_cannot_read(books: list[Any]) -> None:
+    """Refuse, before anything is deleted, a pre move archive `move_cover` cannot read.
+
+    Only a hand edited file reaches this. Inserted as it stands it fails
+    halfway with a 500.
+    """
+    if not all(_an_item(row) and isinstance(row.get("cover_url"), str | None) for row in books):
+        raise RestoreError(
+            "This backup was taken before copies of a book shared one cover, and a book in it"
+            " cannot be read: its id, instance, cover or adder is not what a backup writes."
+            " Nothing was changed."
+        )
+
+
+def _held_covers(archive: zipfile.ZipFile) -> dict[str, str]:
+    """Each readable archived cover named by an id, with the digest of its bytes,
+    as the revision's own reading of the directory gives them."""
+    held = {}
+    for entry in archive.namelist():
+        name = _safe_cover_name(entry)
+        if name is not None and _named_by_an_id(name) and (body := _readable_cover(archive, entry)):
+            held[name] = hashlib.sha256(body).hexdigest()
+    return held
+
+
+def _named_by_an_id(name: str) -> bool:
+    """A cover file named `<id>.<ext>`, which a converted archive renames."""
+    stem = Path(name).stem
+    return stem.isascii() and stem.isdigit()
+
+
+def _extension_of(name: str) -> str:
+    return name.rpartition(".")[2].lower()
+
+
+def _further_images(
+    archived: list[Any], images: list[dict[str, Any]], renamed: dict[str, list[str]]
+) -> list[Any]:
+    """The archive's further images and those `move_cover` adds, numbered above
+    every archived one for `_numbered_after`'s reason, each one's file named."""
+    first = max((row["id"] for row in _objects(archived) if type(row.get("id")) is int), default=0) + 1
+    now = datetime.now(UTC).replace(tzinfo=None)
+    added = []
+    for image_id, image in enumerate(images, start=first):
+        row = {
+            "id": image_id,
+            "book_id": image["book_id"],
+            "extension": image["extension"],
+            "created_at": now,
+        }
+        added.append(row)
+        renamed.setdefault(image["file"], []).append(
+            f"{cover_store.IMAGE_SLOT_PREFIX}{image_id}.{image['extension']}"
+        )
+    return [*archived, *added]
+
+
+def _refuse_what_the_child_move_cannot_read(tables: dict[str, Any], books: list[Any]) -> None:
+    """Refuse, before anything is deleted, a pre move archive `move_children` cannot read.
+
+    Only a hand edited file reaches this: a heading, identifier or link that
+    names no book of the archive, or names an instance beside it, or whose key
+    is not text. Inserted as it stands it fails halfway with a 500.
+    """
+    ids = {row["id"] for row in books if _an_item(row)}
+    if len(ids) != len(books) or not all(
+        _readable_before_the_children_moved(row, key, ids)
+        for table, key in MOVED_TO_THE_INSTANCE.items()
+        for row in tables.get(table) or []
+    ):
+        raise RestoreError(
+            "This backup was taken before copies of a book shared their headings, identifiers and"
+            " links, and one of them cannot be read: it names no book of the backup, or its id or"
+            " value is not what a backup writes. Nothing was changed."
+        )
+
+
+def _readable_before_the_children_moved(row: Any, key: tuple[str, ...], books: set[int]) -> bool:
+    """A child row `move_children` can place on its book's instance and compare by key."""
+    return (
+        isinstance(row, dict)
+        and "instance_id" not in row
+        and type(row.get("id")) is int
+        and type(row.get("book_id")) is int
+        and row["book_id"] in books
+        and all(isinstance(row.get(name), str) for name in key)
+    )
+
+
+def _an_item(row: Any) -> bool:
+    """A book row naming its instance, as a backup taken after the split writes it."""
+    return (
+        isinstance(row, dict)
+        and type(row.get("id")) is int
+        and type(row.get("instance_id")) is int
+        and (row.get("added_by_user_id") is None or type(row.get("added_by_user_id")) is int)
+    )
+
+
+def _refuse_what_the_converter_cannot_read(tables: dict[str, Any], books: list[Any]) -> None:
+    """Refuse, before anything is deleted, a pre split archive `collapse` cannot read.
+
+    Only a hand edited file reaches this: one with books both before and after
+    the split, or a book whose id, title, copy group or adder is not the type
+    its column held. Inserted as it stands it fails halfway with a 500.
+    """
+    if tables.get("instances") or not all(_readable_before_the_split(row) for row in books):
+        raise RestoreError(
+            "This backup was taken before copies of a book shared one description, and a book"
+            " in it cannot be read: it names an instance, or its id, title, copy group or adder"
+            " is not what a backup writes. Nothing was changed."
+        )
+
+
+def _readable_before_the_split(row: Any) -> bool:
+    """A pre split book row `collapse` can group, rank and describe."""
+    return (
+        isinstance(row, dict)
+        and "instance_id" not in row
+        and type(row.get("id")) is int
+        and isinstance(row.get("title"), str)
+        and isinstance(row.get("copy_group"), str | None)
+        and (row.get("added_by_user_id") is None or type(row.get("added_by_user_id")) is int)
+    )
+
+
+def _lowest_id_admin(users: list[dict[str, Any]]) -> int | None:
+    """Who holds a losing value of a book nobody added, as the upgrade reads it (Q210)."""
+    return min(
+        (row["id"] for row in _objects(users) if row.get("is_admin") and type(row.get("id")) is int),
+        default=None,
+    )
+
+
+def _numbered_after(notes: list[dict[str, Any]], archived: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each note with an id above every note the archive carries.
+
+    Explicit, because on Postgres the counter is raised only after the inserts,
+    so a note left to it would take a restored note's id and fail.
+    """
+    first = max((row["id"] for row in _objects(archived) if type(row.get("id")) is int), default=0) + 1
+    return [{"id": first + offset, **note} for offset, note in enumerate(notes)]
+
+
+def _forget_a_typed_catalogue_the_archive_lacks(tables: dict[str, Any]) -> None:
+    """Each instance's `record_typed_catalogue`, kept only where `added.named` would have stored it.
+
+    What removing that catalogue does (`models.Instance`), so an archive edited
+    by hand restores the record as from a typed catalogue since removed, rather
+    than the foreign key refusing the insert with a 500. An archive taken before
+    the column has none, and restores null.
+
+    **`added.named`'s rule, not only the row's presence**: a seeded key such as
+    `dnb` kept here would show that catalogue's label as one this library added,
+    and a key beside another origin is a pair no write path stores. **Strings
+    only, on both sides**: a list or a dict in either column makes the set
+    membership raise `TypeError`, which is a 500 rather than a `RestoreError`.
+    """
+    rows = _objects(tables.get("catalogue_targets") or [])
+    held = {source for row in rows if isinstance(source := row.get("source"), str)}
+    for instance in _objects(tables.get("instances") or []):
+        if not _names_a_typed_catalogue_held(instance, held):
+            instance["record_typed_catalogue"] = None
+
+
+def _names_a_typed_catalogue_held(instance: dict[str, Any], held: set[str]) -> bool:
+    """Whether `instance` names a typed catalogue in `held`, beside the origin that says so."""
+    key = instance.get("record_typed_catalogue")
+    return (
+        isinstance(key, str)
+        and ADDED_KEY.fullmatch(key) is not None
+        and instance.get("record_origin") == RecordOrigin.TYPED_CATALOGUE
+        and key in held
+    )
+
+
+def _objects(rows: list[Any]) -> Iterator[dict[str, Any]]:
+    """The rows that are objects; the insert refuses the rest, as in any archive."""
+    return (row for row in rows if isinstance(row, dict))
+
+
+def _point_each_item_at_its_instance(books: list[dict[str, Any]], items: list[dict[str, Any]]) -> None:
+    """Each book row without the columns `collapse` moved, naming its instance.
+
+    **Exactly `MOVED`, never what `instances` holds now**: a column a later
+    revision moves there would otherwise be stripped off the book row and
+    placed on no instance, lost with every arm green. Left on the row, it fails
+    the insert loudly instead, until that revision chains its own conversion.
+    """
+    instance_of = {item["item"]: item["instance"] for item in items}
+    for row in books:
+        for name in MOVED:
+            row.pop(name, None)
+        row["instance_id"] = instance_of[row["id"]]
+
+
+def _insert_kept_values(db: Session, notes: list[dict[str, Any]]) -> int:
+    """The conversion's notes, after every user and book they name, with their count."""
+    if notes:
+        db.execute(Base.metadata.tables[Note.__tablename__].insert(), notes)
+    return len(notes)
+
+
+def _sweep_restored_instances(db: Session) -> None:
+    """Delete every restored instance no restored item holds.
+
+    **The restore's own sweep**, since the inserts are Core statements that
+    neither listener in `models.py` follows: only a hand edited archive carries
+    such an instance, and left in place it would be a description no viewer can
+    reach and no write could ever remove. Asked of the Shelf, as the sweep asks.
+    """
+    if orphans := shelf.instances_no_item_holds(db):
+        db.execute(delete(Base.metadata.tables[Instance.__tablename__]).where(Instance.id.in_(orphans)))
+
+
 def _refuse_a_colliding_pair(tables: dict[str, Any]) -> None:
     """Refuse an archive holding two collections whose names fold the same.
 
@@ -982,21 +1744,73 @@ def _refuse_a_colliding_pair(tables: dict[str, Any]) -> None:
         seen = first_by_fold.get(folded)
         if seen is not None:
             # Any second row folding the same, **including one spelled
-            # identically**. An earlier version compared `seen != name` and so
-            # let two rows both named `Fiction` through, on the assumption that
-            # only a pre-revision archive reaches here and that such an archive
-            # came from a database whose old index caught the ASCII pair. That
-            # is the trusted-archive assumption `_parse_row` above explicitly
-            # withholds: a hand edited file is not required to be self
-            # consistent. The index is on the fold rather than the name, so the
-            # identical pair collides too, and the 500 it caused named neither
-            # collection.
+            # identically**. Comparing `seen != name` would let two rows both
+            # named `Fiction` through, on the assumption that only a pre-revision
+            # archive reaches here and that such an archive came from a database
+            # whose old index caught the ASCII pair. That is the trusted-archive
+            # assumption `_parse_row` above withholds: a hand edited file is
+            # not required to be self consistent. The index is on the fold rather
+            # than the name, so the identical pair collides too, and the 500 it
+            # caused named neither collection.
             raise RestoreError(
                 "This backup holds two collections whose names fold the same: "
                 f"{seen[:120]!r} and {name[:120]!r}. Merge them in the library "
                 "the backup came from, take a new backup, and restore that."
             )
         first_by_fold[folded] = name
+
+
+def _refuse_terms_on_a_shelf_it_cannot_hold(tables: dict[str, Any]) -> None:
+    """Refuse an archive whose `loan_rules` name a collection it lacks, or set a limit on one.
+
+    Only a hand edited archive holds either: the export writes what the foreign
+    key and `ck_loan_rules_shelf_sets_no_limits` let stand. Without this the
+    insert raises `IntegrityError`, which is not `RestoreError`, so the route
+    answers 500 rather than 400 and names neither the row nor the shelf.
+    """
+    shelves = {row.get("id") for row in tables.get("collections") or []}
+    for row in tables.get("loan_rules") or []:
+        shelf = row.get("collection_id")
+        if shelf is not None:
+            _refuse_a_shelf_row(row, str(shelf)[:40], shelf in shelves)
+
+
+def _refuse_a_shelf_row(row: dict[str, Any], shelf: str, held: bool) -> None:
+    if not held:
+        raise RestoreError(f"This backup holds loan terms for collection {shelf}, which it does not hold.")
+    if row.get("max_concurrent_loans") is not None or row.get("max_open_requests") is not None:
+        raise RestoreError(
+            f"This backup holds loan terms for collection {shelf} that set a limit. "
+            "A collection's terms carry a period and renewals only."
+        )
+
+
+#: The manifest key saying this archive's `loan_rules` were written at or after
+#: `f841c5a2d9e7`, where a null `max_open_requests` means no limit. A build
+#: before it ignores the key and reads null as five, the bound it always held.
+_NULL_REQUEST_LIMIT_IS_NONE: Final = "null_request_limit_is_none"
+
+#: The figure a null meant at the patron's door before `f841c5a2d9e7`. Frozen,
+#: as the migration's literal is: it is what an old archive meant, not today's
+#: default.
+_REQUEST_LIMIT_BEFORE_ONE_FIGURE: Final = 5
+
+
+def _convert_a_pre_request_limit_archive(manifest: dict[str, Any], tables: dict[str, Any]) -> None:
+    """Write five on each borrower row an archive without `_NULL_REQUEST_LIMIT_IS_NONE` left null.
+
+    **Before `f841c5a2d9e7` a null `max_open_requests` meant five** at the
+    patron's door, and the migration wrote five on every such row. Restored as
+    written, an older archive's null reads as no limit at every door, silently:
+    the column predates the change, so no row tells an old null from a new one
+    and only the manifest's key can. A collection's row sets no limit and is
+    left as it is, as the migration leaves it.
+    """
+    if manifest.get(_NULL_REQUEST_LIMIT_IS_NONE) is True:
+        return
+    for row in tables.get("loan_rules") or []:
+        if row.get("collection_id") is None and row.get("max_open_requests") is None:
+            row["max_open_requests"] = _REQUEST_LIMIT_BEFORE_ONE_FIGURE
 
 
 def _archive_knows_about_confirmation(rows: list[dict[str, Any]]) -> bool:
@@ -1085,44 +1899,111 @@ def _without_household_logins(rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return [row for row in rows if not str(row.get("source", "")).startswith(OPDS_CREDENTIAL_PREFIX)]
 
 
-def restore(db: Session, data: bytes) -> dict[str, int]:
+#: The most typed keys one `RESTORED` event names. A typed key is 14 characters,
+#: `added_` and eight hex digits, as the table CHECK holds it, so this many fit
+#: `roster_log.MAX_SNAPSHOT_BYTES` with room to spare, and an archive holding
+#: more is named in part and counted in full.
+_NAMED_AT_MOST = 100
+
+
+def _arrive_disabled(db: Session, actor: roster_log.Actor) -> None:
+    """Switch every typed catalogue the archive held off, and record the restore (owner, Q218).
+
+    **A restore is the one path that adds a host without the add form's checks**,
+    because it writes through Core past every Python check, so a typed row arrives
+    switched off and `added.set_enabled` reruns the checks when an admin switches it
+    on. One `RESTORED` event names the rows switched off, the first
+    `_NAMED_AT_MOST` by key, and counts the rest.
+
+    **Uncommitted, so it commits with the restore or not at all**: a commit of
+    the restore before the switch would leave a restored typed row switched on
+    if anything failed between the two, and an error in the history rolls the
+    whole restore back rather than leaving the library half way.
+    """
+    # `populate_existing`, because the rows were just replaced through Core: a row
+    # the session loaded before the restore would come back as it was in memory,
+    # off there and on in the table, so setting it off would write nothing and
+    # leave the restored row switched on.
+    typed = db.scalars(
+        select(CatalogueTarget)
+        .execution_options(populate_existing=True)
+        .where(CatalogueTarget.is_seeded.is_(False), CatalogueTarget.enabled.is_(True))
+    ).all()
+    for row in typed:
+        row.enabled = False
+    switched_off = sorted(row.source for row in typed)
+
+    after: dict[str, object] = {"disabled": switched_off[:_NAMED_AT_MOST]}
+    if len(switched_off) > _NAMED_AT_MOST:
+        after["and_more"] = len(switched_off) - _NAMED_AT_MOST
+    roster_log.record(db, actor=actor, action=RosterAction.RESTORED, subject=None, before=None, after=after)
+
+
+def restore(db: Session, data: bytes, actor: roster_log.Actor) -> dict[str, int]:
     """Replace the database and the covers with the archive's contents.
 
     Returns a count per table, so the UI can say what actually landed rather
-    than "done".
+    than "done". `actor` is the restoring admin, read before the accounts table
+    is replaced, whom the `RESTORED` event names.
+
+    Rows go in through Core, past `schemas.book.ExistingNumber`, so an
+    existing number is restored as the archive spells it: an archive is this
+    app's own export, which wrote only values that validator or a merge stored.
     """
     manifest = read_manifest(data)
     tables = manifest["tables"]
     archive = zipfile.ZipFile(BytesIO(data))
 
     _refuse_a_colliding_pair(tables)
+    _refuse_terms_on_a_shelf_it_cannot_hold(tables)
+    _convert_a_pre_request_limit_archive(manifest, tables)
+    kept = _convert_a_pre_isbn_archive(tables, _convert_a_pre_split_archive(tables))
+    kept = _convert_a_pre_child_archive(tables, kept)
+    kept, renamed = _convert_a_pre_cover_archive(tables, archive, kept)
+    _forget_a_typed_catalogue_the_archive_lacks(tables)
+    lines = _lines_entries(tables, archive)
+    marks = _issued_marks(manifest)
 
-    # Children first. The association table holds foreign keys into books and
-    # tags, so it has to go before either of them.
-    db.execute(delete(book_tags))
-    for _name, _model, table in reversed(_TABLES):
-        db.execute(delete(table))
+    # `wholesale` because this replaces every record a harvester reads: it
+    # stamps them all and tombstones what the archive does not publish, once,
+    # rather than following each statement. See `harvest.py`.
+    with harvest.wholesale(db):
+        # Children first. The association table holds foreign keys into books
+        # and tags, so it has to go before either of them.
+        db.execute(delete(book_tags))
+        for _name, _model, table in reversed(_TABLES):
+            db.execute(delete(table))
 
-    restored = _insert_rows(db, tables)
+        restored = _insert_rows(db, tables, lines, archive)
+        restored["notes"] += _insert_kept_values(db, kept)
+        _sweep_restored_instances(db)
+        _raise_the_id_counters(db, marks)
+
+    # Both before the epoch, whose `set_value` commits: that commit is the
+    # restore's only one, and the switch and the settle have to be inside it. A
+    # settle after it could fail with the library replaced and its accounts
+    # unconfirmed.
+    _arrive_disabled(db, actor)
+    if not _archive_knows_about_confirmation(tables.get("users") or []):
+        _settle_restored_accounts(db)
 
     # After the new settings rows, not before: the archive carries its own
     # value for this key and would otherwise restore an older epoch, which is
     # exactly the state a pre-restore token verifies against.
+    _resume_the_count(db, tables.get("settings") or [])
     settings_store.bump_token_epoch(db)
-
-    if not _archive_knows_about_confirmation(tables.get("users") or []):
-        _settle_restored_accounts(db)
 
     db.commit()
 
-    # `settings` carries the app's own four secrets (`settings_store.SECRET_KEYS`)
+    # `settings` carries the app's own secrets (`settings_store.SECRET_KEYS`)
     # **sealed**, as `catalogue_credentials` carries its logins and with its cost:
     # the key is never in the archive, so a restore onto a machine without it
     # brings each back unreadable until the recovery phrase is entered. Meanwhile
-    # a sender refuses and Google Books reads as not ready. An archive written
-    # before secrets were sealed, or by a deployment that never had a key, carries
-    # them in plaintext: sealed now if this deployment has a key, kept readable
-    # until it does otherwise. The owner's rule.
+    # a sender refuses, Google Books reads as not ready and LCP as not
+    # configured. An archive written before secrets were sealed, or by a
+    # deployment that never had a key, carries them in plaintext: sealed now if
+    # this deployment has a key, kept readable until it does otherwise. The
+    # owner's rule.
     settings_store.seal_plaintext_secrets(db)
 
     # Covers last, and only once the database is committed. A cover with no row
@@ -1135,7 +2016,7 @@ def restore(db: Session, data: bytes) -> dict[str, int]:
     # carry with it, which is the standing cost of covers living on disk.
     cover_store.clear()
 
-    _restore_covers(archive)
+    _restore_covers(archive, renamed)
 
     # Counted off the directory rather than off the loop, so the number is what
     # is actually there rather than what this function believes it put there.
@@ -1149,37 +2030,276 @@ def restore(db: Session, data: bytes) -> dict[str, int]:
     return restored
 
 
-def _insert_rows(db: Session, tables: dict[str, Any]) -> dict[str, int]:
+def _resume_the_count(db: Session, settings: list[Any]) -> None:
+    """Write the restore instant as the statistics epoch where the archive carries none.
+
+    **An archive taken before the tallies existed restores no epoch, while
+    counting resumes at once.** Left without one, `tallies.epoch` reads None
+    and every month counted after the restore reads as never counted. Added
+    to the session, never committed here: the restore commits once.
+    """
+    key = SettingKey.STATISTICS_EPOCH.value
+    if any(isinstance(row, dict) and row.get("key") == key for row in settings):
+        return
+    db.add(Setting(key=key, value=datetime.now(UTC).replace(tzinfo=None).isoformat()))
+
+
+def _insert_rows(
+    db: Session, tables: dict[str, Any], lines: dict[str, str], archive: zipfile.ZipFile
+) -> dict[str, int]:
     """Every table's rows from the archive, inserted into the emptied database,
-    with a count per table."""
+    with a count per table. A table in `lines` is read from its entry."""
     restored: dict[str, int] = {}
+    filed_under: dict[str, Any] = {}
     for name, _model, table in _TABLES:
+        if name in lines:
+            restored[name] = _insert_lines(db, table, archive, lines[name])
+            continue
         rows = tables.get(name) or []
         if name == "catalogue_credentials":
             rows = _without_household_logins(rows)
+        if name == "classification_schemes":
+            rows = classification_schemes.restorable(rows, tables.get("classifications") or [])
+            filed_under = {row["code"]: row.get("filing") for row in rows}
         if rows:
             parsers = _temporal_columns(table)
-            db.execute(table.insert(), [_parse_row(row, parsers, table) for row in rows])
+            db.execute(table.insert(), [_parse_row(row, parsers, table, filed_under) for row in rows])
         restored[name] = len(rows)
 
-    associations = tables.get("book_tags") or []
-    if associations:
-        db.execute(book_tags.insert(), associations)
-    restored["book_tags"] = len(associations)
+    restored["book_tags"] = _insert_associations(db, tables)
     return restored
 
 
-def _restore_covers(archive: zipfile.ZipFile) -> None:
-    """Write every cover the archive carries, declining and logging the ones
-    that cannot be written rather than raising: `restore` calls this after its
-    commit."""
+def _insert_associations(db: Session, tables: dict[str, Any]) -> int:
+    """The archive's book to tag links, inserted after every table they point
+    into, with their count. An archive carrying none executes no insert."""
+    associations = tables.get("book_tags") or []
+    if associations:
+        db.execute(book_tags.insert(), associations)
+    return len(associations)
+
+
+def _lines_entries(tables: dict[str, Any], archive: zipfile.ZipFile) -> dict[str, str]:
+    """Each `_LINES` table the manifest names, to its entry; refused, before
+    anything is deleted, where the manifest names another entry or one the
+    archive does not hold. A table the manifest omits restores empty."""
+    found: dict[str, str] = {}
+    for name, entry in _LINES.items():
+        if name not in tables:
+            continue
+        if tables[name] != {"lines": entry} or entry not in archive.namelist():
+            raise RestoreError(f"The backup does not hold {name!r} where its manifest says.")
+        found[name] = entry
+    return found
+
+
+def _insert_lines(db: Session, table: Table, archive: zipfile.ZipFile, entry: str) -> int:
+    """A `_LINES` table's rows from its entry, `_LINES_BATCH` to a statement;
+    the count inserted. A refusal part way is the whole restore's, since
+    nothing is committed before every table is in."""
+    parsers = _temporal_columns(table)
+    count = 0
+    for batch in itertools.batched(_read_lines(archive, entry), _LINES_BATCH, strict=False):
+        db.execute(table.insert(), [_parse_row(row, parsers, table) for row in batch])
+        count += len(batch)
+    return count
+
+
+def _read_lines(archive: zipfile.ZipFile, entry: str) -> Iterator[dict[str, Any]]:
+    """Each line of `entry` as a row, refused where one is not a JSON object or
+    runs past `_LINE_MAX`."""
+    with archive.open(entry) as lines:
+        while line := _one_line(lines, entry):
+            try:
+                row: object = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as error:
+                raise RestoreError(f"A line of {entry!r} in the backup could not be read.") from error
+            if not isinstance(row, dict):
+                raise RestoreError(f"A line of {entry!r} in the backup is not a row.")
+            yield row
+
+
+def _one_line(lines: IO[bytes], entry: str) -> bytes:
+    """The next line of an entry, or empty at its end."""
+    try:
+        line = lines.readline(_LINE_MAX + 1)
+    except Exception as error:
+        # Blind, for the reason at the second arm of `_manifest_bytes`: an
+        # entry's decompressor raises types that share no base but this one.
+        raise RestoreError(f"{entry!r} in the backup could not be read.") from error
+    if len(line) > _LINE_MAX:
+        raise RestoreError(f"A line of {entry!r} in the backup runs past {_LINE_MAX} bytes.")
+    return line
+
+
+#: Raise one table's id sequence to at least `:highest`, never lowering it.
+_RAISE_A_SEQUENCE = (
+    "SELECT setval(pg_get_serial_sequence(:table, :column), GREATEST(:highest, "
+    "COALESCE(pg_sequence_last_value(pg_get_serial_sequence(:table, :column)::regclass), 0)))"
+)
+
+
+#: Raise one SQLite `AUTOINCREMENT` table's counter to at least `:highest`.
+#: Two statements because `sqlite_sequence` has no unique key to upsert on, and
+#: the row is missing where the archive holds none of that table's rows: a
+#: library whose every copy was purged still carries its mark.
+_RAISE_AN_SQLITE_COUNTER: Final = (
+    "INSERT INTO sqlite_sequence (name, seq) SELECT :table, 0 "
+    "WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = :table)",
+    "UPDATE sqlite_sequence SET seq = MAX(seq, :highest) WHERE name = :table",
+)
+
+#: The manifest key holding, for each table whose rows carry an accession
+#: number, the highest id its counter had issued when the archive was taken.
+_HIGHEST_ISSUED: Final = "highest_issued"
+
+#: The largest id a mark may name: Postgres's `integer`, the narrower engine's
+#: id. A mark past it would fail `setval` halfway through the restore. One at
+#: it restores and then fails every Postgres insert into the table, and one
+#: past `accession.MAX_SERIAL` ends numbering; a row with such an id does both.
+_ID_CEILING: Final = 2**31 - 1
+
+
+#: The last id a table's counter issued, keyed by whether the engine is
+#: Postgres; None where it has issued none. SQLite ignores the unused parameter.
+_READ_A_COUNTER: Final = {
+    True: text("SELECT pg_sequence_last_value(pg_get_serial_sequence(:table, :column)::regclass)"),
+    False: text("SELECT seq FROM sqlite_sequence WHERE name = :table"),
+}
+
+
+def _numbered_tables() -> Iterator[tuple[str, Table, Column[Any]]]:
+    """Each archived table whose rows carry an accession number, with its id."""
+    for name, _model, table in _TABLES:
+        column = table.autoincrement_column
+        if column is not None and "accession" in table.c:
+            yield name, table, column
+
+
+def _highest_issued(db: Session) -> dict[str, int]:
+    """Each numbered table's mark: its counter, or its highest row where that
+    is higher. The counter is what remembers a purged copy's id."""
+    postgres = db.get_bind().dialect.name == "postgresql"
+    marks = {}
+    for name, table, column in _numbered_tables():
+        if (issued := _issued(db, postgres, table, column)) is not None:
+            marks[name] = issued
+    return marks
+
+
+def _issued(db: Session, postgres: bool, table: Table, column: Column[Any]) -> int | None:
+    """`table`'s counter, or its highest row where that is higher; None for neither."""
+    counter = db.execute(_READ_A_COUNTER[postgres], {"table": table.name, "column": column.name}).scalar()
+    row = db.execute(select(func.max(column))).scalar()
+    return max((value for value in (counter, row) if value is not None), default=None)
+
+
+def _issued_marks(manifest: dict[str, Any]) -> dict[str, int]:
+    """The archive's marks, refused before anything is deleted where one is
+    not an id.
+
+    **An archive without them restores**, since one taken before they existed
+    must: each counter then goes past the highest restored row and the highest
+    serial a restored code carries, and no further. Such an archive predates
+    accession numbers, so it gives up only ids: a copy purged before it was
+    taken left no trace in it, and after a restore onto a fresh database its id
+    may be issued again, but no label was ever printed with it.
+    """
+    marks = manifest.get(_HIGHEST_ISSUED, {})
+    if not isinstance(marks, dict) or not all(
+        type(mark) is int and 0 <= mark <= _ID_CEILING for mark in marks.values()
+    ):
+        raise RestoreError("The backup's id counters are not the shape a backup writes.")
+    return marks
+
+
+def _raise_the_id_counters(db: Session, marks: dict[str, int]) -> None:
+    """Every restored table's id counter above its highest restored row, a
+    numbered table's above its mark.
+
+    The rows arrive with their ids and no counter, and Postgres moves a sequence
+    only when it issues the id, so on a fresh database the next insert into any
+    table would take a restored row's id and fail. SQLite needs nothing for that:
+    it issues above the highest row, and an `AUTOINCREMENT` table's counter
+    follows an explicit id.
+
+    **A numbered table goes past every id its counter had issued, on both
+    engines**, because an accession number is unique for life across a restore
+    (owner, 2026-11-22). A purged copy's id is above every restored row when it
+    was the last one added, and issued again it mints that copy's code for a new
+    one: a weeded copy's label would then scan as an unrelated Book.
+    """
+    postgres = db.get_bind().dialect.name == "postgresql"
+    if postgres:
+        for _name, _model, table in _TABLES:
+            _raise_one_id_counter(db, table)
+    for name, table, column in _numbered_tables():
+        _raise_on_either_engine(
+            db, postgres, table, column, max(marks.get(name, 0), _highest_carried_serial(db, table))
+        )
+
+
+def _raise_on_either_engine(
+    db: Session, postgres: bool, table: Table, column: Column[Any], highest: int
+) -> None:
+    """Raise `table`'s counter to at least `highest`, never lowering it; 0 leaves it."""
+    if not highest:
+        return
+    if postgres:
+        _raise_a_counter_to(db, table, column, highest)
+        return
+    for statement in _RAISE_AN_SQLITE_COUNTER:
+        db.execute(text(statement), {"table": table.name, "highest": highest})
+
+
+def _highest_carried_serial(db: Session, table: Table) -> int:
+    """The highest serial `table`'s restored accession numbers carry, or 0.
+
+    What keeps an archive without marks from reissuing a code a merge carried:
+    a merge moves a deleted copy's code onto its keeper, as its label or as its
+    existing number, so the code can name an id above every restored row, and
+    issued again it names two copies at the desk, or fails the unique index in
+    the bulk assign that numbers the new copy.
+
+    Read and checked here rather than taken as `MAX` in SQL: an archive decides
+    these values and nothing validates them on the way in, so a malformed one
+    would either sort above every real code or fail `int` and refuse the
+    restore. The restore already holds every row of the archive in memory.
+    """
+    carriers = [table.c[name] for name in ("accession", "existing_number") if name in table.c]
+    codes = itertools.chain.from_iterable(
+        db.execute(select(column).where(column.is_not(None))).scalars() for column in carriers
+    )
+    end = accession.SERIAL_START + accession.SERIAL_DIGITS
+    serials = (int(code[accession.SERIAL_START : end]) for code in codes if accession.is_accession(code))
+    return max(serials, default=0)
+
+
+def _raise_one_id_counter(db: Session, table: Table) -> None:
+    """`table`'s id counter above its highest row, where it has a counter."""
+    column = table.autoincrement_column
+    if column is not None:
+        _raise_a_counter_to(db, table, column, db.execute(select(func.max(column))).scalar())
+
+
+def _raise_a_counter_to(db: Session, table: Table, column: Column[Any], highest: int | None) -> None:
+    """Raise it past `highest`; an empty table, with None, keeps its counter."""
+    if highest is not None:
+        db.execute(text(_RAISE_A_SEQUENCE), {"table": table.name, "column": column.name, "highest": highest})
+
+
+def _restore_covers(archive: zipfile.ZipFile, renamed: Renamed) -> None:
+    """Write every cover the archive carries, under the names `renamed` gives a
+    converted archive's, declining and logging the ones that cannot be written
+    rather than raising: `restore` calls this after its commit."""
     declined: list[str] = []
     for entry in archive.namelist():
         filename = _safe_cover_name(entry)
         if filename is None:
             continue
-        if not _restore_one_cover(archive, entry, filename):
-            declined.append(filename)
+        for name in _restored_as(filename, renamed):
+            if not _restore_one_cover(archive, entry, name):
+                declined.append(name)
     if declined:
         # `%r` on each name, not `%s` on the join. A zip name field holds 64 KB
         # and may contain a newline, so an archive could otherwise write its own
@@ -1191,11 +2311,22 @@ def _restore_covers(archive: zipfile.ZipFile) -> None:
         )
 
 
-def _restore_one_cover(archive: zipfile.ZipFile, entry: str, filename: str) -> bool:
-    """One archive entry written as the cover `filename`. False where it was
-    declined: unreadable, not an image this app serves, or refused on write."""
+def _restored_as(filename: str, renamed: Renamed) -> list[str]:
+    """The names one archived cover is written under.
+
+    **A converted archive's file named by an id and absent from `renamed` is
+    written under no name**: it named a Book, and under its own name it would
+    be the cover of the instance that now holds that number.
+    """
+    if renamed is None or not _named_by_an_id(filename):
+        return [filename]
+    return renamed.get(filename, [])
+
+
+def _readable_cover(archive: zipfile.ZipFile, entry: str) -> bytes | None:
+    """`_cover_bytes`, with an entry that fails to read as None."""
     try:
-        body = _cover_bytes(archive, entry)
+        return _cover_bytes(archive, entry)
     except Exception:  # noqa: BLE001  the breadth is the point, see below
         # **Declined like a write that failed, for the reason below**, and
         # blind for `read_manifest`'s: reading one entry raises eight
@@ -1205,14 +2336,20 @@ def _restore_one_cover(archive: zipfile.ZipFile, entry: str, filename: str) -> b
         # breadth has a cost `read_manifest`'s does not**: `_cover_bytes`
         # also runs this application's own sniff, so a defect there would
         # decline every cover with a warning rather than raise.
-        body = None
+        return None
+
+
+def _restore_one_cover(archive: zipfile.ZipFile, entry: str, filename: str) -> bool:
+    """One archive entry written as the cover `filename`. False where it was
+    declined: unreadable, not an image this app serves, or refused on write."""
+    body = _readable_cover(archive, entry)
     if body is None:
         return False
     try:
         # `cover_store.restore`, which is the one writer that does not sweep
         # the other formats of a base, and the difference is a cover
         # somebody can see. It is picked here by handing over a filename
-        # rather than a book id, so a caller cannot reach the sweeping
+        # rather than an instance id, so a caller cannot reach the sweeping
         # writer from the cover loop by a one word edit; that function carries
         # the whole reasoning, the lowercasing included.
         cover_store.restore(filename, body)

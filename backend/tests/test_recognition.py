@@ -15,7 +15,7 @@ from sqlalchemy import event
 import identity
 from enums import BookIdentifierScheme
 from models import Book, BookIdentifier, User
-from recognition import Hidden, Index, InTrash, Resembles, Seen, Source, Tied, Unknown, _Ladder, recognise_one
+from recognition import Index, InTrash, Resembles, Seen, Source, Tied, Unknown, _Ladder, recognise_one
 
 DUNE = "9780441013593"
 #: The ISBN-10 of `DUNE`'s printing, as a row written before
@@ -50,6 +50,11 @@ def _book(db, owner: User, title: str, **fields: object) -> Book:
     return book
 
 
+def _copy(db, owner: User, of: Book, **fields: object) -> Book:
+    """A second item of `of`'s instance, as the copy button makes it."""
+    return _book(db, owner, of.title, instance=of.instance, **fields)
+
+
 #: When a trashed Book went to the trash. Naive UTC, as the column stores it.
 TRASHED = datetime(2026, 1, 1)
 
@@ -76,32 +81,36 @@ class TestTheAnswers:
 
         assert index.recognise(title="Elsewhere", isbn=DUNE) == InTrash(frozenset({mine.id}))
 
-    def test_an_isbn_a_book_the_member_cannot_see_holds_is_hidden(self, db, member, other):
+    def test_an_isbn_only_a_book_the_member_cannot_see_holds_is_unknown(self, db, member, other):
+        """Owner, Q222: a holder nobody here may see decides nothing."""
         _book(db, other, "Secret", isbn=DUNE, is_private=True)
 
         index = Index.build(db, member.id, Source.READING_HISTORY)
 
-        assert index.recognise(title="Elsewhere", isbn=DUNE) == Hidden()
+        assert index.recognise(title="Elsewhere", isbn=DUNE) == Unknown()
 
-    def test_another_members_trashed_private_book_is_hidden_rather_than_in_the_trash(self, db, member, other):
+    def test_another_members_trashed_private_book_is_unknown_rather_than_in_the_trash(
+        self, db, member, other
+    ):
         """It is in their trash, not this Member's trash view."""
         _book(db, other, "Secret", isbn=DUNE, is_private=True, deleted_at=TRASHED)
 
         index = Index.build(db, member.id, Source.READING_HISTORY)
 
-        assert index.recognise(title="Elsewhere", isbn=DUNE) == Hidden()
+        assert index.recognise(title="Elsewhere", isbn=DUNE) == Unknown()
 
-    def test_a_hidden_holder_outranks_one_in_the_trash(self, db, member, other):
-        """`InTrash` promises every holder is one this Member could restore."""
-        _book(db, member, "Dune", isbn=DUNE, deleted_at=TRASHED, copy_group="g")
-        _book(db, other, "Dune", isbn=DUNE, is_private=True, copy_group="g")
+    def test_a_hidden_holder_beside_one_in_the_trash_leaves_the_trash_answer(self, db, member, other):
+        """`InTrash` names only the holder this Member could restore, and the
+        hidden one changes neither the answer nor its ids."""
+        mine = _book(db, member, "Dune", isbn=DUNE, deleted_at=TRASHED)
+        _book(db, other, "Dune", isbn=DUNE, is_private=True)
 
         index = Index.build(db, member.id, Source.READING_HISTORY)
 
-        assert index.recognise(title="Elsewhere", isbn=DUNE) == Hidden()
+        assert index.recognise(title="Elsewhere", isbn=DUNE) == InTrash(frozenset({mine.id}))
 
-    def test_a_title_on_the_shelf_answers_before_an_isbn_held_off_it(self, db, member, other):
-        """The ladder asks the shelf on both keys before it asks the table."""
+    def test_a_title_on_the_shelf_answers_where_only_a_hidden_book_holds_the_isbn(self, db, member, other):
+        """The ladder asks the shelf on both keys, and nothing past it."""
         _book(db, other, "Secret", isbn=DUNE, is_private=True)
         mine = _book(db, member, "Dune")
 
@@ -123,8 +132,8 @@ class TestTheLookupLadder:
         assert answer == Resembles(frozenset({mine.id}))
 
     def test_a_book_the_member_cannot_see_answers_as_nothing(self, db, member, other):
-        """Unlike `Hidden` on an import ladder: shown before any write, it would
-        tell this member that a Book somebody keeps private holds the ISBN."""
+        """Shown before any write, any other answer would tell this member that
+        a Book somebody keeps private holds the ISBN."""
         _book(db, other, "Dune", author="Frank Herbert", isbn=DUNE, is_private=True)
 
         index = Index.build(db, member.id, Source.LOOKUP)
@@ -162,15 +171,15 @@ class TestALadderDeclaresOnlyWhatItReads:
 
 
 class TestTheTieRule:
-    def test_a_tie_inside_one_copy_group_takes_the_lowest_id(self, db, member):
-        first = _book(db, member, "Dune", isbn=DUNE, copy_group="g")
-        _book(db, member, "Dune", isbn=DUNE, copy_group="g")
+    def test_a_tie_inside_one_instance_takes_the_lowest_id(self, db, member):
+        first = _book(db, member, "Dune", isbn=DUNE)
+        _copy(db, member, first)
 
         index = Index.build(db, member.id, Source.READING_HISTORY)
 
         assert index.recognise(title="Dune", isbn=DUNE) == Seen(first.id)
 
-    def test_two_books_outside_one_copy_group_are_tied(self, db, member):
+    def test_two_books_outside_one_instance_are_tied(self, db, member):
         one = _book(db, member, "Dune")
         two = _book(db, member, "Dune")
 
@@ -178,13 +187,16 @@ class TestTheTieRule:
 
         assert index.recognise(title="Dune") == Tied(frozenset({one.id, two.id}))
 
-    def test_two_copy_groups_sharing_a_key_are_tied(self, db, member):
-        one = _book(db, member, "Dune", author="Frank Herbert", copy_group="g")
-        two = _book(db, member, "Dune", author="Frank Herbert", copy_group="h")
+    def test_two_instances_with_copies_sharing_a_key_are_tied(self, db, member):
+        one = _book(db, member, "Dune", author="Frank Herbert")
+        two = _book(db, member, "Dune", author="Frank Herbert")
+        copies = {_copy(db, member, one).id, _copy(db, member, two).id}
 
         index = Index.build(db, member.id, Source.CATALOGUE)
 
-        assert index.recognise(title="Dune", author="Frank Herbert") == Tied(frozenset({one.id, two.id}))
+        assert index.recognise(title="Dune", author="Frank Herbert") == Tied(
+            frozenset({one.id, two.id, *copies})
+        )
 
     def test_a_tie_on_the_isbn_does_not_fall_through_to_the_title(self, db, member):
         """Two holders of one identifier are a stronger claim than a title."""
@@ -195,12 +207,17 @@ class TestTheTieRule:
 
         assert index.recognise(title="Dune Messiah", isbn=DUNE) == Tied(frozenset({one.id, two.id}))
 
-    def test_readwise_waits_on_a_copy_group_tie(self, db, member):
+    def test_readwise_waits_on_a_tie_inside_one_instance(self, db, member):
         """Readwise's ruling of 2026-10-15 stands: the copy rule is the
-        importers'."""
-        for _ in range(2):
-            book = _book(db, member, "Dune", author="Frank Herbert", copy_group="g")
-            db.add(BookIdentifier(book_id=book.id, scheme=BookIdentifierScheme.ASIN, value="B00B7NPRY8"))
+        importers'. The instance holds the ASIN once, for both copies."""
+        first = _book(db, member, "Dune", author="Frank Herbert")
+        copy = _copy(db, member, first)
+        assert copy.instance_id == first.instance_id
+        db.add(
+            BookIdentifier(
+                instance_id=first.instance_id, scheme=BookIdentifierScheme.ASIN, value="B00B7NPRY8"
+            )
+        )
         db.commit()
 
         index = Index.build(db, member.id, Source.HIGHLIGHTS)
@@ -221,12 +238,12 @@ class TestIsbnForms:
 
         assert index.recognise(title="Elsewhere", isbn=DUNE) == Seen(book.id)
 
-    def test_a_hidden_isbn_ten_still_refuses_the_isbn_thirteen(self, db, member, other):
-        _book(db, other, "Secret", isbn=DUNE_TEN, is_private=True)
+    def test_a_trashed_isbn_ten_answers_the_isbn_thirteen_from_the_trash(self, db, member):
+        book = _book(db, member, "Dune", isbn=DUNE_TEN, deleted_at=TRASHED)
 
         index = Index.build(db, member.id, Source.CATALOGUE)
 
-        assert index.recognise(title="Elsewhere", isbn=DUNE) == Hidden()
+        assert index.recognise(title="Elsewhere", isbn=DUNE) == InTrash(frozenset({book.id}))
 
 
 class TestRemember:
@@ -245,7 +262,9 @@ class TestOneRecord:
         """The read for one record compares exact spellings, so the index on
         the value serves it; this is the spelling that rule could lose."""
         book = _book(db, member, "Docker")
-        db.add(BookIdentifier(book_id=book.id, scheme=BookIdentifierScheme.ASIN, value="b00j4yqkhy"))
+        db.add(
+            BookIdentifier(instance_id=book.instance_id, scheme=BookIdentifierScheme.ASIN, value="b00j4yqkhy")
+        )
         db.commit()
 
         answer = recognise_one(
@@ -262,7 +281,9 @@ class TestOneRecord:
         takes would refuse an add of a different volume."""
         book = _book(db, member, "Dune")
         db.add(
-            BookIdentifier(book_id=book.id, scheme=BookIdentifierScheme.GOOGLE_BOOKS, value="zytcalfpjgyc")
+            BookIdentifier(
+                instance_id=book.instance_id, scheme=BookIdentifierScheme.GOOGLE_BOOKS, value="zytcalfpjgyc"
+            )
         )
         db.commit()
 
@@ -275,13 +296,15 @@ class TestOneRecord:
 
         assert answer == Unknown()
 
-    def test_two_books_carrying_one_asin_outside_a_copy_group_are_tied(self, db, member):
+    def test_two_books_carrying_one_asin_outside_one_instance_are_tied(self, db, member):
         """The narrowed read admits each holder's shelf row, which the tie rule
-        reads the copy group from."""
+        reads the instance from."""
         one, two = _book(db, member, "Docker"), _book(db, member, "Docker, again")
         db.add_all(
             [
-                BookIdentifier(book_id=book.id, scheme=BookIdentifierScheme.ASIN, value="B00J4YQKHY")
+                BookIdentifier(
+                    instance_id=book.instance_id, scheme=BookIdentifierScheme.ASIN, value="B00J4YQKHY"
+                )
                 for book in (one, two)
             ]
         )
@@ -308,6 +331,28 @@ class TestOneRecord:
 
         assert recognise_one(db, member.id, Source.ADD, isbn=LOWER_X) == Seen(book.id)
 
+    def test_a_trashed_isbn_stored_with_hyphens_answers_from_the_trash(self, db, member):
+        """The narrowed trash read finds the spelling by pattern, as the shelf
+        read does, now that no read past the viewer hands it the holder ids."""
+        book = _book(db, member, "Dune", isbn="978-0-441-01359-3", deleted_at=TRASHED)
+
+        assert recognise_one(db, member.id, Source.ADD, isbn=DUNE) == InTrash(frozenset({book.id}))
+
+    def test_an_isbn_only_a_hidden_book_holds_answers_nothing_to_one_record(self, db, member, other):
+        """Owner, Q222, on the door's read: neither the shelf nor the trash
+        view holds it, so the add creates the member's own Book."""
+        _book(db, other, "Secret", isbn="978-0-441-01359-3", is_private=True)
+
+        assert recognise_one(db, member.id, Source.ADD, isbn=DUNE) == Unknown()
+
+    def test_an_isbn_sharing_the_characters_in_order_is_not_the_record(self, db, member):
+        """The patterns are a superset: a stored value holding the record's
+        characters in order among others matches the LIKE, and answers nothing
+        because its key is another."""
+        _book(db, member, "Elsewhere", isbn="97804410135931")
+
+        assert recognise_one(db, member.id, Source.ADD, isbn=DUNE) == Unknown()
+
     def test_a_ladder_asking_a_title_is_refused(self, db, member):
         """The narrowed rows hold no Book that shares only the title, so the
         title rung would answer wrongly rather than not at all."""
@@ -319,7 +364,11 @@ class TestOneRecord:
         the ladder's schemes too; what the narrowing owes is no read for a
         record carrying none of them."""
         book = _book(db, member, "Dune")
-        db.add(BookIdentifier(book_id=book.id, scheme=BookIdentifierScheme.CALIBRE_UUID, value="b00j4yqkhy"))
+        db.add(
+            BookIdentifier(
+                instance_id=book.instance_id, scheme=BookIdentifierScheme.CALIBRE_UUID, value="b00j4yqkhy"
+            )
+        )
         db.commit()
         member_id = member.id
         statements: list[str] = []
@@ -342,7 +391,9 @@ class TestOneRecord:
 
     def test_an_identifier_sent_padded_answers_the_stored_one(self, db, member):
         book = _book(db, member, "Docker")
-        db.add(BookIdentifier(book_id=book.id, scheme=BookIdentifierScheme.ASIN, value="B00J4YQKHY"))
+        db.add(
+            BookIdentifier(instance_id=book.instance_id, scheme=BookIdentifierScheme.ASIN, value="B00J4YQKHY")
+        )
         db.commit()
 
         answer = recognise_one(

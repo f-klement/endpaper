@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  type BulkAction,
+  BulkAction,
   Locale,
   OwnershipStatus,
   TagCategory,
@@ -22,6 +22,7 @@ function renderBar(overrides: Partial<Props> = {}) {
     selectedCount: 2,
     isApplying: false,
     result: null,
+    resultOf: null,
     error: null,
     tags: [],
     collections: [],
@@ -30,6 +31,7 @@ function renderBar(overrides: Partial<Props> = {}) {
     onClear: vi.fn<Props["onClear"]>(),
     onApply: vi.fn<Props["onApply"]>(),
     onDone: vi.fn<Props["onDone"]>(),
+    onPrintLabels: vi.fn<Props["onPrintLabels"]>(),
     ...overrides,
   };
   renderLocalised(<SelectionBar {...props} />);
@@ -73,7 +75,7 @@ describe("SelectionBar", () => {
       ).toBeDisabled();
     });
 
-    it("disables the five verbs behind the disclosure, delete included", async () => {
+    it("disables the six verbs behind the disclosure, delete included", async () => {
       renderBar({
         selectedCount: 0,
         collections: [makeCollection({ id: 3, name: "Ebooks" })],
@@ -90,6 +92,9 @@ describe("SelectionBar", () => {
         screen.getByRole("button", { name: "Set location" }),
       ).toBeDisabled();
       expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+      expect(
+        screen.getByRole("button", { name: "Give accession numbers" }),
+      ).toBeDisabled();
     });
 
     it("still allows selecting everything", () => {
@@ -109,6 +114,16 @@ describe("SelectionBar", () => {
     renderBar({ result: { updated: 4, unchanged: 1, skipped: 2 } });
     expect(screen.getByRole("status")).toHaveTextContent(
       "4 updated, 1 already set, 2 skipped.",
+    );
+  });
+
+  it("says a delete left a copy out on loan where it was", () => {
+    renderBar({
+      result: { updated: 4, unchanged: 1, skipped: 0 },
+      resultOf: BulkAction.delete,
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "4 moved to the trash, 1 left because out on loan, 0 skipped.",
     );
   });
 
@@ -184,6 +199,7 @@ describe("SelectionBar extra actions", () => {
         selectedCount={2}
         isApplying={false}
         result={null}
+        resultOf={null}
         error={null}
         tags={[
           makeTag({
@@ -203,6 +219,7 @@ describe("SelectionBar extra actions", () => {
         onClear={vi.fn<() => void>()}
         onApply={vi.fn<(ownership: OwnershipStatus) => void>()}
         onDone={vi.fn<() => void>()}
+        onPrintLabels={vi.fn<() => void>()}
       />,
       { locale: Locale.de },
     );
@@ -302,5 +319,17 @@ describe("SelectionBar extra actions", () => {
     await user.click(screen.getByRole("button", { name: "Set location" }));
 
     expect(props.onRun).toHaveBeenCalledWith("set_location", "");
+  });
+
+  it("gives the selection accession numbers without asking for a value", async () => {
+    const props = renderBar();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /More actions/ }));
+
+    await user.click(
+      screen.getByRole("button", { name: "Give accession numbers" }),
+    );
+
+    expect(props.onRun).toHaveBeenCalledWith("assign_accession");
   });
 });

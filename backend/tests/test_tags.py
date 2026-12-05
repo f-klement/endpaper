@@ -28,7 +28,6 @@ import pytest
 
 from models import Book, Tag, User
 from tags import (
-    MAX_NEW_TAGS_PER_IMPORT,
     MAX_TAGS_PER_BOOK,
     Mint,
     Naming,
@@ -972,7 +971,6 @@ class TestMintingOne:
         """A route holds a Mint for one request and passes no budget, so an
         import's history can never refuse a member typing a name."""
         assert Mint(db)._budget is None
-        assert MAX_NEW_TAGS_PER_IMPORT == 200
 
 
 class TestWhichOfACaseDifferingPairWins:

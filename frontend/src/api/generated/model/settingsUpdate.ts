@@ -17,12 +17,19 @@ import type { Locale } from "./locale.ts";
  */
 export interface SettingsUpdate {
   accounts_open_to_outsiders?: boolean | null;
+  card_shows_valid_until?: boolean | null;
   catalogue_sources?: CatalogueSourcePreference[] | null;
   default_locale?: Locale | null;
+  due_soon_days?: number | null;
+  due_soon_patron_mail_enabled?: boolean | null;
   goodreads_lookup_enabled?: boolean | null;
   google_books_api_key?: string | null;
   google_books_enabled?: boolean | null;
+  headings_from_vocabulary?: boolean | null;
+  hold_pause_max_days?: number | null;
   library_mode?: boolean | null;
+  library_web_address?: string | null;
+  link_resolver_url?: string | null;
   mail_default_sender?: string | null;
   mail_password?: string | null;
   mail_port?: string | null;
@@ -30,16 +37,27 @@ export interface SettingsUpdate {
   mail_use_ssl?: boolean | null;
   mail_use_tls?: boolean | null;
   mail_username?: string | null;
+  oai_admin_email?: string | null;
+  oai_harvest_base_url?: string | null;
+  oai_harvest_enabled?: boolean | null;
+  oai_provider_enabled?: boolean | null;
+  open_access_email?: string | null;
   overdue_in_app_enabled?: boolean | null;
   overdue_mail_enabled?: boolean | null;
   overdue_mail_to?: string | null;
+  overdue_patron_mail_enabled?: boolean | null;
   overdue_reminder_days?: number | null;
   overdue_telegram_enabled?: boolean | null;
   overdue_webhook_enabled?: boolean | null;
   overdue_webhook_secret?: string | null;
   overdue_webhook_url?: string | null;
+  pickup_lapsing_lead_days?: number | null;
+  pickup_patron_mail_enabled?: boolean | null;
+  public_availability_enabled?: boolean | null;
   public_catalogue_enabled?: boolean | null;
   public_catalogue_indexing_enabled?: boolean | null;
+  sru_server_enabled?: boolean | null;
   telegram_bot_token?: string | null;
   telegram_chat_id?: string | null;
+  vocabulary_offer_dismissed?: boolean | null;
 }

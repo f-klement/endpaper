@@ -34,6 +34,30 @@ describe("OwnershipPicker", () => {
     ).toBeInTheDocument();
   });
 
+  it("offers withdrawn, so a withdrawn copy can be set back", async () => {
+    const onChange = vi.fn<OnChange>();
+    renderLocalised(
+      <OwnershipPicker value={OwnershipStatus.owned} onChange={onChange} />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Withdrawn" }));
+
+    expect(onChange).toHaveBeenCalledWith(OwnershipStatus.withdrawn);
+  });
+
+  it("does not offer lost, which only its own verbs set", () => {
+    renderLocalised(
+      <OwnershipPicker
+        value={OwnershipStatus.owned}
+        onChange={vi.fn<OnChange>()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Lost" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("marks the current state as pressed", () => {
     renderLocalised(
       <OwnershipPicker

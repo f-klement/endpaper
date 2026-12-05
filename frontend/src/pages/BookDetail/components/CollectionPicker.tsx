@@ -6,6 +6,10 @@ import { useTranslation } from "../../../i18n";
 interface CollectionPickerProps {
   book: BookOut;
   collections: CollectionOut[];
+  /** Whether the chosen collection is one the library marked reserved. */
+  isReserved: boolean;
+  /** Whether the chosen collection is lent only with an admin's approval. */
+  needsApproval: boolean;
   isSaving: boolean;
   onChange: (collectionId: number | null) => void;
   onCreate: (name: string) => void;
@@ -27,6 +31,8 @@ interface CollectionPickerProps {
 export default function CollectionPicker({
   book,
   collections,
+  isReserved,
+  needsApproval,
   isSaving,
   onChange,
   onCreate,
@@ -67,6 +73,16 @@ export default function CollectionPicker({
           </option>
         ))}
       </select>
+      {isReserved && (
+        <p className="text-xs font-medium text-amber-700 mt-1.5 dark:text-amber-300">
+          {t("collections.reserved")}
+        </p>
+      )}
+      {needsApproval && (
+        <p className="text-xs font-medium text-amber-700 mt-1.5 dark:text-amber-300">
+          {t("collections.approval")}
+        </p>
+      )}
 
       <div className="flex gap-2 mt-2">
         <input

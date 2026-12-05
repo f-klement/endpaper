@@ -16,6 +16,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+import covers
 from enums import BookFormat
 from models import DIGITAL_REFERENCE_MAX_SIZE, DIGITAL_REFERENCE_PATH_MAX, PARTIAL_MD5_HEX
 from schemas.common import RowIdField, UtcDateTime, UtcDateTimeIn
@@ -225,6 +226,12 @@ class MissingDigitalReferenceOut(DigitalReferenceOut):
     book_title: str
     book_author: str | None = None
     book_cover_url: str | None = None
+
+    @model_validator(mode="after")
+    def show_the_cover_under_this_copy(self) -> MissingDigitalReferenceOut:
+        """A held cover's URL named for this copy, for `BookColumns`'s reason."""
+        self.book_cover_url = covers.for_item(self.book_cover_url, self.book_id)
+        return self
 
 
 class AskedFileIn(BaseModel):

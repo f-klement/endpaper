@@ -9,7 +9,7 @@ import {
   type TagOut,
 } from "../../../api/generated/model";
 import { errorText } from "../../../components/ErrorState";
-import { tagName, useTranslation } from "../../../i18n";
+import { tagName, useTranslation, type MessageKey } from "../../../i18n";
 import { Icon } from "../../../components";
 import { TAG_CATEGORY_ORDER, groupTagsByCategory } from "../../types";
 
@@ -17,6 +17,8 @@ interface SelectionBarProps {
   selectedCount: number;
   isApplying: boolean;
   result: BulkResult | null;
+  /** The verb `result` answers. */
+  resultOf: BulkAction | null;
   error: unknown;
   tags: TagOut[];
   collections: CollectionOut[];
@@ -24,6 +26,8 @@ interface SelectionBarProps {
   onClear: () => void;
   onApply: (ownership: OwnershipStatus) => void;
   onRun: (action: BulkAction, value?: string | number) => void;
+  /** Open the print dialog on the selected copies. */
+  onPrintLabels: () => void;
   onDone: () => void;
 }
 
@@ -37,6 +41,7 @@ export default function SelectionBar({
   selectedCount,
   isApplying,
   result,
+  resultOf,
   error,
   tags,
   collections,
@@ -44,6 +49,7 @@ export default function SelectionBar({
   onClear,
   onApply,
   onRun,
+  onPrintLabels,
   onDone,
 }: SelectionBarProps) {
   const { t } = useTranslation();
@@ -131,6 +137,7 @@ export default function SelectionBar({
             tags={tags}
             collections={collections}
             onRun={onRun}
+            onPrintLabels={onPrintLabels}
           />
         )}
 
@@ -148,7 +155,7 @@ export default function SelectionBar({
             role="status"
             className="text-xs text-paper-600 dark:text-paper-400"
           >
-            {t("ownership.bulkResult", {
+            {t(resultLine(resultOf), {
               updated: result.updated,
               unchanged: result.unchanged,
               skipped: result.skipped,
@@ -161,7 +168,19 @@ export default function SelectionBar({
 }
 
 /**
- * The verbs behind the disclosure: status, tag, collection, location, delete.
+ * The sentence for a bulk result. A delete's `unchanged` is a copy out on
+ * loan, which the server leaves where it is, so its line says so rather than
+ * "already set".
+ */
+function resultLine(resultOf: BulkAction | null): MessageKey {
+  return resultOf === BulkAction.delete
+    ? "bulk.deleteResult"
+    : "ownership.bulkResult";
+}
+
+/**
+ * The verbs behind the disclosure: status, tag, collection, location, delete,
+ * accession numbers and labels.
  *
  * Mounted only while the disclosure is open, so the tag order below is worked
  * out only then.
@@ -172,12 +191,14 @@ function MoreActions({
   tags,
   collections,
   onRun,
+  onPrintLabels,
 }: {
   selectedCount: number;
   cannotAct: boolean;
   tags: TagOut[];
   collections: CollectionOut[];
   onRun: SelectionBarProps["onRun"];
+  onPrintLabels: () => void;
 }) {
   const { t, locale } = useTranslation();
   // Grouped and then flattened, which is the order the endpoint already sends
@@ -265,6 +286,28 @@ function MoreActions({
           className="flex-1 py-1.5 rounded-lg border border-danger-300 text-xs font-medium text-danger-600 hover:bg-danger-100 disabled:opacity-40 dark:border-danger-700 dark:text-danger-300"
         >
           {t("bulk.delete")}
+        </button>
+      </div>
+
+      {/* No confirm: assigning is idempotent, the number being the row's own,
+          and the server numbers only owned copies, counting the rest
+          unchanged. */}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={cannotAct}
+          onClick={() => onRun(BulkAction.assign_accession)}
+          className="flex-1 py-1.5 rounded-lg border border-paper-200 text-xs font-medium text-paper-600 hover:bg-paper-50 disabled:opacity-40 dark:border-paper-700 dark:text-paper-300 dark:hover:bg-paper-800"
+        >
+          {t("accession.assign")}
+        </button>
+        <button
+          type="button"
+          disabled={cannotAct}
+          onClick={onPrintLabels}
+          className="flex-1 py-1.5 rounded-lg border border-paper-200 text-xs font-medium text-paper-600 hover:bg-paper-50 disabled:opacity-40 dark:border-paper-700 dark:text-paper-300 dark:hover:bg-paper-800"
+        >
+          {t("labels.print")}
         </button>
       </div>
     </div>

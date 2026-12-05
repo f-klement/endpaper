@@ -1,17 +1,24 @@
 /** Tests for src/pages/Home/Home.tsx: composition and states. */
 
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { en } from "../../../src/i18n/en";
 import Home from "../../../src/pages/Home";
 import {
   AVAILABLE_COLUMNS,
   libraryColumnsPreference,
 } from "../../../src/lib/libraryColumns";
 import { libraryViewPreference } from "../../../src/lib/libraryView";
-import { makeBook, makeBookPage, makeTagSet, resetIds } from "../../factories";
+import {
+  makeBook,
+  makeBookPage,
+  makeCollection,
+  makeTagSet,
+  resetIds,
+} from "../../factories";
 import { answersOf } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema } from "../../schemaPage";
@@ -28,7 +35,7 @@ beforeEach(() => {
 describe("Home", () => {
   it("shows skeletons while the first page loads", () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     expect(screen.getByTestId("book-skeletons")).toBeInTheDocument();
   });
 
@@ -39,7 +46,7 @@ describe("Home", () => {
         makeBook({ title: "Neuromancer" }),
       ]),
     });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
 
     expect(await screen.findByText("Dune")).toBeInTheDocument();
     expect(screen.getByText("Neuromancer")).toBeInTheDocument();
@@ -49,13 +56,13 @@ describe("Home", () => {
     api.on(/\/api\/books\?/, {
       body: makeBookPage([makeBook()], { total: 137 }),
     });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     expect(await screen.findByText("137")).toBeInTheDocument();
   });
 
   it("prompts a first-time member to scan something", async () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
 
     expect(await screen.findByText("No books found")).toBeInTheDocument();
     expect(
@@ -65,7 +72,7 @@ describe("Home", () => {
 
   it("suggests loosening filters when a filtered search is empty", async () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("No books found");
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Read" }));
@@ -80,7 +87,7 @@ describe("Home", () => {
       status: 500,
       body: { detail: "Server exploded" },
     });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Server exploded",
@@ -92,7 +99,7 @@ describe("Home", () => {
 
   it("links to the scan page", async () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     expect(await screen.findByRole("link", { name: "+ Scan" })).toHaveAttribute(
       "href",
       "/scan",
@@ -101,7 +108,7 @@ describe("Home", () => {
 
   it("opens the tag panel on demand", async () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("No books found");
 
     // Collapsed to begin with, so the grid is not pushed off screen.
@@ -125,7 +132,7 @@ describe("Home", () => {
     api.on(/\/api\/books\?/, {
       body: makeBookPage([makeBook()], { total: 5 }),
     });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     expect(
       await screen.findByRole("button", { name: "Load more" }),
     ).toBeInTheDocument();
@@ -135,7 +142,7 @@ describe("Home", () => {
     api.on(/\/api\/books\?/, {
       body: makeBookPage([makeBook()], { total: 1 }),
     });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
     expect(
       screen.queryByRole("button", { name: "Load more" }),
@@ -159,7 +166,7 @@ describe("Home", () => {
         }),
       };
     });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Book 1");
 
     await userEvent
@@ -181,14 +188,14 @@ describe("Home's view toggle", () => {
   });
 
   it("starts on the covers", async () => {
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
 
     expect(await screen.findByText("Dune")).toBeInTheDocument();
     expect(screen.queryByRole("table")).toBeNull();
   });
 
   it("switches the grid for a table", async () => {
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
 
     await userEvent
@@ -202,7 +209,7 @@ describe("Home's view toggle", () => {
   it("remembers the choice in this browser", async () => {
     // Local first, like the saved views: a habit rather than library data,
     // and it needs no endpoint and no migration to be useful.
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
 
     await userEvent
@@ -213,7 +220,7 @@ describe("Home's view toggle", () => {
   });
 
   it("switches the grid for dense rows", async () => {
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
 
     await userEvent.setup().click(screen.getByRole("button", { name: "List" }));
@@ -227,7 +234,7 @@ describe("Home's view toggle", () => {
     // The checkbox lives on a card, so a selection offered from a table would
     // be a selection that does nothing.
     localStorage.setItem("libraryView", "table");
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByRole("table");
 
     await userEvent
@@ -242,7 +249,7 @@ describe("Home's view toggle", () => {
     // rather than beside it: a third view must not reintroduce a selection
     // with nothing to tick.
     localStorage.setItem("libraryView", "list");
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByRole("list");
 
     await userEvent
@@ -261,14 +268,14 @@ describe("Home as the wishlist", () => {
 
   it("is headed as the wishlist, not the library", async () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([makeBook()]) });
-    renderWithProviders(<Home />, { route: WISHLIST });
+    renderWithProviders(<Home isAdmin />, { route: WISHLIST });
 
     expect(await screen.findByText("Wishlist")).toBeInTheDocument();
   });
 
   it("says nothing is missing rather than nothing is here", async () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />, { route: WISHLIST });
+    renderWithProviders(<Home isAdmin />, { route: WISHLIST });
 
     expect(
       await screen.findByText("Nothing on the wishlist"),
@@ -282,7 +289,7 @@ describe("Home as the wishlist", () => {
     // The view is two filters, so the library's own empty hint would tell a
     // reader to loosen the very filters that make it the wishlist.
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />, { route: WISHLIST });
+    renderWithProviders(<Home isAdmin />, { route: WISHLIST });
 
     expect(
       await screen.findByText(
@@ -298,7 +305,7 @@ describe("Home as the wishlist", () => {
     // Only the two fields that define the view are compared, so narrowing it
     // does not throw you back to the library.
     api.on(/\/api\/books\?/, { body: makeBookPage([makeBook()]) });
-    renderWithProviders(<Home />, { route: `${WISHLIST}&query=dune` });
+    renderWithProviders(<Home isAdmin />, { route: `${WISHLIST}&query=dune` });
 
     expect(await screen.findByText("Wishlist")).toBeInTheDocument();
   });
@@ -318,14 +325,49 @@ describe("Home selection mode", () => {
     );
   });
 
+  it.each([
+    ["a member", false, ["Novels"]],
+    ["an admin", true, ["Local history", "Novels", "Rare", "Reference"]],
+  ])(
+    "offers %s's selection only the collections they may file into",
+    async (_reader, isAdmin, offered) => {
+      api.on("/api/collections", {
+        body: [
+          makeCollection({ name: "Novels" }),
+          makeCollection({ name: "Reference", access: "reserved" }),
+          makeCollection({ name: "Rare", access: "approval" }),
+          makeCollection({ name: "Local history", access: "reading_room" }),
+        ],
+      });
+      renderWithProviders(<Home isAdmin={isAdmin} />);
+      await screen.findByText("Dune");
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Select" }));
+      // The collection picker sits behind the bar's disclosure.
+      await user.click(screen.getByRole("button", { name: en["bulk.more"] }));
+
+      const picker = await screen.findByRole("combobox", {
+        name: "Put in a collection",
+      });
+      const names = within(picker)
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(names).toEqual([
+        "Put in a collection",
+        ...offered,
+        en["bulk.clearCollection"],
+      ]);
+    },
+  );
+
   it("is off to begin with, so a tap opens the book", async () => {
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
     expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
   });
 
   it("starts when asked", async () => {
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
 
     await userEvent
@@ -336,7 +378,7 @@ describe("Home selection mode", () => {
   });
 
   it("counts what has been ticked", async () => {
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Select" }));
@@ -348,7 +390,7 @@ describe("Home selection mode", () => {
 
   it("selects only the books actually loaded", async () => {
     // "Select all" cannot honestly mean rows the reader has not paged in.
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Select" }));
@@ -362,7 +404,7 @@ describe("Home selection mode", () => {
     api.on("/api/books/bulk", {
       body: { updated: 2, unchanged: 0, skipped: 0 },
     });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Select" }));
@@ -381,7 +423,7 @@ describe("Home selection mode", () => {
   });
 
   it("ends when done, and the cards become links again", async () => {
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Select" }));
@@ -392,9 +434,27 @@ describe("Home selection mode", () => {
     expect(screen.getAllByRole("link").length).toBeGreaterThan(0);
   });
 
+  it("opens the print dialog for the ticked books, and closes it", async () => {
+    api
+      .on("/api/labels/stocks", { body: [] })
+      .on("/api/settings/classification-schemes", { body: [] });
+    renderWithProviders(<Home isAdmin />);
+    await screen.findByText("Dune");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("checkbox", { name: "Dune" }));
+    await user.click(screen.getByRole("button", { name: /More actions/ }));
+
+    await user.click(screen.getByRole("button", { name: "Print labels" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Print labels" });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("offers no way in when the shelf is empty", async () => {
     api.on(/\/api\/books\?/, { body: makeBookPage([]) });
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("No books found");
     expect(
       screen.queryByRole("button", { name: "Select" }),
@@ -413,7 +473,7 @@ describe("Home unconfirmed banner", () => {
 
   it("appears when books are waiting to be confirmed", async () => {
     stubCounts(9);
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     expect(
       await screen.findByText(/9 books have not been confirmed/),
     ).toBeInTheDocument();
@@ -421,7 +481,7 @@ describe("Home unconfirmed banner", () => {
 
   it("stays away when there are none", async () => {
     stubCounts(0);
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText("Dune");
     expect(
       screen.queryByText(/have not been confirmed/),
@@ -430,7 +490,7 @@ describe("Home unconfirmed banner", () => {
 
   it("filters to them and starts selecting in one step", async () => {
     stubCounts(9);
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText(/9 books have not been confirmed/);
 
     await userEvent
@@ -445,7 +505,7 @@ describe("Home unconfirmed banner", () => {
 
   it("steps aside while selecting, since the nudge is already being acted on", async () => {
     stubCounts(9);
-    renderWithProviders(<Home />);
+    renderWithProviders(<Home isAdmin />);
     await screen.findByText(/9 books have not been confirmed/);
 
     await userEvent
@@ -501,7 +561,7 @@ describe("Home over any answer the schema permits", () => {
             }
           }
           try {
-            const rendered = await overSchema(<Home />, answers);
+            const rendered = await overSchema(<Home isAdmin />, answers);
             expect(rendered.problems).toEqual([]);
             return {
               books:

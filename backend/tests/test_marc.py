@@ -18,6 +18,7 @@ not do.
 
 import ast
 import dataclasses
+import inspect
 import pathlib
 import types
 from dataclasses import dataclass
@@ -674,6 +675,60 @@ class TestTheWriter:
         assert '<subfield code="4">aut</subfield>' in marc.write([a_book(author="One Writer, Two Writer")])
 
 
+def an_instance_record(*holdings: marc.Holding, control_number: int = 7) -> str:
+    """One `InstanceRecord` over `a_book()`, written as a collection."""
+    return "".join(marc.stream([[marc.InstanceRecord(a_book(), control_number, holdings)]]))
+
+
+class TestTheHoldings:
+    """An exported record's items, after the description, as MARC 21 embeds them."""
+
+    def test_the_control_number_is_the_records_own_and_not_the_books(self):
+        written = an_instance_record(control_number=42)
+        assert '<controlfield tag="001">42</controlfield>' in written
+
+    def test_every_item_is_an_876_with_its_id_and_its_label(self):
+        written = an_instance_record(
+            marc.Holding(3, piece_designation="200047116"), marc.Holding(9, piece_designation=None)
+        )
+        assert (
+            '<datafield tag="876" ind1=" " ind2=" "><subfield code="a">3</subfield>'
+            '<subfield code="p">200047116</subfield></datafield>'
+        ) in written
+        assert '<datafield tag="876" ind1=" " ind2=" "><subfield code="a">9</subfield></datafield>' in written
+
+    def test_an_existing_number_is_the_876_nonpublic_note(self):
+        written = an_instance_record(marc.Holding(3, piece_designation="200047116", nonpublic_note="K-12"))
+        assert (
+            '<subfield code="a">3</subfield><subfield code="p">200047116</subfield>'
+            '<subfield code="x">K-12</subfield></datafield>'
+        ) in written
+
+    def test_a_location_is_an_852_linked_to_its_item(self):
+        """Only the item with a location carries `$8`: a link with no `852` to
+        point at is an orphan to a system that follows it."""
+        written = an_instance_record(marc.Holding(3), marc.Holding(9, shelving_location="Hall"))
+        assert written.count('tag="852"') == 1
+        assert (
+            '<datafield tag="852" ind1=" " ind2=" "><subfield code="8">2</subfield>'
+            '<subfield code="c">Hall</subfield></datafield>'
+        ) in written
+        assert written.count('<subfield code="8">') == 2
+        assert '<subfield code="8">2.1</subfield><subfield code="a">9</subfield>' in written
+
+    def test_a_record_with_holdings_reads_back_as_its_description(self):
+        """The holdings have no reader, so the importer sees the same record
+        with or without them."""
+        bare = marc.read(an_instance_record().encode())
+        held = marc.read(an_instance_record(marc.Holding(3, "Hall", "200047116")).encode())
+        assert held.records == bare.records
+        assert held.skipped == 0
+
+    def test_the_sru_record_takes_no_holdings_at_all(self):
+        """`record_element` is the public door, so no caller can hand it items."""
+        assert list(inspect.signature(marc.record_element).parameters) == ["book"]
+
+
 class TestTheCataloguingSource:
     """`040 $a` names the agency that made the record, and only one that can be cited."""
 
@@ -1317,6 +1372,44 @@ class TestReadingRealCatalogueShapes:
         assert shouted.records[0].headings == (Heading(ClassificationScheme.LCSH, "Treasure troves", None),)
         assert shouted.records[0].headings == quiet.records[0].headings
 
+    #: The LCSH label of `Psychology, Industrial.`: no closing full stop.
+    INDUSTRIAL_PSYCHOLOGY: Final = Heading(ClassificationScheme.LCSH, "Psychology, Industrial", None)
+
+    def test_a_heading_a_copy_confirms_is_stored_as_the_label_it_confirmed(self):
+        """K10plus closes `$a` with a full stop and LCSH's label has none, so
+        the number stored is the form the copy was asked, not `$a` as written."""
+        asked: list[tuple[str, str]] = []
+
+        def copies(questions: set[tuple[str, str]]) -> frozenset[tuple[str, str]]:
+            asked.extend(questions)
+            return frozenset(questions)
+
+        parsed = marc.read(
+            a_record(
+                datafield("040", ("a", "DE-627")),
+                datafield("245", ("a", "T")),
+                datafield("650", ("a", "Psychology, Industrial."), ind2="0"),
+            ),
+            copies,
+        )
+
+        assert asked == [("lcsh", "Psychology, Industrial")]
+        assert parsed.records[0].headings == (self.INDUSTRIAL_PSYCHOLOGY,)
+
+    def test_a_library_of_congress_heading_is_stored_without_its_closing_full_stop(self):
+        """The form the Library of Congress catalogue sends for the same
+        heading where it has no subdivision, so a book read from both keeps
+        one row."""
+        parsed = marc.read(
+            a_record(
+                datafield("040", ("a", "DLC")),
+                datafield("245", ("a", "T")),
+                datafield("650", ("a", "Psychology, Industrial."), ind2="0"),
+            )
+        )
+
+        assert parsed.records[0].headings == (self.INDUSTRIAL_PSYCHOLOGY,)
+
 
 class TestNoModuleReadsAnotherModulesPrivateNames:
     """No module of ours reaches past another's door, with no exemption at all.
@@ -1399,9 +1492,7 @@ class TestNoModuleReadsAnotherModulesPrivateNames:
 
         **No total is given, deliberately.** Any total here has to exclude this
         module's own test file and this sentence, which quotes the spelling and
-        so counts itself. The comment on `NOT_PROSE` in `test_roster_counts.py`
-        records the same recursion: its first draft quoted both phrases and the
-        census then reported the comment. The narrow claim above is the part that guards; a
+        so counts itself. The narrow claim above is the part that guards; a
         total is the part that rots.
 
         A file that does `import shelf` *and* binds `shelf` to something else in
@@ -1704,7 +1795,7 @@ class TestEveryColumnTheImporterWritesIsBounded:
         `TypeError` at the first import, and a column missing from it is a field
         the guard never sees."""
         from importing import _MARC_RECORD_FIELDS
-        from models import Book
+        from models import BOOK_COLUMNS
 
-        missing = [name for name in _MARC_RECORD_FIELDS if name not in Book.__table__.c]
+        missing = [name for name in _MARC_RECORD_FIELDS if name not in BOOK_COLUMNS]
         assert missing == [], f"{missing} are not columns of `books`"

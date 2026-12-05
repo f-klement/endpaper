@@ -1,9 +1,8 @@
 """What makes a response a download rather than a page.
 
-One thing, said once for the two routes that send a file: the
-`Content-Disposition` header. They built its value with the same f-string each
-and neither declared it, so the same fact lived at two sites and in neither
-document.
+One thing, said once for every route that sends a file: the
+`Content-Disposition` header, built and declared here rather than at each
+route, so the fact lives at one site and in the document.
 
 **The declaration is not decoration here, it is the property a guard selects
 on.** `frontend/tests/api/mutator.test.ts` derives which operations
@@ -19,7 +18,7 @@ the set.
 from datetime import UTC, datetime
 from typing import Any, Final
 
-#: The header declaration both download operations put in their `responses`.
+#: The header declaration every download operation puts in its `responses`.
 DOWNLOAD_DISPOSITION: Final[dict[str, dict[str, Any]]] = {
     "Content-Disposition": {
         "description": 'Names the saved file: `attachment; filename="..."`.',
@@ -50,8 +49,10 @@ def attachment(filename: str) -> dict[str, str]:
     """The response headers that save `filename` rather than rendering it.
 
     **No escaping, and that is a property of the callers rather than a gap.**
-    Both build their name from a format or an extension and `datestamp()`, so
-    no caller-supplied text reaches it and there is no quote to break out of. A
+    Each builds its name from a format, an extension or a label kind and
+    `datestamp()`, or from a loan's mark, which the server makes as hex, so no
+    caller-supplied text reaches it and there is no quote
+    to break out of. A
     caller passing a name from a request would need RFC 6266 encoding, which
     this does not do: it would be a new caller and this docstring is where it
     should stop.

@@ -24,9 +24,10 @@ import type {
 
 import type {
   HTTPValidationError,
+  LibraryBookOut,
   ListPublicBooksParams,
-  PagePublicBookOut,
-  PublicBookOut,
+  PageLibraryBookOut,
+  PublicAvailabilityOut,
   Refusal,
 } from "../../model";
 
@@ -69,7 +70,8 @@ export const getListPublicBooksUrl = (params?: ListPublicBooksParams) => {
 };
 
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -95,8 +97,8 @@ export const getListPublicBooksUrl = (params?: ListPublicBooksParams) => {
 export const listPublicBooks = async (
   params?: ListPublicBooksParams,
   options?: Parameters<typeof customFetch>[1],
-): Promise<PagePublicBookOut> => {
-  return customFetch<PagePublicBookOut>(getListPublicBooksUrl(params), {
+): Promise<PageLibraryBookOut> => {
+  return customFetch<PageLibraryBookOut>(getListPublicBooksUrl(params), {
     ...options,
     method: "GET",
   });
@@ -167,7 +169,8 @@ export type ListPublicBooksInfiniteQueryResult = NonNullable<
 export type ListPublicBooksInfiniteQueryError = Refusal | HTTPValidationError;
 
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -224,7 +227,8 @@ export function useListPublicBooksInfinite<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -281,7 +285,8 @@ export function useListPublicBooksInfinite<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -329,7 +334,8 @@ export function useListPublicBooksInfinite<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -425,7 +431,8 @@ export type ListPublicBooksQueryResult = NonNullable<
 export type ListPublicBooksQueryError = Refusal | HTTPValidationError;
 
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -476,7 +483,8 @@ export function useListPublicBooks<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -527,7 +535,8 @@ export function useListPublicBooks<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -570,7 +579,8 @@ export function useListPublicBooks<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * One page of the published catalogue.
+ * One page of the published catalogue, a row per title (owner, Q63 of
+ * ticket 825), as the catalogue in the building has: `total` counts titles.
  *
  * **The filters here are a subset of the signed in listing's, and the ones
  * left out are left out by construction rather than by omission.** `status`,
@@ -643,8 +653,8 @@ export const getGetPublicBookUrl = (bookId: number) => {
 export const getPublicBook = async (
   bookId: number,
   options?: Parameters<typeof customFetch>[1],
-): Promise<PublicBookOut> => {
-  return customFetch<PublicBookOut>(getGetPublicBookUrl(bookId), {
+): Promise<LibraryBookOut> => {
+  return customFetch<LibraryBookOut>(getGetPublicBookUrl(bookId), {
     ...options,
     method: "GET",
   });
@@ -824,6 +834,242 @@ export function useGetPublicBook<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getGetPublicBookQueryOptions(bookId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getGetPublicAvailabilityUrl = (bookId: number) => {
+  return `/api/public/books/${bookId}/availability`;
+};
+
+/**
+ * On the shelf or on loan, for the title this record is a copy of.
+ *
+ * **Never a due date, a borrower or when the loan began**: the payload has
+ * one field and `PublicAvailability` has three values. What a book with
+ * several copies answers, and why a private copy counts for nothing, is
+ * `PublicAvailabilityOut`'s docstring.
+ *
+ * 404 for every reason `get_public_book` gives one, for the switch off, and
+ * for a title with no copy the library owns, every public copy withdrawn,
+ * not owned or unchecked: neither value is true of it, and a 404 says
+ * nothing a third value would.
+ * @summary Whether a published record is on the shelf or on loan
+ */
+export const getPublicAvailability = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PublicAvailabilityOut> => {
+  return customFetch<PublicAvailabilityOut>(
+    getGetPublicAvailabilityUrl(bookId),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getGetPublicAvailabilityQueryKey = (bookId: number) => {
+  return [`/api/public/books/${bookId}/availability`] as const;
+};
+
+export const getGetPublicAvailabilityQueryOptions = <
+  TData = Awaited<ReturnType<typeof getPublicAvailability>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicAvailability>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetPublicAvailabilityQueryKey(bookId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getPublicAvailability>>
+  > = ({ signal }) =>
+    getPublicAvailability(bookId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: bookId !== null && bookId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getPublicAvailability>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetPublicAvailabilityQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getPublicAvailability>>
+>;
+export type GetPublicAvailabilityQueryError = Refusal | HTTPValidationError;
+
+/**
+ * On the shelf or on loan, for the title this record is a copy of.
+ *
+ * **Never a due date, a borrower or when the loan began**: the payload has
+ * one field and `PublicAvailability` has three values. What a book with
+ * several copies answers, and why a private copy counts for nothing, is
+ * `PublicAvailabilityOut`'s docstring.
+ *
+ * 404 for every reason `get_public_book` gives one, for the switch off, and
+ * for a title with no copy the library owns, every public copy withdrawn,
+ * not owned or unchecked: neither value is true of it, and a 404 says
+ * nothing a third value would.
+ * @summary Whether a published record is on the shelf or on loan
+ */
+export function useGetPublicAvailability<
+  TData = Awaited<ReturnType<typeof getPublicAvailability>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicAvailability>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPublicAvailability>>,
+          TError,
+          Awaited<ReturnType<typeof getPublicAvailability>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * On the shelf or on loan, for the title this record is a copy of.
+ *
+ * **Never a due date, a borrower or when the loan began**: the payload has
+ * one field and `PublicAvailability` has three values. What a book with
+ * several copies answers, and why a private copy counts for nothing, is
+ * `PublicAvailabilityOut`'s docstring.
+ *
+ * 404 for every reason `get_public_book` gives one, for the switch off, and
+ * for a title with no copy the library owns, every public copy withdrawn,
+ * not owned or unchecked: neither value is true of it, and a 404 says
+ * nothing a third value would.
+ * @summary Whether a published record is on the shelf or on loan
+ */
+export function useGetPublicAvailability<
+  TData = Awaited<ReturnType<typeof getPublicAvailability>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicAvailability>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getPublicAvailability>>,
+          TError,
+          Awaited<ReturnType<typeof getPublicAvailability>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * On the shelf or on loan, for the title this record is a copy of.
+ *
+ * **Never a due date, a borrower or when the loan began**: the payload has
+ * one field and `PublicAvailability` has three values. What a book with
+ * several copies answers, and why a private copy counts for nothing, is
+ * `PublicAvailabilityOut`'s docstring.
+ *
+ * 404 for every reason `get_public_book` gives one, for the switch off, and
+ * for a title with no copy the library owns, every public copy withdrawn,
+ * not owned or unchecked: neither value is true of it, and a 404 says
+ * nothing a third value would.
+ * @summary Whether a published record is on the shelf or on loan
+ */
+export function useGetPublicAvailability<
+  TData = Awaited<ReturnType<typeof getPublicAvailability>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicAvailability>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * On the shelf or on loan, for the title this record is a copy of.
+ *
+ * **Never a due date, a borrower or when the loan began**: the payload has
+ * one field and `PublicAvailability` has three values. What a book with
+ * several copies answers, and why a private copy counts for nothing, is
+ * `PublicAvailabilityOut`'s docstring.
+ *
+ * 404 for every reason `get_public_book` gives one, for the switch off, and
+ * for a title with no copy the library owns, every public copy withdrawn,
+ * not owned or unchecked: neither value is true of it, and a 404 says
+ * nothing a third value would.
+ * @summary Whether a published record is on the shelf or on loan
+ */
+export function useGetPublicAvailability<
+  TData = Awaited<ReturnType<typeof getPublicAvailability>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getPublicAvailability>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetPublicAvailabilityQueryOptions(bookId, options);
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,

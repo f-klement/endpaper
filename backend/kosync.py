@@ -106,6 +106,8 @@ def authenticate(db: Session, username: str | None, key: str | None) -> User | N
 
     **No username is told apart from a wrong key**, in the answer or in the
     work: both compare a digest, so the protocol's 401 is all a caller learns.
+    **The digest alone**: a door signs in through `accounts.device_member`,
+    which also refuses an account the web app refuses for want of verification.
     """
     member = db.query(User).filter(User.username == username).first() if username and key else None
     stored = member.kosync_key_digest if member is not None else None

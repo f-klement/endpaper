@@ -464,13 +464,15 @@ class Answered[T]:
     `peak` is `tracemalloc`'s traced peak, in bytes, which repeats to within a
     few hundred bytes on one interpreter: the deterministic half of what a door
     costs. **The larger of two calls' peaks**: the second call's, and the first
-    call's less `FIRST_CALL_ALLOWANCE`; `answer_of` says why both. Wall clock is
-    not read, and `docs/decisions.md` says why.
+    call's less `FIRST_CALL_ALLOWANCE`; `answer_of` says why both. `warm` is the
+    second call's alone, for a run whose first call carries a cost that is not
+    the door's. Wall clock is not read, and `docs/decisions.md` says why.
     """
 
     value: T | None
     refusal: Exception | None
     peak: int
+    warm: int
 
 
 #: What a byte door's first call on an input may spend on caches the process
@@ -568,6 +570,6 @@ def answer_of[T](
         logging.disable(was_disabled)
     peak = max(second, first - FIRST_CALL_ALLOWANCE)
     if refusal is not None:
-        return Answered(None, refusal, peak)
+        return Answered(None, refusal, peak, second)
     assert isinstance(value, answers), f"{door.__qualname__} answered {type(value)!r}"
-    return Answered(value, None, peak)
+    return Answered(value, None, peak, second)

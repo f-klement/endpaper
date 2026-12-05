@@ -23,41 +23,14 @@ import type { MarcPreviewRow } from "./marcPreviewRow.ts";
  * catalogue" has to be visible before the write rather than in the result
  * afterwards.
  *
- * **`blocked` is what makes `readable - already_held` the truth rather than an
- * overstatement.** The import has a second refusal: a record whose ISBN
- * belongs to a Book the member cannot see is neither matched nor created,
- * because the unique index is on the whole table while the shelf is not. A
- * preview that modelled only `already_held` would promise records the import
- * then refuses. It is a count and never a title, for `importing.py`'s reason:
- * naming them would be an oracle for "does a private book with this ISBN exist
- * in this house".
+ * **Every count reads only Books this member can see.** A record whose ISBN
+ * only Books they cannot see hold is created as their own Book, as the add
+ * door does (owner, Q222), so the preview counts it with the records nothing
+ * holds and no number here says such a Book exists.
  *
- * **A count is still an oracle, and this one is cheaper than the import's.**
- * The same fact has been readable off `ImportResultOut.skipped` since the CSV
- * importer, and `importing.py` argues why: the alternative is letting the
- * insert reach the unique index, which raises and writes nothing for the whole
- * file. What is new is the **price**. The import pays for each probe by
- * writing a Book for every ISBN that does not collide; a preview writes
- * nothing. Measured: 20,000 records, 3,860,064 bytes, answered 200 in 1.08
- * seconds with zero books written, against a rate limit of three a minute.
- *
- * Accepted rather than closed, and the reasoning is in `docs/decisions.md`
- * rather than here, because no arithmetic hides it: `readable`,
- * `already_held` and `blocked` are the three numbers the screen exists for,
- * and publishing any two publishes the third.
- *
- * **It under-counts in one shape, which narrows the oracle rather than
- * widening it.** A record whose ISBN belongs to an invisible Book but whose
- * title and author match a visible one is matched, not blocked: `recognition`
- * asks the shelf on both keys before it asks the whole table. So a hit here
- * means the ISBN is held **and** nothing on this shelf matches the record,
- * which is less than "this ISBN exists". The import agrees, and drops the
- * incoming ISBN rather than writing it: see `importing._MARC_GAP_FIELDS` for
- * why that is what stops a 500.
- *
- * **`in_trash` and `ambiguous` are the import's two other ways to write
- * nothing**, so `readable` less the four counts is the most the import
- * creates.
+ * **`in_trash` and `ambiguous` are the import's two ways to write nothing
+ * besides a match**, so `readable` less the three counts is the most the
+ * import creates.
  */
 export interface MarcPreviewOut {
   /**
@@ -70,11 +43,6 @@ export interface MarcPreviewOut {
    * @minimum 0
    */
   ambiguous?: number;
-  /**
-   * Records the import will refuse: their ISBN belongs to a book this member cannot see
-   * @minimum 0
-   */
-  blocked?: number;
   /**
    * Records whose ISBN only books in this member's trash hold
    * @minimum 0

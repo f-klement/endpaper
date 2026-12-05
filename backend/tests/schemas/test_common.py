@@ -9,6 +9,9 @@ them is a decision about what the API accepts, not a tidying:
 | `one_line_without_invisible_characters` | one space | gone | one space |
 | `one_line_without_any_control_character` | one space | gone | gone |
 
+A fourth, `lines_without_invisible_characters`, keeps every line: it is for
+a page an admin writes, not one line.
+
 Which field takes which is argued at each field. What is here is the three
 functions' own behaviour, the partition that keeps the middle rule from
 becoming the bottom one, and the guard that keeps the API layer calling them
@@ -27,6 +30,7 @@ from urllib.parse import urlsplit
 from schemas.common import (
     _CONTROL_CHARACTERS,
     _INVISIBLE_CHARACTERS,
+    lines_without_invisible_characters,
     one_line,
     one_line_without_any_control_character,
     one_line_without_invisible_characters,
@@ -207,6 +211,20 @@ class TestRemovingWhatHasNoWidth:
         joined = "क‍ष"
 
         assert one_line_without_invisible_characters(joined) == joined
+
+
+class TestKeepingEveryLine:
+    def test_a_line_break_survives(self):
+        assert lines_without_invisible_characters("Hauptstr. 1\n12345 Stadt") == "Hauptstr. 1\n12345 Stadt"
+
+    def test_a_carriage_return_becomes_a_newline(self):
+        assert lines_without_invisible_characters("a\r\nb\rc") == "a\nb\nc"
+
+    def test_a_nul_is_removed(self):
+        assert lines_without_invisible_characters("a\x00b") == "ab"
+
+    def test_the_ends_are_trimmed(self):
+        assert lines_without_invisible_characters("\n  text \n") == "text"
 
 
 class TestTheUrlRuleDeletesEvenATab:

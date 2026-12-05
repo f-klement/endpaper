@@ -1,21 +1,25 @@
 # Theming
 
-Ten palettes, two modes each, and the rule that generated every rung of them.
+Every palette, two modes each, and the rule that generated every rung of them.
 
 | Where | What |
 |---|---|
 | `frontend/src/index.css` | The tokens themselves, which are Endpaper's light values, plus Endpaper's dark corrections |
-| `frontend/src/theme/palettes.css` | The other nine palettes, as `data-theme` blocks |
-| `frontend/src/theme/palettes.ts` | The catalogue: the list, the attributions, and which member was constructed |
+| `frontend/src/theme/palettes.css` | Every other palette, as `data-theme` blocks |
+| `frontend/src/theme/palettes.ts` | The catalogue: the list, the attributions, the house palettes' name keys, and which member was constructed |
 | `frontend/src/theme/appearance.ts` | The per account preference and its write-through cache |
 | `frontend/src/pages/AppearancePage/` | The picker at `/settings/appearance/theme` |
 | `frontend/tests/theme/palettes.test.ts` | The contract below, measured against the shipped stylesheets |
 
-## The ten
+## The palettes
 
 | Palette | Modes | Attribution |
 |---|---|---|
 | Endpaper | light, dark | This project |
+| Morocco | light, dark | This project |
+| Emerald Green | light, dark | This project |
+| Mauveine | light, dark | This project |
+| Cyanotype | light, dark | This project |
 | Catppuccin | Latte, Mocha | Catppuccin, MIT |
 | Rose Pine | Dawn, Moon | Rose Pine, MIT |
 | Gruvbox | light, dark | Pavel Pertsev, MIT |
@@ -26,7 +30,16 @@ Ten palettes, two modes each, and the rule that generated every rung of them.
 | Tokyo Night | light, dark | Enkia, MIT |
 | Ayu | light, dark | Konstantin Pschera, MIT |
 
-All nine upstream palettes are MIT licensed and the values are taken from each project's own
+**The four after Endpaper are the house palettes**: this project's own, each drawn
+from a material of the book rather than ported. Morocco is the red goatskin of 18th and 19th
+century binding, Emerald Green the arsenical bookcloth of Victorian publishers, Mauveine
+Perkin's aniline dye of 1856, and Cyanotype the process Anna Atkins printed the first book
+illustrated with photographs in. A house palette credits nobody, names no member, and is held
+to the same contract as every port. Its name is a word rather than a title, so it comes from
+the i18n catalogue and translates, where a port keeps its proper name. Why they are allowed
+at all is in `docs/decisions.md`, *House palettes are drawn from a material of the book*.
+
+Every port is MIT licensed and the values are taken from each project's own
 repository rather than from a documentation site, which in at least one case carries a
 different licence. None of these projects endorses this one.
 
@@ -49,7 +62,7 @@ of a control and silently ignores a choice somebody made.
 ### What each member is called
 
 The picker shows the palette's name and, under it, what upstream calls the member in force.
-Only three publish one:
+Only four publish one:
 
 | Palette | Light | Dark |
 |---|---|---|
@@ -58,7 +71,7 @@ Only three publish one:
 | Everforest | Medium light | Medium dark |
 | Kanagawa | Lotus | Wave |
 
-The other six get no second line. "Gruvbox light" is not a title anybody uses, and Nord
+The other ports get no second line, and no house palette has one. "Gruvbox light" is not a title anybody uses, and Nord
 names its colour groups rather than its themes: Polar Night and Snow Storm are the two
 neutral sets its members are built out of, not the names of a light and a dark theme.
 
@@ -71,12 +84,12 @@ printing "Storm" or "Mirage" would name a member this app does not ship.
 
 ### The wallpaper names
 
-The rule, and both halves of the set are an instance of it: **name the tradition, not a
+The rule, and every part of the set is an instance of it: **name the tradition, not a
 product; use the historical title where one exists; never a mark that only a company uses.**
 
-Eight are named for the historical designs the drawings are after, seven of them Morris's
-own and one his firm's. Those names are also current product names of Morris & Co, a live
-trading brand. The designs are public domain; the names are in commercial use, which is a
+Eight of the Morris family are named for the historical designs the drawings are after,
+seven of them Morris's own and one his firm's. Those names are also current product names
+of Morris & Co, a live trading brand. The designs are public domain; the names are in commercial use, which is a
 trademark question rather than a copyright one, and the two do not expire together.
 
 | Name | Designed | What is reproduced |
@@ -135,6 +148,25 @@ notices immediately. **Plait, not Book of Kells**: a plait is the construction, 
 specific manuscript would claim a resemblance to a particular page that nothing here is
 traced from. **Meander, not Greek key**: the two name the same ornament, and the first is
 what the literature uses.
+
+Three come from other traditions, which the picker heads **Other traditions**, and one
+more paper joins the papers. Each keeps one name in both languages, as the rest of the set
+does.
+
+| Name | Designed | What is reproduced |
+|---|---|---|
+| Sternblume | 1901, Koloman Moser's endpaper | Faceted hearts in a half drop, each held by two arms, with six pointed stars between them. The plate's continuous triangle lattice is left out: kept, it would be Asanoha's mesh again |
+| Çintemani | Ottoman court velvets and silks, from the fifteenth century | Three balls in a triangle over a pair of wavy stripes, powdered over open ground |
+| Fleur de Lys | 1848, A. W. N. Pugin's Gothic diaper for the Palace of Westminster | Ogee stems crossing in lozenges, a quatrefoil at each crossing and a fleur de lys standing in each lozenge |
+| Cracked Ice | Chinese porcelain grounds of the Kangxi period, 1662 to 1722 | Straight cracks dividing the ground into irregular cells, with five petalled plum blossoms over them |
+
+**Sternblume** is the historical title the MAK records for Moser's sheet. Moser died in 1918,
+so it left copyright in 1989 under life plus seventy, and it is a Vorsatzpapier, an
+endpaper, which is why it sits with the papers. **Çintemani** is the Turkish name for the
+motif itself, a common noun. **Fleur de Lys, not Pugin or Westminster**: the fleur on a
+diaper is the construction, and a person's or a building's name would claim a particular
+paper that nothing here is traced from, as Plait does not claim the Book of Kells.
+**Cracked Ice** is the name the ground goes by in museum catalogues.
 
 No pattern in this app is traced from an image. Every one is generated from a described
 rule, and the rule is in the source.
@@ -241,6 +273,8 @@ Published values kept verbatim, out of those the palette publishes at all:
 | Tokyo Night | 5/5 | 6/6 | 1 |
 | Ayu | 6/6 | 4/4 | 2 |
 
+A house palette publishes nothing, so it has no row.
+
 Nord and Tokyo Night are the two palettes that need no neutral correction in either mode,
 which is not luck: both put their neutrals further apart than anybody else does. Kanagawa is
 the other end of that, and for the opposite reason: Lotus is ink on a cream page rather than
@@ -253,9 +287,9 @@ dark card, where the contract wants 3.0 to 7.0).
 
 **A semantic ink in light is corrected against the page, not the card.** In light the page
 is darker than the card, so it is the harder of the two surfaces, and a `500` bisected to
-4.5 lands there. Measured across all twenty of them, ten palettes times `bloom` and
-`danger`: **4.50 (Solarized) to 4.53 (Everforest) on the page**, and 4.64 (Ayu) to 5.22
-(Tokyo Night) on the card. Every row below names the page and quotes the page figure.
+4.5 lands there. Measured across every palette's `bloom` and `danger`: **4.50 (Solarized)
+to 4.53 (Everforest) on the page**, and 4.64 (Ayu) to 5.22 (Tokyo Night) on the card.
+Every row below names the page and quotes the page figure.
 
 **Eight rows used to name the card and quote the card figure**, on Rose Pine, Solarized,
 Everforest and Nord, and they were corrected here rather than left as they were: the
@@ -283,6 +317,46 @@ names, and checks every "Shipped" hex against the stylesheet.
 |---|---|---|---|---|---|
 | `paper-600` | `#6b6358` | `#6c6458` | 2.96 | 3.0 | on the card |
 | `bloom-500` | `#e11d48` | `#f23555` | 3.73 | 4.5 | text on the card |
+
+### Morocco, light
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
+
+### Morocco, dark
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
+
+### Emerald Green, light
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
+
+### Emerald Green, dark
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
+
+### Mauveine, light
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
+
+### Mauveine, dark
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
+
+### Cyanotype, light
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
+
+### Cyanotype, dark
+
+No corrections. A house palette publishes no value to keep, so every rung is generated
+and none is corrected.
 
 ### Catppuccin, light
 
@@ -494,7 +568,9 @@ published; the two above them are generated, and the divider then measures 8.33.
 
 Every theme and mode clears every pair. `frontend/tests/theme/palettes.test.ts` reads the
 shipped stylesheets, resolves the cascade the way a browser does, and asserts the full list;
-these are the headline rows, read off the same files by the same formula.
+these are the headline rows, read off the same files by the same formula. The tables below
+hold Endpaper and the ports; the four house palettes are asserted by the same test and are
+not tabulated here.
 
 **Four decimals where a cell is within a hundredth of its floor**, two everywhere else. A
 figure printed as `7.00` is the one a reader most needs to know the side of, and `7.00`
@@ -543,9 +619,9 @@ rather than left to be discovered, because a contract that is silent about its
 own edges reads as a contract that has none.
 
 **`warn`, `ok` and `loan` are not tokens.** Amber, green and orange are still
-raw Tailwind at 29 lines across 16 files, so nine of the ten palettes ship an
+raw Tailwind at 29 lines across 16 files, so every palette but Endpaper ships an
 overdue badge and a caution banner in colours that belong to none of them.
-Tokenising them is three ramps times ten palettes times two modes, which is
+Tokenising them is three ramps times every palette times two modes, which is
 its own piece of work. Most of those pairings are self-contained
 (`bg-amber-50` with `text-amber-800`), which is why nothing here fails and also
 why nothing here catches them.
@@ -554,13 +630,13 @@ One was not self-contained and is repaired: `text-green-600` on the card, the
 success message on four screens, measured **2.61 (Tokyo Night) to 3.22
 (Endpaper)** against a floor of 4.5. It is now `text-green-800`, which clears on
 every palette at **5.78 (Tokyo Night) to 7.13 (Endpaper)**. `green-700` looks
-like the answer and is not: it is under the floor on five of the ten, at 4.01 on
+like the answer and is not: it is under the floor at 4.01 on
 Tokyo Night, 4.12 on Kanagawa, 4.29 on Nord, 4.37 on Catppuccin and 4.49 on
-Gruvbox. A fixed hue is a bet on ten different card colours at once, and that is
+Gruvbox. A fixed hue is a bet on every palette's card colour at once, and that is
 the argument for the token job rather than for more repairs like this one.
 
-Three palettes were added after that repair and it held: the darkest card of the
-ten is now Tokyo Night's rather than Nord's, and `green-800` still clears there
+Palettes were added after that repair and it held: the darkest card is now
+Tokyo Night's rather than Nord's, and `green-800` still clears there
 by 1.28.
 
 **Dark hover is covered now.** Twelve sites wrote `hover:text-accent-800` with
@@ -574,7 +650,7 @@ re-derives when a palette lands:
 recomputes it over the palettes that exist.
 
 **The effort is still inverted in one place.** `paper-500` is held to 4.5 in
-all twenty theme-modes and painted at **zero** call sites, while the amber
+every theme-mode and painted at **zero** call sites, while the amber
 and orange above are painted constantly and measured nowhere.
 
 ## What this does to the wallpaper
@@ -605,30 +681,31 @@ seven palettes that shipped when the solve was built:
 
 The residual is the compositor rounding the blend to 8 bits per channel, not
 the palette: in continuous colour those seven agree to the bisection's own
-precision. Across the ten the alpha the dark ground needs runs **0.0720 (Ayu)
+precision. Across the catalogue the alpha the dark ground needs runs **0.0720 (Ayu)
 to 0.1093 (Rose Pine)** to hold that one weight, and the highest solve anywhere
 is still Solarized dark's bloom at **0.2082**, which is what the 0.30 ceiling is
 set against.
 
-Two things follow for whoever adds a palette, and the three added after this was
-written are the evidence for the first. Nothing in `patterns.ts` needs touching:
-the eleventh palette's wallpaper is solved from its own tokens, and the tenth's
-was. And the guard on opacity is 0.30 rather than 0.15, because 0.15 was a
-ceiling in the wrong unit: seven of the ten palettes need more than 0.15
-somewhere in dark, where five of seven did. The ceiling on how heavy a tile may
+Two things follow for whoever adds a palette, and every palette added after this
+was written is the evidence for the first. Nothing in `patterns.ts` needs touching:
+a new palette's wallpaper is solved from its own tokens. And the guard on opacity
+is 0.30 rather than 0.15, because 0.15 was a ceiling in the wrong unit: the weight
+Endpaper reaches at 0.1322 in dark costs Solarized 0.2082. The ceiling on how heavy a tile may
 look is the table above.
 
-## The sixteen wallpapers
+## The wallpapers
 
-Two families, which is how the picker groups them.
+Three families, which is how the picker groups them.
 
-| William Morris | Decorated papers |
-|---|---|
-| Trellis, Jasmine, Acanthus, Marigold, Pimpernel, Strawberry Thief, Willow Bough, Golden Lily | Nonpareil, Curl, Seigaiha, Asanoha, Shippo, Meander, Plait, Khatam |
+| William Morris | Decorated papers | Other traditions |
+|---|---|---|
+| Trellis, Jasmine, Acanthus, Marigold, Pimpernel, Strawberry Thief, Willow Bough, Golden Lily | Nonpareil, Curl, Seigaiha, Asanoha, Shippo, Meander, Plait, Khatam, Sternblume | Çintemani, Fleur de Lys, Cracked Ice |
 
-The Morris eight are grown along curves; the papers are set out on a lattice.
+The Morris repeats are grown along curves; the papers are set out on a lattice.
 Between them they need both halves of the engine, which is the reason to have
-both. What each reproduces, and on what basis, is in **The wallpaper names**
+both. The other traditions use the same two: Fleur de Lys grows its leaves along
+its stems, Çintemani is set out on a lattice, and Cracked Ice is its crack
+network written as data. What each reproduces, and on what basis, is in **The wallpaper names**
 above.
 
 ### The ink budget
@@ -638,13 +715,16 @@ Mean tile weight, the same number in every palette by construction:
 | | | | |
 |---|---|---|---|
 | shippo 0.00772 | jasmine 0.00778 | meander 0.00783 | nonpareil 0.00784 |
-| pimpernel 0.00788 | curl 0.00804 | seigaiha 0.00805 | asanoha 0.00806 |
-| acanthus 0.00815 | khatam 0.00818 | trellis 0.00820 | plait 0.00822 |
-| lily 0.00855 | willow 0.00868 | marigold 0.00869 | strawberry 0.00879 |
+| pimpernel 0.00788 | cintemani 0.00803 | curl 0.00804 | seigaiha 0.00805 |
+| asanoha 0.00806 | ice 0.00806 | acanthus 0.00815 | khatam 0.00818 |
+| trellis 0.00820 | plait 0.00822 | sternblume 0.00826 | lily 0.00855 |
+| willow 0.00868 | marigold 0.00869 | fleur 0.00878 | strawberry 0.00879 |
 
 The band is 0.0070 to 0.0092 and it binds at both ends. The spread across the
-sixteen is **1.138x**, against 2.65x for the five that shipped before, and five
-tiles moved to get there: Willow was 0.00485 and gained an underfoliage plane,
+first sixteen was **1.138x**, against 2.65x for the five that shipped before,
+and the four that came after land inside it. Fleur de Lys arrived at 0.01092
+and its leaves and fleurs came down. Five of the first
+sixteen moved to get there: Willow was 0.00485 and gained an underfoliage plane,
 Golden Lily was 0.01343 and its petals came down from 1.2 to 0.85, Trellis was
 0.01030 and almost all of the excess was its roses, Jasmine arrived at 0.00482,
 thin in both of its planes because it is a trail over a ground, and Marigold
@@ -658,9 +738,11 @@ nearly straight, 0.00846 to 0.00869.
 The spread is a property of the measure as well as of the tiles. Coverage is
 computed analytically, which double counts ink laid twice on one pixel and
 misses the cap on a stroke, so against the same tiles rasterised the numbers
-run 17.7% heavy on Golden Lily and 12.7% light on Nonpareil, and the spread is
-1.235x. Every tile is inside the band under either measure. Budgeting from the
-rasterised field is the better instrument and is a retune rather than an edit.
+run 17.7% heavy on Golden Lily and 12.7% light on Nonpareil, and the spread of
+the first sixteen is 1.235x. Every tile is inside the band under either
+measure, and the test asserts both: Çintemani once passed analytically at 0.00868 while reading 0.00962 rasterised,
+over the ceiling, and its stroke widths were retuned to 0.00803 analytic and
+0.00893 rasterised.
 
 ### The admission rule
 
@@ -670,7 +752,7 @@ and native scale. Two numbers, both read off the generated tile:
 - **Tint contrast at least 0.196.** The tile's ink blurred to the acuity the
   rule names, as RMS contrast against its own mean. The floor is what a field
   of parallel lines at exactly the 12px mark pitch and 2.4px wide measures; a
-  4px, 1.2px field measures 0.018 and a 30px, 3px one 1.140. The sixteen run
+  4px, 1.2px field measures 0.018 and a 30px, 3px one 1.140. The tiles run
   0.354 (Nonpareil) to 1.696 (Pimpernel). Those three are calibration
   measurements rather than a formula, each one is a pitch **and** a stroke
   width, and `rasterise.ts` says why that distinction is load bearing. The
@@ -679,14 +761,18 @@ and native scale. Two numbers, both read off the generated tile:
 
   **A high score here is not a good tile.** The measure is contrast against the
   tile's own mean, so a void raises it: Marigold scored the highest of the
-  sixteen while carrying a 68px band of empty columns, and reads 1.526 with the
-  band gone. Neither this nor peak coverage can see an empty region.
+  sixteen then shipped while carrying a 68px band of empty columns, and reads
+  1.526 with the band gone. Neither this nor peak coverage can see an empty
+  region.
 
-- **No empty row or column, for a Morris repeat.** The third measure, and the
-  one that catches a void. It is asserted at zero and only for that family,
-  which is what leaves it with no free parameter: every gap of the kind in the
-  shipped set is a paper's own mark pitch, Meander and Curl at 11px, and no
-  repeat grown along curves has one at all. A threshold in pixels is not
+- **No empty row or column, for a repeat grown along curves.** The third
+  measure, and the one that catches a void. It is asserted at zero and only for
+  the Morris family, Fleur de Lys and Cracked Ice, which is what leaves it with
+  no free parameter: every gap of the kind in the shipped set is a lattice's own
+  spacing, Meander and Curl at 11px, Sternblume 25px between its rows and
+  Çintemani 2px, and no repeat grown along curves has one at all. Cracked Ice
+  is held to it because it is the one irregular net, so a hand edit to its data
+  is the likeliest void in the set. A threshold in pixels is not
   available, and the tempting one is wrong: the 12px acuity pitch governs the
   gap between adjacent marks, so a field of parallel lines at a 16px pitch
   measures 0.488 on the tint rule, two and a half times its floor, and still
@@ -731,8 +817,8 @@ Four controls, in this order:
 |---|---|
 | Preview | Two of the reader's own books, live |
 | Light and dark | Light, Dark, Follow system |
-| Palette | Ten tiles, each drawn in its own colours, with the attribution and any constructed member |
-| Wallpaper | None, Surprise me, then the sixteen under **William Morris** and **Decorated papers** |
+| Palette | One tile per palette, each drawn in its own colours, with the attribution and any constructed member |
+| Wallpaper | None, Surprise me, then every wallpaper under **William Morris**, **Decorated papers** and **Other traditions** |
 
 Plus the licences, on the screen that offers the things they cover.
 
@@ -819,7 +905,7 @@ picker can say the system turned it off rather than showing an off state nobody 
 
 The selector is `:root:root`, doubled. A palette block is `:root[data-theme="x"]` at
 specificity (0,2,0) and a plain `:root` is (0,1,0), so written once the rule would apply on
-Endpaper and be silently ignored on the other nine.
+Endpaper and be silently ignored on every other.
 
 ## Adding a palette
 
@@ -832,6 +918,14 @@ Endpaper and be silently ignored on the other nine.
 4. Run `bun run test tests/theme/palettes.test.ts`. It measures the contract, the ramp
    order, the glare band and the completeness of both blocks. A palette that passes is
    finished; one that does not tells you which pair failed and by how much.
+
+**A house palette takes the same steps with no upstream.** Its hue and chroma come from a
+material of the book, named in the note above its blocks; every rung is bisected to a fixed
+contrast against its own card with margin over the floor, so nothing is kept and nothing is
+corrected. Its entry has `attribution: null`, no member names, and a `labelKey` in place of
+`label`, with the name in `en.ts` and `de.ts`. It needs a `### <Name>, light` and a
+`### <Name>, dark` section under *Every correction*, each saying "No corrections", because
+the correction table test counts one per palette and mode.
 
 **Dracula** was measured and not shipped, and that is not a data change waiting to happen:
 its ramp needs eight of twelve neutrals generated, and its light member, Alucard, exists

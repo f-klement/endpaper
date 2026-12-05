@@ -39,7 +39,7 @@ be one:
   takes its query in the query string. Z39.50 is a client this app calls out
   with rather than a door into it.
 * **What a handler does with a file it legitimately took.** A cover is an image,
-  bounded by `uploads.read_image_upload`, and a restore is this instance's own
+  bounded by `uploads.read_image_upload`, and a restore is this deployment's own
   archive. Neither is re-checked here. What `backup.restore` checks is that an
   entry's bytes are an image this app serves, through the same sniff an upload
   gets; what it does **not** check is the entry's **name**, which is the
@@ -73,17 +73,19 @@ from main import app, iter_api_routes
 #: Every route that accepts a file, and what the file is.
 #:
 #: **None of them is a book**, which is the whole claim. Four take a catalogue
-#: export produced by another program, two an image, and one this instance's own
+#: export produced by another program, two an image, and one this deployment's own
 #: backup. A route added here is a decision about the published promise rather
 #: than an edit to a list.
 ROUTES_TAKING_A_FILE = {
-    ("POST", "/api/backup/restore"): "this instance's own backup archive",
+    ("POST", "/api/backup/restore"): "this deployment's own backup archive",
     ("POST", "/api/books/{book_id}/cover"): "a cover image",
+    ("POST", "/api/books/{book_id}/cover-images"): "a further image of a book, beside its cover",
     ("POST", "/api/imports/csv"): "another app's CSV export",
     ("POST", "/api/imports/marc"): "a MARCXML record set",
     ("POST", "/api/imports/marc/preview"): "a MARCXML record set",
     ("POST", "/api/imports/preview"): "another app's CSV export",
     ("POST", "/api/settings/login-image"): "the login page's background image",
+    ("POST", "/api/welcome/images"): "an image for the welcome screen, re-encoded on arrival",
 }
 
 #: The Python types that make a column a place to keep a file.

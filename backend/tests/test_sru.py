@@ -22,7 +22,7 @@ from xml.sax.saxutils import escape
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from sqlalchemy import Text, text
+from sqlalchemy import Text, event, text
 
 import marc
 import sru
@@ -31,6 +31,7 @@ from catalogue import _TEXT_CEILINGS
 from enums import ClassificationScheme, HeadingKind, LinkRelationship, TagCategory
 from models import (
     AUTHOR_LINE_MAX,
+    BOOK_COLUMNS,
     CLASSIFICATION_LABEL_MAX,
     CLASSIFICATION_NUMBER_MAX,
     DESCRIPTION_MAX,
@@ -39,9 +40,9 @@ from models import (
     ONLINE_LINK_URL_MAX_BYTES,
     Book,
     Classification,
+    Collection,
     OnlineLink,
     Tag,
-    copy_group_token,
 )
 from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK
 from schemas.public import PublicBookOut, PublicClassificationOut
@@ -58,6 +59,11 @@ MARC21 = "{http://www.loc.gov/MARC21/slim}"
 #: A reserved name from RFC 2606, so nothing here resolves and nothing here
 #: names a deployment.
 SERVER = sru.Server(host="catalogue.example", port=443, database="sru")
+
+
+def one_tag_per_book() -> float:
+    """The tag density `Cost`'s classes were measured at, for a test with no shelf."""
+    return 1.0
 
 
 def respond(db: Any, **parameters: str) -> ElementTree.Element:
@@ -133,7 +139,7 @@ def book_columns_marc_reads() -> set[str]:
         for node in ast.walk(ast.parse(Path(marc.__file__).read_text()))
         if isinstance(node, ast.Attribute)
     }
-    return read & {column.key for column in Book.__table__.columns}
+    return read & set(BOOK_COLUMNS)
 
 
 # ── The shelf every visibility test is asserted against ──────────────────────
@@ -270,6 +276,29 @@ class TestNoIndexReachesAPrivateBook:
         )
         assert diagnostic_of(response) is None
         assert shelf["private"] not in record_ids(response)
+
+    @pytest.mark.parametrize("index", sru.INDEXES, ids=lambda i: i.qualified)
+    def test_a_book_on_a_restricted_shelf_is_absent_from_every_index(self, db, admin, shelf, index):
+        """Ticket 824 phase 2: a copy on a shelf marked admins only is not
+        public, through any index. The public book is the control."""
+        archive = Collection(name="Archive", name_folded="archive", access="restricted")
+        db.add(archive)
+        db.flush()
+        hidden = Book(
+            isbn="9780000000004", added_by_user_id=admin["user"]["id"], collection_id=archive.id, **SHARED
+        )
+        hidden.tags.append(db.query(Tag).filter_by(name="windmills").one())
+        db.add(hidden)
+        db.commit()
+
+        response = respond(
+            db,
+            operation="searchRetrieve",
+            query=f'{index.qualified}="{term_for(index.field, hidden.id)}"',
+            maximumRecords="50",
+        )
+        assert diagnostic_of(response) is None
+        assert hidden.id not in record_ids(response)
 
     @pytest.mark.parametrize("index", sru.INDEXES, ids=lambda i: i.qualified)
     def test_the_trashed_book_is_absent_from_every_index(self, db, shelf, index):
@@ -491,7 +520,7 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         """
         from sqlalchemy.dialects import sqlite
 
-        compiled = sru.criteria(sru.parse(query)).compile(
+        compiled = sru.criteria(sru.parse(query), one_tag_per_book).compile(
             dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
         )
         return str(compiled).count("LIKE")
@@ -514,28 +543,28 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         """64 cheap comparisons are spendable, 65 are not."""
         assert self._comparisons(self._widest("dc.title", 8, 8)) == 64
         with pytest.raises(sru.SruError) as refused:
-            sru.criteria(sru.parse(self._widest("dc.title", 8, 8) + " or dc.title=x"))
+            sru.criteria(sru.parse(self._widest("dc.title", 8, 8) + " or dc.title=x"), one_tag_per_book)
         assert refused.value.diagnostic == sru.Diagnostic.TOO_MANY_BOOLEAN_OPERATORS
 
     def test_the_expensive_ceiling_is_an_eighth_of_it(self):
         """`dc.description` is weighted 8, so 8 comparisons spend the budget."""
         assert self._comparisons(self._widest("dc.description", 1, 8)) == 8
         with pytest.raises(sru.SruError) as refused:
-            sru.criteria(sru.parse(self._widest("dc.description", 2, 8)))
+            sru.criteria(sru.parse(self._widest("dc.description", 2, 8)), one_tag_per_book)
         assert refused.value.diagnostic == sru.Diagnostic.TOO_MANY_BOOLEAN_OPERATORS
 
     def test_the_shape_that_was_measured_at_two_seconds_is_refused(self):
         """The finding, as a test. 16 clauses of 8 words over the unbounded
         column: inside every parse bound, and 2091 to 2284 ms."""
         with pytest.raises(sru.SruError) as refused:
-            sru.criteria(sru.parse(self._widest("dc.description", 16, 8)))
+            sru.criteria(sru.parse(self._widest("dc.description", 16, 8)), one_tag_per_book)
         assert refused.value.diagnostic == sru.Diagnostic.TOO_MANY_BOOLEAN_OPERATORS
 
     def test_the_shape_the_old_bound_called_the_ceiling_is_refused_too(self):
         """384 comparisons through the three column index, 584 to 650 ms. The
         old rule permitted it and named it the worst case; it was neither."""
         with pytest.raises(sru.SruError) as refused:
-            sru.criteria(sru.parse(self._widest("cql.serverChoice", 16, 8)))
+            sru.criteria(sru.parse(self._widest("cql.serverChoice", 16, 8)), one_tag_per_book)
         assert refused.value.diagnostic == sru.Diagnostic.TOO_MANY_BOOLEAN_OPERATORS
 
     def test_the_subject_index_is_charged_as_expensive(self):
@@ -543,7 +572,7 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         type would call it cheap. It is a correlated EXISTS and measures 1067 to
         1143 ms at 64 comparisons, which is where its weight comes from."""
         with pytest.raises(sru.SruError):
-            sru.criteria(sru.parse(self._widest("dc.subject", 2, 8)))
+            sru.criteria(sru.parse(self._widest("dc.subject", 2, 8)), one_tag_per_book)
         assert self._comparisons(self._widest("dc.subject", 1, 8)) >= 0
 
     @pytest.mark.parametrize(
@@ -569,7 +598,7 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         """**The half a ceiling test always needs.** A bound that refuses real
         queries is not a tighter bound, it is a broken server, and the previous
         bound admitted all of these."""
-        assert sru.criteria(sru.parse(query)) is not None
+        assert sru.criteria(sru.parse(query), one_tag_per_book) is not None
 
     #: Every index that can actually exhaust the budget, and what one
     #: comparison through it costs.
@@ -599,7 +628,7 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         """
         charge = self.EXHAUSTING[qualified]
         with pytest.raises(sru.SruError) as refused:
-            sru.criteria(sru.parse(self._widest(qualified, 16, 8)))
+            sru.criteria(sru.parse(self._widest(qualified, 16, 8)), one_tag_per_book)
         assert refused.value.details == (
             f"{qualified}: {charge} a comparison, {sru.MAX_COMPARISON_BUDGET} a query"
         )
@@ -621,9 +650,12 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         longest = ""
         for index in sru.INDEXES:
             columns = 3 if index.field is sru.Field.ANYWHERE else 1
+            # A million tags per book, because the subject charge grows with
+            # the shelf and its digits are the one part of a message a library
+            # rather than this module decides.
+            weight = sru._subject_weight(1e6) if index.field is sru.Field.SUBJECT else index.cost.value
             details = (
-                f"{index.qualified}: {columns * index.cost.value} a comparison, "
-                f"{sru.MAX_COMPARISON_BUDGET} a query"
+                f"{index.qualified}: {columns * weight} a comparison, {sru.MAX_COMPARISON_BUDGET} a query"
             )
             assert sru._safe(details) == details, (
                 f"`{details}` is truncated by `_safe`, so a client is told what "
@@ -648,9 +680,9 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
             assert charge == columns * index.cost.value
             # And the budget really is exhausted at the count that charge implies.
             affordable = sru.MAX_COMPARISON_BUDGET // charge
-            assert sru.criteria(sru.parse(self._words(qualified, affordable))) is not None
+            assert sru.criteria(sru.parse(self._words(qualified, affordable)), one_tag_per_book) is not None
             with pytest.raises(sru.SruError):
-                sru.criteria(sru.parse(self._words(qualified, affordable + 1)))
+                sru.criteria(sru.parse(self._words(qualified, affordable + 1)), one_tag_per_book)
 
     @staticmethod
     def _words(index: str, count: int) -> str:
@@ -675,14 +707,123 @@ class TestTheCostOfTheWorstLegalQueryIsBounded:
         server accepts, twice in a row, is the whole guard.
         """
         widest = self._widest("dc.title", 8, 8)
-        assert sru.criteria(sru.parse(widest)) is not None
-        assert sru.criteria(sru.parse(widest)) is not None
+        assert sru.criteria(sru.parse(widest), one_tag_per_book) is not None
+        assert sru.criteria(sru.parse(widest), one_tag_per_book) is not None
 
     def test_the_budget_is_spent_across_the_whole_query_not_per_clause(self):
         """One budget threaded through the tree, so sixteen cheap clauses of
         four words each cannot each spend sixty four."""
         with pytest.raises(sru.SruError):
-            sru.criteria(sru.parse(self._widest("dc.title", 16, 8)))
+            sru.criteria(sru.parse(self._widest("dc.title", 16, 8)), one_tag_per_book)
+
+
+class TestTheSubjectChargeFollowsTagsPerBook:
+    """`dc.subject` is charged by the public shelf's tags per book.
+
+    Its `EXISTS` evaluates the matcher once per tag link, so a flat weight was
+    right at one tag per book and five times low at forty. The calibration is in
+    `Cost`'s docstring; what is pinned here is the shape under it.
+    """
+
+    #: Four comparisons: 32 at one tag per book, 68 at ten, against 64.
+    QUERY = 'dc.subject any "zq0 zq1 zq2 zq3"'
+
+    @staticmethod
+    def _tag(db: Any, books: list[Book], tags_each: int, prefix: str) -> None:
+        for number, book in enumerate(books):
+            book.tags.extend(
+                Tag(name=f"{prefix} {number} {n}", category=TagCategory.CUSTOM) for n in range(tags_each)
+            )
+        db.add_all(books)
+        db.commit()
+
+    @pytest.mark.parametrize(("tags_each", "refused"), [(1, False), (10, True)])
+    def test_a_query_a_lightly_tagged_shelf_affords_is_refused_on_a_heavily_tagged_one(
+        self, db, tags_each, refused
+    ):
+        """The flat weight charged 32 at either density and answered both."""
+        books = [Book(isbn=f"978000000010{n}", **SHARED) for n in range(2)]
+        self._tag(db, books, tags_each, "dense")
+        root = respond(db, operation="searchRetrieve", version="1.2", query=self.QUERY)
+        if refused:
+            assert details_of(root) == f"dc.subject: 17 a comparison, {sru.MAX_COMPARISON_BUDGET} a query"
+        else:
+            assert diagnostic_of(root) is None
+
+    def test_a_private_book_s_tags_are_not_counted(self, db):
+        """The figure reaches a client in a refusal, so it is the public shelf's."""
+        public = Book(isbn="9780000000201", **SHARED)
+        private = Book(isbn="9780000000202", is_private=True, **SHARED)
+        self._tag(db, [public], 1, "open")
+        self._tag(db, [private], 50, "hidden")
+        assert sru.public_tags_per_book(db) == 1.0
+
+    @pytest.mark.parametrize("tags_each", [1, 4])
+    def test_subject_evaluates_once_per_public_tag_link_and_title_once_per_public_book(
+        self, tmp_path, tags_each
+    ):
+        """**The ratio the charge rests on.** Counted in LIKE evaluations, which
+        unlike a duration is the same on every machine: one `dc.title`
+        comparison evaluates once per book, one `dc.subject` comparison once per
+        tag link. So each tag per book above one adds one cheap comparison's
+        work, which is `SUBJECT_CHARGE_PER_TAG`. A rewrite of the subject SQL
+        that changes how often the matcher runs fails here, and the wall clock
+        calibration in `Cost` is then out of date too. The cost of one
+        evaluation is that calibration and is not pinned.
+
+        A heavily tagged private book and a trashed one sit on the shelf because
+        the charge is the public shelf's mean: a plan scanning their links would
+        cost more than it charges."""
+        from datetime import UTC, datetime
+
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+
+        from database import Base
+        from shelf import Shelf
+
+        engine = create_engine(f"sqlite:///{tmp_path / 'likes.db'}")
+        evaluations = 0
+
+        def counting_like(*_: object) -> bool:
+            nonlocal evaluations
+            evaluations += 1
+            return False
+
+        @event.listens_for(engine, "connect")
+        def _count(connection: sqlite3.Connection, _: object) -> None:
+            connection.create_function("like", 3, counting_like)
+
+        # After the listener, so the pooled connection the build opens counts too.
+        Base.metadata.create_all(engine)
+        books = 5
+        with Session(engine) as session:
+            shelf = [Book(isbn=f"97800000003{n:02d}", **SHARED) for n in range(books)]
+            self._tag(session, shelf, tags_each, "counted")
+            hidden = [
+                Book(isbn="9780000000390", is_private=True, **SHARED),
+                Book(isbn="9780000000391", deleted_at=datetime.now(UTC).replace(tzinfo=None), **SHARED),
+            ]
+            self._tag(session, hidden, 50, "hidden")
+
+            def evaluations_of(query: str) -> int:
+                nonlocal evaluations
+                evaluations = 0
+                predicate = sru.criteria(sru.parse(query), one_tag_per_book)
+                Shelf.seen_by_the_public(session).where(predicate).count()
+                return evaluations
+
+            title = evaluations_of('dc.title="zq"')
+            subject = evaluations_of('dc.subject="zq"')
+        engine.dispose()
+
+        assert title == books
+        assert subject == books * tags_each
+        assert (subject - title) / title == sru.SUBJECT_CHARGE_PER_TAG * (tags_each - 1)
+
+    def test_the_charge_rises_by_the_calibrated_figure_per_tag(self):
+        """The class at one tag, then `SUBJECT_CHARGE_PER_TAG` a tag, rounded up."""
+        assert [sru._subject_weight(tags) for tags in (0, 1, 1.1, 10, 40)] == [8, 8, 9, 17, 47]
 
 
 class TestTheCostOfTheWidestLegalResponseIsBounded:
@@ -744,10 +885,9 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
     **Widest means widest, and two things a client may legitimately post were
     missing from an earlier version of this fixture.** A heading carries a
     declared kind, which moves `$2` from `gnd` to `gnd-content`, eight bytes on
-    each of eight headings. And `uq_books_isbn_single_copy` is **partial** on
-    `copy_group IS NULL`, so a page of rows a member has declared to be copies
-    of one title holds fifty identical ISBNs at the declared maximum and needs
-    no serial there at all. Measured, the two are worth 3,600 bytes a page, and
+    each of eight headings. And no index makes the ISBN unique, since the
+    instances a split left share one, so a page holds fifty identical ISBNs at
+    the declared maximum and needs no serial there at all. Measured, the two are worth 3,600 bytes a page, and
     without them this class pinned a figure and `docs/security.md` published it
     as the widest a write can produce when it was not.
 
@@ -926,7 +1066,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
         """
         return {
             column.key
-            for column in Book.__table__.columns
+            for column in BOOK_COLUMNS.values()
             if getattr(column.type, "length", None) or isinstance(column.type, Text)
         }
 
@@ -1005,7 +1145,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
         """Digits enough to tell `count` things apart."""
         return len(str(count - 1))
 
-    def widest_book(self, fill: str, credits: int, group: str, links: bool = True) -> Book:
+    def widest_book(self, fill: str, credits: int, links: bool = True) -> Book:
         """Every column a fill can widen at its write bound, and `credits` names.
 
         **Two values for `credits`, and a third is refused rather than
@@ -1013,10 +1153,9 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
         three times is six characters, so a fixture asked for three credits
         would quietly measure a narrow record while reading as a wide one.
 
-        **`group` is what lets the ISBN be at its declared maximum.** The
-        uniqueness on that column is partial on `copy_group IS NULL`, so a page
-        of declared copies needs no serial in it. The classification numbers
-        still do, and that uniqueness is total.
+        **The ISBN is at its declared maximum on every row**, since no index
+        makes it unique: the add door is its rule. The classification numbers
+        still need a serial, and that uniqueness is total.
         """
         if credits not in (1, self.MOST_CREDITS):
             raise ValueError(
@@ -1038,7 +1177,6 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
             year=1974,
             page_count=412,
             series_index=1.0,
-            copy_group=group,
             **values,
         )
         tag = self.serial_width(MAX_CLASSIFICATIONS_PER_BOOK)
@@ -1099,8 +1237,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
 
     def page_bytes(self, db: Any, admin: dict, fill: str, credits: int = 1, links: bool = True) -> int:
         self.empty_the_shelf(db)
-        group = copy_group_token()
-        books = [self.widest_book(fill, credits, group, links) for _ in range(sru.MAX_RECORDS)]
+        books = [self.widest_book(fill, credits, links) for _ in range(sru.MAX_RECORDS)]
         for book in books:
             book.added_by_user_id = admin["user"]["id"]
         db.add_all(books)
@@ -1193,7 +1330,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
         # byte pin would redden without naming why, and the tag arm would not
         # move at all, since the tag is unchanged. Stated rather than armed,
         # which is this class's standard for a blind spot.
-        record = marc.record_element(self.widest_book("&", self.MOST_CREDITS, "copies"))
+        record = marc.record_element(self.widest_book("&", self.MOST_CREDITS))
         rendered_code = next(
             (
                 subfield.text or ""
@@ -1262,7 +1399,7 @@ class TestTheCostOfTheWidestLegalResponseIsBounded:
         the measurement. For `classifications`, the one relation the fixture
         populates, a field is named.
         """
-        record = marc.record_element(self.widest_book("&", self.MOST_CREDITS, "copies"))
+        record = marc.record_element(self.widest_book("&", self.MOST_CREDITS))
         # The walrus is what narrows `Element.get` from `str | None` for the
         # type checker; a truthiness filter in the comprehension does not.
         tags = {tag for field in record if (tag := field.get("tag")) is not None}
@@ -1877,7 +2014,8 @@ class TestEveryIndexSearchesOnlyAPublishedColumn:
     intact. A `dc.subject` pointed at the shelf mark is exactly the shape a
     cataloguer would ask for.
 
-    Scoped to `books` columns. A column on `tags` is a different question and
+    Scoped to a Book's columns, on `books` and on its row of `instances`, which
+    holds the description. A column on `tags` is a different question and
     `PublicBookOut.tags` answers it.
 
     **The blind spot that follows is wider than "another table is not checked",
@@ -1890,15 +2028,18 @@ class TestEveryIndexSearchesOnlyAPublishedColumn:
 
     @staticmethod
     def _columns(index: sru.Index) -> set[str]:
-        """The `books` columns one index compares against, off the compiled SQL."""
+        """The Book columns one index compares against, off the compiled SQL.
+
+        `instances` as well as `books`: read off `books` alone, an index over
+        the description renders no column at all and passes the rule below."""
         import re
 
         from sqlalchemy.dialects import sqlite
 
         term = "1990" if index.field in (sru.Field.DATE, sru.Field.RECORD_ID) else "x"
-        clause = sru.criteria(sru.parse(f'{index.qualified}="{term}"'))
+        clause = sru.criteria(sru.parse(f'{index.qualified}="{term}"'), one_tag_per_book)
         rendered = str(clause.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
-        return set(re.findall(r"books\.(\w+)", rendered))
+        return set(re.findall(r"\b(?:books|instances)\.(\w+)", rendered))
 
     def test_the_rule_can_read_the_columns_at_all(self):
         """Without this the rule below passes on an empty set, which is what a
@@ -1952,7 +2093,7 @@ class TestTheRecordCarriesNoColumnThePublicPayloadWithholds:
     the record, and looks for it in the bytes.
 
     **One table, named because both arms here are green and blind past it.**
-    The population is `Book.__table__.columns` against `PublicBookOut`, so a
+    The population is `models.BOOK_COLUMNS` against `PublicBookOut`, so a
     `classifications` column measured against `PublicClassificationOut` is
     outside both of them and neither says anything about it. That boundary is
     `TestTheRecordCarriesNoClassificationColumnThePublicPayloadWithholds` below,
@@ -1977,9 +2118,7 @@ class TestTheRecordCarriesNoColumnThePublicPayloadWithholds:
 
     @staticmethod
     def _withheld() -> set[str]:
-        return {
-            column.key for column in Book.__table__.columns if column.key not in PublicBookOut.model_fields
-        }
+        return {name for name in BOOK_COLUMNS if name not in PublicBookOut.model_fields}
 
     def test_there_are_withheld_columns_to_check(self):
         """Without this the whole class passes on a Book with nothing private
@@ -2038,7 +2177,7 @@ class TestTheRecordCarriesNoClassificationColumnThePublicPayloadWithholds:
 
     **The class above is green and stays green while being blind to this**, and
     that is the whole reason this exists rather than a sentence. Its population
-    is `Book.__table__.columns` measured against `PublicBookOut`; a heading's
+    is `models.BOOK_COLUMNS` measured against `PublicBookOut`; a heading's
     scheme, number, caption and kind are `classifications` columns measured
     against `PublicClassificationOut`. Neither arm up there looks at this
     boundary, so neither is evidence about it, and the record now carries more
@@ -2075,7 +2214,7 @@ class TestTheRecordCarriesNoClassificationColumnThePublicPayloadWithholds:
         )
         book.classifications.append(heading)
         # **Set after the constructor and after the append, both deliberately.**
-        # `Classification._file_the_number` derives `sort_key` on every ORM write
+        # `models._file_the_numbers` derives `sort_key` on every ORM write
         # of `scheme` or `number`, so a sentinel passed to the constructor is
         # overwritten by the derivation and the arm would assert nothing about
         # that column. A transient row, never added to a session, so no type
@@ -2237,7 +2376,7 @@ class TestARecordSaysWhatEachHeadingWasAsserting:
         """One public book whose GND row the record marked as a carrier.
 
         A real `Classification` rather than a stand-in, because the kind reaches
-        the writer off a stored row and `Classification._file_the_number`
+        the writer off a stored row and `models._file_the_numbers`
         derives the sort key that the column's NOT NULL demands.
         """
         book = Book(isbn="9780000000004", added_by_user_id=admin["user"]["id"], **SHARED)

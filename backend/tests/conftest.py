@@ -9,6 +9,7 @@ import in the test suite.
 
 import atexit
 import contextlib
+import dataclasses
 import datetime as dt
 import logging
 import os
@@ -325,13 +326,16 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import event, text  # noqa: E402
 
 import accounts  # noqa: E402
+import classification_schemes  # noqa: E402
 import covers  # noqa: E402
+import fetch  # noqa: E402
+import lcp  # noqa: E402
 import main  # noqa: E402
 import metadata  # noqa: E402
 import ratelimit  # noqa: E402
 import z3950  # noqa: E402
 from database import Base, SessionLocal, engine  # noqa: E402
-from models import User  # noqa: E402
+from models import CatalogueTarget, User  # noqa: E402
 from tests import sqlite_only  # noqa: E402
 from tests.helpers import cover_resolver  # noqa: E402
 
@@ -922,6 +926,11 @@ def _empty_and_reseed() -> None:
                 for key, name, category in main.PREDEFINED_TAGS
             ],
         )
+        # The built in schemes, which a migration seeded and nothing may
+        # delete: every heading a test writes quotes one of them.
+        connection.execute(
+            Base.metadata.tables["classification_schemes"].insert(), classification_schemes.seed_rows()
+        )
 
 
 def forget_any_encryption_key() -> None:
@@ -1382,6 +1391,50 @@ def refuse_unsupplied_z3950(request: pytest.FixtureRequest) -> Iterator[None]:
         z3950._default_client = _SHIPPED_Z3950_CLIENT
 
 
+async def _no_lcp_lookup(host: str, port: int) -> tuple[str, ...]:
+    """`lcp.HttpTransport`'s resolver for the suite: refuses every name, loudly."""
+    raise AssertionError(
+        f"the suite looks up no LCP server, {host}; replay the exchange or address a literal"
+    )
+
+
+#: The send the class ships, kept so the fixture below restores it whatever a
+#: test's own patch left behind.
+_SHIPPED_LCP_SEND = lcp.HttpTransport.send
+
+
+async def _send_without_lookups(self: lcp.HttpTransport, request: lcp.Request) -> lcp.Reply:
+    """The shipped send, on the suite's resolver where the transport has the system's."""
+    if self.resolver is fetch.system_resolver:
+        self = dataclasses.replace(self, resolver=_no_lcp_lookup)
+    return await _SHIPPED_LCP_SEND(self, request)
+
+
+@pytest.fixture(autouse=True)
+def refuse_lcp_lookups() -> Iterator[None]:
+    """No test looks up an LCP server's name unless it supplies the resolver.
+
+    `lcp.HttpTransport` goes through `fetch.pinned_client`, which resolves the
+    name itself, and `refuse_unmocked_network` sees requests, not lookups. So a
+    linking test that forgot its recorded exchanges would ask DNS for
+    `lcp.test` and answer a quiet 502. Here the lookup raises
+    `AssertionError`, which no handler catches, so a forgotten replay is a red
+    test. An address literal reaches no resolver and is unaffected, which is
+    how `tests/test_lcp.py` tests the transport, and so is a transport given
+    its own resolver.
+
+    **On `send` rather than the `resolver` default**: the class is a slotted
+    dataclass, whose default is bound into `__init__` and not read from the
+    class. Set and restored by hand, for the reason
+    `cover_hosts_resolve_to_fixtures` gives.
+    """
+    lcp.HttpTransport.send = _send_without_lookups  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        lcp.HttpTransport.send = _SHIPPED_LCP_SEND  # type: ignore[method-assign]
+
+
 @pytest.fixture(autouse=True)
 def reset_cover_counts() -> None:
     """Cover outcome tallies are process-global, so a test asserting on them
@@ -1546,6 +1599,35 @@ def make_book(client: TestClient):
         return res.json()
 
     return _make
+
+
+@pytest.fixture
+def typed_catalogue(db) -> str:
+    """A typed catalogue row, written past `added.add`'s address checks; its key."""
+    db.add(
+        CatalogueTarget(
+            source="added_0123abcd",
+            rank=100,
+            transport="sru",
+            base_url="https://catalogue.example/sru",
+            reader="marc_plain",
+            answers_lookup=True,
+            answers_search=False,
+            metered=False,
+            needs_key=False,
+            sru_version="1.2",
+            query_parameter="query",
+            record_schema="marcxml",
+            isbn_index="bath.isbn",
+            lookup_records=1,
+            timeout_seconds=5.0,
+            is_seeded=False,
+            label="A regional catalogue",
+            added_at=dt.datetime(2026, 11, 25),
+        )
+    )
+    db.commit()
+    return "added_0123abcd"
 
 
 @pytest.fixture

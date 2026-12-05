@@ -925,7 +925,7 @@ class TestTheBoundsAreStatedInOnePlace:
         assert opds.MAX_PAGES * self.CALIBRE_WEB_PAGE > opds.MAX_ENTRIES
 
     @respx.mock
-    async def test_one_page_cannot_spend_the_whole_sync_deadline(self):
+    async def test_one_page_cannot_spend_the_whole_sync_deadline(self, monkeypatch):
         """The per request bound the module's own table claims.
 
         `fetch.get` treats a supplied deadline as the whole budget, so passing
@@ -934,24 +934,20 @@ class TestTheBoundsAreStatedInOnePlace:
         actually hands down rather than on a duration, which would be a timing
         test on a shared node.
         """
-        seen: list[float] = []
+        handed: list[float] = []
+        real = fetch.get
 
-        async def record(request):
-            seen.append(time.monotonic())
-            return httpx.Response(200, text=_feed(_book("One")))
+        async def spy(*args, **kwargs):
+            handed.append(kwargs["deadline"] - time.monotonic())
+            return await real(*args, **kwargs)
 
-        respx.get(BASE).mock(side_effect=record)
-        started = time.monotonic()
+        monkeypatch.setattr(fetch, "get", spy)
+        respx.get(BASE).mock(return_value=httpx.Response(200, text=_feed(_book("One"))))
 
         await opds.holdings(BASE, deadline_seconds=10_000)
 
-        # The walk asked for `min(ends, now + TIMEOUT_SECONDS)`, so the budget
-        # for this one page is bounded by the per request limit however large
-        # the sync budget is. Re-derived here from the two constants rather than
-        # read off the call.
-        assert fetch.TIMEOUT_SECONDS < 10_000
-        assert seen
-        assert seen[0] - started < fetch.TIMEOUT_SECONDS
+        assert handed
+        assert all(left <= fetch.TIMEOUT_SECONDS for left in handed), handed
 
     @respx.mock
     async def test_a_refusal_never_names_the_address(self):
@@ -1000,8 +996,8 @@ class TestAnAddressIsResolvedAndPinned:
     """The control the OPDS link local ticket was waiting on, at this door.
 
     **Every other test in this file points at a literal address, which no
-    resolver ever sees**, so swapping `fetch.pinned_client` back to
-    `fetch.catalogue_client` in `holdings` would leave all of them green. These
+    resolver ever sees**, so swapping `fetch.pinned_client` for the
+    shipped door, `fetch.admit(fetch.Door.SHIPPED)`, in `holdings` would leave all of them green. These
     are the ones that go red, and they are why `holdings` takes a `resolver`.
 
     **respx matches the URL after the pin, not before it.** Its default mocker

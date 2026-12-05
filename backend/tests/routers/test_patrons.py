@@ -1,0 +1,1804 @@
+"""Tests for routers/patrons.py: the admin's patron register, and the member's
+two doors at the desk, the search and the registration."""
+
+import logging
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+import accession
+import labels
+import mailer
+import settings_store
+from database import Base
+from dependencies import NUL_REFUSED
+from enums import FeeKind, HoldSource, HoldState, PickupSource, PickupState, SettingKey
+from models import (
+    Book,
+    BorrowerYear,
+    Fee,
+    Hold,
+    Loan,
+    LoanRequest,
+    Patron,
+    PatronAccount,
+    PatronCode,
+    PatronSession,
+    Pickup,
+    User,
+    WithdrawnCardNumber,
+)
+from ratelimit import LABEL_LIMIT, LABEL_PLAN_LIMIT, label_limiter, label_plan_limiter
+from schemas.patron_record import LEFT_OUT, PatronExportOut
+from tests.helpers import proxy_headers
+
+URL = "/api/patrons"
+SEARCH = f"{URL}/search"
+PAT = {
+    "card_number": "C1",
+    "surname": "Lee",
+    "given_names": "Pat",
+    "email": "pat@example.org",
+    "city": "Graz",
+}
+CARDS = f"{URL}/cards"
+CARD_STOCK = "ID-1, A4"
+CARD_JOB = {"patron_ids": [1], "stock": CARD_STOCK}
+
+#: Every route the router serves, with a body each would accept.
+ROUTES = [
+    ("post", SEARCH, {"q": "pat"}),
+    ("post", f"{CARDS}/plan", CARD_JOB),
+    ("post", f"{CARDS}/pdf", CARD_JOB),
+    ("post", URL, PAT),
+    ("get", f"{URL}/1", None),
+    ("patch", f"{URL}/1", {"surname": "Roe"}),
+    ("post", f"{URL}/1/card", None),
+    ("post", f"{URL}/1/invite", {"delivery": "slip"}),
+    ("post", f"{URL}/1/reset", {"delivery": "slip"}),
+    ("delete", f"{URL}/1/account", None),
+    ("delete", f"{URL}/1", None),
+]
+
+
+def _call(client, method: str, url: str, body, headers=None):
+    kwargs = {"headers": headers or {}}
+    if body is not None:
+        kwargs["json"] = body
+    return getattr(client, method)(url, **kwargs)
+
+
+def _register(client, admin, **overrides) -> dict:
+    res = client.post(URL, json=PAT | overrides, headers=admin["headers"])
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+class TestOnlyAnAdminReachesIt:
+    @pytest.mark.parametrize(("method", "url", "body"), ROUTES)
+    def test_no_session_is_a_401(self, client, admin, method, url, body):
+        _register(client, admin)
+        assert _call(client, method, url, body).status_code == 401
+
+    @pytest.mark.parametrize(("method", "url", "body"), ROUTES)
+    def test_a_member_is_a_403(self, client, admin, member, method, url, body):
+        _register(client, admin)
+        assert _call(client, method, url, body, member["headers"]).status_code == 403
+
+    def test_a_member_learns_nothing_about_an_id_that_does_not_exist(self, client, member):
+        """403 before the lookup, so a missing id answers what an existing one does."""
+        assert client.get(f"{URL}/999", headers=member["headers"]).status_code == 403
+
+    def test_every_route_on_the_router_is_in_the_table_above(self):
+        """This module's router alone: the ledger's routes share its prefix
+        and are pinned by `tests/routers/test_fees.py`'s own table."""
+        from main import iter_api_routes
+        from routers.patrons import router
+
+        served = {
+            (method.lower(), route.path)
+            for route in iter_api_routes(router.routes)
+            for method in route.methods or ()
+        }
+        assert served == {
+            ("post", SEARCH),
+            ("post", f"{CARDS}/plan"),
+            ("post", f"{CARDS}/pdf"),
+            ("post", URL),
+            ("get", f"{URL}/{{patron_id}}"),
+            ("patch", f"{URL}/{{patron_id}}"),
+            ("post", f"{URL}/{{patron_id}}/card"),
+            ("delete", f"{URL}/{{patron_id}}"),
+            ("post", f"{URL}/{{patron_id}}/invite"),
+            ("post", f"{URL}/{{patron_id}}/reset"),
+            ("delete", f"{URL}/{{patron_id}}/account"),
+        }
+
+
+class TestTheRecord:
+    def test_an_admin_registers_and_reads_one(self, client, admin):
+        created = _register(client, admin)
+
+        read = client.get(f"{URL}/{created['id']}", headers=admin["headers"]).json()
+
+        assert read == created
+        assert {key: read[key] for key in PAT} == PAT
+
+    def test_a_card_number_another_patron_carries_is_a_409(self, client, admin):
+        _register(client, admin)
+
+        res = client.post(URL, json=PAT | {"surname": "Roe", "given_names": "Sam"}, headers=admin["headers"])
+
+        assert res.status_code == 409
+
+    def test_a_padded_card_number_is_the_same_card(self, client, admin):
+        _register(client, admin)
+
+        assert (
+            client.post(URL, json=PAT | {"card_number": " C1 "}, headers=admin["headers"]).status_code == 409
+        )
+
+    def test_a_card_number_with_a_space_inside_is_a_422(self, client, admin):
+        assert (
+            client.post(URL, json=PAT | {"card_number": "C 1"}, headers=admin["headers"]).status_code == 422
+        )
+
+    def test_a_blank_surname_is_a_422(self, client, admin):
+        assert client.post(URL, json=PAT | {"surname": "   "}, headers=admin["headers"]).status_code == 422
+
+    def test_no_given_names_is_a_patron_known_by_one_name(self, client, admin):
+        created = _register(client, admin, given_names="  ")
+
+        assert (created["surname"], created["given_names"]) == ("Lee", None)
+
+    def test_an_edit_changes_what_it_sends_and_clears_a_null(self, client, admin):
+        created = _register(client, admin)
+
+        res = client.patch(
+            f"{URL}/{created['id']}", json={"surname": "Roe", "city": None}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 200
+        assert (res.json()["surname"], res.json()["city"], res.json()["email"]) == (
+            "Roe",
+            None,
+            PAT["email"],
+        )
+
+    def test_an_edit_may_not_clear_the_surname(self, client, admin):
+        created = _register(client, admin)
+
+        res = client.patch(f"{URL}/{created['id']}", json={"surname": None}, headers=admin["headers"])
+
+        assert res.status_code == 422
+
+    def test_an_edit_may_clear_the_given_names(self, client, admin):
+        created = _register(client, admin)
+
+        res = client.patch(f"{URL}/{created['id']}", json={"given_names": None}, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["given_names"]) == (200, None)
+
+    def test_an_edit_to_another_patrons_card_number_is_a_409(self, client, admin):
+        _register(client, admin)
+        second = _register(client, admin, card_number="C2")
+
+        res = client.patch(f"{URL}/{second['id']}", json={"card_number": "C1"}, headers=admin["headers"])
+
+        assert res.status_code == 409
+
+    def test_a_card_number_is_stored_upper_cased(self, client, admin):
+        assert _register(client, admin, card_number="ab-12")["card_number"] == "AB-12"
+
+    def test_a_card_number_in_another_case_is_the_same_card(self, client, admin):
+        _register(client, admin)
+
+        assert client.post(URL, json=PAT | {"card_number": "c1"}, headers=admin["headers"]).status_code == 409
+
+    def test_an_edit_upper_cases_the_card_number_too(self, client, admin):
+        created = _register(client, admin)
+
+        res = client.patch(f"{URL}/{created['id']}", json={"card_number": "c9"}, headers=admin["headers"])
+
+        assert res.json()["card_number"] == "C9"
+
+    def test_an_unknown_id_is_a_404_to_an_admin(self, client, admin):
+        assert client.get(f"{URL}/999", headers=admin["headers"]).status_code == 404
+
+
+class TestTheCard:
+    def test_a_patron_registered_without_a_number_is_issued_a_card(self, client, admin):
+        body = {key: value for key, value in PAT.items() if key != "card_number"}
+        res = client.post(URL, json=body, headers=admin["headers"])
+
+        assert res.status_code == 201, res.text
+        assert accession.classify(res.json()["card_number"]) == "card"
+
+    def test_replacing_a_card_issues_a_new_number_and_withdraws_the_old(self, client, db, admin):
+        created = _register(client, admin)
+
+        res = client.post(f"{URL}/{created['id']}/card", headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert accession.classify(res.json()["card_number"]) == "card"
+        assert db.get(WithdrawnCardNumber, "C1") is not None
+
+    def test_a_replaced_card_keeps_the_books_its_patron_has_out(self, client, admin, make_book):
+        created = _register(client, admin)
+        book = make_book(admin["headers"])
+        _lend(client, admin, book["id"], created["id"])
+
+        res = client.post(f"{URL}/{created['id']}/card", headers=admin["headers"])
+
+        assert [loan["book_id"] for loan in res.json()["open_loans"]] == [book["id"]]
+
+    def test_a_withdrawn_number_typed_onto_a_new_patron_is_a_409(self, client, admin):
+        created = _register(client, admin)
+        client.post(f"{URL}/{created['id']}/card", headers=admin["headers"])
+
+        res = client.post(URL, json=PAT | {"surname": "Roe", "given_names": "Sam"}, headers=admin["headers"])
+
+        assert res.status_code == 409
+
+    def test_an_edit_to_a_new_number_withdraws_the_old_one(self, client, admin):
+        created = _register(client, admin)
+        client.patch(f"{URL}/{created['id']}", json={"card_number": "C2"}, headers=admin["headers"])
+
+        res = client.post(URL, json=PAT | {"surname": "Roe", "given_names": "Sam"}, headers=admin["headers"])
+
+        assert res.status_code == 409
+
+    def test_an_edit_sending_the_patrons_own_number_withdraws_nothing(self, client, db, admin):
+        created = _register(client, admin)
+
+        res = client.patch(
+            f"{URL}/{created['id']}", json={"card_number": "C1", "surname": "Roe"}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, db.get(WithdrawnCardNumber, "C1")) == (200, None)
+
+    @pytest.mark.parametrize("number", [accession.mint(7), "9780306406157"])
+    def test_a_typed_number_that_reads_as_a_copy_or_an_isbn_is_refused_at_registration(
+        self, client, admin, number
+    ):
+        res = client.post(URL, json=PAT | {"card_number": number}, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "card_copy_shaped")
+
+    @pytest.mark.parametrize("number", [accession.mint(7), "9780306406157"])
+    def test_an_edit_to_a_number_that_reads_as_a_copy_or_an_isbn_is_refused(self, client, admin, number):
+        created = _register(client, admin)
+
+        res = client.patch(f"{URL}/{created['id']}", json={"card_number": number}, headers=admin["headers"])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "card_copy_shaped")
+
+    def test_a_patron_already_carrying_a_copy_shaped_number_can_still_be_renamed(self, client, db, admin):
+        """A number typed before the rule stays editable around: only a change of number is asked."""
+        patron = Patron(card_number=accession.mint(7), surname="Pat Lee")
+        db.add(patron)
+        db.commit()
+
+        res = client.patch(
+            f"{URL}/{patron.id}",
+            json={"card_number": accession.mint(7), "surname": "Roe"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+
+    def test_replacing_the_card_of_an_unknown_id_is_a_404(self, client, admin):
+        assert client.post(f"{URL}/999/card", headers=admin["headers"]).status_code == 404
+
+
+#: Slots on `CARD_STOCK`: two cards across, five down.
+CARD_SLOTS = 10
+
+
+@pytest.fixture
+def named(db) -> None:
+    """A library with a name, which every card prints."""
+    settings_store.set_value(db, SettingKey.LIBRARY_NAME, "Graz Town Library")
+
+
+def _cards(client, admin, door: str, patron_ids: list[int], **overrides):
+    body = {"patron_ids": patron_ids, "stock": CARD_STOCK} | overrides
+    return client.post(f"{CARDS}/{door}", json=body, headers=admin["headers"])
+
+
+def _issued(client, admin, **overrides) -> dict:
+    """A patron carrying an issued card number, as one registered at the desk does."""
+    return _register(client, admin, card_number=None, **overrides)
+
+
+def _page_count(document: bytes) -> int:
+    found = re.search(rb"/Count (\d+)", document)
+    assert found is not None
+    return int(found.group(1))
+
+
+@pytest.fixture
+def lines(monkeypatch) -> list[str | None]:
+    """Each card's valid until line, as the doors hand it to the layout."""
+    seen: list[str | None] = []
+    layout = labels.layout_cards
+
+    def recording(cards, *args, **kwargs):
+        cards = list(cards)
+        seen.extend(card.valid_until for card in cards)
+        return layout(cards, *args, **kwargs)
+
+    monkeypatch.setattr(labels, "layout_cards", recording)
+    return seen
+
+
+class TestTheCardDoors:
+    def test_both_doors_place_the_same_sheets(self, client, admin, named):
+        """A start in the last slot pushes the second card onto a second sheet."""
+        ids = [_issued(client, admin, surname=name, given_names=None)["id"] for name in ("Ada", "Bo")]
+
+        planned = _cards(client, admin, "plan", ids, start_at=CARD_SLOTS - 1).json()
+        printed = _cards(client, admin, "pdf", ids, start_at=CARD_SLOTS - 1)
+
+        assert planned["pages"] == _page_count(printed.content) == 2
+        assert printed.headers["content-type"] == "application/pdf"
+        assert printed.headers["content-disposition"].startswith('attachment; filename="endpaper-cards-')
+
+    def test_a_planned_card_lends_to_its_patron_at_the_desk(self, client, admin, named, make_book, db):
+        """The round trip: what the bars encode is what the desk lends on."""
+        patron = _issued(client, admin)
+        book = make_book(admin["headers"])
+
+        [card] = _cards(client, admin, "plan", [patron["id"]]).json()["cards"]
+        res = client.post(
+            "/api/loans/desk/checkout",
+            json={"book_id": book["id"], "card_number": card["barcode"]},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        assert db.query(Loan).filter(Loan.book_id == book["id"]).one().loaned_to_patron_id == patron["id"]
+
+    def test_an_id_naming_nobody_is_counted_skipped(self, client, admin, named):
+        patron = _issued(client, admin)
+
+        planned = _cards(client, admin, "plan", [patron["id"], 999]).json()
+
+        assert (planned["printable"], planned["skipped"]) == (1, 1)
+        assert [card["patron_id"] for card in planned["cards"]] == [patron["id"]]
+
+    def test_a_refused_card_names_its_patron_and_the_reason(self, client, admin, named):
+        """DejaVu Sans draws no Han characters, so the card cannot be printed."""
+        patron = _issued(client, admin, surname="李小龍", given_names=None)
+
+        planned = _cards(client, admin, "plan", [patron["id"]]).json()
+
+        assert planned["refused"] == [{"patron_id": patron["id"], "name": "李小龍", "reason": "cannot_draw"}]
+
+    def test_a_job_with_no_card_to_place_is_a_409_rather_than_a_blank_pdf(self, client, admin, named):
+        assert _cards(client, admin, "pdf", [999]).status_code == 409
+
+    @pytest.mark.parametrize("door", ["plan", "pdf"])
+    def test_a_library_with_no_name_is_a_409_naming_the_setting(self, client, admin, door):
+        patron = _issued(client, admin)
+
+        res = _cards(client, admin, door, [patron["id"]])
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "library_name_missing")
+
+    @pytest.mark.parametrize(
+        ("door", "limiter", "limit"),
+        [("plan", label_plan_limiter, LABEL_PLAN_LIMIT), ("pdf", label_limiter, LABEL_LIMIT)],
+    )
+    def test_each_door_is_rationed_on_its_label_counter(self, client, admin, named, door, limiter, limit):
+        for _ in range(limit.max_attempts):
+            limiter.check("admin")
+
+        assert _cards(client, admin, door, [1]).status_code == 429
+
+    def test_a_card_prints_the_caption_and_the_end_date_while_the_setting_is_on(
+        self, client, admin, named, db, lines
+    ):
+        settings_store.set_value(db, SettingKey.CARD_SHOWS_VALID_UNTIL, "true")
+        patron = _issued(client, admin, expires_on="2027-12-31")
+
+        _cards(client, admin, "plan", [patron["id"]], valid_until_caption="Valid until")
+
+        assert lines == ["Valid until 2027-12-31"]
+
+    def test_a_card_prints_no_end_date_while_the_setting_is_off(self, client, admin, named, lines):
+        patron = _issued(client, admin, expires_on="2027-12-31")
+
+        _cards(client, admin, "plan", [patron["id"]], valid_until_caption="Valid until")
+
+        assert lines == [None]
+
+    def test_a_card_with_no_registration_end_prints_no_line_while_the_setting_is_on(
+        self, client, admin, named, db, lines
+    ):
+        settings_store.set_value(db, SettingKey.CARD_SHOWS_VALID_UNTIL, "true")
+        patron = _issued(client, admin)
+
+        _cards(client, admin, "plan", [patron["id"]], valid_until_caption="Valid until")
+
+        assert lines == [None]
+
+    def test_an_empty_caption_prints_the_end_date_alone(self, client, admin, named, db, lines):
+        settings_store.set_value(db, SettingKey.CARD_SHOWS_VALID_UNTIL, "true")
+        patron = _issued(client, admin, expires_on="2027-12-31")
+
+        _cards(client, admin, "plan", [patron["id"]], valid_until_caption="")
+
+        assert lines == ["2027-12-31"]
+
+    def test_a_caption_too_wide_for_the_card_refuses_it(self, client, admin, named, db):
+        """Forty of the widest letter overrun an ID-1 card even at the smallest type."""
+        settings_store.set_value(db, SettingKey.CARD_SHOWS_VALID_UNTIL, "true")
+        patron = _issued(client, admin, surname="Ada", given_names=None, expires_on="2027-12-31")
+
+        planned = _cards(client, admin, "plan", [patron["id"]], valid_until_caption="W" * 40).json()
+
+        assert planned["refused"] == [{"patron_id": patron["id"], "name": "Ada", "reason": "does_not_fit"}]
+
+
+def _search(client, admin, body: dict):
+    return client.post(SEARCH, json=body, headers=admin["headers"])
+
+
+class TestSearch:
+    @pytest.mark.parametrize(
+        ("field", "term"),
+        [("surname", "lee"), ("given_names", "pat"), ("email", "pat@example"), ("card_number", "c1")],
+    )
+    def test_it_finds_by_each_matched_column(self, client, admin, field, term):
+        """One field matched against four columns, each of which alone finds the patron."""
+        created = _register(client, admin)
+        _register(client, admin, card_number="Z9", surname="Ode", given_names="Kim", email="kim@example.org")
+
+        res = _search(client, admin, {"q": term})
+
+        assert [row[field] for row in res.json()] == [created[field]]
+
+    def test_a_term_is_required(self, client, admin):
+        assert _search(client, admin, {}).status_code == 422
+
+    def test_an_empty_term_is_refused_rather_than_matching_everybody(self, client, admin):
+        _register(client, admin)
+
+        assert _search(client, admin, {"q": ""}).status_code == 422
+
+    @pytest.mark.parametrize(
+        "term",
+        ["   ", "\x1c", "\x1f\x1e", "\x07 \x1b", "\u0301", "\u00b4", ","],
+        ids=[
+            "spaces",
+            "one_separator",
+            "two_separators",
+            "bell_and_escape",
+            "a_mark_alone",
+            "spacing_acute",
+            "comma",
+        ],
+    )
+    def test_a_term_blank_once_cleaned_is_refused_rather_than_matching_everybody(self, client, admin, term):
+        """`\\x1c` to `\\x1f` are whitespace no pattern's `\\s` names; a bell or an escape is removed.
+
+        A combining mark folds to nothing, the spacing acute to a space and a
+        mark, and a comma leaves both names empty.
+        """
+        _register(client, admin)
+
+        res = _search(client, admin, {"q": term})
+
+        assert res.status_code == 422
+        assert isinstance(res.json()["detail"], list), "a 422 carries the array the schema declares"
+
+    @pytest.mark.parametrize("term", ["P\x07at", "\x1bPat"], ids=["bell_inside", "escape_before"])
+    def test_a_term_with_a_control_character_finds_the_name_it_was_cleaned_to(self, client, admin, term):
+        """Cleaned as the name was on write, so the term matches what the column holds."""
+        created = _register(client, admin)
+
+        res = _search(client, admin, {"q": term})
+
+        assert res.status_code == 200, res.text
+        assert [row["id"] for row in res.json()] == [created["id"]]
+
+    @pytest.mark.parametrize("term", ["\x00", "Pat\x00"], ids=["nul_alone", "nul_after_a_name"])
+    def test_a_term_carrying_a_nul_is_the_declared_refusal_never_a_500(self, client, admin, term):
+        """Postgres refuses a NUL in text, so one reaching `ILIKE` would be a 500 there."""
+        _register(client, admin)
+
+        res = _search(client, admin, {"q": term})
+
+        assert res.status_code == 422, res.text
+        assert [error["msg"] for error in res.json()["detail"]] == [f"Value error, {NUL_REFUSED}"]
+
+    def test_a_limit_past_the_cap_is_a_422(self, client, admin):
+        assert _search(client, admin, {"q": "pat", "limit": 51}).status_code == 422
+
+    def test_a_limit_at_the_cap_is_served(self, client, admin):
+        """With the arm above, this pins the cap at 50: refused, never clamped."""
+        assert _search(client, admin, {"q": "pat", "limit": 50}).status_code == 200
+
+    def test_no_patron_route_takes_a_query_parameter(self):
+        """A query lands in every proxy's and server's request log, where no erasure reaches it."""
+        from main import app
+
+        in_the_query = [
+            (path, method, parameter["name"])
+            for path, operations in app.openapi()["paths"].items()
+            if path.startswith(URL)
+            for method, operation in operations.items()
+            for parameter in operation.get("parameters", [])
+            if parameter["in"] == "query"
+        ]
+        assert in_the_query == []
+
+
+FIND = "/api/patron-search"
+
+
+def _seat(
+    db, card_number: str, surname: str, email: str | None = None, given_names: str | None = None
+) -> int:
+    """A patron written straight to the register, for searches over many rows."""
+    patron = Patron(card_number=card_number, surname=surname, given_names=given_names, email=email)
+    db.add(patron)
+    db.commit()
+    return patron.id
+
+
+def _find(client, caller, term: str):
+    return client.post(FIND, json={"q": term}, headers=caller["headers"])
+
+
+def _found(client, caller, term: str) -> list[str]:
+    res = _find(client, caller, term)
+    assert res.status_code == 200, res.text
+    return [row["surname"] for row in res.json()["patrons"]]
+
+
+class TestTheDeskSearch:
+    """`POST /api/patron-search`, a member's search for the patron in front of them (Q138)."""
+
+    def test_no_session_is_a_401(self, client, library):
+        assert client.post(FIND, json={"q": "pat"}).status_code == 401
+
+    @pytest.mark.parametrize("caller", ["member", "admin"])
+    def test_a_household_answers_404_to_anyone_signed_in(self, client, db, request, caller):
+        _seat(db, "C1", "Pat Lee")
+
+        assert _find(client, request.getfixturevalue(caller), "pat").status_code == 404
+
+    def test_a_member_finds_a_patron_by_part_of_the_name_in_any_case(self, client, db, member, library):
+        _seat(db, "C1", "Pat Lee")
+        _seat(db, "C2", "Kim Ode")
+
+        assert _found(client, member, "LE") == ["Pat Lee"]
+
+    @pytest.mark.parametrize(
+        "term",
+        ["muller", "MÜLLER", "anna mul", "muller an", "Ann"],
+        ids=["unaccented", "accented_capitals", "given_then_surname", "surname_then_given", "given_alone"],
+    )
+    def test_a_name_is_found_folded_for_case_and_accents(self, client, db, member, library, term):
+        _seat(db, "C1", "Müller", given_names="Anna")
+        _seat(db, "C2", "Kim Ode")
+
+        assert _found(client, member, term) == ["Müller"]
+
+    def test_a_mark_alone_is_refused_at_the_desk_too(self, client, db, member, library):
+        _seat(db, "C1", "Müller", given_names="Anna")
+
+        assert _find(client, member, "\u0301").status_code == 422
+
+    @pytest.mark.parametrize(
+        "term",
+        ["Müller, Anna", "muller,anna", "Mül, An", "Müller,", ", Anna"],
+        ids=["as_the_list_shows_it", "unaccented_no_space", "parts_of_both", "surname_alone", "given_alone"],
+    )
+    def test_a_name_written_surname_first_with_a_comma_is_found(self, client, db, member, library, term):
+        _seat(db, "C1", "Müller", given_names="Anna")
+        _seat(db, "C2", "Anna", given_names="Müller")
+
+        assert _found(client, member, term) == ["Müller"]
+
+    def test_a_comma_puts_the_surname_first_never_the_given_names(self, client, db, member, library):
+        _seat(db, "C1", "Müller", given_names="Anna")
+
+        assert _found(client, member, "Anna, Müller") == []
+
+    def test_a_full_width_wildcard_is_matched_as_written(self, client, db, member, library):
+        """NFKD turns U+FF05, a full width `%`, into `%`, so the fold comes before the escape."""
+        _seat(db, "C1", "Müller", given_names="Anna")
+
+        assert _found(client, member, "\uff05") == []
+
+    def test_an_accented_term_finds_a_name_written_without_the_accent(self, client, db, member, library):
+        _seat(db, "C1", "Muller")
+
+        assert _found(client, member, "Müller") == ["Muller"]
+
+    def test_results_come_in_surname_order_whatever_the_accent(self, client, db, member, library):
+        for card, surname in [("C1", "Mutter"), ("C2", "Müller"), ("C3", "Muller")]:
+            _seat(db, card, surname)
+
+        assert _found(client, member, "mu") == ["Müller", "Muller", "Mutter"]
+
+    def test_an_email_matches_nothing(self, client, db, member, library):
+        _seat(db, "C1", "Pat Lee", email="hidden@example.org")
+
+        assert _found(client, member, "hidden") == []
+
+    @pytest.mark.parametrize(
+        "term", ["LIB12345678", "lib12345678", "5678"], ids=["whole", "lower_case", "last_four"]
+    )
+    def test_a_card_is_found_whole_or_by_its_last_four(self, client, db, member, library, term):
+        _seat(db, "LIB12345678", "Pat Lee")
+
+        assert _found(client, member, term) == ["Pat Lee"]
+
+    @pytest.mark.parametrize(
+        "term",
+        ["LIB1", "LIB1234", "1234", "45678", "LIB1234567"],
+        ids=["prefix_four", "prefix", "middle_four", "last_five", "all_but_one"],
+    )
+    def test_a_card_matched_by_anything_but_its_whole_or_its_last_four_finds_nothing(
+        self, client, db, member, library, term
+    ):
+        _seat(db, "LIB12345678", "Pat Lee")
+
+        assert _found(client, member, term) == []
+
+    def test_a_three_letter_term_that_upper_cases_to_four_is_no_cards_last_four(
+        self, client, db, member, library
+    ):
+        """`ß` upper cases to `SS`, so the length that admits a tail is the typed term's."""
+        _seat(db, "LIBASSB", "Pat Lee")
+
+        assert _found(client, member, "aßb") == []
+
+    def test_a_row_carries_the_name_the_cards_last_four_and_its_expiry_alone(
+        self, client, db, member, library
+    ):
+        patron_id = _seat(db, "LIB12345678", "Pat Lee", email="pat@example.org")
+
+        res = _find(client, member, "pat")
+
+        assert res.json() == {
+            "patrons": [
+                {
+                    "id": patron_id,
+                    "surname": "Pat Lee",
+                    "given_names": None,
+                    "card_last_four": "5678",
+                    "expires_on": None,
+                }
+            ],
+            "more": False,
+        }
+
+    def test_twenty_five_matches_are_served_whole(self, client, db, member, library):
+        for n in range(25):
+            _seat(db, f"C{n}", f"Pat {n:02}")
+
+        body = _find(client, member, "pat").json()
+
+        assert (len(body["patrons"]), body["more"]) == (25, False)
+
+    def test_a_twenty_sixth_match_is_withheld_and_said_to_exist(self, client, db, member, library):
+        for n in range(26):
+            _seat(db, f"C{n}", f"Pat {n:02}")
+
+        body = _find(client, member, "pat").json()
+
+        assert [row["surname"] for row in body["patrons"]] == [f"Pat {n:02}" for n in range(25)]
+        assert body["more"] is True
+
+    def test_no_page_and_no_limit_can_be_asked_for(self):
+        """The body is the term alone, so nothing a caller sends reaches past the cap."""
+        from main import app
+
+        schema = app.openapi()["components"]["schemas"]["PatronFind"]
+        assert set(schema["properties"]) == {"q"}
+        assert app.openapi()["paths"][FIND]["post"].get("parameters", []) == []
+
+    @pytest.mark.parametrize("wildcard", ["%", "_"])
+    def test_a_like_wildcard_is_matched_as_the_character_it_is(self, client, db, member, library, wildcard):
+        _seat(db, "C1", f"Pat{wildcard}Lee")
+        _seat(db, "C2", "Kim Ode")
+
+        assert _found(client, member, wildcard) == [f"Pat{wildcard}Lee"]
+
+    def test_a_wildcard_in_a_last_four_is_literal_too(self, client, db, member, library):
+        _seat(db, "LIB12345678", "Pat Lee")
+
+        assert _found(client, member, "%678") == []
+
+    def test_a_blank_term_is_refused_rather_than_matching_everybody(self, client, db, member, library):
+        _seat(db, "C1", "Pat Lee")
+
+        assert _find(client, member, "   ").status_code == 422
+
+
+def _lend(client, admin, book_id: int, patron_id: int) -> dict:
+    res = client.post(
+        "/api/loans", json={"book_id": book_id, "loaned_to_patron_id": patron_id}, headers=admin["headers"]
+    )
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+REGISTER = "/api/patron-registrations"
+
+
+def _member_registers(client, caller, **overrides):
+    return client.post(REGISTER, json=PAT | overrides, headers=caller["headers"])
+
+
+class TestTheDesksRegistration:
+    """`POST /api/patron-registrations`, a member registering a patron at the desk (Q231)."""
+
+    def test_no_session_is_a_401(self, client, library):
+        assert client.post(REGISTER, json=PAT).status_code == 401
+
+    @pytest.mark.parametrize("caller", ["member", "admin"])
+    def test_a_household_answers_404_to_anyone_signed_in(self, client, db, request, caller):
+        assert _member_registers(client, request.getfixturevalue(caller)).status_code == 404
+        assert db.query(Patron).count() == 0
+
+    def test_a_member_in_library_mode_registers_a_patron(self, client, db, member, library):
+        res = _member_registers(client, member)
+
+        assert res.status_code == 201, res.text
+        stored = db.get(Patron, res.json()["id"])
+        assert (stored.surname, stored.email, stored.city) == ("Lee", "pat@example.org", "Graz")
+
+    def test_the_answer_is_the_name_the_whole_card_and_the_expiry_alone(self, client, member, library):
+        body = _member_registers(client, member, expires_on="2030-01-31").json()
+
+        assert body == {
+            "id": body["id"],
+            "surname": "Lee",
+            "given_names": "Pat",
+            "card_number": "C1",
+            "expires_on": "2030-01-31",
+        }
+
+    def test_a_card_left_out_is_issued(self, client, member, library):
+        res = _member_registers(client, member, card_number=None)
+
+        assert res.status_code == 201, res.text
+        assert res.json()["card_number"] != ""
+
+    def test_a_taken_card_is_refused_as_the_admin_is(self, client, admin, member, library):
+        _register(client, admin)
+
+        assert _member_registers(client, member).status_code == 409
+
+    def test_fee_terms_sent_by_a_member_are_not_stored(self, client, db, admin, member, library):
+        category = client.post("/api/fees/categories", json={"name": "Staff"}, headers=admin["headers"])
+        assert category.status_code == 201, category.text
+
+        res = _member_registers(client, member, category_id=category.json()["id"], fee_exempt=True)
+
+        stored = db.get(Patron, res.json()["id"])
+        assert (stored.category_id, stored.fee_exempt) == (None, False)
+
+    def test_a_station_is_a_401_and_registers_nobody(self, client, db, admin, library):
+        """Registration carries no `station_route` mark: a shared device writes no personal data."""
+        enrol = {"user_id": admin["user"]["id"], "label": "Counter"}
+        shown = client.post("/api/stations", json=enrol, headers=admin["headers"] | HTTPS)
+        token = client.post("/api/stations/redeem", json={"secret": shown.json()["secret"]}, headers=HTTPS)
+        station = {"Authorization": f"Bearer {token.json()['access_token']}"}
+
+        assert client.post(REGISTER, json=PAT, headers=station).status_code == 401
+        assert db.query(Patron).count() == 0
+
+    def test_every_route_on_the_router_is_the_one_above(self):
+        from main import iter_api_routes
+        from routers.patrons import registration
+
+        served = {
+            (method.lower(), route.path)
+            for route in iter_api_routes(registration.routes)
+            for method in route.methods or ()
+        }
+        assert served == {("post", REGISTER)}
+
+
+class TestTheRecordListsOpenLoans:
+    """What a patron still holds is on their record (owner, 2026-11-20), so the desk can chase it."""
+
+    def test_the_record_lists_a_book_the_patron_has_out(self, client, admin, make_book):
+        patron = _register(client, admin)
+        book = make_book(admin["headers"], title="Out with Pat")
+        loan = _lend(client, admin, book["id"], patron["id"])
+
+        record = client.get(f"{URL}/{patron['id']}", headers=admin["headers"]).json()
+
+        assert [(row["id"], row["book_id"], row["title"]) for row in record["open_loans"]] == [
+            (loan["id"], book["id"], "Out with Pat")
+        ]
+
+    def test_the_record_marks_a_reading_room_loan(self, client, admin, db, make_book):
+        """Ticket 848: the desk sees which open loan is lent for the day."""
+        patron = _register(client, admin)
+        loan = _lend(client, admin, make_book(admin["headers"])["id"], patron["id"])
+        db.get(Loan, loan["id"]).in_building = True
+        db.commit()
+
+        record = client.get(f"{URL}/{patron['id']}", headers=admin["headers"]).json()
+
+        assert [row["in_building"] for row in record["open_loans"]] == [True]
+
+    def test_a_returned_book_leaves_the_record(self, client, admin, make_book):
+        patron = _register(client, admin)
+        loan = _lend(client, admin, make_book(admin["headers"])["id"], patron["id"])
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+
+        record = client.get(f"{URL}/{patron['id']}", headers=admin["headers"]).json()
+
+        assert record["open_loans"] == []
+
+    def test_each_search_row_lists_only_its_own_patrons_loans(self, client, admin, make_book):
+        holder = _register(client, admin, card_number="C1", surname="Lee")
+        _register(client, admin, card_number="C2", surname="Roe")
+        _lend(client, admin, make_book(admin["headers"], title="Held")["id"], holder["id"])
+
+        rows = _search(client, admin, {"q": "pat"}).json()
+
+        assert {row["surname"]: [loan["title"] for loan in row["open_loans"]] for row in rows} == {
+            "Lee": ["Held"],
+            "Roe": [],
+        }
+
+    def test_another_admin_reads_the_public_loan_and_not_the_private_one(
+        self, client, db, admin, member, make_book
+    ):
+        """Both halves in one arm: dropping the Shelf scope reaches the diary (a
+        500, or a listing if the title read goes unscoped too), and narrowing the
+        read to the viewer's own loans drops the atlas."""
+        db.get(User, member["user"]["id"]).is_admin = True
+        db.commit()
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        _lend(client, admin, diary["id"], patron["id"])
+        _lend(client, admin, make_book(admin["headers"], title="An atlas")["id"], patron["id"])
+
+        res = client.get(f"{URL}/{patron['id']}", headers=member["headers"])
+
+        assert res.status_code == 200, res.text
+        assert [loan["title"] for loan in res.json()["open_loans"]] == ["An atlas"]
+
+    def test_an_edit_answers_with_the_loans_still_on_it(self, client, admin, make_book):
+        patron = _register(client, admin)
+        _lend(client, admin, make_book(admin["headers"], title="Held")["id"], patron["id"])
+
+        res = client.patch(f"{URL}/{patron['id']}", json={"surname": "Roe"}, headers=admin["headers"])
+
+        assert [loan["title"] for loan in res.json()["open_loans"]] == ["Held"]
+
+
+class TestDelete:
+    def test_deleting_a_patron_anonymises_their_loans(self, client, db, admin, make_book):
+        created = _register(client, admin)
+        book = make_book(admin["headers"])
+        db.add(
+            Loan(book_id=book["id"], loaned_to_patron_id=created["id"], loaned_by_user_id=admin["user"]["id"])
+        )
+        db.commit()
+
+        res = client.delete(f"{URL}/{created['id']}", headers=admin["headers"])
+
+        db.expire_all()
+        loan = db.query(Loan).one()
+        assert res.status_code == 204
+        assert (loan.loaned_to_patron_id, loan.borrower_anonymised_at is not None) == (None, True)
+        assert db.get(Patron, created["id"]) is None
+
+
+HTTPS = {"X-Forwarded-Proto": "https"}
+GOOD = "lantern-oak-river"
+
+
+@pytest.fixture
+def library(db) -> None:
+    settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+
+
+@pytest.fixture
+def mail(db, monkeypatch) -> list[tuple[Any, str, str]]:
+    """A mail server set, and every send recorded rather than made."""
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+    sent: list[tuple[Any, str, str]] = []
+    monkeypatch.setattr(mailer, "send", lambda config, subject, body: sent.append((config, subject, body)))
+    return sent
+
+
+def _invite(client, admin, patron_id: int, delivery: str = "slip", headers=None):
+    return client.post(
+        f"{URL}/{patron_id}/invite",
+        json={"delivery": delivery},
+        headers=(headers or admin["headers"]) | HTTPS,
+    )
+
+
+def _record(client, admin, patron_id: int) -> dict:
+    return client.get(f"{URL}/{patron_id}", headers=admin["headers"]).json()
+
+
+class TestTheAccountBox:
+    def test_a_slip_carries_the_code_and_no_later_response_does(self, client, admin, library):
+        created = _register(client, admin)
+
+        issued = _invite(client, admin, created["id"], headers=admin["headers"] | {"Host": "evil.example"})
+        record = client.get(f"{URL}/{created['id']}", headers=admin["headers"]).text
+        found = client.post(SEARCH, json={"q": "pat"}, headers=admin["headers"]).text
+
+        code = issued.json()["invite_code"]
+        assert issued.status_code == 201
+        assert len(code) == 14
+        assert issued.json()["join_link"] is None
+        assert code not in record
+        assert code not in found
+        assert _record(client, admin, created["id"])["live_code"]["delivery"] == "slip"
+
+    def test_a_joined_patron_shows_their_account_and_no_waiting_code(self, client, admin, library):
+        created = _register(client, admin)
+        code = _invite(client, admin, created["id"]).json()["invite_code"]
+        body = {"code": code, "username": "pat", "password": GOOD, "password_again": GOOD}
+        assert client.post("/api/patron/join", json=body, headers=HTTPS).status_code == 201
+
+        record = _record(client, admin, created["id"])
+
+        assert (record["account"]["username"], record["account"]["password_set_via"]) == ("pat", "invite")
+        assert record["live_code"] is None
+        assert _invite(client, admin, created["id"]).status_code == 409
+
+    def test_closing_takes_the_account_and_keeps_the_patron(self, client, admin, library):
+        created = _register(client, admin)
+        _invite(client, admin, created["id"])
+
+        closed = client.delete(f"{URL}/{created['id']}/account", headers=admin["headers"] | HTTPS)
+
+        assert closed.status_code == 204
+        assert _record(client, admin, created["id"])["live_code"] is None
+        assert (
+            client.delete(f"{URL}/{created['id']}/account", headers=admin["headers"] | HTTPS).status_code
+            == 404
+        )
+
+
+class TestAnInviteByMail:
+    def test_it_is_offered_only_with_an_address_and_mail_configured(self, client, admin, library, db):
+        with_address = _register(client, admin)
+        without = _register(client, admin, card_number="C2", email=None)
+        assert _record(client, admin, with_address["id"])["invite_by_mail"] is False
+        assert _invite(client, admin, with_address["id"], "mail").status_code == 409
+
+        settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+        settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+
+        assert _record(client, admin, with_address["id"])["invite_by_mail"] is True
+        assert _record(client, admin, without["id"])["invite_by_mail"] is False
+        assert _invite(client, admin, without["id"], "mail").status_code == 409
+
+    def test_the_mail_carries_the_code_and_the_desk_is_not_shown_it(self, client, admin, library, mail):
+        created = _register(client, admin)
+
+        res = _invite(client, admin, created["id"], "mail")
+
+        [(config, _subject, body)] = mail
+        assert res.status_code == 201
+        assert (res.json()["invite_code"], res.json()["join_link"]) == (None, None)
+        assert config.recipients == ("pat@example.org",)
+        assert "-" in body.split("Your invite code is: ")[1].split()[0]
+        assert "http" not in body
+
+    def test_the_link_is_built_from_the_address_an_admin_set(self, client, admin, library, mail, db):
+        settings_store.set_value(db, SettingKey.LIBRARY_WEB_ADDRESS, "https://library.example.org")
+        created = _register(client, admin)
+
+        _invite(client, admin, created["id"], "mail")
+
+        [(_config, _subject, body)] = mail
+        code = body.split("Your invite code is: ")[1].split()[0]
+        assert f"https://library.example.org/patron/join#code={code}" in body
+
+
+class TestNoLogLineCarriesASecret:
+    def test_a_slip_a_mail_and_a_join_log_no_code_name_or_password(
+        self, client, admin, library, mail, caplog
+    ):
+        """Every logger of the application's own, at its most verbose; SQL echo is not one."""
+        caplog.set_level(logging.DEBUG, logger="endpaper")
+        by_mail = _register(client, admin)
+        by_slip = _register(client, admin, card_number="C2", email=None)
+
+        _invite(client, admin, by_mail["id"], "mail")
+        slip = _invite(client, admin, by_slip["id"]).json()["invite_code"]
+        body = {"code": slip, "username": "quillfeather", "password": GOOD, "password_again": GOOD}
+        joined = client.post("/api/patron/join", json=body, headers=HTTPS)
+
+        [(_config, _subject, mailed)] = mail
+        secrets = [slip, mailed.split("Your invite code is: ")[1].split()[0], "quillfeather", GOOD]
+        logged = "\n".join(record.getMessage() for record in caplog.records)
+        assert joined.status_code == 201
+        assert "joined" in logged
+        assert [secret for secret in secrets if secret.lower() in logged.lower()] == []
+
+
+class TestInvitingIsOffWhereAccountsAre:
+    def test_outside_library_mode(self, client, admin):
+        created = _register(client, admin)
+        assert _invite(client, admin, created["id"]).status_code == 404
+
+    def test_over_plain_http(self, client, admin, library):
+        created = _register(client, admin)
+        res = client.post(
+            f"{URL}/{created['id']}/invite", json={"delivery": "slip"}, headers=admin["headers"]
+        )
+        assert res.status_code == 404
+
+    def test_under_proxy_auth(self, client, admin, library, proxy_mode):
+        headers = proxy_headers("admin")
+        created = client.post(URL, json=PAT, headers=headers).json()
+        assert _invite(client, admin, created["id"], headers=headers).status_code == 404
+
+
+class TestTheFeeTerms:
+    """A patron's category and no fees mark, admin only like the record, and
+    absent in a household, where fees do not exist."""
+
+    @pytest.fixture
+    def library_mode(self, db) -> None:
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+
+    @staticmethod
+    def _category(client, admin, name: str = "Child") -> int:
+        res = client.post("/api/fees/categories", json={"name": name}, headers=admin["headers"])
+        assert res.status_code == 201, res.text
+        return res.json()["id"]
+
+    def test_a_patron_is_registered_in_a_category_with_the_mark(self, client, admin, library_mode):
+        child = self._category(client, admin)
+        created = _register(client, admin, category_id=child, fee_exempt=True)
+        read = client.get(f"{URL}/{created['id']}", headers=admin["headers"]).json()
+        assert (read["category_id"], read["fee_exempt"]) == (child, True)
+
+    def test_a_patron_registered_without_either_is_uncategorised_and_charged(
+        self, client, admin, library_mode
+    ):
+        created = _register(client, admin)
+        assert (created["category_id"], created["fee_exempt"]) == (None, False)
+
+    def test_null_moves_a_patron_back_to_no_category(self, client, admin, library_mode):
+        created = _register(client, admin, category_id=self._category(client, admin))
+        res = client.patch(f"{URL}/{created['id']}", json={"category_id": None}, headers=admin["headers"])
+        assert res.json()["category_id"] is None
+
+    @pytest.mark.parametrize("via", ["create", "update"])
+    def test_a_retired_category_cannot_be_given(self, client, admin, library_mode, via):
+        child = self._category(client, admin)
+        client.post(f"/api/fees/categories/{child}/retire", headers=admin["headers"])
+        if via == "create":
+            res = client.post(URL, json=PAT | {"category_id": child}, headers=admin["headers"])
+        else:
+            patron = _register(client, admin)
+            res = client.patch(f"{URL}/{patron['id']}", json={"category_id": child}, headers=admin["headers"])
+        assert res.status_code == 409
+        assert res.json()["detail"]["code"] == "category_unavailable"
+
+    def test_a_category_that_does_not_exist_cannot_be_given(self, client, admin, library_mode):
+        res = client.post(URL, json=PAT | {"category_id": 999}, headers=admin["headers"])
+        assert res.json()["detail"]["code"] == "category_unavailable"
+
+    def test_a_household_drops_both_on_write_and_reads_neither(self, client, admin, db):
+        created = _register(client, admin, category_id=999, fee_exempt=True)
+        assert (created["category_id"], created["fee_exempt"]) == (None, None)
+        stored = db.get(Patron, created["id"])
+        assert (stored.category_id, stored.fee_exempt) == (None, False)
+
+
+def _joined(client, admin, **overrides) -> dict:
+    """A patron registered and joined as `pat` with `GOOD`; their record."""
+    created = _register(client, admin, **overrides)
+    code = _invite(client, admin, created["id"]).json()["invite_code"]
+    body = {"code": code, "username": "pat", "password": GOOD, "password_again": GOOD}
+    assert client.post("/api/patron/join", json=body, headers=HTTPS).status_code == 201
+    return created
+
+
+def _send_reset(client, admin, patron_id: int, delivery: str = "slip"):
+    headers = admin["headers"] | HTTPS
+    return client.post(f"{URL}/{patron_id}/reset", json={"delivery": delivery}, headers=headers)
+
+
+class TestTheDesksReset:
+    def test_a_slip_carries_a_reset_code_that_sets_the_password_at_the_desk(self, client, admin, library, db):
+        settings_store.set_value(db, SettingKey.LIBRARY_WEB_ADDRESS, "https://library.example.org")
+        created = _joined(client, admin)
+
+        slip = _send_reset(client, admin, created["id"]).json()
+        body = {"code": slip["invite_code"], "password": "a-new-long-one", "password_again": "a-new-long-one"}
+
+        assert (slip["purpose"], slip["join_link"]) == (
+            "reset",
+            f"https://library.example.org/patron/reset#code={slip['invite_code']}",
+        )
+        assert client.post("/api/patron/reset", json=body, headers=HTTPS).status_code == 204
+        assert _record(client, admin, created["id"])["account"]["password_set_via"] == "desk"
+
+    def test_a_reset_from_the_desk_lives_seven_days(self, client, admin, library):
+        created = _joined(client, admin)
+
+        slip = _send_reset(client, admin, created["id"]).json()
+
+        assert _record(client, admin, created["id"])["live_code"] == {
+            "purpose": "reset",
+            "delivery": "slip",
+            "expires_at": slip["expires_at"],
+        }
+        assert datetime.fromisoformat(slip["expires_at"]) - datetime.now(UTC) > timedelta(days=6)
+
+    def test_a_patron_without_an_account_is_a_409(self, client, admin, library):
+        created = _register(client, admin)
+
+        assert _send_reset(client, admin, created["id"]).status_code == 409
+
+    def test_a_mailed_reset_names_the_username_and_hides_the_code(self, client, admin, library, mail):
+        created = _joined(client, admin)
+
+        res = _send_reset(client, admin, created["id"], "mail")
+
+        [(config, _subject, body)] = mail
+        assert (res.status_code, res.json()["invite_code"]) == (201, None)
+        assert config.recipients == ("pat@example.org",)
+        assert "library account, pat." in body
+        assert "Your reset code is: " in body
+
+    def test_a_mailed_reset_needs_an_address(self, client, admin, library, mail):
+        created = _joined(client, admin, email=None)
+
+        assert _send_reset(client, admin, created["id"], "mail").status_code == 409
+
+
+class TestTheCardFeeDue:
+    """The record tells the desk to ask for the yearly card fee from 30 days
+    before the registration ends, `fees.card_fees_due` being the rule."""
+
+    @pytest.fixture
+    def card_fee(self, client, admin, db) -> None:
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Europe/Vienna")
+        on = {"enabled": True, "currency": "EUR"}
+        assert client.put("/api/fees/settings", json=on, headers=admin["headers"]).status_code == 200
+        body = {"amount_minor": 2000}
+        rule = client.put("/api/fees/card-rules/default", json=body, headers=admin["headers"])
+        assert rule.status_code == 200, rule.text
+
+    def _due(self, client, admin, days: int, card: str) -> bool | None:
+        today = datetime.now(ZoneInfo("Europe/Vienna")).date()
+        created = _register(client, admin, card_number=card, expires_on=str(today + timedelta(days=days)))
+        return _record(client, admin, created["id"])["card_fee_due"]
+
+    def test_it_shows_at_30_days_and_not_at_31(self, client, admin, card_fee):
+        assert [self._due(client, admin, 30, "C1"), self._due(client, admin, 31, "C2")] == [True, False]
+
+    def test_a_household_reads_null(self, client, admin, card_fee, db):
+        created = _register(client, admin, expires_on="2020-01-01")
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "false")
+        assert _record(client, admin, created["id"])["card_fee_due"] is None
+
+
+RECORDS = "/api/patron-records"
+CONTACT = {
+    "card_number": "C7654321",
+    "email": "pat@example.org",
+    "phone": "+43 316 000111",
+    "street": "Sackstrasse",
+    "house_number": "12a",
+    "postcode": "8010",
+    "city": "Graz",
+}
+
+
+def _staff_record(client, caller, patron_id: int):
+    return client.get(f"{RECORDS}/{patron_id}", headers=caller["headers"])
+
+
+def _returned(client, admin, book_id: int, patron_id: int) -> dict:
+    loan = _lend(client, admin, book_id, patron_id)
+    res = client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+    assert res.status_code == 200, res.text
+    return loan
+
+
+def _note(client, caller, patron_id: int, body: str):
+    return client.post(f"{RECORDS}/{patron_id}/notes", json={"body": body}, headers=caller["headers"])
+
+
+def _export(client, caller, patron_id: int):
+    res = client.get(f"{RECORDS}/{patron_id}/export", headers=caller["headers"])
+    assert res.status_code == 200, res.text
+    return res
+
+
+def _fees_in_force(client, admin) -> None:
+    """Fees in EUR, the zone saved on the library profile first, its one writer."""
+    zone = {"name": "", "opening_hours": None, "time_zone": "Europe/Vienna"}
+    assert client.put("/api/library/profile", json=zone, headers=admin["headers"]).status_code == 200
+    body = {"enabled": True, "currency": "EUR"}
+    res = client.put("/api/fees/settings", json=body, headers=admin["headers"])
+    assert res.status_code == 200, res.text
+
+
+def _charge(client, admin, patron_id: int, amount: int) -> dict:
+    body = {"amount_minor": amount, "reason": "Lost card"}
+    res = client.post(f"/api/patrons/{patron_id}/charges", json=body, headers=admin["headers"])
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _pay(client, admin, patron_id: int, total: int) -> dict:
+    body = {"total_minor": total, "method": "cash", "request_key": "00000000-0000-4000-8000-000000000001"}
+    res = client.post(f"/api/patrons/{patron_id}/payments", json=body, headers=admin["headers"])
+    assert res.status_code == 201, res.text
+    return res.json()
+
+
+def _damage_fee(patron_id: int, loan_id: int) -> Fee:
+    """A hand charge of 50 for damage to the copy on this loan."""
+    return Fee(
+        patron_id=patron_id,
+        loan_id=loan_id,
+        kind=FeeKind.MANUAL,
+        reason="Water damage",
+        currency="EUR",
+        amount_minor=50,
+        charged_at=datetime(2026, 11, 2, 9, 30),
+    )
+
+
+class TestTheStaffRecordsViewers:
+    """`GET /api/patron-records/{id}`: the desk's column, for a member in library mode and an admin (Q132)."""
+
+    def test_no_session_is_a_401(self, client, admin, library):
+        patron = _register(client, admin)
+
+        assert client.get(f"{RECORDS}/{patron['id']}").status_code == 401
+
+    def test_a_member_in_a_household_is_a_404(self, client, admin, member):
+        patron = _register(client, admin)
+
+        assert _staff_record(client, member, patron["id"]).status_code == 404
+
+    def test_an_admin_reads_it_in_a_household_too(self, client, admin):
+        patron = _register(client, admin)
+
+        assert _staff_record(client, admin, patron["id"]).status_code == 200
+
+    def test_a_member_reads_the_desks_fields_and_the_cards_last_four(self, client, admin, member, library):
+        patron = _register(client, admin, **CONTACT)
+
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert (record["surname"], record["given_names"], record["card_last_four"]) == ("Lee", "Pat", "4321")
+        assert record["has_account"] is False
+        assert record["fee_exempt"] is False
+
+    @pytest.mark.parametrize("caller", ["member", "admin"])
+    def test_contact_and_the_full_card_never_reach_the_record(self, client, admin, library, request, caller):
+        patron = _register(client, admin, **CONTACT)
+
+        res = _staff_record(client, request.getfixturevalue(caller), patron["id"])
+
+        assert res.status_code == 200, res.text
+        assert [value for value in CONTACT.values() if value in res.text] == []
+
+    def test_a_member_is_refused_the_admins_record_with_its_contact(self, client, admin, member, library):
+        patron = _register(client, admin, **CONTACT)
+
+        assert client.get(f"{URL}/{patron['id']}", headers=member["headers"]).status_code == 403
+
+    def test_a_patron_that_does_not_exist_is_a_404(self, client, member, library):
+        assert _staff_record(client, member, 999).status_code == 404
+
+
+class TestTheStaffRecordsLoans:
+    def test_a_member_reads_the_loan_history_retention_keeps(self, client, admin, member, make_book, library):
+        patron = _register(client, admin)
+        book = make_book(admin["headers"], title="Back again")
+        loan = _returned(client, admin, book["id"], patron["id"])
+
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert [(row["id"], row["book_id"], row["title"]) for row in record["history"]] == [
+            (loan["id"], book["id"], "Back again")
+        ]
+        assert record["open_loans"] == []
+
+    def test_a_private_copy_in_history_shows_a_member_no_title_and_no_book(
+        self, client, admin, member, make_book, library
+    ):
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        _returned(client, admin, diary["id"], patron["id"])
+
+        member_sees = _staff_record(client, member, patron["id"])
+        admin_sees = _staff_record(client, admin, patron["id"]).json()
+
+        assert [(row["book_id"], row["title"]) for row in member_sees.json()["history"]] == [(None, None)]
+        assert "A diary" not in member_sees.text
+        assert [row["title"] for row in admin_sees["history"]] == ["A diary"]
+
+    def test_an_open_loan_of_a_private_copy_shows_a_member_no_title(
+        self, client, admin, member, make_book, library
+    ):
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        _lend(client, admin, diary["id"], patron["id"])
+        _lend(client, admin, make_book(admin["headers"], title="An atlas")["id"], patron["id"])
+
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert [row["title"] for row in record["open_loans"]] == [None, "An atlas"]
+
+    def test_another_patrons_loans_are_not_on_the_record(self, client, admin, member, make_book, library):
+        patron = _register(client, admin, card_number="C1")
+        other = _register(client, admin, card_number="C2")
+        _returned(client, admin, make_book(admin["headers"])["id"], other["id"])
+
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert (record["open_loans"], record["history"]) == ([], [])
+
+    def test_an_open_fee_on_a_private_copy_shows_a_member_no_title(
+        self, client, db, admin, member, make_book, library
+    ):
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        loan = _returned(client, admin, diary["id"], patron["id"])
+        db.add(_damage_fee(patron["id"], loan["id"]))
+        db.commit()
+
+        record = _staff_record(client, member, patron["id"])
+
+        assert [(fee["owed_minor"], fee["title"]) for fee in record.json()["open_fees"]] == [(50, None)]
+        assert "A diary" not in record.text
+
+
+class TestTheStaffNotes:
+    """Members read and add notes, admins also edit and delete them (Q133)."""
+
+    def test_a_member_adds_a_note_and_reads_it_on_the_record(self, client, admin, member, library):
+        patron = _register(client, admin)
+
+        added = _note(client, member, patron["id"], "  Prefers large print.  ")
+        record = _staff_record(client, member, patron["id"]).json()
+
+        assert added.status_code == 201, added.text
+        assert [(note["body"], note["written_by"]) for note in record["notes"]] == [
+            ("Prefers large print.", member["user"]["username"])
+        ]
+
+    def test_a_blank_note_is_refused(self, client, admin, member, library):
+        patron = _register(client, admin)
+
+        assert _note(client, member, patron["id"], "   ").status_code == 422
+
+    @pytest.mark.parametrize(
+        ("method", "body"), [("patch", {"body": "Changed."}), ("delete", None)], ids=["edit", "delete"]
+    )
+    def test_a_member_may_not_edit_or_delete_a_note(self, client, admin, member, library, method, body):
+        patron = _register(client, admin)
+        note = _note(client, member, patron["id"], "As written.").json()
+
+        res = _call(client, method, f"{RECORDS}/{patron['id']}/notes/{note['id']}", body, member["headers"])
+
+        assert res.status_code == 403
+        assert [row["body"] for row in _staff_record(client, admin, patron["id"]).json()["notes"]] == [
+            "As written."
+        ]
+
+    def test_an_admin_corrects_a_note_and_the_writer_stays(self, client, admin, member, library):
+        patron = _register(client, admin)
+        note = _note(client, member, patron["id"], "As written.").json()
+
+        url = f"{RECORDS}/{patron['id']}/notes/{note['id']}"
+        res = client.patch(url, json={"body": "Corrected."}, headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        edited = res.json()
+        assert (edited["body"], edited["written_by"]) == ("Corrected.", member["user"]["username"])
+        assert edited["edited_at"] is not None
+
+    def test_an_admin_deletes_a_note(self, client, admin, library):
+        patron = _register(client, admin)
+        note = _note(client, admin, patron["id"], "Gone soon.").json()
+
+        res = client.delete(f"{RECORDS}/{patron['id']}/notes/{note['id']}", headers=admin["headers"])
+
+        assert res.status_code == 204
+        assert _staff_record(client, admin, patron["id"]).json()["notes"] == []
+
+    def test_a_note_is_not_reached_through_another_patron(self, client, admin, library):
+        patron = _register(client, admin, card_number="C1")
+        other = _register(client, admin, card_number="C2")
+        note = _note(client, admin, patron["id"], "About Pat.").json()
+
+        res = client.delete(f"{RECORDS}/{other['id']}/notes/{note['id']}", headers=admin["headers"])
+
+        assert res.status_code == 404
+
+    def test_a_note_reaches_no_other_payload(self, client, admin, member, make_book, library):
+        patron = _register(client, admin)
+        _lend(client, admin, make_book(admin["headers"])["id"], patron["id"])
+        _note(client, member, patron["id"], "Zebra crossing remark")
+
+        answers = [
+            _search(client, admin, {"q": "pat"}),
+            client.get(f"{URL}/{patron['id']}", headers=admin["headers"]),
+            client.patch(f"{URL}/{patron['id']}", json={"surname": "Lee"}, headers=admin["headers"]),
+            _find(client, member, "pat"),
+            client.get("/api/loans", headers=admin["headers"]),
+        ]
+
+        assert [res.status_code for res in answers] == [200] * len(answers)
+        assert [res.request.url.path for res in answers if "Zebra" in res.text] == []
+
+
+class TestTheExport:
+    """`GET /api/patron-records/{id}/export`: what is held about a patron, for an access request."""
+
+    def test_the_export_carries_the_notes(self, client, admin, member, library):
+        patron = _register(client, admin)
+        _note(client, member, patron["id"], "Prefers large print.")
+
+        res = client.get(f"{RECORDS}/{patron['id']}/export", headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        assert [note["body"] for note in res.json()["notes"]] == ["Prefers large print."]
+
+    def test_the_export_carries_contact_and_every_loan(self, client, admin, make_book, library):
+        patron = _register(client, admin, **CONTACT)
+        _returned(client, admin, make_book(admin["headers"], title="Back again")["id"], patron["id"])
+        _lend(client, admin, make_book(admin["headers"], title="Still out")["id"], patron["id"])
+
+        export = client.get(f"{RECORDS}/{patron['id']}/export", headers=admin["headers"]).json()
+
+        assert (export["record"]["email"], export["record"]["card_number"]) == (
+            CONTACT["email"],
+            CONTACT["card_number"],
+        )
+        assert sorted(loan["title"] for loan in export["loans"]) == ["Back again", "Still out"]
+
+    def test_the_export_saves_as_a_file_named_by_id_and_is_not_cached(self, client, admin, library):
+        patron = _register(client, admin)
+
+        res = client.get(f"{RECORDS}/{patron['id']}/export", headers=admin["headers"])
+
+        named = f'attachment; filename="endpaper-patron-{patron["id"]}-'
+        assert res.headers["content-disposition"].startswith(named)
+        assert res.headers["cache-control"] == "no-store"
+
+    def test_a_member_may_not_export_a_patron(self, client, admin, member, library):
+        patron = _register(client, admin)
+
+        assert client.get(f"{RECORDS}/{patron['id']}/export", headers=member["headers"]).status_code == 403
+
+    def test_the_export_titles_the_patrons_own_loan_of_a_private_book(
+        self, client, db, admin, member, make_book, library
+    ):
+        """The exporting admin does not own the diary, and the patron borrowed
+        it, so their own export names it (owner, Q234)."""
+        db.get(User, member["user"]["id"]).is_admin = True
+        db.commit()
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        _returned(client, admin, diary["id"], patron["id"])
+
+        loans = _export(client, member, patron["id"]).json()["loans"]
+
+        assert [(loan["book_id"], loan["title"]) for loan in loans] == [(diary["id"], "A diary")]
+
+    def test_the_export_titles_a_private_book_on_the_patrons_request_and_its_pickup(
+        self, client, db, admin, member, make_book, library
+    ):
+        """The exporting admin does not own the diary, and the patron asked for
+        it, so their own export names it on the request and on the pickup filed
+        from it, as their loans are (owner, Q238)."""
+        db.get(User, member["user"]["id"]).is_admin = True
+        db.commit()
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        request = LoanRequest(
+            book_id=diary["id"], requested_by_user_id=admin["user"]["id"], loaned_to_patron_id=patron["id"]
+        )
+        db.add(request)
+        db.flush()
+        db.add(
+            Pickup(
+                book_id=diary["id"],
+                loaned_to_patron_id=patron["id"],
+                source=PickupSource.APPROVAL,
+                loan_request_id=request.id,
+            )
+        )
+        db.commit()
+
+        export = _export(client, member, patron["id"]).json()
+
+        titled = [row["title"] for row in export["requests"]], [row["title"] for row in export["pickups"]]
+        assert titled == (["A diary"], ["A diary"])
+
+    def test_another_patrons_request_is_not_in_the_export(self, client, db, admin, make_book, library):
+        patron = _register(client, admin)
+        other = _register(client, admin, card_number="C2", surname="Roe")
+        diary = make_book(admin["headers"], title="Their diary", is_private=True)
+        asker, asked_for = admin["user"]["id"], other["id"]
+        db.add(LoanRequest(book_id=diary["id"], requested_by_user_id=asker, loaned_to_patron_id=asked_for))
+        db.commit()
+
+        res = _export(client, admin, patron["id"])
+
+        assert res.json()["requests"] == []
+        assert "Their diary" not in res.text
+
+    def test_the_export_titles_a_private_book_put_aside_for_the_patron(
+        self, client, db, admin, member, make_book, library
+    ):
+        """The exporting admin does not own the diary, and it was put aside for
+        the patron, so their own export names it, as their loans are (Q234)."""
+        db.get(User, member["user"]["id"]).is_admin = True
+        db.commit()
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        db.add(Pickup(book_id=diary["id"], loaned_to_patron_id=patron["id"], source=PickupSource.DESK))
+        db.commit()
+
+        pickups = _export(client, member, patron["id"]).json()["pickups"]
+
+        assert [(row["title"], row["state"]) for row in pickups] == [("A diary", PickupState.REQUESTED)]
+
+    def test_another_patrons_pickup_is_not_in_the_export(self, client, db, admin, make_book, library):
+        patron = _register(client, admin)
+        other = _register(client, admin, card_number="C2", surname="Roe")
+        diary = make_book(admin["headers"], title="Their diary", is_private=True)
+        db.add(Pickup(book_id=diary["id"], loaned_to_patron_id=other["id"], source=PickupSource.DESK))
+        db.commit()
+
+        res = _export(client, admin, patron["id"])
+
+        assert res.json()["pickups"] == []
+        assert "Their diary" not in res.text
+
+    def test_the_export_titles_a_private_title_the_patron_waited_for(
+        self, client, db, admin, member, make_book, library
+    ):
+        """The exporting admin does not own the diary, and the patron held a
+        place for it, so their own export names it, as their loans are (Q234)."""
+        db.get(User, member["user"]["id"]).is_admin = True
+        db.commit()
+        patron = _register(client, admin)
+        diary = make_book(admin["headers"], title="A diary", is_private=True)
+        instance_id = db.get(Book, diary["id"]).instance_id
+        db.add(Hold(instance_id=instance_id, patron_id=patron["id"], source=HoldSource.PATRON))
+        db.commit()
+
+        holds = _export(client, member, patron["id"]).json()["holds"]
+
+        assert [(row["title"], row["state"]) for row in holds] == [("A diary", HoldState.WAITING)]
+
+    def test_another_patrons_hold_is_not_in_the_export(self, client, db, admin, make_book, library):
+        patron = _register(client, admin)
+        other = _register(client, admin, card_number="C2", surname="Roe")
+        diary = make_book(admin["headers"], title="Their diary", is_private=True)
+        instance_id = db.get(Book, diary["id"]).instance_id
+        db.add(Hold(instance_id=instance_id, patron_id=other["id"], source=HoldSource.PATRON))
+        db.commit()
+
+        res = _export(client, admin, patron["id"])
+
+        assert res.json()["holds"] == []
+        assert "Their diary" not in res.text
+
+    def test_the_export_names_who_closed_or_overrode_a_pickup_and_a_hold(
+        self, client, db, admin, member, make_book, library
+    ):
+        patron = _register(client, admin)
+        book = make_book(admin["headers"], title="Dune")
+        at = datetime(2026, 11, 2, 9, 30)
+        staff = {"closed_by_user_id": member["user"]["id"], "over_limit_by_user_id": admin["user"]["id"]}
+        db.add(
+            Pickup(
+                book_id=book["id"],
+                loaned_to_patron_id=patron["id"],
+                source=PickupSource.DESK,
+                state=PickupState.CANCELLED,
+                closed_at=at,
+                put_back_at=at,
+                **staff,
+            )
+        )
+        db.add(
+            Hold(
+                instance_id=db.get(Book, book["id"]).instance_id,
+                patron_id=patron["id"],
+                source=HoldSource.DESK,
+                state=HoldState.CANCELLED,
+                closed_at=at,
+                **staff,
+            )
+        )
+        db.commit()
+
+        export = _export(client, admin, patron["id"]).json()
+
+        names = (member["user"]["username"], admin["user"]["username"])
+        pickup, hold = export["pickups"][0], export["holds"][0]
+        assert (pickup["closed_by"], pickup["over_limit_by"]) == names
+        assert pickup["put_back_at"] is not None
+        assert (hold["closed_by"], hold["over_limit_by"]) == names
+
+    def test_the_export_carries_every_receipt_with_its_void(self, client, admin, library):
+        patron = _register(client, admin)
+        _fees_in_force(client, admin)
+        _charge(client, admin, patron["id"], 300)
+        receipt = _pay(client, admin, patron["id"], 100)
+        voided = client.post(
+            f"/api/receipts/{receipt['id']}/void", json={"reason": "Wrong patron"}, headers=admin["headers"]
+        )
+        assert voided.status_code == 200, voided.text
+
+        receipts = _export(client, admin, patron["id"]).json()["receipts"]
+
+        assert [(row["id"], row["total_minor"], row["void_reason"]) for row in receipts] == [
+            (receipt["id"], 100, "Wrong patron")
+        ]
+        assert receipts[0]["taken_by"] == admin["user"]["username"]
+
+    def test_the_export_carries_each_settlement_with_a_waivers_reason(self, client, admin, library):
+        patron = _register(client, admin)
+        _fees_in_force(client, admin)
+        fee = _charge(client, admin, patron["id"], 300)
+        receipt = _pay(client, admin, patron["id"], 100)
+        waived = client.post(
+            f"/api/fees/{fee['id']}/waive", json={"reason": "Hardship"}, headers=admin["headers"]
+        )
+        assert waived.status_code == 200, waived.text
+
+        (exported,) = _export(client, admin, patron["id"]).json()["fees"]
+
+        settled = [(row["kind"], row["amount_minor"], row["reason"]) for row in exported["settlements"]]
+        receipts = [row["receipt_id"] for row in exported["settlements"]]
+        assert settled == [("payment", 100, None), ("waiver", 200, "Hardship")]
+        assert receipts == [receipt["id"], None]
+
+    def test_the_export_carries_sessions_and_codes_and_no_secret(self, client, db, admin, library):
+        patron = _register(client, admin)
+        at = datetime(2026, 11, 2, 9, 30)
+        account = PatronAccount(
+            patron_id=patron["id"],
+            username="pat",
+            password_hash="HASH-NEVER-EXPORTED",
+            password_set_at=at,
+            password_set_via="invite",
+            created_at=at,
+        )
+        db.add(account)
+        db.flush()
+        db.add(PatronSession(account_id=account.id, device_id=7, started_at=at, last_seen_at=at))
+        db.add(
+            PatronCode(
+                patron_id=patron["id"],
+                purpose="invite",
+                code_digest="DIGEST-NEVER-EXPORTED",
+                delivery="slip",
+                issued_by_user_id=admin["user"]["id"],
+                created_at=at,
+                expires_at=at + timedelta(days=7),
+                used_at=at,
+            )
+        )
+        db.commit()
+
+        res = _export(client, admin, patron["id"])
+
+        export = res.json()
+        assert [(row["device_id"], row["ended_at"]) for row in export["sessions"]] == [(7, None)]
+        assert [(row["purpose"], row["issued_by"]) for row in export["codes"]] == [
+            ("invite", admin["user"]["username"])
+        ]
+        assert [secret for secret in ("HASH-NEVER", "DIGEST-NEVER") if secret in res.text] == []
+
+    def test_the_export_carries_the_years_the_patron_borrowed_in_and_no_other_patrons(
+        self, client, db, admin, library
+    ):
+        patron = _register(client, admin)
+        other = _register(client, admin, card_number="C2", surname="Roe")
+        db.add_all(
+            [
+                BorrowerYear(patron_id=patron["id"], year=2026),
+                BorrowerYear(patron_id=patron["id"], year=2024),
+                BorrowerYear(patron_id=other["id"], year=2025),
+            ]
+        )
+        db.commit()
+
+        assert _export(client, admin, patron["id"]).json()["borrower_years"] == [2024, 2026]
+
+    def test_the_export_says_in_the_file_what_it_leaves_out(self, client, admin, library):
+        patron = _register(client, admin)
+
+        left_out = _export(client, admin, patron["id"]).json()["left_out"]
+
+        assert left_out == list(LEFT_OUT)
+
+
+#: Every table about one patron, and the export field that carries it. A table
+#: the export leaves out maps to "left_out", and a line of `LEFT_OUT` names it.
+PATRON_TABLES_EXPORTED_AS = {
+    "patron_accounts": "record",
+    "patron_notes": "notes",
+    "patron_codes": "codes",
+    "patron_sessions": "sessions",
+    "loans": "loans",
+    "fees": "fees",
+    "fee_settlements": "fees",
+    "receipts": "receipts",
+    "refunds": "refunds",
+    "loan_requests": "requests",
+    "pickups": "pickups",
+    "holds": "holds",
+    "borrower_years": "borrower_years",
+}
+
+
+def _tables_about_a_patron() -> set[str]:
+    """Every table with a foreign key to `patrons`, `patron_accounts` or a table this already found."""
+    found: set[str] = set()
+    keyed_to = {"patrons", "patron_accounts"}
+    while True:
+        more = {
+            table.name
+            for table in Base.metadata.tables.values()
+            if any(key.column.table.name in keyed_to | found for key in table.foreign_keys)
+        } - found
+        if not more:
+            return found
+        found |= more
+
+
+class TestEveryPatronTableIsAccountedFor:
+    """`LEFT_OUT`'s rule as a test: a new table about a patron joins the export or that list.
+
+    **About a patron means a foreign key to `patrons`, to `patron_accounts`
+    or to a table already found**, read off the metadata to a fixed point, so
+    a child of a loan or a hold (a fee's settlements) is found as its parent
+    is, and a new table needs nobody to remember this file. Blind spots: a
+    table naming a patron without a foreign key, as failed sign ins are keyed
+    on a digest, is not seen, and `LEFT_OUT` names that one by hand; columns
+    are not read, so a new column on a table already here needs a reader.
+    The comment beside `LEFT_OUT` stated the rule with nothing enforcing it, so
+    `pickups` (825 phase 2) and the export (825 phase 7), built on two branches,
+    met at a merge with neither noticing the other.
+    """
+
+    def test_every_table_keyed_to_a_patron_or_to_such_a_table_is_in_the_table_above(self):
+        assert _tables_about_a_patron() == set(PATRON_TABLES_EXPORTED_AS)
+
+    def test_each_patron_table_is_a_field_of_the_export_or_a_line_left_out(self):
+        unaccounted = [
+            table
+            for table, field in PATRON_TABLES_EXPORTED_AS.items()
+            if field not in PatronExportOut.model_fields
+            or (field == "left_out" and not any(table in line for line in LEFT_OUT))
+        ]
+
+        assert unaccounted == []

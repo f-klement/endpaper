@@ -2,11 +2,11 @@
  * Enough OKLab to weigh a wallpaper.
  *
  * The wallpaper's opacity used to be a constant per mode. It cannot be, now
- * that the ink follows the palette: one alpha over ten inks is ten weights.
+ * that the ink follows the palette: one alpha over many inks is many weights.
  * Measured at 1.27x apart in light and 1.32x in dark, across the seven palettes
  * that shipped when the solve was built, which is the width of the whole budget
- * the tile is supposed to sit inside. Three palettes have been added since and
- * the spread was not re-measured, because the solve removed it: the alpha is
+ * the tile is supposed to sit inside. Palettes have been added since and the
+ * spread was not re-measured, because the solve removed it: the alpha is
  * bisected per palette to reach one stated weight, so a new palette joins at
  * that weight rather than widening anything. So the constant moved from the
  * alpha to the weight, and the alpha is solved from it here.

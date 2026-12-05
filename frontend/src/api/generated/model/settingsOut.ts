@@ -13,8 +13,16 @@ import type { Locale } from "./locale.ts";
  */
 export interface SettingsOut {
   accounts_open_to_outsiders?: boolean;
+  card_shows_valid_until?: boolean;
   catalogue_sources?: CatalogueSourceOut[];
+  catalogue_sources_measured?: boolean;
   default_locale: Locale;
+  /**
+   * @minimum 1
+   * @maximum 30
+   */
+  due_soon_days?: number;
+  due_soon_patron_mail_enabled?: boolean;
   goodreads_lookup_enabled: boolean;
   google_books_api_key_from_env?: boolean;
   google_books_api_key_preview: string;
@@ -23,7 +31,16 @@ export interface SettingsOut {
   has_mail_password?: boolean;
   has_overdue_webhook_secret?: boolean;
   has_telegram_bot_token?: boolean;
+  headings_from_vocabulary?: boolean;
+  /**
+   * @minimum 1
+   * @maximum 365
+   */
+  hold_pause_max_days?: number;
+  lcp_password_preview?: string;
   library_mode?: boolean;
+  library_web_address?: string;
+  link_resolver_url?: string;
   mail_default_sender?: string;
   mail_from_env?: string[];
   mail_password_preview?: string;
@@ -32,9 +49,15 @@ export interface SettingsOut {
   mail_use_ssl?: boolean;
   mail_use_tls?: boolean;
   mail_username?: string;
+  oai_admin_email?: string;
+  oai_harvest_base_url?: string;
+  oai_harvest_enabled?: boolean;
+  oai_provider_enabled?: boolean;
+  open_access_email?: string;
   overdue_in_app_enabled?: boolean;
   overdue_mail_enabled?: boolean;
   overdue_mail_to?: string;
+  overdue_patron_mail_enabled?: boolean;
   /**
    * @minimum 1
    * @maximum 365
@@ -44,12 +67,22 @@ export interface SettingsOut {
   overdue_webhook_enabled?: boolean;
   overdue_webhook_secret_preview?: string;
   overdue_webhook_url?: string;
+  /**
+   * @minimum 1
+   * @maximum 30
+   */
+  pickup_lapsing_lead_days?: number;
+  pickup_patron_mail_enabled?: boolean;
+  public_availability_enabled?: boolean;
   public_catalogue_enabled?: boolean;
   public_catalogue_indexing_enabled?: boolean;
   public_catalogue_published?: boolean;
+  setup_pending?: boolean;
+  sru_server_enabled?: boolean;
   telegram_bot_token_from_env?: boolean;
   telegram_bot_token_preview?: string;
   telegram_chat_id?: string;
   telegram_chat_id_from_env?: boolean;
   unreadable_secrets?: string[];
+  vocabulary_offer_dismissed?: boolean;
 }

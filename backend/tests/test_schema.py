@@ -5,6 +5,8 @@ since before Alembic existed. These tests build such a database on purpose and
 then check it is adopted without losing data.
 """
 
+import ast
+import hashlib
 import json
 import os
 import random
@@ -12,44 +14,73 @@ import re
 import sqlite3
 import subprocess
 import sys
+import zipfile
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
+from zoneinfo import ZoneInfo
 
 import pytest
 from alembic.script import ScriptDirectory
 from pydantic import BaseModel
-from sqlalchemy import CheckConstraint, String, create_engine, inspect, text
+from sqlalchemy import CheckConstraint, DateTime, MetaData, String, create_engine, event, inspect, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.sql.schema import ScalarElementColumnDefault
 
+import backup
+import classification_schemes
 import credentials
 import filing
+import marc_fields
 import models  # registers the tables on Base.metadata
 import schema
+import settings_store
 import targets
-from database import Base, engine
+from database import Base, SessionLocal, engine
 from dialect import AddedRule, SwappedRule
 from enums import (
     AuthorityScheme,
+    AuthoritySupplier,
     BookFormat,
     BookIdentifierScheme,
+    CatalogueSource,
     ClassificationScheme,
 )
 from migrations.versions import (
     a6d3f92c7b14_a_nul_clause_on_two_glob_rules as a_nul_clause_on_two_glob_rules,
 )
 from migrations.versions import (
+    b02c2708987e_a_book_is_an_item_of_an_instance as a_book_is_an_item_of_an_instance,
+)
+from migrations.versions import (
     b2e94f7c1a03_where_a_book_file_is_said_to_be as where_a_book_file_is_said_to_be,
+)
+from migrations.versions import (
+    b7d4e6f01a95_a_catalogue_source_becomes_a_row as a_catalogue_source_becomes_a_row,
 )
 from migrations.versions import (
     b8f4c1a7e309_bound_the_bytes_three_columns_never_had as bound_the_bytes,
 )
 from migrations.versions import (
+    c4e19b7d2a06_count_library_events_as_they_happen as count_library_events,
+)
+from migrations.versions import (
     c7b0a3e5d281_what_a_store_calls_a_book as what_a_store_calls_a_book,
+)
+from migrations.versions import (
+    c2015421927e_an_lcsh_heading_drops_its_closing_full_stop as drops_its_closing_full_stop,
+)
+from migrations.versions import (
+    d2f18f1aa623_the_cover_moves_to_the_instance as the_cover_moves,
+)
+from migrations.versions import (
+    e5d608a3183d_the_isbn_moves_to_the_instance as the_isbn_moves_to_the_instance,
 )
 from migrations.versions import (
     f1c30ab27d84_store_the_shelf_key_beside_the_number as revision,
@@ -57,6 +88,15 @@ from migrations.versions import (
 from migrations.versions import (
     f4a1c62d0b97_bind_every_text_ceiling_on_bytes_too as bind_every_text_ceiling,
 )
+from migrations.versions import (
+    f73ebc9f0436_a_published_catalogue_keeps_its_sru_server as keeps_its_sru_server,
+)
+from migrations.versions import (
+    fa51feae1ebc_headings_identifiers_and_links_move_to_the_instance as the_children_move,
+)
+from routers.books import _items_after
+from routers.oai import OAI_PREFIX
+from routers.sru import SRU_PREFIX
 from schemas.opds import OpdsServerIn
 from tests import sqlite_only
 from tests.corpus import BACKEND, application_modules
@@ -69,13 +109,25 @@ TREE_GUARDS = {
 }
 
 
+def _built_in_key(scheme: str, number: str) -> str:
+    """The key a built in scheme's row stores, under the rule its seed row names."""
+    return filing.sort_key_under(classification_schemes.BUILT_IN[ClassificationScheme(scheme)].filing, number)
+
+
 def drop_everything() -> None:
     """A truly empty database, `alembic_version` included.
 
-    That table is not part of Base.metadata, so `drop_all` leaves it behind and
-    Alembic would believe the absent schema was already at head.
+    The tables are reflected from the database rather than read off
+    Base.metadata, because a test may leave the schema at an older revision
+    whose foreign keys the models no longer declare: before revision
+    fa51feae1ebc `classifications` references `books`, the models order it
+    after `books`, and Postgres refuses `DROP TABLE books` while the old
+    constraint stands. Reflection drops `alembic_version` too, which Alembic
+    would otherwise read as a schema already at head.
     """
-    Base.metadata.drop_all(bind=engine)
+    live = MetaData()
+    live.reflect(bind=engine)
+    live.drop_all(bind=engine)
     with engine.connect() as connection:
         connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
         connection.commit()
@@ -106,6 +158,35 @@ def build_pre_alembic_database() -> None:
         connection.execute(text("INSERT INTO user_books (user_id, book_id, status) VALUES (1,1,'unread')"))
         connection.execute(text("INSERT INTO user_books (user_id, book_id, status) VALUES (1,1,'read')"))
         connection.commit()
+
+
+def _insert(connection: Connection, table: str, row: dict[str, Any]) -> int:
+    """One row of `row` into `table`, by bound parameter; its id."""
+    columns, values = ", ".join(row), ", ".join(f":{column}" for column in row)
+    statement = text(f"INSERT INTO {table} ({columns}) VALUES ({values}) RETURNING id")
+    return int(connection.execute(statement, row).scalar_one())
+
+
+def book_at_head(connection: Connection, title: str, **book: Any) -> int:
+    """Insert one Book at head and return its id: an instance titled `title`
+    first, since `books.instance_id` is not null."""
+    instance_id = _insert(connection, "instances", {"title": title})
+    return _insert(connection, "books", {"instance_id": instance_id, **book})
+
+
+class _Restorer(NamedTuple):
+    """Who a restore called directly names in its `RESTORED` event."""
+
+    id: int
+    username: str
+
+
+_RESTORER: Final = _Restorer(id=1, username="restorer")
+
+#: A SELECT of `{}` over each Book at head joined to its instance, which holds
+#: the title and the work details since b02c2708987e.
+AT_HEAD: Final = "SELECT {} FROM books JOIN instances ON instances.id = books.instance_id"
+TITLES_AT_HEAD: Final = AT_HEAD.format("instances.title")
 
 
 #: The database the chain builds at head, copied by `_head_built_once`. None on
@@ -358,6 +439,21 @@ def _unordered(statements: list[str]) -> Counter[tuple[str, ...]]:
     return shapes
 
 
+#: The settings row each build of the chain writes with its own instant.
+_EPOCH_ROW: Final = re.compile(r"""^INSERT INTO "settings" VALUES\('statistics_epoch',.*\);$""")
+
+
+def _epoch_masked(statements: list[str]) -> list[str]:
+    """A dump with the statistics epoch's instant blanked.
+
+    **Two builds of the chain stamp two instants**: the tallies revision writes
+    `statistics_epoch` as the moment it ran, value and `updated_at` both, so two
+    honest builds differ there and nowhere else. Only the comparison between two
+    builds masks it; a restore of one build is still compared exactly.
+    """
+    return ["<the statistics epoch row>" if _EPOCH_ROW.match(s) else s for s in statements]
+
+
 class TestTheHeadThisFileRestores:
     @pytest.mark.sqlite_only(reason="compares SQLite's own dump of the file")
     def test_a_restored_head_is_the_database_the_chain_builds(self):
@@ -375,7 +471,7 @@ class TestTheHeadThisFileRestores:
         drop_everything()
         schema.upgrade_to_head()
         with engine.connect() as other:
-            assert _unordered(_dump(_head)) == _unordered(_dump(_driver(other)))
+            assert _unordered(_epoch_masked(_dump(_head))) == _unordered(_epoch_masked(_dump(_driver(other))))
             other.exec_driver_sql("DROP INDEX ix_books_format")
             other.commit()
 
@@ -427,7 +523,9 @@ class TestAdoptingAPreAlembicDatabase:
 
         schema.upgrade_to_head()
 
-        columns = {column["name"] for column in inspect(engine).get_columns("books")}
+        # The three moved to `instances` at b02c2708987e, so finding them there
+        # proves the later revisions ran, that one included.
+        columns = {column["name"] for column in inspect(engine).get_columns("instances")}
         assert {"page_count", "language", "categories"} <= columns
         assert "settings" in table_names()
 
@@ -439,7 +537,7 @@ class TestAdoptingAPreAlembicDatabase:
         schema.upgrade_to_head()
 
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT title FROM books")).scalar() == "An Old Book"
+            assert connection.execute(text(TITLES_AT_HEAD)).scalar() == "An Old Book"
             assert connection.execute(text("SELECT username FROM users")).scalar() == "kim"
 
     def test_applies_the_missing_unique_index(self):
@@ -526,13 +624,13 @@ class TestRepeatedBoots:
         drop_everything()
         schema.upgrade_to_head()
         with engine.connect() as connection:
-            connection.execute(text("INSERT INTO books (title) VALUES ('Kept')"))
+            book_at_head(connection, "Kept")
             connection.commit()
 
         schema.upgrade_to_head()
 
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT title FROM books")).scalar() == "Kept"
+            assert connection.execute(text(TITLES_AT_HEAD)).scalar() == "Kept"
 
 
 class TestHyphenatingTheAgeTags:
@@ -773,9 +871,14 @@ class TestUpgradingStoredCovers:
     The second statement follows the same argument to its end: a legacy
     `data:` or `//host` value is refused on every new write and nothing
     rewrites an old row to find out.
+
+    Each case stops at this revision: the cover later moves to the instance,
+    and that move reads a local URL naming no held file as none, which would
+    hide what this revision kept.
     """
 
     PREVIOUS = "d5c31b7a09fe"
+    REVISION = "b8e2f04c17aa"
 
     def build_database_with_covers(self) -> None:
         at_revision(self.PREVIOUS)
@@ -809,28 +912,28 @@ class TestUpgradingStoredCovers:
     def test_an_http_cover_is_upgraded(self):
         self.build_database_with_covers()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.cover_of("Insecure") == "https://books.google.com/c.jpg"
 
     def test_an_https_cover_is_untouched(self):
         self.build_database_with_covers()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.cover_of("Secure") == "https://covers.openlibrary.org/b/isbn/1-L.jpg"
 
     def test_a_locally_uploaded_cover_is_untouched(self):
         self.build_database_with_covers()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.cover_of("Uploaded") == "/covers/3.jpg"
 
     def test_a_book_with_no_cover_is_untouched(self):
         self.build_database_with_covers()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.cover_of("None") is None
 
@@ -840,7 +943,7 @@ class TestUpgradingStoredCovers:
         class of bug this release keeps finding."""
         self.build_database_with_covers()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.cover_of("ShoutedScheme") is not None
 
@@ -851,7 +954,7 @@ class TestUpgradingStoredCovers:
         fail to load: it renders whatever it carries."""
         self.build_database_with_covers()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.cover_of(title) is None
 
@@ -878,6 +981,9 @@ class TestCollectionsAndTheIsbnIndexThatSurvivesThem:
     """
 
     PREVIOUS = "b1e7c94a2d05"
+    #: The last revision the partial index lives at: e5d608a3183d drops it with
+    #: `books.isbn`, so the two arms that ask it stop there.
+    LAST_WITH_THE_INDEX = "b02c2708987e"
 
     def build_database_with_two_copies(self) -> None:
         """A library holding two paperbacks of one title, before collections.
@@ -936,13 +1042,14 @@ class TestCollectionsAndTheIsbnIndexThatSurvivesThem:
         a second copy of any title impossible, on every database that upgraded."""
         self.build_database_with_two_copies()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.LAST_WITH_THE_INDEX)
 
         with engine.connect() as connection:
+            # A third item of the instance the two upgraded copies share.
             connection.execute(
                 text(
-                    "INSERT INTO books (title, isbn, copy_group, added_by_user_id) "
-                    "VALUES ('Dune', '9780441013593', 'abc123', 1)"
+                    "INSERT INTO books (instance_id, isbn, copy_group, added_by_user_id) "
+                    "VALUES ((SELECT min(instance_id) FROM books), '9780441013593', 'abc123', 1)"
                 )
             )
             connection.commit()
@@ -953,24 +1060,14 @@ class TestCollectionsAndTheIsbnIndexThatSurvivesThem:
         dropped: a re-scan of a book already on the shelf is still a collision."""
         self.build_database_with_two_copies()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.LAST_WITH_THE_INDEX)
 
         with engine.connect() as connection:
-            connection.execute(
-                text(
-                    "INSERT INTO books (title, isbn, added_by_user_id) "
-                    "VALUES ('Neuromancer', '9780441569595', 1)"
-                )
-            )
+            book_at_head(connection, "Neuromancer", isbn="9780441569595", added_by_user_id=1)
             connection.commit()
 
         with engine.connect() as connection, pytest.raises(IntegrityError):
-            connection.execute(
-                text(
-                    "INSERT INTO books (title, isbn, added_by_user_id) "
-                    "VALUES ('Neuromancer again', '9780441569595', 1)"
-                )
-            )
+            book_at_head(connection, "Neuromancer again", isbn="9780441569595", added_by_user_id=1)
 
     def test_deleting_a_collection_unfiles_its_books_on_an_upgraded_database(self):
         """`ON DELETE SET NULL` reaches an upgraded database too. The constraint
@@ -1042,16 +1139,16 @@ class TestWideningTheClassificationNumber:
         with engine.connect() as connection:
             # `sort_key` by hand, because this is raw SQL rather than the ORM:
             # `f1c30ab27d84` made the column NOT NULL and
-            # `Classification._file_the_number` is what fills it everywhere else.
+            # `models._file_the_numbers` is what fills it everywhere else.
             connection.execute(
                 text(
                     "INSERT INTO classifications "
-                    "(book_id, scheme, number, label, sort_key) "
+                    "(instance_id, scheme, number, label, sort_key) "
                     "VALUES (1, 'lcsh', :number, NULL, :sort_key)"
                 ),
                 {
                     "number": self.HEADING,
-                    "sort_key": filing.sort_key_for("lcsh", self.HEADING),
+                    "sort_key": _built_in_key("lcsh", self.HEADING),
                 },
             )
             connection.commit()
@@ -1075,7 +1172,7 @@ class TestWideningTheClassificationNumber:
         with engine.connect() as connection, pytest.raises(IntegrityError):
             connection.execute(
                 text(
-                    "INSERT INTO classifications (book_id, scheme, number, label) "
+                    "INSERT INTO classifications (instance_id, scheme, number, label) "
                     "VALUES (1, 'ddc', '005.133', NULL)"
                 )
             )
@@ -1091,16 +1188,16 @@ class TestWideningTheClassificationNumber:
         with engine.connect() as connection:
             # `sort_key` by hand, because this is raw SQL rather than the ORM:
             # `f1c30ab27d84` made the column NOT NULL and
-            # `Classification._file_the_number` is what fills it everywhere else.
+            # `models._file_the_numbers` is what fills it everywhere else.
             connection.execute(
                 text(
                     "INSERT INTO classifications "
-                    "(book_id, scheme, number, label, sort_key) "
+                    "(instance_id, scheme, number, label, sort_key) "
                     "VALUES (1, 'lcsh', :number, NULL, :sort_key)"
                 ),
                 {
                     "number": self.HEADING,
-                    "sort_key": filing.sort_key_for("lcsh", self.HEADING),
+                    "sort_key": _built_in_key("lcsh", self.HEADING),
                 },
             )
             connection.commit()
@@ -1210,7 +1307,7 @@ class TestFoldingCollectionNamesOutsideAscii:
     def shelf_of(self, title: str) -> int | None:
         with engine.connect() as connection:
             return connection.execute(
-                text("SELECT collection_id FROM books WHERE title = :title"),
+                text(f"{AT_HEAD.format('books.collection_id')} WHERE instances.title = :title"),
                 {"title": title},
             ).scalar()
 
@@ -1467,7 +1564,7 @@ class TestCustomFieldsOnABook:
 
         with engine.connect() as connection:
             connection.execute(text("INSERT INTO custom_fields (name, kind) VALUES ('Calibre', 'url')"))
-            connection.execute(text("INSERT INTO books (title) VALUES ('Solaris')"))
+            book_at_head(connection, "Solaris")
             connection.execute(
                 text(
                     "INSERT INTO custom_field_values (book_id, field_id, value) "
@@ -1492,7 +1589,7 @@ class TestCustomFieldsOnABook:
 
         with engine.connect() as connection:
             connection.execute(text("INSERT INTO custom_fields (name, kind) VALUES ('Calibre', 'url')"))
-            connection.execute(text("INSERT INTO books (title) VALUES ('Solaris')"))
+            book_at_head(connection, "Solaris")
             connection.commit()
 
             with pytest.raises(IntegrityError):
@@ -1507,7 +1604,7 @@ class TestCustomFieldsOnABook:
 
         with engine.connect() as connection:
             connection.execute(text("INSERT INTO custom_fields (name, kind) VALUES ('Calibre', 'url')"))
-            connection.execute(text("INSERT INTO books (title) VALUES ('Solaris')"))
+            book_at_head(connection, "Solaris")
             connection.commit()
 
             with pytest.raises(REFUSED_BY_THE_DATABASE):
@@ -2335,9 +2432,9 @@ class TestTheEnvelopeConstraintOnAMigratedDatabase:
 
         **It used to delete this row**, and the owner refused that on
         2026-09-07: a household upgrading may not lose its stored logins. The
-        row is carried forward on the read path instead, where the key is
-        already proven, so the migration widens the constraint and touches no
-        data. The revision's docstring carries the whole argument.
+        migration widens the constraint and touches no data. Since 2026-11-25
+        `credentials.unseal` refuses the row, so it is typed again rather than
+        lost to a restore. The revision's docstring carries the argument.
 
         The asymmetry with the downgrade is deliberate and is stated there: it
         narrows the constraint, so a row the narrowed one cannot hold has to go
@@ -2411,6 +2508,7 @@ class TestTheAuthorityIdentifierConstraintsOnAMigratedDatabase:
             "identifier": "'1042243212'",
             "provenance": "'catalogue'",
             "created_by_user_id": "NULL",
+            "asserted_by": "'catalogue'",
         } | dict(overrides)
         return (
             "INSERT INTO author_identifiers "
@@ -2472,7 +2570,7 @@ class TestTheAuthorityIdentifierConstraintsOnAMigratedDatabase:
         self._migrated()
 
         with engine.connect() as connection, pytest.raises(IntegrityError) as refusal:
-            connection.execute(text(self._insert(provenance="'robot'")))
+            connection.execute(text(self._insert(provenance="'robot'", asserted_by="'member'")))
 
         assert "ck_author_identifiers_provenance" in str(refusal.value)
 
@@ -2569,6 +2667,127 @@ class TestTheAuthorityIdentifierConstraintsOnAMigratedDatabase:
             "the migrated ck_author_identifiers_scheme refuses a member "
             "AuthorityScheme offers:\n" + "\n".join(refused)
         )
+
+
+class TestAnAuthorIdentifierRecordsItsSupplier:
+    """Revision bb6650065133: `asserted_by` and `checked_by`, against the
+    migrated database, for the reason the class above gives."""
+
+    _insert = staticmethod(TestTheAuthorityIdentifierConstraintsOnAMigratedDatabase._insert)
+
+    #: A row as every writer before the revision stored it: no supplier.
+    _UNSUPPLIED = (
+        "INSERT INTO author_identifiers (author_key, scheme, identifier, provenance, created_by_user_id)"
+        " VALUES ('kane sean p', 'gnd', '1042243212', 'catalogue', NULL)"
+    )
+
+    def _refused_by(self, **overrides: object) -> str:
+        at_head()
+        with engine.connect() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(text(self._insert(**overrides)))
+        return str(refusal.value)
+
+    def test_a_row_stored_before_the_revision_reads_unrecorded_and_unchecked(self):
+        """The owner's call: never guessed from provenance, even on a
+        `catalogue` row that could be."""
+        from alembic import command
+
+        drop_everything()
+        command.upgrade(schema._alembic_config(), "3091190ff9ad")
+        with engine.connect() as connection:
+            connection.execute(text(self._UNSUPPLIED))
+            connection.commit()
+
+        command.upgrade(schema._alembic_config(), "head")
+
+        with engine.connect() as connection:
+            stored = connection.execute(text("SELECT asserted_by, checked_by FROM author_identifiers")).one()
+        assert tuple(stored) == ("unrecorded", None)
+
+    def test_a_writer_that_names_no_supplier_is_refused(self):
+        """The backfill default is dropped in the same revision, so a new
+        writer that forgets fails at the insert rather than storing
+        `unrecorded` for a row that could have said."""
+        at_head()
+
+        with engine.connect() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(text(self._UNSUPPLIED))
+
+        assert "asserted_by" in str(refusal.value)
+
+    def test_a_supplier_outside_the_enum_is_refused(self):
+        assert "ck_author_identifiers_asserted_by" in self._refused_by(
+            provenance="'member'", asserted_by="'robot'"
+        )
+
+    def test_a_member_is_not_a_checker(self):
+        assert "ck_author_identifiers_checked_by" in self._refused_by(checked_by="'member'")
+
+    def test_unrecorded_is_not_a_checker(self):
+        assert "ck_author_identifiers_checked_by" in self._refused_by(checked_by="'unrecorded'")
+
+    def test_a_file_does_not_check_its_own_value(self):
+        assert "ck_author_identifiers_second_file" in self._refused_by(
+            provenance="'member'", asserted_by="'lobid'", checked_by="'lobid'"
+        )
+
+    def test_a_catalogue_row_is_supplied_by_nothing_but_the_catalogue(self):
+        assert "ck_author_identifiers_supplier" in self._refused_by(asserted_by="'lobid'")
+
+    def test_a_member_row_is_never_supplied_by_the_catalogue(self):
+        assert "ck_author_identifiers_supplier" in self._refused_by(provenance="'member'")
+
+    def test_every_supplier_the_enum_offers_is_storable_as_the_asserter(self):
+        """Driven off the enum, for the reason
+        `test_every_scheme_the_enum_offers_is_storable` gives. Each supplier
+        under the provenance `ck_author_identifiers_supplier` pairs it with."""
+        at_head()
+
+        refused: list[str] = []
+        for supplier in AuthoritySupplier:
+            provenance = "catalogue" if supplier is AuthoritySupplier.CATALOGUE else "member"
+            with engine.connect() as connection:
+                try:
+                    connection.execute(
+                        text(
+                            self._insert(
+                                author_key=f"'{supplier.value} person'",
+                                provenance=f"'{provenance}'",
+                                asserted_by=f"'{supplier.value}'",
+                            )
+                        )
+                    )
+                    connection.commit()
+                except IntegrityError as refusal:
+                    refused.append(f"{supplier.value}: {refusal}")
+
+        assert not refused, "\n".join(refused)
+
+    def test_every_file_the_enum_offers_is_storable_as_the_checker(self):
+        """Every supplier but the two that are not files, under a `member`
+        asserter so `ck_author_identifiers_second_file` cannot refuse."""
+        at_head()
+
+        refused: list[str] = []
+        not_files = {AuthoritySupplier.MEMBER, AuthoritySupplier.UNRECORDED}
+        for supplier in (member for member in AuthoritySupplier if member not in not_files):
+            with engine.connect() as connection:
+                try:
+                    connection.execute(
+                        text(
+                            self._insert(
+                                author_key=f"'{supplier.value} person'",
+                                provenance="'member'",
+                                asserted_by="'member'",
+                                checked_by=f"'{supplier.value}'",
+                            )
+                        )
+                    )
+                    connection.commit()
+                except IntegrityError as refusal:
+                    refused.append(f"{supplier.value}: {refusal}")
+
+        assert not refused, "\n".join(refused)
 
 
 class TestAnAddressPerMember:
@@ -2841,6 +3060,522 @@ class TestTheSeededCatalogueTargetsMatchTheCode:
             connection.commit()
 
 
+class TestEachCatalogueCarriesItsOwnBound:
+    """Revision `e59cee46d754`: the seeded bounds, and the rule a restored row meets.
+
+    The class is in the pipeline's Postgres selection, because it is the one
+    test that upgrades this revision over existing rows on that engine."""
+
+    PREVIOUS = "8a7989a3fab0"
+    REVISION = "e59cee46d754"
+
+    @staticmethod
+    def _bound(source: str) -> object:
+        with engine.connect() as connection:
+            return connection.execute(
+                text("SELECT timeout_seconds FROM catalogue_targets WHERE source = :source"),
+                {"source": source},
+            ).scalar()
+
+    @pytest.mark.parametrize("seconds", [0.0, -1.0, 10.5])
+    def test_a_restore_cannot_write_a_bound_the_dataclass_would_refuse(self, seconds: float) -> None:
+        at_head()
+        with engine.connect() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(
+                text("UPDATE catalogue_targets SET timeout_seconds = :seconds WHERE source = 'oenb'"),
+                {"seconds": seconds},
+            )
+
+        assert "ck_catalogue_targets_timeout" in str(refusal.value)
+
+    @pytest.mark.parametrize("seconds", [10.0, None])
+    def test_the_ceiling_and_no_bound_are_written(self, seconds: float | None) -> None:
+        """The control for the arm above, so a rule refusing every value fails here."""
+        at_head()
+        with engine.connect() as connection:
+            connection.execute(
+                text("UPDATE catalogue_targets SET timeout_seconds = :seconds WHERE source = 'oenb'"),
+                {"seconds": seconds},
+            )
+            connection.commit()
+
+        assert self._bound("oenb") == seconds
+
+    def test_the_upgrade_clears_a_bound_out_of_range_rather_than_failing_on_it(self) -> None:
+        """A hand edited archive restored before this revision does not stop the upgrade.
+
+        The DNB because its seed is NULL, so what it ends with is the clear's
+        work and not a seed written over it. Without the clear, adding the rule
+        refuses the row on both engines and the boot fails.
+        """
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text("UPDATE catalogue_targets SET timeout_seconds = 30.0 WHERE source = 'dnb'")
+            )
+            connection.commit()
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._bound("dnb") is None
+
+    def test_the_upgrade_writes_the_seed_over_whatever_a_row_held(self) -> None:
+        """By source alone, so a restored row and the constant agree before the first boot."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text("UPDATE catalogue_targets SET timeout_seconds = 9.0 WHERE source = 'loc'")
+            )
+            connection.commit()
+
+        schema.upgrade_to(self.REVISION)
+
+        seeded = targets.SEEDED[CatalogueSource.LOC].timeout_seconds
+        assert seeded != 9.0
+        assert self._bound("loc") == seeded
+
+    def test_the_downgrade_clears_every_bound_and_drops_the_rule(self) -> None:
+        from alembic import command
+
+        at_revision(self.REVISION)
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+        with engine.connect() as connection:
+            bounds = connection.execute(text("SELECT timeout_seconds FROM catalogue_targets")).scalars().all()
+            connection.execute(
+                text("UPDATE catalogue_targets SET timeout_seconds = 30.0 WHERE source = 'oenb'")
+            )
+            connection.commit()
+
+        assert set(bounds) == {None}
+        assert self._bound("oenb") == 30.0
+
+
+class TestAPublishedCatalogueKeepsItsSruServer:
+    """Revision `f73ebc9f0436`: a deployment publishing its catalogue before the
+    SRU switch existed keeps answering on `/sru`; any other stays at the default.
+
+    The class is in the pipeline's Postgres selection, because it is the one
+    test that upgrades this revision over existing rows on that engine."""
+
+    PREVIOUS = "e59cee46d754"
+    REVISION = "f73ebc9f0436"
+
+    @staticmethod
+    def _write(rows: dict[str, str]) -> None:
+        with engine.connect() as connection:
+            for key, value in rows.items():
+                connection.execute(
+                    text("INSERT INTO settings (key, value) VALUES (:key, :value)"),
+                    {"key": key, "value": value},
+                )
+            connection.commit()
+
+    @staticmethod
+    def _switch() -> object:
+        with engine.connect() as connection:
+            return connection.execute(
+                text("SELECT value FROM settings WHERE key = 'sru_server_enabled'")
+            ).scalar()
+
+    def _upgrade_over(self, rows: dict[str, str]) -> None:
+        at_revision(self.PREVIOUS)
+        self._write(rows)
+        schema.upgrade_to(self.REVISION)
+
+    @pytest.mark.parametrize("truthy", ["true", "1", " Yes\n", "ON"])
+    def test_a_published_deployment_upgrading_still_answers_on_sru(self, client, truthy: str) -> None:
+        """Every spelling `settings_store` reads as true, so a row stored as `1`
+        reads published here as it does in the app."""
+        self._upgrade_over({"library_mode": truthy, "public_catalogue_enabled": truthy})
+
+        assert client.get(SRU_PREFIX).status_code == 200
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            {},
+            {"library_mode": "true", "public_catalogue_enabled": "false"},
+            {"library_mode": "false", "public_catalogue_enabled": "true"},
+            {"public_catalogue_enabled": "true"},
+            {"library_mode": "true", "public_catalogue_enabled": "maybe"},
+        ],
+        ids=["nothing", "unpublished", "library-mode-off", "library-mode-default", "not-a-truthy-value"],
+    )
+    def test_an_unpublished_deployment_upgrading_gets_no_switch(self, rows: dict[str, str]) -> None:
+        self._upgrade_over(rows)
+
+        assert self._switch() is None
+
+    def test_a_fresh_install_that_publishes_serves_no_sru(self, client) -> None:
+        at_head()
+        self._write({"library_mode": "true", "public_catalogue_enabled": "true"})
+
+        assert client.get(SRU_PREFIX).status_code == 404
+
+    def test_a_row_an_admin_already_wrote_is_untouched(self, client) -> None:
+        self._upgrade_over(
+            {"library_mode": "true", "public_catalogue_enabled": "true", "sru_server_enabled": "false"}
+        )
+
+        assert self._switch() == "false"
+        assert client.get(SRU_PREFIX).status_code == 404
+
+    def test_the_downgrade_removes_the_written_row_and_keeps_an_admins_off(self) -> None:
+        from alembic import command
+
+        self._upgrade_over({"library_mode": "true", "public_catalogue_enabled": "true"})
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+        removed = self._switch()
+        self._write({"sru_server_enabled": "false"})
+        schema.upgrade_to(self.REVISION)
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert removed is None
+        assert self._switch() == "false"
+
+    def test_the_revision_reads_true_as_the_settings_store_does_at_head(self) -> None:
+        assert keeps_its_sru_server._TRUE_VALUES == settings_store._TRUE_VALUES
+
+
+class TestAHarvestedRecordHasADatestamp:
+    """Revision `205abd150aeb`: every existing Book gets the one datestamp of the
+    upgrade, never its `added_at`, and the OAI-PMH switch is written by nobody, so a
+    published deployment upgrading serves no OAI-PMH until an admin says so.
+
+    In the pipeline's Postgres selection: the one test that upgrades this
+    revision over existing rows on that engine."""
+
+    PREVIOUS = "f73ebc9f0436"
+    REVISION = "205abd150aeb"
+
+    def test_no_existing_book_is_stamped_with_when_it_was_added(self) -> None:
+        """`added_at` is withheld from the public catalogue, and a header would
+        publish it."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            for title, added in (("Solaris", "2003-04-05 06:07:08"), ("Ubik", "1999-09-09 09:09:09")):
+                connection.execute(
+                    text("INSERT INTO books (title, added_at) VALUES (:title, :added)"),
+                    {"title": title, "added": added},
+                )
+            connection.commit()
+        schema.upgrade_to(self.REVISION)
+        with engine.connect() as connection:
+            stamped = {
+                str(value) for value in connection.execute(text("SELECT oai_datestamp FROM books")).scalars()
+            }
+
+        assert len(stamped) == 1
+        assert not any(value.startswith(("2003-04-05", "1999-09-09")) for value in stamped)
+
+    def test_a_published_deployment_upgrading_serves_no_oai(self, client) -> None:
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            for key in ("library_mode", "public_catalogue_enabled"):
+                connection.execute(
+                    text("INSERT INTO settings (key, value) VALUES (:key, 'true')"), {"key": key}
+                )
+            connection.commit()
+        schema.upgrade_to(self.REVISION)
+
+        assert client.get(f"{OAI_PREFIX}?verb=Identify").status_code == 404
+
+    def test_the_downgrade_removes_the_column_and_the_table(self) -> None:
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+        inspector = inspect(engine)
+
+        assert "oai_datestamp" not in {column["name"] for column in inspector.get_columns("books")}
+        assert "oai_tombstones" not in inspector.get_table_names()
+
+
+class TestClassificationSchemesBecomeRows:
+    """Revision 8cfb39d1d900, which adds `classification_schemes` and points
+    `classifications.scheme` at it."""
+
+    PREVIOUS = "205abd150aeb"
+    REVISION = "8cfb39d1d900"
+
+    def test_the_seeded_rows_are_the_built_in_table(self) -> None:
+        """The revision's frozen copy against `classification_schemes.BUILT_IN`."""
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        with engine.connect() as connection:
+            seeded = set(connection.execute(text("SELECT code, name, filing FROM classification_schemes")))
+
+        assert seeded == {
+            (row["code"], row["name"], row["filing"]) for row in classification_schemes.seed_rows()
+        }
+
+    def test_a_code_already_stored_gets_a_row_of_its_own(self) -> None:
+        """Without it the foreign key would refuse the upgrade over a heading
+        `backup.restore` let in."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(text("INSERT INTO books (title) VALUES ('Docker')"))
+            connection.execute(
+                text(
+                    "INSERT INTO classifications (book_id, scheme, number, sort_key) "
+                    "VALUES (1, 'udc', '004', '004')"
+                )
+            )
+            connection.commit()
+        schema.upgrade_to(self.REVISION)
+        with engine.connect() as connection:
+            row = connection.execute(
+                text("SELECT name, filing FROM classification_schemes WHERE code = 'udc'")
+            ).one()
+
+        assert tuple(row) == ("udc", "generic")
+
+
+class TestAPatronIsAThirdKindOfBorrower:
+    """Revision f009f139047c, which adds `patrons` and rewrites `ck_loans_one_borrower`."""
+
+    PREVIOUS = "c2015421927e"
+    REVISION = "f009f139047c"
+
+    _COLUMNS = (
+        "id, book_id, loaned_to_user_id, loaned_to_name, loaned_by_user_id, "
+        "loaned_at, returned_at, due_at, notified_at"
+    )
+
+    def _with_two_loans(self) -> None:
+        """A returned loan to a member and an open one to a typed name, every date set."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text("INSERT INTO users (username, password_hash, is_admin) VALUES ('kim', 'x', TRUE)")
+            )
+            connection.execute(text("INSERT INTO books (title) VALUES ('Dune'), ('Emma')"))
+            connection.execute(
+                text(
+                    "INSERT INTO loans (book_id, loaned_to_user_id, loaned_by_user_id, loaned_at, "
+                    "returned_at, due_at, notified_at) VALUES (1, 1, 1, '2026-01-02 03:04:05', "
+                    "'2026-02-03 04:05:06', '2026-01-30 00:00:00', '2026-01-31 08:00:00')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO loans (book_id, loaned_to_name, loaned_by_user_id, loaned_at, due_at) "
+                    "VALUES (2, 'the neighbour', 1, '2026-03-04 05:06:07', '2026-04-01 00:00:00')"
+                )
+            )
+            connection.commit()
+
+    def _loans(self) -> list[tuple]:
+        with engine.connect() as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(text(f"SELECT {self._COLUMNS} FROM loans ORDER BY id"))
+            ]
+
+    def test_existing_loans_survive_unchanged(self) -> None:
+        self._with_two_loans()
+        before = self._loans()
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._loans() == before
+        with engine.connect() as connection:
+            added = connection.execute(
+                text("SELECT loaned_to_patron_id, borrower_anonymised_at FROM loans")
+            ).all()
+        assert [tuple(row) for row in added] == [(None, None), (None, None)]
+
+    def test_the_downgrade_drops_the_loans_it_cannot_represent(self) -> None:
+        from alembic import command
+
+        self._with_two_loans()
+        schema.upgrade_to(self.REVISION)
+        with engine.connect() as connection:
+            connection.execute(text("INSERT INTO patrons (card_number, name) VALUES ('C1', 'Pat')"))
+            connection.execute(text("UPDATE loans SET returned_at = '2026-03-05 00:00:00' WHERE id = 2"))
+            connection.execute(
+                text(
+                    "INSERT INTO loans (book_id, loaned_to_patron_id, loaned_by_user_id, loaned_at) "
+                    "VALUES (2, 1, 1, '2026-04-04 00:00:00')"
+                )
+            )
+            connection.commit()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            remaining = connection.execute(text("SELECT id FROM loans ORDER BY id")).scalars().all()
+        assert remaining == [1, 2]
+
+
+class TestAHarvestedBookIsNobodysAndPublic:
+    """Revision 4121a6f9c8d7, which adds `harvests` and `books.harvest_id` under
+    `ck_books_harvested_is_nobodys_and_public`.
+
+    Engine neutral, so the gate runs it under `backend-pg` as well: the CHECK
+    is one spelling, and these arms are where it is seen holding on each engine.
+    """
+
+    PREVIOUS = "f009f139047c"
+    REVISION = "4121a6f9c8d7"
+
+    _COLUMNS = "id, title, added_by_user_id, is_private"
+
+    def _with_three_books(self) -> None:
+        """A member's private Book, a member's public one and an ownerless one."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text("INSERT INTO users (username, password_hash, is_admin) VALUES ('kim', 'x', TRUE)")
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO books (title, added_by_user_id, is_private) VALUES "
+                    "('Dune', 1, TRUE), ('Emma', 1, FALSE), ('Kim', NULL, FALSE)"
+                )
+            )
+            connection.commit()
+
+    def _books(self) -> list[tuple]:
+        with engine.connect() as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(text(f"SELECT {self._COLUMNS} FROM books ORDER BY id"))
+            ]
+
+    def _a_harvest(self) -> None:
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO harvests (base_url, metadata_prefix) "
+                    "VALUES ('http://10.0.0.10/oai', 'marc21')"
+                )
+            )
+            connection.commit()
+
+    def _insert_harvested(self, owner: str, private: str) -> None:
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO books (title, added_by_user_id, is_private, harvest_id) "
+                    f"VALUES ('Harvested', {owner}, {private}, 1)"
+                )
+            )
+            connection.commit()
+
+    def test_existing_books_survive_unchanged(self) -> None:
+        self._with_three_books()
+        before = self._books()
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._books() == before
+        with engine.connect() as connection:
+            added = connection.execute(text("SELECT harvest_id FROM books")).scalars().all()
+        assert added == [None, None, None]
+
+    def test_an_ownerless_public_book_may_name_its_harvest(self) -> None:
+        """The anti vacuity arm: the refusals below are the CHECK, not a
+        harvested row being refused whatever it holds."""
+        self._with_three_books()
+        schema.upgrade_to(self.REVISION)
+        self._a_harvest()
+
+        self._insert_harvested("NULL", "FALSE")
+
+        with engine.connect() as connection:
+            harvested = connection.execute(text("SELECT harvest_id FROM books WHERE id = 4")).scalar_one()
+        assert harvested == 1
+
+    @pytest.mark.parametrize(
+        ("owner", "private"),
+        [("NULL", "TRUE"), ("1", "FALSE"), ("1", "TRUE")],
+        ids=["private", "owned", "owned-and-private"],
+    )
+    def test_the_check_refuses_a_harvested_book_with_an_owner_or_privacy(self, owner, private) -> None:
+        self._with_three_books()
+        schema.upgrade_to(self.REVISION)
+        self._a_harvest()
+
+        with pytest.raises(IntegrityError, match=r"ck_books_harvested_is_nobodys_and_public"):
+            self._insert_harvested(owner, private)
+
+    def test_the_downgrade_keeps_a_harvested_book_as_an_ownerless_public_one(self) -> None:
+        from alembic import command
+
+        self._with_three_books()
+        schema.upgrade_to(self.REVISION)
+        self._a_harvest()
+        self._insert_harvested("NULL", "FALSE")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self._books()[-1] == (4, "Harvested", None, False)
+        tables = inspect(engine).get_table_names()
+        assert "harvests" not in tables
+        assert "harvest_id" not in {column["name"] for column in inspect(engine).get_columns("books")}
+
+
+class TestAHarvestedBookKeepsItsRecordIdentifier:
+    """Revision 6dac941f868b, which adds `books.harvested_identifier`.
+
+    Engine neutral, so the gate runs it under `backend-pg` as well.
+    """
+
+    PREVIOUS = "4121a6f9c8d7"
+    REVISION = "6dac941f868b"
+
+    def _with_a_harvested_book(self) -> None:
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO harvests (base_url, metadata_prefix) "
+                    "VALUES ('http://10.0.0.10/oai', 'marc21')"
+                )
+            )
+            connection.execute(
+                text("INSERT INTO books (title, is_private, harvest_id) VALUES ('Kim', FALSE, 1)")
+            )
+            connection.commit()
+
+    def _rows(self) -> list[tuple]:
+        with engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text("SELECT id, title, harvest_id FROM books"))]
+
+    def test_an_existing_book_survives_with_no_identifier(self) -> None:
+        self._with_a_harvested_book()
+        before = self._rows()
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._rows() == before
+        with engine.connect() as connection:
+            kept = connection.execute(text("SELECT harvested_identifier FROM books")).scalars().all()
+        assert kept == [None]
+        assert "ix_books_harvested_identifier" in {
+            index["name"] for index in inspect(engine).get_indexes("books")
+        }
+
+    def test_the_downgrade_drops_the_identifier_and_keeps_the_book(self) -> None:
+        from alembic import command
+
+        self._with_a_harvested_book()
+        schema.upgrade_to(self.REVISION)
+        with engine.connect() as connection:
+            connection.execute(text("UPDATE books SET harvested_identifier = 'oai:x:1'"))
+            connection.commit()
+        before = self._rows()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self._rows() == before
+        assert "harvested_identifier" not in {
+            column["name"] for column in inspect(engine).get_columns("books")
+        }
+
+
 class TestTheStoredShelfKey:
     """Revision f1c30ab27d84, which adds `classifications.sort_key` and fills it.
 
@@ -2908,7 +3643,7 @@ class TestTheStoredShelfKey:
         schema.upgrade_to_head()
 
         assert self.stored() == [
-            (scheme, number, filing.sort_key_for(scheme, number)) for scheme, number in self.FILED
+            (scheme, number, _built_in_key(scheme, number)) for scheme, number in self.FILED
         ]
 
     def test_the_column_refuses_a_row_with_no_key(self):
@@ -2920,7 +3655,7 @@ class TestTheStoredShelfKey:
         with engine.connect() as connection, pytest.raises(IntegrityError):
             connection.execute(
                 text(
-                    "INSERT INTO classifications (book_id, scheme, number, label) "
+                    "INSERT INTO classifications (instance_id, scheme, number, label) "
                     "VALUES (1, 'lcc', 'QA76', NULL)"
                 )
             )
@@ -2936,7 +3671,7 @@ class TestTheStoredShelfKey:
             connection.execute(
                 text(
                     "INSERT INTO classifications "
-                    "(book_id, scheme, number, label, sort_key) "
+                    "(instance_id, scheme, number, label, sort_key) "
                     "VALUES (1, 'lcc', 'BF75', NULL, 'x')"
                 )
             )
@@ -2969,9 +3704,9 @@ class TestTheStoredShelfKey:
         would notice if that stopped being right.
         """
         mismatches = [
-            (number, revision._sort_key(scheme, number), filing.sort_key_for(scheme, number))
+            (number, revision._sort_key(scheme, number), _built_in_key(scheme, number))
             for number in CORPUS
-            if revision._sort_key(scheme, number) != filing.sort_key_for(scheme, number)
+            if revision._sort_key(scheme, number) != _built_in_key(scheme, number)
         ]
 
         assert mismatches == []
@@ -2991,7 +3726,136 @@ class TestTheStoredShelfKey:
         ]
 
         mismatches = [
-            value for value in values if revision._sort_key("lcc", value) != filing.sort_key_for("lcc", value)
+            value for value in values if revision._sort_key("lcc", value) != _built_in_key("lcc", value)
+        ]
+
+        assert mismatches == []
+
+
+class TestAnLcshHeadingDropsItsClosingFullStop:
+    """Revision c2015421927e, which rewrites every stored LCSH number into
+    `Subfields.heading_label`'s form and merges the twins that makes."""
+
+    PREVIOUS = "ae3dd7d65835"
+    REVISION = "c2015421927e"
+    STAMPED = datetime(2001, 2, 3, 4, 5, 6)
+
+    @staticmethod
+    def _store(*rows: tuple[int, str, str, str | None, str | None]) -> None:
+        """Two books stamped `STAMPED`, then each `(book_id, scheme, number,
+        label, kind)` in order."""
+        at_revision(TestAnLcshHeadingDropsItsClosingFullStop.PREVIOUS)
+        with engine.connect() as connection:
+            for title in ("Docker", "Stoner"):
+                connection.execute(
+                    text(
+                        "INSERT INTO books (title, is_private, added_at, ownership, oai_datestamp) "
+                        "VALUES (:title, FALSE, CURRENT_TIMESTAMP, 'owned', :stamped)"
+                    ).bindparams(stamped=TestAnLcshHeadingDropsItsClosingFullStop.STAMPED),
+                    {"title": title},
+                )
+            for book_id, scheme, number, label, kind in rows:
+                connection.execute(
+                    text(
+                        "INSERT INTO classifications (book_id, scheme, number, label, kind, sort_key) "
+                        "VALUES (:book_id, :scheme, :number, :label, :kind, :number)"
+                    ),
+                    {"book_id": book_id, "scheme": scheme, "number": number, "label": label, "kind": kind},
+                )
+            connection.commit()
+        schema.upgrade_to(TestAnLcshHeadingDropsItsClosingFullStop.REVISION)
+
+    @staticmethod
+    def _stored() -> list[tuple[Any, ...]]:
+        with engine.connect() as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT id, book_id, scheme, number, label, kind, sort_key "
+                        "FROM classifications ORDER BY id"
+                    )
+                )
+            ]
+
+    @staticmethod
+    def _stamps() -> list[datetime]:
+        with engine.connect() as connection:
+            return list(
+                connection.execute(
+                    text("SELECT oai_datestamp FROM books ORDER BY id").columns(oai_datestamp=DateTime)
+                ).scalars()
+            )
+
+    @pytest.mark.parametrize(
+        "first",
+        [
+            pytest.param([(1, "lcsh", "Toxicology.", None, None)], id="rewritten"),
+            pytest.param(
+                [(1, "lcsh", "Toxicology", None, None), (1, "lcsh", "Toxicology.", None, None)], id="merged"
+            ),
+        ],
+    )
+    def test_a_book_whose_headings_changed_is_restamped_and_one_left_alone_is_not(
+        self, first: list[tuple[int, str, str, str | None, str | None]]
+    ) -> None:
+        """A harvester asking `from` reads the new headings only if the stamp
+        moves, and a stamp moved for nothing tells it something changed. The
+        second book's own `Toxicology` is already in the form."""
+        before = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+        self._store(*first, (2, "lcsh", "Toxicology", None, None))
+        after = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+        restamped, kept = self._stamps()
+
+        assert before <= restamped <= after
+        assert kept == self.STAMPED
+
+    def test_a_heading_stored_with_its_full_stop_loses_it_and_files_by_the_new_number(self) -> None:
+        self._store((1, "lcsh", "Psychology, Industrial.", None, None))
+
+        heading = "Psychology, Industrial"
+
+        assert self._stored() == [(1, 1, "lcsh", heading, None, None, _built_in_key("lcsh", heading))]
+
+    def test_two_forms_of_one_heading_on_one_book_become_the_first_row_with_what_the_second_filled_in(
+        self,
+    ) -> None:
+        """Without the merge the update meets the unique index; without the
+        absorb the caption and the kind go with the deleted row."""
+        self._store(
+            (1, "lcsh", "Psychology, Industrial.", None, None),
+            (1, "lcsh", "Psychology, Industrial", "Industrial psychology", "content"),
+        )
+
+        heading = "Psychology, Industrial"
+
+        assert self._stored() == [(1, 1, "lcsh", heading, "Industrial psychology", "content", heading)]
+
+    def test_one_heading_on_two_books_stays_one_row_each(self) -> None:
+        self._store((1, "lcsh", "Toxicology.", None, None), (2, "lcsh", "Toxicology", None, None))
+
+        assert [(row[1], row[3]) for row in self._stored()] == [(1, "Toxicology"), (2, "Toxicology")]
+
+    def test_another_scheme_and_a_heading_the_transform_would_empty_are_left_alone(self) -> None:
+        self._store((1, "gnd", "Toxikologie.", None, None), (1, "lcsh", ".", None, None))
+
+        assert [row[3] for row in self._stored()] == ["Toxikologie.", "."]
+
+    def test_the_frozen_transform_is_heading_label_today(self) -> None:
+        """The revision's copy against `Subfields.heading_label`, over values
+        built from the characters the expression strips and some it keeps."""
+        generator = random.Random(1964)
+        alphabet = "Aa .,;:/=-()"
+        values = [
+            "".join(generator.choice(alphabet) for _ in range(generator.randint(0, 12))) for _ in range(400)
+        ]
+
+        mismatches = [
+            value
+            for value in values
+            if drops_its_closing_full_stop.heading_label(value)
+            != marc_fields.Subfields([("a", value)]).heading_label()
         ]
 
         assert mismatches == []
@@ -3051,10 +3915,7 @@ class TestTheBookFormatColumnOnAMigratedDatabase:
 
         with engine.connect() as connection:
             for one in BookFormat:
-                connection.execute(
-                    text("INSERT INTO books (title, format) VALUES (:title, :format)"),
-                    {"title": f"a book on {one.value}", "format": one.value},
-                )
+                book_at_head(connection, f"a book on {one.value}", format=one.value)
             connection.commit()
             stored = {row[0] for row in connection.execute(text("SELECT format FROM books")).fetchall()}
 
@@ -3115,7 +3976,7 @@ class TestANoteCarriesItsOwnVisibility:
             connection.execute(
                 text("INSERT INTO users (username, password_hash, is_admin) VALUES ('reader', 'x', FALSE)")
             )
-            connection.execute(text("INSERT INTO books (title) VALUES ('Dune')"))
+            book_at_head(connection, "Dune")
             connection.execute(
                 text(
                     "INSERT INTO notes (book_id, user_id, content, is_private) "
@@ -3170,7 +4031,7 @@ class TestTheMigratedDatabaseCarriesTheBoundsItPromises:
     def _migrated() -> int:
         at_head()
         with engine.connect() as connection:
-            connection.execute(text("INSERT INTO books (title, ownership) VALUES ('A book', 'owned')"))
+            book_at_head(connection, "A book", ownership="owned")
             connection.commit()
             book_id = connection.execute(text("SELECT id FROM books")).scalar()
         assert isinstance(book_id, int)
@@ -3392,7 +4253,12 @@ _TEXT_CEILINGS: tuple[tuple[str, str, dict[str, object]], ...] = (
     (
         "author_identifiers",
         "identifier",
-        {"author_key": "borges-jorge-luis", "scheme": "gnd", "provenance": "catalogue"},
+        {
+            "author_key": "borges-jorge-luis",
+            "scheme": "gnd",
+            "provenance": "catalogue",
+            "asserted_by": "catalogue",
+        },
     ),
     ("custom_fields", "name", {"kind": "text"}),
     ("custom_field_values", "value", {"book_id": 1, "field_id": 1}),
@@ -3424,11 +4290,36 @@ _TEXT_CEILINGS: tuple[tuple[str, str, dict[str, object]], ...] = (
         {"user_id": 1, "document": "a", "percentage": 0.5, "device": "d", "timestamp": 0},
     ),
     ("readwise_books", "title", {"user_id": 1, "user_book_id": 1}),
-    ("online_links", "label", {"book_id": 1, "url": "https://a.example/"}),
+    ("online_links", "label", {"instance_id": 1, "url": "https://a.example/"}),
+    # Both columns of the one constraint: a vocabulary label and its entry's
+    # identifier each carry a byte arm.
+    (
+        "vocabulary_labels",
+        "label",
+        {"scheme": "gnd", "generation": 1, "identifier": "(DE-588)1", "preferred": True},
+    ),
+    (
+        "vocabulary_labels",
+        "identifier",
+        {"scheme": "gnd", "generation": 1, "label": "Abfall", "preferred": True},
+    ),
     (
         "member_logins",
         "resume_cursor",
         {"user_id": 1, "service": "readwise", "envelope": "v2." + "a" * 40},
+    ),
+    # Both columns of the one constraint. The licence id needs the basis that
+    # carries one, or `ck_digital_copies_basis` refuses the row first.
+    ("digital_copies", "store_path", {"book_id": 1}),
+    (
+        "digital_copies",
+        "licence_id",
+        {
+            "book_id": 1,
+            "store_path": "a.epub",
+            "rights_basis": "open_licence",
+            "attested_at": datetime(2026, 11, 29, tzinfo=UTC).replace(tzinfo=None),
+        },
     ),
 )
 
@@ -3448,6 +4339,10 @@ _CEILING_CONSTRAINTS: dict[tuple[str, str], str] = {
     ("readwise_books", "title"): "ck_readwise_books_bounds",
     ("online_links", "label"): "ck_online_links_bounds",
     ("member_logins", "resume_cursor"): "ck_member_logins_resume_cursor",
+    ("vocabulary_labels", "label"): "ck_vocabulary_labels_bounds",
+    ("vocabulary_labels", "identifier"): "ck_vocabulary_labels_bounds",
+    ("digital_copies", "store_path"): "ck_digital_copies_bounds",
+    ("digital_copies", "licence_id"): "ck_digital_copies_bounds",
 }
 
 
@@ -3766,6 +4661,14 @@ class TestEveryTextCeilingIsInstalledWithItsByteArm:
             # `_TEXT_CEILINGS`. Probed with a lead byte by
             # `tests/test_highlights.py::TestTheRememberedKeyIsBoundedInBytes`.
             "ck_deleted_highlights_bounds",
+            # Both refuse a NUL outright. Probed with a lead byte by
+            # `TestALibraryForksAndTypesItsCatalogues` below and by
+            # `tests/test_roster_log.py::TestTheDatabaseBoundsASnapshot`.
+            "ck_catalogue_targets_typed",
+            "ck_catalogue_roster_events_snapshots",
+            # Refuses a NUL outright. Probed with a lead byte in `actor_name` by
+            # `TestALibraryForksAndTypesItsCatalogues` below.
+            "ck_catalogue_roster_events_names",
         }
 
         assert set(_byte_armed_constraints()) == probed, (
@@ -3876,13 +4779,14 @@ class TestEveryTextCeilingIsInstalledWithItsByteArm:
         at_revision(self.PREVIOUS)
         tables = Base.metadata.tables
         with engine.connect() as connection:
-            # Through the `Table` objects rather than raw SQL, so the models'
-            # own column defaults apply: `users` has NOT NULL columns whose
-            # value a hand written INSERT has to know, and this revision adds no
-            # column, so today's metadata describes the previous schema exactly.
-            book = self._only_row(
-                connection.execute(tables["books"].insert().values(title="A book", ownership="owned"))
-            )
+            # `users` and `quotes` through the `Table` objects rather than raw
+            # SQL, so the models' own column defaults apply: `users` has NOT NULL
+            # columns whose value a hand written INSERT has to know, and neither
+            # table has changed since. `books` by hand, because b02c2708987e
+            # moved its title to `instances` and today's model describes that.
+            book = connection.execute(
+                text("INSERT INTO books (title, ownership) VALUES ('A book', 'owned') RETURNING id")
+            ).scalar_one()
             member = self._only_row(connection.execute(tables["users"].insert().values(username="a-member")))
             connection.execute(
                 tables["quotes"].insert().values(book_id=book, user_id=member, text="a\x00" + "x" * 10_000)
@@ -3950,18 +4854,21 @@ class TestTheIdentifierBoundsSurvivedIntoTheMigration:
     def _migrated() -> int:
         at_head()
         with engine.connect() as connection:
-            connection.execute(text("INSERT INTO books (title, ownership) VALUES ('A book', 'owned')"))
+            book_at_head(connection, "A book", ownership="owned")
             connection.commit()
-            book_id = connection.execute(text("SELECT id FROM books")).scalar()
-        assert isinstance(book_id, int)
-        return book_id
+            instance_id = connection.execute(text("SELECT instance_id FROM books")).scalar()
+        assert isinstance(instance_id, int)
+        return instance_id
 
     @staticmethod
-    def _insert(book_id: int, scheme: str, value: str) -> None:
+    def _insert(instance_id: int, scheme: str, value: str) -> None:
         with engine.connect() as connection:
             connection.execute(
-                text("INSERT INTO book_identifiers (book_id, scheme, value) VALUES (:book, :scheme, :value)"),
-                {"book": book_id, "scheme": scheme, "value": value},
+                text(
+                    "INSERT INTO book_identifiers (instance_id, scheme, value) "
+                    "VALUES (:instance, :scheme, :value)"
+                ),
+                {"instance": instance_id, "scheme": scheme, "value": value},
             )
             connection.commit()
 
@@ -4066,7 +4973,7 @@ class TestTheIdentifierBoundsSurvivedIntoTheMigration:
         for scheme in BookIdentifierScheme:
             try:
                 # A distinct value per scheme, so
-                # `uq_book_identifiers_book_scheme_value` cannot be what refuses
+                # `uq_book_identifiers_instance_scheme_value` cannot be what refuses
                 # the second row and be read as the CHECK doing it.
                 self._insert(book, scheme.value, f"V{scheme.value}")
             except IntegrityError:
@@ -4113,7 +5020,7 @@ class TestTheIdentifierBoundsSurvivedIntoTheMigration:
         # columns in a UNIQUE violation and never the index that declared it,
         # so asserting the name here passes on any `IntegrityError` at all.
         assert duplicated_key(refusal.value) == (
-            "book_identifiers.book_id",
+            "book_identifiers.instance_id",
             "book_identifiers.scheme",
             "book_identifiers.value",
         )
@@ -4131,6 +5038,31 @@ class TestTheIdentifierBoundsSurvivedIntoTheMigration:
         assert "book_identifiers" not in table_names()
         with engine.connect() as connection:
             assert connection.execute(text("SELECT count(*) FROM books")).scalar() == 1
+
+
+class TestABookKeepsItsDoi:
+    """Revision `2640d3b6fcb5`, which widens `ck_book_identifiers_scheme` for `doi`.
+
+    The upgrade is read by `test_every_scheme_the_enum_offers_is_storable`
+    above; the downgrade is read here, since nothing else runs it with a row.
+    """
+
+    #: Not `PREVIOUS`, which the module fixture would build a copy of: this
+    #: class only downgrades to it.
+    BEFORE = "a7d3e91c5b28"
+
+    def test_the_downgrade_removes_each_doi_and_keeps_every_other_identifier(self):
+        from alembic import command
+
+        instance_id = TestTheIdentifierBoundsSurvivedIntoTheMigration._migrated()
+        TestTheIdentifierBoundsSurvivedIntoTheMigration._insert(instance_id, "doi", "10.11647/obp.0095")
+        TestTheIdentifierBoundsSurvivedIntoTheMigration._insert(instance_id, "asin", "B00J4YQKHY")
+
+        command.downgrade(schema._alembic_config(), self.BEFORE)
+
+        with engine.connect() as connection:
+            kept = connection.execute(text("SELECT scheme FROM book_identifiers")).scalars().all()
+        assert kept == ["asin"]
 
 
 class TestTheGlobRulesThatLearnedAboutNul:
@@ -5117,13 +6049,13 @@ class TestTheBoundsThisRevisionPutOnBytes:
     # ── book_identifiers.value: the budget that makes the ceiling exact ────
 
     @staticmethod
-    def _a_book() -> int:
+    def _an_instance() -> int:
         with engine.connect() as connection:
-            connection.execute(text("INSERT INTO books (title, ownership) VALUES ('A book', 'owned')"))
+            book_at_head(connection, "A book", ownership="owned")
             connection.commit()
-            book_id = connection.execute(text("SELECT id FROM books")).scalar()
-        assert isinstance(book_id, int)
-        return book_id
+            instance_id = connection.execute(text("SELECT instance_id FROM books")).scalar()
+        assert isinstance(instance_id, int)
+        return instance_id
 
     @pytest.mark.sqlite_only(reason="asserts the CHECK refusing what Postgres's column type refuses first")
     def test_an_identifier_behind_a_lead_byte_is_refused_at_the_budget(self) -> None:
@@ -5137,14 +6069,14 @@ class TestTheBoundsThisRevisionPutOnBytes:
         here and has to be caught by the acceptance case instead.
         """
         self._migrated()
-        book = self._a_book()
+        instance = self._an_instance()
         budget = 4 * models.BOOK_IDENTIFIER_MAX
 
         with pytest.raises(IntegrityError) as refusal:
             self._raw(
-                "INSERT INTO book_identifiers (book_id, scheme, value) VALUES (:book, 'asin', :raw)",
+                "INSERT INTO book_identifiers (instance_id, scheme, value) VALUES (:instance, 'asin', :raw)",
                 self._behind_a_lead_byte(b"", budget + 1),
-                book=book,
+                instance=instance,
             )
 
         assert "ck_book_identifiers_bounds" in str(refusal.value)
@@ -5779,6 +6711,21 @@ def _confinement_armed_constraints() -> dict[str, str]:
 #: but the one under test. `catalogue_credentials.source` has no prefix rule and
 #: takes an empty one, which is the difference stated rather than a column left
 #: blank.
+def _as_core_writes_it(table_name: str, row: dict[str, object]) -> dict[str, object]:
+    """`row` with every scalar Python side default a Core insert would add.
+
+    A raw `INSERT` gets only the server defaults, so a row that lands through
+    `Table.insert()` can fail a raw one on a NOT NULL column for a reason that is
+    not the clause under test.
+    """
+    defaults = {
+        column.name: column.default.arg
+        for column in Base.metadata.tables[table_name].columns
+        if isinstance(column.default, ScalarElementColumnDefault)
+    }
+    return defaults | row
+
+
 _CONFINEMENT_PROBES: Final[tuple[tuple[str, str, str, dict[str, object], bytes, str], ...]] = (
     (
         "ck_catalogue_credentials_source",
@@ -5809,6 +6756,32 @@ _CONFINEMENT_PROBES: Final[tuple[tuple[str, str, str, dict[str, object], bytes, 
         "kosync_documents",
         "document",
         {"user_id": 1, "progress": "p", "percentage": 0.5, "device": "d", "timestamp": 0},
+        b"",
+        "",
+    ),
+    # A seeded row, whose arm is the one the charset rule alone confines: a
+    # typed key's `GLOB` would refuse the lead byte as well, and say nothing
+    # about the top level clause.
+    (
+        "ck_catalogue_targets_kind",
+        "catalogue_targets",
+        "source",
+        _as_core_writes_it(
+            "catalogue_targets",
+            {
+                name: value
+                for name, value in a_catalogue_source_becomes_a_row._SEEDED_ROWS[1].items()
+                if name != "source"
+            },
+        ),
+        b"",
+        "",
+    ),
+    (
+        "ck_catalogue_target_forks_source",
+        "catalogue_target_forks",
+        "source",
+        {"timeout_seconds": 5.0},
         b"",
         "",
     ),
@@ -6198,10 +7171,13 @@ class TestABlankTextColumnIsNull:
     is `btrim` on PostgreSQL and could disagree with SQLite's about a character
     outside ASCII. CI runs this class on PostgreSQL 18 in the nightly whole
     suite run; the `test:postgres` selection on the release paths does not
-    include this file.
+    include this class.
     """
 
     PREVIOUS = "c7b41e92f80a"
+    #: Where the upgrade arms stop: b02c2708987e moves all five columns and the
+    #: title that `columns_of` finds a row by to `instances`.
+    REVISION = "d3f8a1c6b250"
     COLUMNS: Final = ("subtitle", "author", "publisher", "description", "series_name")
 
     #: Title to the value each of its five columns holds before the upgrade.
@@ -6252,7 +7228,7 @@ class TestABlankTextColumnIsNull:
     def test_a_blank_becomes_null_in_every_column(self, title):
         self.build_database_with_blanks()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.columns_of(title) == (None,) * len(self.COLUMNS)
 
@@ -6262,7 +7238,7 @@ class TestABlankTextColumnIsNull:
         value changes, the rule the request bodies follow."""
         self.build_database_with_blanks()
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert self.columns_of(title) == (self.KEPT[title],) * len(self.COLUMNS)
 
@@ -6271,7 +7247,7 @@ class TestABlankTextColumnIsNull:
         runs the whole chain, and this is the arm worth running on `backend-pg`."""
         self.build_database_with_blanks({**self.EVERY_WHITESPACE, **self.LOOKALIKES})
 
-        schema.upgrade_to_head()
+        schema.upgrade_to(self.REVISION)
 
         assert {title: self.columns_of(title) for title in self.EVERY_WHITESPACE} == (
             dict.fromkeys(self.EVERY_WHITESPACE, (None,) * len(self.COLUMNS))
@@ -6392,9 +7368,7 @@ class TestADeletedBooksIdIsNeverReused:
 
         with engine.connect() as connection:
             connection.execute(text("DELETE FROM books WHERE id = 3"))
-            eric = connection.execute(
-                text("INSERT INTO books (title, added_by_user_id) VALUES ('Eric', 1) RETURNING id")
-            ).scalar()
+            eric = book_at_head(connection, "Eric", added_by_user_id=1)
             connection.commit()
 
         assert eric == 4
@@ -6405,7 +7379,9 @@ class TestADeletedBooksIdIsNeverReused:
         schema.upgrade_to_head()
 
         with engine.connect() as connection:
-            books = connection.execute(text("SELECT id, title FROM books ORDER BY id")).all()
+            books = connection.execute(
+                text(f"{AT_HEAD.format('books.id, instances.title')} ORDER BY books.id")
+            ).all()
             statuses = connection.execute(text("SELECT book_id FROM user_books")).all()
         assert [tuple(book) for book in books] == [(1, "Mort"), (2, "Small Gods"), (3, "Pyramids")]
         assert [tuple(status) for status in statuses] == [(1,)]
@@ -6415,6 +7391,3208 @@ class TestADeletedBooksIdIsNeverReused:
         self.build_database_with_three_books()
         before = self.books_shape()
 
-        schema.upgrade_to_head()
+        # To the rebuild and no further: a later revision adding an index to
+        # `books` is a change of shape this test is not about.
+        schema.upgrade_to("0850786d1753")
 
         assert self.books_shape() == before
+
+
+class TestABookIsAnItemOfAnInstance:
+    """Revision b02c2708987e, which moves a Book's description to `instances`.
+
+    The suite's schema runs it over an empty `books`, so the collapse of
+    stored copies, the notes it writes and the id counter it raises are
+    exercised here alone. `docs/data-model.md`, *Instances and items*, holds
+    the rulings each case reads back.
+    """
+
+    PREVIOUS = "dd1182f3cbee"
+    REVISION = "b02c2708987e"
+
+    def build(self, *books: dict[str, Any], admin: bool = True) -> None:
+        """Members 1 (`kim`) and 2 (`lu`, an admin unless `admin` is false),
+        then each Book, at the revision before."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_admin) "
+                    "VALUES ('kim', 'x', FALSE), ('lu', 'x', :admin)"
+                ),
+                {"admin": admin},
+            )
+            for book in books:
+                row = {"author": None, "publisher": None, "copy_group": None, "deleted_at": None, **book}
+                connection.execute(
+                    text(
+                        "INSERT INTO books (id, title, author, publisher, added_by_user_id, is_private, "
+                        "copy_group, deleted_at) VALUES (:id, :title, :author, :publisher, :adder, "
+                        ":private, :copy_group, :deleted_at)"
+                    ),
+                    row,
+                )
+            connection.commit()
+        schema.upgrade_to(self.REVISION)
+
+    @staticmethod
+    def read(statement: str) -> list[tuple[Any, ...]]:
+        with engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text(statement))]
+
+    def instances(self) -> list[tuple[Any, ...]]:
+        return self.read("SELECT id, title, author, publisher FROM instances ORDER BY id")
+
+    def items(self) -> dict[int, int]:
+        return dict(self.read("SELECT id, instance_id FROM books ORDER BY id"))
+
+    def notes(self) -> list[tuple[Any, ...]]:
+        return [
+            (book, user, bool(private), content.splitlines()[1:])
+            for book, user, private, content in self.read(
+                "SELECT book_id, user_id, is_private, content FROM notes ORDER BY book_id"
+            )
+        ]
+
+    def test_a_book_with_no_copies_is_its_own_instance_under_its_own_id(self):
+        self.build({"id": 4, "title": "Mort", "author": "Pratchett", "adder": 1, "private": False})
+
+        assert self.instances() == [(4, "Mort", "Pratchett", None)]
+        assert self.items() == {4: 4}
+        assert self.notes() == []
+
+    def test_a_group_with_a_public_copy_takes_the_public_copys_description(self):
+        """Public before private, whichever is older: a private row's text
+        must not reach an instance the public sees."""
+        self.build(
+            {
+                "id": 1,
+                "title": "Small Gods",
+                "author": "Mine",
+                "adder": 1,
+                "private": True,
+                "copy_group": "g",
+            },
+            {
+                "id": 2,
+                "title": "Small Gods",
+                "author": "Ours",
+                "adder": 2,
+                "private": False,
+                "copy_group": "g",
+            },
+        )
+
+        assert self.instances() == [(1, "Small Gods", "Ours", None)]
+        assert self.items() == {1: 1, 2: 1}
+
+    def test_a_gap_is_never_filled_from_a_less_visible_copy(self):
+        self.build(
+            {"id": 1, "title": "Eric", "adder": 1, "private": False, "copy_group": "g"},
+            {"id": 2, "title": "Eric", "publisher": "Secret", "adder": 1, "private": True, "copy_group": "g"},
+        )
+
+        assert self.instances() == [(1, "Eric", None, None)]
+
+    def test_a_live_copy_wins_over_a_trashed_one_of_the_same_audience(self):
+        """And the trashed one still fills a gap the live one leaves."""
+        self.build(
+            {
+                "id": 1,
+                "title": "Old",
+                "publisher": "Kept",
+                "adder": 1,
+                "private": False,
+                "copy_group": "g",
+                "deleted_at": "2026-01-01 00:00:00",
+            },
+            {"id": 2, "title": "New", "adder": 1, "private": False, "copy_group": "g"},
+        )
+
+        assert self.instances() == [(1, "New", None, "Kept")]
+
+    def test_every_losing_value_is_a_private_note_for_its_own_copys_adder(self):
+        self.build(
+            {"id": 1, "title": "Pyramids", "author": "TP", "adder": 2, "private": False, "copy_group": "g"},
+            {
+                "id": 2,
+                "title": "Pyramids!",
+                "author": "T. P.",
+                "adder": 1,
+                "private": True,
+                "copy_group": "g",
+            },
+        )
+
+        assert self.notes() == [(2, 1, True, ["Title: Pyramids!", "Author: T. P."])]
+
+    def test_an_all_private_group_of_two_adders_splits_per_adder(self):
+        """Those rows never shared an audience, so neither describes the other."""
+        self.build(
+            {"id": 1, "title": "Jingo", "author": "A", "adder": 1, "private": True, "copy_group": "g"},
+            {"id": 2, "title": "Jingo", "author": "B", "adder": 2, "private": True, "copy_group": "g"},
+            {"id": 3, "title": "Jingo", "author": "C", "adder": None, "private": True, "copy_group": "g"},
+            {"id": 4, "title": "Jingo", "adder": 1, "private": True, "copy_group": "g"},
+        )
+
+        assert self.instances() == [(1, "Jingo", "A", None), (2, "Jingo", "B", None), (3, "Jingo", "C", None)]
+        assert self.items() == {1: 1, 2: 2, 3: 3, 4: 1}
+        assert self.notes() == []
+
+    def test_a_losing_value_on_a_copy_with_no_adder_goes_to_the_lowest_id_admin(self):
+        """Owner, 2026-11-23: dropped only where the install has no admin."""
+        self.build(
+            {"id": 1, "title": "Eric", "author": "Kept", "adder": 1, "private": False, "copy_group": "g"},
+            {"id": 2, "title": "Eric", "author": "Lost", "adder": None, "private": False, "copy_group": "g"},
+        )
+
+        assert self.notes() == [(2, 2, True, ["Author: Lost"])]
+
+    def test_a_losing_value_on_a_copy_with_no_adder_is_dropped_without_an_admin(self):
+        self.build(
+            {"id": 1, "title": "Eric", "author": "Kept", "adder": 1, "private": False, "copy_group": "g"},
+            {"id": 2, "title": "Eric", "author": "Lost", "adder": None, "private": False, "copy_group": "g"},
+            admin=False,
+        )
+
+        assert self.notes() == []
+
+    def test_no_later_instance_takes_an_id_a_book_held_at_the_upgrade(self):
+        """An instance takes its lowest item's id, which can sit below a later
+        Book's: the counter starts above every Book id instead."""
+        self.build(
+            {"id": 3, "title": "Mort", "adder": 1, "private": False},
+            {"id": 9, "title": "Mort", "adder": 1, "private": False, "copy_group": "g"},
+            {"id": 5, "title": "Mort", "adder": 1, "private": False, "copy_group": "g"},
+        )
+
+        with engine.connect() as connection:
+            issued = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Eric') RETURNING id")
+            ).scalar_one()
+            connection.commit()
+        assert issued == 10
+
+    def test_a_restore_of_an_archive_of_the_same_rows_builds_the_same_library(self):
+        """Owner, Q189: the same rule restores an old backup. `collapse` is one
+        function, so what this holds is each side's reading of it: the restore
+        reads JSON (a text timestamp, the admin off the archive's users, notes
+        numbered above the archive's) where the upgrade reads the table."""
+        books = (
+            {"id": 1, "title": "Pyramids", "author": "TP", "adder": 2, "private": False, "copy_group": "a"},
+            {
+                "id": 2,
+                "title": "Pyramids!",
+                "author": "T. P.",
+                "adder": 1,
+                "private": True,
+                "copy_group": "a",
+            },
+            {
+                "id": 3,
+                "title": "Pyramids",
+                "publisher": "Old",
+                "adder": 1,
+                "private": False,
+                "copy_group": "a",
+                "deleted_at": "2026-01-01 00:00:00",
+            },
+            {"id": 4, "title": "Jingo", "author": "A", "adder": 1, "private": True, "copy_group": "b"},
+            {"id": 5, "title": "Jingo", "author": "B", "adder": 2, "private": True, "copy_group": "b"},
+            {"id": 6, "title": "Eric", "author": "Kept", "adder": 1, "private": False, "copy_group": "c"},
+            {"id": 7, "title": "Eric", "author": "Lost", "adder": None, "private": False, "copy_group": "c"},
+            {"id": 8, "title": "Mort", "adder": 1, "private": False},
+        )
+        self.build(*books)
+        upgraded = (self.instances(), self.items(), self.notes())
+        assert upgraded[2], "the upgrade wrote no note, so this compares nothing a note decides"
+        schema.upgrade_to_head()
+        session = SessionLocal()
+        try:
+            data = backup.build_archive(session)
+            manifest = json.loads(zipfile.ZipFile(BytesIO(data)).read(backup.MANIFEST_NAME))
+            tables = manifest["tables"]
+            del tables["instances"]
+            tables["notes"] = []
+            # `copy_group` too: an archive of this era carries it, and it is
+            # what `collapse` groups by.
+            moved = ("title", "author", "publisher", "copy_group")
+            for row in tables["books"]:
+                del row["instance_id"]
+                row.update({name: books[row["id"] - 1].get(name) for name in moved})
+            backup.restore(session, self.with_manifest(data, manifest), _RESTORER)
+        finally:
+            session.close()
+
+        assert (self.instances(), self.items(), self.notes()) == upgraded
+
+    def test_the_revision_imports_only_the_standard_library_sqlalchemy_and_alembic(self):
+        """`backup.py` restores an archive taken before the split through this
+        revision's `collapse`, so an application module it imported could change
+        the rule under both the upgrade and the restore."""
+        tree = ast.parse(Path(a_book_is_an_item_of_an_instance.__file__).read_text())
+        imported = {
+            ("." * node.level + (node.module or "")).split(".")[0] or "."
+            if isinstance(node, ast.ImportFrom)
+            else alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+        }
+
+        assert {"sqlalchemy", "alembic"} <= imported, "the walk found none of the revision's own imports"
+        assert imported - sys.stdlib_module_names - {"sqlalchemy", "alembic"} == set()
+
+    @staticmethod
+    def with_manifest(data: bytes, manifest: dict[str, Any]) -> bytes:
+        out = BytesIO()
+        with zipfile.ZipFile(BytesIO(data)) as source, zipfile.ZipFile(out, "w") as target:
+            for entry in source.infolist():
+                body = source.read(entry)
+                if entry.filename == backup.MANIFEST_NAME:
+                    body = json.dumps(manifest).encode()
+                target.writestr(entry, body)
+        return out.getvalue()
+
+    def test_the_downgrade_writes_the_description_back_onto_every_copy(self):
+        from alembic import command
+
+        self.build(
+            {"id": 1, "title": "Sourcery", "author": "TP", "adder": 1, "private": False, "copy_group": "g"},
+            {
+                "id": 2,
+                "title": "Sourcery",
+                "author": "Other",
+                "adder": 1,
+                "private": False,
+                "copy_group": "g",
+            },
+        )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self.read("SELECT id, title, author FROM books ORDER BY id") == [
+            (1, "Sourcery", "TP"),
+            (2, "Sourcery", "TP"),
+        ]
+        assert "instances" not in inspect(engine).get_table_names()
+        assert len(self.notes()) == 1
+
+    @pytest.mark.sqlite_only(reason="reads the DDL SQLite keeps in sqlite_master")
+    def test_the_model_and_the_migration_both_declare_autoincrement_on_instances(self):
+        """`TestADeletedBooksIdIsNeverReused` says why the model's keyword needs
+        its own arm."""
+        fresh = create_engine("sqlite://")
+        Base.metadata.create_all(fresh)
+        at_head()
+        statement = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'instances'"
+        with fresh.connect() as built, engine.connect() as migrated:
+            assert "AUTOINCREMENT" in built.execute(text(statement)).scalar_one().upper()
+            assert "AUTOINCREMENT" in migrated.execute(text(statement)).scalar_one().upper()
+
+
+class TestTheIsbnMovesToTheInstance:
+    """Revision e5d608a3183d, which moves the ISBN to `instances` and drops
+    `copy_group` with the partial index it kept.
+
+    The suite's schema runs it over an empty `books`, so which ISBN an
+    instance takes, the notes a losing one leaves and what the downgrade
+    tokens are exercised here alone. `docs/data-model.md`, *Copies*, holds the
+    rule each case reads back.
+    """
+
+    PREVIOUS = "b02c2708987e"
+    REVISION = "e5d608a3183d"
+
+    def build(self, *books: dict[str, Any], admin: bool = True) -> None:
+        """Members 1 (`kim`) and 2 (`lu`, an admin unless `admin` is false), an
+        instance per distinct `instance`, then each Book, at the revision before."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_admin) "
+                    "VALUES ('kim', 'x', FALSE), ('lu', 'x', :admin)"
+                ),
+                {"admin": admin},
+            )
+            for instance in sorted({book["instance"] for book in books}):
+                connection.execute(
+                    text("INSERT INTO instances (id, title) VALUES (:id, 'Dune')"), {"id": instance}
+                )
+            for book in books:
+                row = {"isbn": None, "copy_group": None, "deleted_at": None, "private": False, **book}
+                connection.execute(
+                    text(
+                        "INSERT INTO books (id, instance_id, isbn, copy_group, added_by_user_id, "
+                        "is_private, deleted_at) VALUES (:id, :instance, :isbn, :copy_group, :adder, "
+                        ":private, :deleted_at)"
+                    ),
+                    row,
+                )
+            connection.commit()
+        schema.upgrade_to(self.REVISION)
+
+    @staticmethod
+    def read(statement: str) -> list[tuple[Any, ...]]:
+        with engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text(statement))]
+
+    def isbns(self) -> dict[int, str | None]:
+        return dict(self.read("SELECT id, isbn FROM instances ORDER BY id"))
+
+    def notes(self) -> list[tuple[Any, ...]]:
+        return [
+            (book, user, bool(private), content.splitlines()[1:])
+            for book, user, private, content in self.read(
+                "SELECT book_id, user_id, is_private, content FROM notes ORDER BY book_id"
+            )
+        ]
+
+    def test_an_instance_takes_the_isbn_of_its_item(self):
+        self.build({"id": 1, "instance": 1, "isbn": "9780441013593", "adder": 1})
+
+        assert self.isbns() == {1: "9780441013593"}
+        assert self.notes() == []
+
+    def test_a_public_items_isbn_wins_over_an_older_private_one(self):
+        """Public before private, whichever is older: a private row's ISBN
+        must not reach an instance the public sees."""
+        self.build(
+            {"id": 1, "instance": 1, "isbn": "9780306406157", "adder": 1, "private": True, "copy_group": "g"},
+            {"id": 2, "instance": 1, "isbn": "9780441013593", "adder": 2, "copy_group": "g"},
+        )
+
+        assert self.isbns() == {1: "9780441013593"}
+        assert self.notes() == [(1, 1, True, ["ISBN: 9780306406157"])]
+
+    def test_a_private_items_isbn_never_fills_a_public_winner_that_has_none(self):
+        """Gaps are filled only from the same or a wider audience (owner,
+        Q189). The arm above cannot see this: its public row has an ISBN, so
+        the first ISBN in rank order is public whatever the audience check."""
+        self.build(
+            {"id": 1, "instance": 1, "isbn": "9780306406157", "adder": 1, "private": True, "copy_group": "g"},
+            {"id": 2, "instance": 1, "adder": 2, "copy_group": "g"},
+        )
+
+        assert self.isbns() == {1: None}
+        assert self.notes() == [(1, 1, True, ["ISBN: 9780306406157"])]
+
+    def test_a_live_items_isbn_wins_over_a_trashed_one(self):
+        self.build(
+            {
+                "id": 1,
+                "instance": 1,
+                "isbn": "9780306406157",
+                "adder": 1,
+                "copy_group": "g",
+                "deleted_at": "2026-01-01 00:00:00",
+            },
+            {"id": 2, "instance": 1, "isbn": "9780441013593", "adder": 1, "copy_group": "g"},
+        )
+
+        assert self.isbns() == {1: "9780441013593"}
+        assert self.notes() == [(1, 1, True, ["ISBN: 9780306406157"])]
+
+    def test_an_item_with_no_isbn_takes_its_instances_and_leaves_no_note(self):
+        self.build(
+            {"id": 1, "instance": 1, "adder": 1, "copy_group": "g"},
+            {"id": 2, "instance": 1, "isbn": "9780441013593", "adder": 1, "copy_group": "g"},
+        )
+
+        assert self.isbns() == {1: "9780441013593"}
+        assert self.notes() == []
+
+    def test_a_losing_isbn_on_an_item_with_no_adder_goes_to_the_lowest_id_admin(self):
+        self.build(
+            {"id": 1, "instance": 1, "isbn": "9780441013593", "adder": 1, "copy_group": "g"},
+            {"id": 2, "instance": 1, "isbn": "9780306406157", "adder": None, "copy_group": "g"},
+        )
+
+        assert self.notes() == [(2, 2, True, ["ISBN: 9780306406157"])]
+
+    def test_a_losing_isbn_on_an_item_with_no_adder_is_dropped_without_an_admin(self):
+        self.build(
+            {"id": 1, "instance": 1, "isbn": "9780441013593", "adder": 1, "copy_group": "g"},
+            {"id": 2, "instance": 1, "isbn": "9780306406157", "adder": None, "copy_group": "g"},
+            admin=False,
+        )
+
+        assert self.isbns() == {1: "9780441013593"}
+        assert self.notes() == []
+
+    def test_instances_a_split_left_keep_the_isbn_they_share(self):
+        """Owner, Q209: an all private group of two adders became two instances
+        at the revision before. Both keep the group's ISBN, which no index
+        refuses now: the add door is the rule."""
+        self.build(
+            {"id": 1, "instance": 1, "isbn": "9780441013593", "adder": 1, "private": True, "copy_group": "g"},
+            {"id": 2, "instance": 2, "isbn": "9780441013593", "adder": 2, "private": True, "copy_group": "g"},
+        )
+
+        assert self.isbns() == {1: "9780441013593", 2: "9780441013593"}
+        assert self.notes() == []
+
+    def test_the_book_columns_and_the_partial_index_are_gone(self):
+        self.build({"id": 1, "instance": 1, "isbn": "9780441013593", "adder": 1})
+        inspector = inspect(engine)
+
+        assert {"isbn", "copy_group"} & {column["name"] for column in inspector.get_columns("books")} == set()
+        assert {index["name"] for index in inspector.get_indexes("books")} & {
+            "uq_books_isbn_single_copy",
+            "ix_books_isbn",
+            "ix_books_copy_group",
+        } == set()
+        [lookup] = [
+            index for index in inspector.get_indexes("instances") if index["name"] == "ix_instances_isbn"
+        ]
+        assert (lookup["column_names"], bool(lookup["unique"])) == (["isbn"], False)
+
+    def test_the_downgrade_gives_every_item_its_instances_isbn_and_the_index_back(self):
+        """A token for each instance of several items or sharing its ISBN, so
+        the rebuilt partial index holds what the revision allowed; a lone
+        instance with its own ISBN takes none and is under the index again."""
+        from alembic import command
+
+        self.build(
+            {"id": 1, "instance": 1, "isbn": "9780441013593", "adder": 1, "private": True, "copy_group": "g"},
+            {"id": 2, "instance": 2, "isbn": "9780441013593", "adder": 2, "private": True, "copy_group": "g"},
+            {"id": 3, "instance": 3, "isbn": "9780306406157", "adder": 1, "copy_group": "h"},
+            {"id": 4, "instance": 3, "adder": 1, "copy_group": "h"},
+            {"id": 5, "instance": 5, "isbn": "9780441569595", "adder": 1},
+        )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        rows = {
+            book: (isbn, token) for book, isbn, token in self.read("SELECT id, isbn, copy_group FROM books")
+        }
+        assert {book: isbn for book, (isbn, _token) in rows.items()} == {
+            1: "9780441013593",
+            2: "9780441013593",
+            3: "9780306406157",
+            4: "9780306406157",
+            5: "9780441569595",
+        }
+        tokens = {book: token for book, (_isbn, token) in rows.items()}
+        assert None not in (tokens[1], tokens[2], tokens[3])
+        assert tokens[5] is None
+        assert tokens[1] != tokens[2]
+        assert tokens[3] == tokens[4]
+        assert "isbn" not in {column["name"] for column in inspect(engine).get_columns("instances")}
+        insert = text("INSERT INTO books (id, instance_id, isbn) VALUES (:id, 5, :isbn)")
+        with engine.connect() as connection:
+            # The same row under an ISBN nobody holds lands, so the refusal
+            # below is the index's and not some other column's.
+            connection.execute(insert, {"id": 8, "isbn": "9780000000019"})
+            connection.commit()
+        with engine.connect() as connection, pytest.raises(IntegrityError):
+            connection.execute(insert, {"id": 9, "isbn": "9780441569595"})
+
+    def test_a_restore_of_an_archive_of_the_same_rows_builds_the_same_library(self):
+        """Owner, Q189: the same rule restores an old backup, through the one
+        `move_isbn`; what this holds is each side's reading of it."""
+        books = (
+            {"id": 1, "instance": 1, "isbn": "9780306406157", "adder": 1, "private": True, "copy_group": "g"},
+            {"id": 2, "instance": 1, "isbn": "9780441013593", "adder": 2, "copy_group": "g"},
+            {"id": 3, "instance": 3, "isbn": "9780441569595", "adder": None, "copy_group": "h"},
+            {"id": 4, "instance": 3, "isbn": "9780000000019", "adder": None, "copy_group": "h"},
+        )
+        self.build(*books)
+        upgraded = (self.isbns(), self.notes())
+        assert upgraded[1], "the upgrade wrote no note, so this compares nothing a note decides"
+        schema.upgrade_to_head()
+        session = SessionLocal()
+        try:
+            data = backup.build_archive(session)
+            manifest = json.loads(zipfile.ZipFile(BytesIO(data)).read(backup.MANIFEST_NAME))
+            tables = manifest["tables"]
+            tables["notes"] = []
+            for instance in tables["instances"]:
+                del instance["isbn"]
+            for row in tables["books"]:
+                book = books[row["id"] - 1]
+                row.update(isbn=book.get("isbn"), copy_group=book.get("copy_group"))
+            backup.restore(session, TestABookIsAnItemOfAnInstance.with_manifest(data, manifest), _RESTORER)
+        finally:
+            session.close()
+
+        assert (self.isbns(), self.notes()) == upgraded
+
+    def test_the_revision_imports_only_the_standard_library_sqlalchemy_and_alembic(self):
+        """`backup.py` restores an archive taken before this revision through its
+        `move_isbn`, for `TestABookIsAnItemOfAnInstance`'s reason."""
+        tree = ast.parse(Path(the_isbn_moves_to_the_instance.__file__).read_text())
+        imported = {
+            ("." * node.level + (node.module or "")).split(".")[0] or "."
+            if isinstance(node, ast.ImportFrom)
+            else alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+        }
+
+        assert {"sqlalchemy", "alembic"} <= imported, "the walk found none of the revision's own imports"
+        assert imported - sys.stdlib_module_names - {"sqlalchemy", "alembic"} == set()
+
+
+#: A child row as `TestTheHeadingsIdentifiersAndLinksMoveToTheInstance` writes
+#: it: its table, the Book it names, and its unique key beside that Book.
+_Child = tuple[str, int, tuple[str, ...]]
+
+
+class TestTheHeadingsIdentifiersAndLinksMoveToTheInstance:
+    """Revision fa51feae1ebc, which moves the headings, suggested headings,
+    identifiers and links from the Book to its instance.
+
+    The suite's schema runs it over empty tables, so which rows an instance
+    keeps and the notes a private copy's rows leave are exercised here alone.
+    """
+
+    PREVIOUS = "e5d608a3183d"
+    REVISION = "fa51feae1ebc"
+
+    def build(self, books: list[dict[str, Any]], children: list[_Child], admin: bool = True) -> list[int]:
+        """Members 1 (`kim`) and 2 (`lu`, an admin unless `admin` is false),
+        an instance per distinct `instance`, each Book and each child row at
+        the revision before, then the upgrade. The child rows' ids, in order."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_admin) "
+                    "VALUES ('kim', 'x', FALSE), ('lu', 'x', :admin)"
+                ),
+                {"admin": admin},
+            )
+            harvest = _insert(
+                connection, "harvests", {"base_url": "https://a.example/oai", "metadata_prefix": "marc21"}
+            )
+            for instance in sorted({book["instance"] for book in books}):
+                connection.execute(
+                    text("INSERT INTO instances (id, title) VALUES (:id, 'Dune')"), {"id": instance}
+                )
+            for book in books:
+                row = {"deleted_at": None, "private": False, "adder": 1, **book}
+                connection.execute(
+                    text(
+                        "INSERT INTO books (id, instance_id, added_by_user_id, is_private, deleted_at) "
+                        "VALUES (:id, :instance, :adder, :private, :deleted_at)"
+                    ),
+                    row,
+                )
+            ids = [
+                _insert(connection, table, self._row(table, book, key, harvest))
+                for table, book, key in children
+            ]
+            connection.commit()
+        schema.upgrade_to(self.REVISION)
+        return ids
+
+    @staticmethod
+    def _row(table: str, book: int, key: tuple[str, ...], harvest: int) -> dict[str, Any]:
+        row: dict[str, Any] = {"book_id": book, **dict(zip(the_children_move.KEYS[table], key, strict=True))}
+        if table == "classifications":
+            row["sort_key"] = row["number"]
+        if table == "pending_headings":
+            row["harvest_id"] = harvest
+        return row
+
+    @staticmethod
+    def read(statement: str) -> list[tuple[Any, ...]]:
+        with engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text(statement))]
+
+    def rows(self) -> dict[str, list[tuple[Any, ...]]]:
+        """Each table's rows as `(id, instance_id, *key)`, by id."""
+        return {
+            table: self.read(f"SELECT id, instance_id, {', '.join(key)} FROM {table} ORDER BY id")
+            for table, key in the_children_move.KEYS.items()
+        }
+
+    def notes(self) -> list[tuple[Any, ...]]:
+        return [
+            (book, user, bool(private), content.splitlines()[1:])
+            for book, user, private, content in self.read(
+                "SELECT book_id, user_id, is_private, content FROM notes ORDER BY book_id"
+            )
+        ]
+
+    def test_each_row_moves_to_its_books_instance_and_keeps_its_id(self):
+        ids = self.build(
+            [{"id": 1, "instance": 1}],
+            [
+                ("classifications", 1, ("ddc", "004")),
+                ("pending_headings", 1, ("ddc", "005")),
+                ("book_identifiers", 1, ("asin", "B00J4YQKHY")),
+                ("online_links", 1, ("https://a.example/1",)),
+            ],
+        )
+
+        assert self.rows() == {
+            "classifications": [(ids[0], 1, "ddc", "004")],
+            "pending_headings": [(ids[1], 1, "ddc", "005")],
+            "book_identifiers": [(ids[2], 1, "asin", "B00J4YQKHY")],
+            "online_links": [(ids[3], 1, "https://a.example/1")],
+        }
+        assert self.notes() == []
+
+    def test_copies_of_one_audience_share_the_union_of_their_rows(self):
+        """A union of one audience's rows discloses nothing that audience had
+        not seen (owner, Q189, applied to a set)."""
+        ids = self.build(
+            [{"id": 1, "instance": 1}, {"id": 2, "instance": 1, "adder": 2}],
+            [("classifications", 1, ("ddc", "004")), ("classifications", 2, ("lcc", "QA76"))],
+        )
+
+        assert self.rows()["classifications"] == [(ids[0], 1, "ddc", "004"), (ids[1], 1, "lcc", "QA76")]
+        assert self.notes() == []
+
+    def test_a_repeated_key_keeps_the_row_of_the_first_item_in_rank_whatever_its_row_id(self):
+        """Live before trashed: the trashed older copy's row is dropped, though it
+        is the older row, and leaves no note, since the instance carries its key."""
+        ids = self.build(
+            [
+                {"id": 1, "instance": 1, "deleted_at": "2026-01-01 00:00:00"},
+                {"id": 2, "instance": 1},
+            ],
+            [
+                ("book_identifiers", 1, ("asin", "B00J4YQKHY")),
+                ("book_identifiers", 2, ("asin", "B00J4YQKHY")),
+            ],
+        )
+
+        assert self.rows()["book_identifiers"] == [(ids[1], 1, "asin", "B00J4YQKHY")]
+        assert self.notes() == []
+
+    def test_a_private_copys_rows_never_reach_a_public_instance_and_are_its_adders_note(self):
+        """The `book_tags` leak the plan names, closed by Q189's own rule. A row
+        whose key the instance carries anyway is no line of the note."""
+        ids = self.build(
+            [{"id": 1, "instance": 1, "adder": 2}, {"id": 2, "instance": 1, "private": True}],
+            [
+                ("classifications", 1, ("ddc", "004")),
+                ("classifications", 2, ("ddc", "004")),
+                ("classifications", 2, ("ddc", "831")),
+                ("book_identifiers", 2, ("asin", "B00J4YQKHY")),
+                ("online_links", 2, ("https://a.example/private",)),
+            ],
+        )
+
+        rows = self.rows()
+        assert rows["classifications"] == [(ids[0], 1, "ddc", "004")]
+        assert rows["book_identifiers"] == rows["online_links"] == []
+        assert self.notes() == [
+            (
+                2,
+                1,
+                True,
+                ["Heading: ddc 831", "Identifier: asin B00J4YQKHY", "Link: https://a.example/private"],
+            )
+        ]
+
+    def test_a_private_instances_own_rows_stay_on_it(self):
+        """Under Q209 an all private instance has one adder, so its union is
+        that member's own rows."""
+        ids = self.build(
+            [{"id": 1, "instance": 1, "private": True}, {"id": 2, "instance": 1, "private": True}],
+            [("online_links", 1, ("https://a.example/1",)), ("online_links", 2, ("https://a.example/2",))],
+        )
+
+        assert self.rows()["online_links"] == [
+            (ids[0], 1, "https://a.example/1"),
+            (ids[1], 1, "https://a.example/2"),
+        ]
+        assert self.notes() == []
+
+    def test_a_private_copys_rows_with_no_adder_go_to_the_lowest_id_admin(self):
+        self.build(
+            [{"id": 1, "instance": 1}, {"id": 2, "instance": 1, "private": True, "adder": None}],
+            [("classifications", 2, ("ddc", "831"))],
+        )
+
+        assert self.notes() == [(2, 2, True, ["Heading: ddc 831"])]
+
+    def test_a_private_copys_rows_with_no_adder_are_dropped_without_an_admin(self):
+        self.build(
+            [{"id": 1, "instance": 1}, {"id": 2, "instance": 1, "private": True, "adder": None}],
+            [("classifications", 2, ("ddc", "831"))],
+            admin=False,
+        )
+
+        assert self.rows()["classifications"] == []
+        assert self.notes() == []
+
+    #: Each table's unique index at the revision, written out rather than
+    #: derived from the revision's own names, which are what is under test.
+    UNIQUE: Final = {
+        "classifications": "uq_classifications_instance_scheme_number",
+        "pending_headings": "uq_pending_headings_instance_scheme_number",
+        "book_identifiers": "uq_book_identifiers_instance_scheme_value",
+        "online_links": "uq_online_links_instance_url",
+    }
+
+    def test_each_table_is_keyed_on_the_instance_and_no_longer_names_a_book(self):
+        self.build([{"id": 1, "instance": 1}], [])
+        inspector = inspect(engine)
+
+        for table, key in the_children_move.KEYS.items():
+            columns = {column["name"]: column for column in inspector.get_columns(table)}
+            assert "book_id" not in columns, table
+            assert columns["instance_id"]["nullable"] is False, table
+            unique = {
+                index["name"]: index["column_names"]
+                for index in inspector.get_indexes(table)
+                if index["unique"]
+            }
+            assert unique == {self.UNIQUE[table]: ["instance_id", *key]}, table
+            assert [
+                (foreign["name"], foreign["referred_table"], foreign["options"].get("ondelete"))
+                for foreign in inspector.get_foreign_keys(table)
+                if foreign["constrained_columns"] == ["instance_id"]
+            ] == [(f"fk_{table}_instance_id", "instances", "CASCADE")], table
+            referred = {foreign["referred_table"] for foreign in inspector.get_foreign_keys(table)}
+            assert "books" not in referred, table
+
+    def test_the_downgrade_puts_each_row_on_every_item_and_the_lowest_id_item_keeps_its_id(self):
+        from alembic import command
+
+        ids = self.build(
+            [{"id": 1, "instance": 1}, {"id": 2, "instance": 1}],
+            [("online_links", 2, ("https://a.example/1",))],
+        )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        rows = self.read("SELECT id, book_id, url FROM online_links ORDER BY book_id")
+        assert [(book, url) for _id, book, url in rows] == [
+            (1, "https://a.example/1"),
+            (2, "https://a.example/1"),
+        ]
+        assert rows[0][0] == ids[0]
+        assert "instance_id" not in {column["name"] for column in inspect(engine).get_columns("online_links")}
+        with engine.connect() as connection, pytest.raises(IntegrityError):
+            connection.execute(
+                text("INSERT INTO online_links (book_id, url) VALUES (1, 'https://a.example/1')")
+            )
+
+    def test_a_restore_of_an_archive_of_the_same_rows_builds_the_same_library(self):
+        """Owner, Q189: the same rule restores an old backup, through the one
+        `move_children`; what this holds is each side's reading of it."""
+        children: list[_Child] = [
+            ("classifications", 1, ("ddc", "004")),
+            ("classifications", 2, ("ddc", "004")),
+            ("classifications", 2, ("ddc", "831")),
+            ("online_links", 1, ("https://a.example/1",)),
+            ("online_links", 2, ("https://a.example/private",)),
+            ("book_identifiers", 3, ("asin", "B00J4YQKHY")),
+        ]
+        ids = self.build(
+            [
+                {"id": 1, "instance": 1, "adder": 2},
+                {"id": 2, "instance": 1, "private": True},
+                {"id": 3, "instance": 3, "adder": None},
+            ],
+            children,
+        )
+        upgraded = (self.rows(), self.notes())
+        assert upgraded[1], "the upgrade wrote no note, so this compares nothing a note decides"
+        schema.upgrade_to_head()
+        session = SessionLocal()
+        try:
+            data = backup.build_archive(session)
+            manifest = json.loads(zipfile.ZipFile(BytesIO(data)).read(backup.MANIFEST_NAME))
+            tables = manifest["tables"]
+            tables["notes"] = []
+            for table in the_children_move.KEYS:
+                archived = {row["id"]: row for row in tables[table]}
+                tables[table] = [
+                    self._archived_before(archived, row_id, book, key, the_children_move.KEYS[table])
+                    for row_id, (child_table, book, key) in zip(ids, children, strict=True)
+                    if child_table == table
+                ]
+            backup.restore(session, TestABookIsAnItemOfAnInstance.with_manifest(data, manifest), _RESTORER)
+        finally:
+            session.close()
+
+        assert (self.rows(), self.notes()) == upgraded
+
+    @staticmethod
+    def _archived_before(
+        archived: dict[int, dict[str, Any]],
+        row_id: int,
+        book: int,
+        key: tuple[str, ...],
+        names: tuple[str, ...],
+    ) -> dict[str, Any]:
+        """The row as an archive taken before the revision holds it: the
+        archived row, or one shaped after it where the upgrade dropped it."""
+        row = dict(archived.get(row_id) or next(iter(archived.values())))
+        row.pop("instance_id")
+        return {**row, "id": row_id, "book_id": book, **dict(zip(names, key, strict=True))}
+
+    def test_the_revision_imports_only_the_standard_library_sqlalchemy_and_alembic(self):
+        """`backup.py` restores an archive taken before this revision through its
+        `move_children`, for `TestABookIsAnItemOfAnInstance`'s reason."""
+        tree = ast.parse(Path(the_children_move.__file__).read_text())
+        imported = {
+            ("." * node.level + (node.module or "")).split(".")[0] or "."
+            if isinstance(node, ast.ImportFrom)
+            else alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+        }
+
+        assert {"sqlalchemy", "alembic"} <= imported, "the walk found none of the revision's own imports"
+        assert imported - sys.stdlib_module_names - {"sqlalchemy", "alembic"} == set()
+
+
+#: Two covers whose bytes differ, both images a sniff would accept.
+_COVER_A: Final = b"\xff\xd8\xff" + b"A" * 8
+_COVER_B: Final = b"\x89PNG\r\n\x1a\n" + b"B" * 8
+
+
+def _version(data: bytes) -> str:
+    """The `?v=` a URL written by revision d2f18f1aa623 carries for `data`."""
+    return hashlib.sha256(data).hexdigest()[:8]
+
+
+class TestTheCoverMovesToTheInstance:
+    """Revision d2f18f1aa623, which moves the shelf cover and its file from the
+    Book to its instance.
+
+    The suite's schema runs it over empty tables and an empty directory, so
+    which cover an instance takes, what a losing one leaves and where each file
+    lands are exercised here alone.
+    """
+
+    PREVIOUS: Final = "6fb3d106f322"
+    REVISION: Final = "d2f18f1aa623"
+
+    def build(self, books: list[dict[str, Any]], files: dict[str, bytes], covers_dir: Path) -> None:
+        """Members 1 (`kim`) and 2 (`lu`, an admin), an instance per distinct
+        `instance`, each Book and each file at the revision before, then the
+        upgrade."""
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, is_admin) "
+                    "VALUES ('kim', 'x', FALSE), ('lu', 'x', TRUE)"
+                )
+            )
+            for instance in sorted({book["instance"] for book in books}):
+                connection.execute(
+                    text("INSERT INTO instances (id, title) VALUES (:id, 'Dune')"), {"id": instance}
+                )
+            for book in books:
+                row = {"deleted_at": None, "private": False, "adder": 1, "cover": None, **book}
+                connection.execute(
+                    text(
+                        "INSERT INTO books"
+                        " (id, instance_id, added_by_user_id, is_private, deleted_at, cover_url) "
+                        "VALUES (:id, :instance, :adder, :private, :deleted_at, :cover)"
+                    ),
+                    row,
+                )
+            connection.commit()
+        for name, data in files.items():
+            (covers_dir / name).write_bytes(data)
+        schema.upgrade_to(self.REVISION)
+
+    @staticmethod
+    def read(statement: str) -> list[tuple[Any, ...]]:
+        with engine.connect() as connection:
+            return [tuple(row) for row in connection.execute(text(statement))]
+
+    def covers(self) -> dict[int, str | None]:
+        return dict(self.read("SELECT id, cover_url FROM instances ORDER BY id"))
+
+    def notes(self) -> list[tuple[Any, ...]]:
+        return [
+            (book, user, bool(private), content.splitlines()[1:])
+            for book, user, private, content in self.read(
+                "SELECT book_id, user_id, is_private, content FROM notes ORDER BY book_id"
+            )
+        ]
+
+    @staticmethod
+    def on_disk(covers_dir: Path) -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in sorted(covers_dir.iterdir())}
+
+    def test_a_held_cover_becomes_its_instances_file_and_the_book_loses_the_column(self, covers_dir):
+        self.build([{"id": 1, "instance": 1, "cover": "/covers/1.jpg"}], {"1.jpg": _COVER_A}, covers_dir)
+
+        assert self.covers() == {1: f"/covers/1.jpg?v={_version(_COVER_A)}"}
+        assert self.on_disk(covers_dir) == {"1.jpg": _COVER_A}
+        assert "cover_url" not in {column["name"] for column in inspect(engine).get_columns("books")}
+        assert self.notes() == []
+
+    def test_a_file_named_by_a_book_whose_id_another_instance_takes_is_read_before_it_is_overwritten(
+        self, covers_dir
+    ):
+        """Book 102 is a copy in instance 101, and instance 102 is another work
+        whose cover is Book 100's: `102.jpg` is one move's source and another's
+        target, and Book 100 is moved first."""
+        self.build(
+            [
+                {"id": 100, "instance": 102, "cover": "/covers/100.jpg"},
+                {"id": 101, "instance": 101},
+                {"id": 102, "instance": 101, "cover": "/covers/102.jpg"},
+            ],
+            {"100.jpg": _COVER_B, "102.jpg": _COVER_A},
+            covers_dir,
+        )
+
+        assert self.on_disk(covers_dir) == {"101.jpg": _COVER_A, "102.jpg": _COVER_B}
+        assert self.covers() == {
+            101: f"/covers/101.jpg?v={_version(_COVER_A)}",
+            102: f"/covers/102.jpg?v={_version(_COVER_B)}",
+        }
+
+    def test_a_losing_remote_cover_is_its_items_private_note(self, covers_dir):
+        self.build(
+            [
+                {"id": 1, "instance": 1, "adder": 2, "cover": "https://a.example/1.jpg"},
+                {"id": 2, "instance": 1, "cover": "https://a.example/2.jpg"},
+            ],
+            {},
+            covers_dir,
+        )
+
+        assert self.covers() == {1: "https://a.example/1.jpg"}
+        assert self.notes() == [(2, 1, True, ["Cover: https://a.example/2.jpg"])]
+
+    def test_a_private_copys_cover_never_reaches_a_public_instance_that_has_none(self, covers_dir):
+        """Owner, Q189: a gap is filled only from the winner's audience."""
+        self.build(
+            [
+                {"id": 1, "instance": 1, "adder": 2},
+                {"id": 2, "instance": 1, "private": True, "cover": "https://a.example/2.jpg"},
+            ],
+            {},
+            covers_dir,
+        )
+
+        assert self.covers() == {1: None}
+        assert self.notes() == [(2, 1, True, ["Cover: https://a.example/2.jpg"])]
+
+    def test_a_losing_file_whose_bytes_differ_becomes_a_further_image_of_its_item(self, covers_dir):
+        self.build(
+            [
+                {"id": 1, "instance": 1, "cover": "/covers/1.jpg"},
+                {"id": 2, "instance": 1, "cover": "/covers/2.png"},
+            ],
+            {"1.jpg": _COVER_A, "2.png": _COVER_B},
+            covers_dir,
+        )
+
+        [(image, book, extension)] = self.read("SELECT id, book_id, extension FROM cover_images")
+        assert (book, extension) == (2, "png")
+        assert self.on_disk(covers_dir) == {"1.jpg": _COVER_A, f"image_{image}.png": _COVER_B}
+        assert self.notes() == [
+            (2, 1, True, ["Cover: an uploaded image, kept among this copy's further images"])
+        ]
+
+    def test_a_losing_file_with_the_winners_bytes_leaves_nothing(self, covers_dir):
+        """`add_copy` duplicated its original's file, so this is the common case."""
+        self.build(
+            [
+                {"id": 1, "instance": 1, "cover": "/covers/1.jpg"},
+                {"id": 2, "instance": 1, "cover": "/covers/2.jpg"},
+            ],
+            {"1.jpg": _COVER_A, "2.jpg": _COVER_A},
+            covers_dir,
+        )
+
+        assert self.on_disk(covers_dir) == {"1.jpg": _COVER_A}
+        assert self.read("SELECT id FROM cover_images") == []
+        assert self.notes() == []
+
+    def test_a_held_url_whose_file_is_missing_reads_as_no_cover(self, covers_dir):
+        self.build(
+            [
+                {"id": 1, "instance": 1, "cover": "/covers/1.jpg"},
+                {"id": 2, "instance": 1, "cover": "https://a.example/2.jpg"},
+            ],
+            {},
+            covers_dir,
+        )
+
+        assert self.covers() == {1: "https://a.example/2.jpg"}
+        assert self.notes() == []
+
+    def test_a_winning_url_naming_another_books_file_takes_no_file(self, covers_dir):
+        """Book 1's URL names private Book 2's file, which the route served
+        only under Book 2's read rule. Taken, Book 2's bytes would show under
+        instance 1."""
+        self.build(
+            [
+                {"id": 1, "instance": 1, "cover": "/covers/2.png"},
+                {"id": 2, "instance": 2, "private": True, "cover": "/covers/2.png"},
+            ],
+            {"2.png": _COVER_B},
+            covers_dir,
+        )
+
+        assert self.covers() == {1: None, 2: f"/covers/2.png?v={_version(_COVER_B)}"}
+        assert self.on_disk(covers_dir) == {"2.png": _COVER_B}
+
+    def test_a_losing_url_naming_another_books_file_leaves_no_image(self, covers_dir):
+        """The same URL on a copy that loses: kept, it would be a further image
+        of Book 3 holding Book 2's bytes."""
+        self.build(
+            [
+                {"id": 1, "instance": 1, "cover": "/covers/1.jpg"},
+                {"id": 2, "instance": 2, "private": True, "cover": "/covers/2.png"},
+                {"id": 3, "instance": 1, "cover": "/covers/2.png"},
+            ],
+            {"1.jpg": _COVER_A, "2.png": _COVER_B},
+            covers_dir,
+        )
+
+        assert self.read("SELECT id FROM cover_images") == []
+        assert self.on_disk(covers_dir) == {"1.jpg": _COVER_A, "2.png": _COVER_B}
+
+    def test_a_staging_directory_an_earlier_attempt_left_is_emptied_first(self, covers_dir):
+        """A copy that ran out of disk leaves staged files behind, and a rerun
+        draws other image ids. Reused, the leftover failed the final removal
+        after every file was placed."""
+        staging = covers_dir / "staging-d2f18f1aa623"
+        staging.mkdir()
+        (staging / "image_999.png").write_bytes(_COVER_B)
+
+        self.build([{"id": 1, "instance": 1, "cover": "/covers/1.jpg"}], {"1.jpg": _COVER_A}, covers_dir)
+
+        assert self.on_disk(covers_dir) == {"1.jpg": _COVER_A}
+
+    def test_the_downgrade_gives_every_item_its_instances_cover_staged_the_same_way(self, covers_dir):
+        """After the upgrade `101.jpg` is instance 101's and `102.jpg` instance
+        102's, and the downgrade writes Book 102's cover over `102.jpg`."""
+        from alembic import command
+
+        self.build(
+            [
+                {"id": 100, "instance": 102, "cover": "/covers/100.jpg"},
+                {"id": 101, "instance": 101},
+                {"id": 102, "instance": 101, "cover": "/covers/102.jpg"},
+            ],
+            {"100.jpg": _COVER_B, "102.jpg": _COVER_A},
+            covers_dir,
+        )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self.on_disk(covers_dir) == {"100.jpg": _COVER_B, "101.jpg": _COVER_A, "102.jpg": _COVER_A}
+        assert self.read("SELECT id, cover_url FROM books ORDER BY id") == [
+            (100, f"/covers/100.jpg?v={_version(_COVER_B)}"),
+            (101, f"/covers/101.jpg?v={_version(_COVER_A)}"),
+            (102, f"/covers/102.jpg?v={_version(_COVER_A)}"),
+        ]
+        assert "cover_url" not in {column["name"] for column in inspect(engine).get_columns("instances")}
+
+    def test_the_revision_imports_only_the_standard_library_sqlalchemy_alembic_and_config(self):
+        """`backup.py` restores an archive taken before this revision through its
+        `move_cover`, for `TestABookIsAnItemOfAnInstance`'s reason. `config` is
+        read for the covers directory alone, inside `_covers_dir`."""
+        tree = ast.parse(Path(the_cover_moves.__file__).read_text())
+        imported = {
+            ("." * node.level + (node.module or "")).split(".")[0] or "."
+            if isinstance(node, ast.ImportFrom)
+            else alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+        }
+
+        assert {"sqlalchemy", "alembic"} <= imported, "the walk found none of the revision's own imports"
+        assert imported - sys.stdlib_module_names - {"sqlalchemy", "alembic", "config"} == set()
+
+
+class TestEachRevisionCommitsOnItsOwn:
+    """`env.py` passes `transaction_per_migration`, so a revision that fails
+    leaves every revision before it in the same run committed and stamped.
+
+    Without it Postgres ran the whole chain as one transaction and rolled back
+    6fb3d106f322 with d2f18f1aa623. SQLite commits per revision either way, so
+    only the Postgres arm is red without it. d2f18f1aa623 is failed at its last
+    step, the staging directory, by a file holding the name."""
+
+    PREVIOUS: Final = "fa51feae1ebc"
+    REVISION: Final = "d2f18f1aa623"
+
+    def test_a_failed_revision_keeps_the_one_before_it_committed(self, covers_dir):
+        at_revision(self.PREVIOUS)
+        (covers_dir / "1.jpg").write_bytes(_COVER_A)
+        blocker = covers_dir / "staging-d2f18f1aa623"
+        blocker.write_bytes(b"")
+        try:
+            with pytest.raises(FileExistsError):
+                schema.upgrade_to(self.REVISION)
+        finally:
+            # Before the teardown rebuilds head, which runs this revision again.
+            blocker.unlink()
+
+        assert current_revision() == "6fb3d106f322"
+
+
+def _past_its_width(constraint: str) -> set[str]:
+    """What refuses a value longer than its column's declared `String(n)`.
+
+    The width is the rule, and both engines refuse the write. Postgres refuses
+    it at the `varchar(n)` itself, before any CHECK runs, so the CHECK's name is
+    never in its message; SQLite ignores a declared width, so there the CHECK's
+    length arm, `constraint`, is what holds it.
+    """
+    return {constraint} if engine.dialect.name == "sqlite" else {"value too long for type character varying"}
+
+
+#: A typed row the add form would write, as a Core insert writes it.
+_TYPED_ROW: Final[dict[str, object]] = {
+    "source": "added_0123abcd",
+    "rank": 100,
+    "transport": "sru",
+    "base_url": "https://catalogue.example/sru",
+    "reader": "marc_plain",
+    "answers_lookup": True,
+    "answers_search": False,
+    "metered": False,
+    "needs_key": False,
+    "sru_version": "1.2",
+    "query_parameter": "query",
+    "record_schema": "marcxml",
+    "isbn_index": "bath.isbn",
+    "lookup_records": 1,
+    "requires_isbn_claim": True,
+    "timeout_seconds": 5.0,
+    "is_seeded": False,
+    "label": "A regional catalogue",
+    "added_at": datetime(2026, 11, 25),
+    "enabled": True,
+}
+
+
+class TestALibraryForksAndTypesItsCatalogues:
+    """`6fb3d106f322`: the kind rule, the typed rule, the fork overlay's bound,
+    and the upgrade reconciling an archive that predates them. Run on whichever
+    engine the suite points at, against the migrated schema."""
+
+    PREVIOUS: Final = "fa51feae1ebc"
+    REVISION: Final = "6fb3d106f322"
+
+    @staticmethod
+    def _insert(table: str, row: dict[str, object]) -> None:
+        with engine.begin() as connection:
+            connection.execute(Base.metadata.tables[table].insert(), row)
+
+    def test_a_typed_row_the_add_form_writes_lands(self):
+        at_head()
+        self._insert("catalogue_targets", _TYPED_ROW)
+
+    KIND: Final = "ck_catalogue_targets_kind"
+    TYPED: Final = "ck_catalogue_targets_typed"
+
+    @pytest.mark.parametrize(
+        ("overrides", "refused_by"),
+        [
+            ({"source": "dnb"}, {KIND}),
+            ({"source": "added_0123ABCD"}, {KIND}),
+            ({"source": "added_0123abc"}, {KIND}),
+            ({"is_seeded": True}, {KIND}),
+            ({"label": None}, {KIND}),
+            ({"label": ""}, {TYPED}),
+            ({"label": "x" * 81}, _past_its_width(TYPED)),
+            ({"added_at": None}, {KIND}),
+            ({"transport": "bespoke"}, {TYPED}),
+            ({"answers_lookup": False}, {TYPED}),
+            ({"answers_search": True}, {TYPED}),
+            ({"metered": True}, {TYPED}),
+            ({"needs_key": True}, {TYPED}),
+            # `ck_catalogue_targets_isbn_claim` refuses it too, so either may
+            # report it: the typed clause is witnessed alone below.
+            ({"requires_isbn_claim": False}, {TYPED, "ck_catalogue_targets_isbn_claim"}),
+            ({"reads_author_identifiers": True}, {TYPED}),
+            ({"timeout_seconds": None}, {TYPED}),
+            ({"lookup_records": 0}, {TYPED}),
+            ({"lookup_records": 6}, {TYPED}),
+            ({"title_index": "dc.title"}, {TYPED}),
+            ({"title_query_shape": "anded_terms"}, {TYPED}),
+            ({"search_multiplier": 1}, {TYPED}),
+            ({"search_cap": 1}, {TYPED}),
+            ({"record_schema": "marc xml"}, {TYPED}),
+            ({"record_schema": "info:srw/schema/1/marcxml"}, {TYPED}),
+            # Inside the charset, one byte over: the byte arm alone refuses it.
+            ({"record_schema": "m" * 33}, _past_its_width(TYPED)),
+        ],
+        ids=lambda value: (
+            ",".join(f"{k}={v!r:.20}" for k, v in value.items()) if isinstance(value, dict) else ""
+        ),
+    )
+    def test_a_typed_row_outside_the_rule_is_refused(
+        self, overrides: dict[str, object], refused_by: set[str]
+    ):
+        at_head()
+        with pytest.raises(REFUSED_BY_THE_DATABASE) as refusal:
+            self._insert("catalogue_targets", _TYPED_ROW | overrides)
+        assert any(name in str(refusal.value) for name in refused_by), str(refusal.value)[:300]
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [{"enabled": False}, {"added_at": datetime(2026, 11, 25)}],
+        ids=["switched-off", "dated"],
+    )
+    def test_a_seeded_row_carrying_a_typed_rows_field_is_refused(self, overrides: dict[str, object]):
+        at_head()
+        seeded = dict(a_catalogue_source_becomes_a_row._SEEDED_ROWS[1]) | overrides
+        with pytest.raises(REFUSED_BY_THE_DATABASE) as refusal:
+            self._insert("catalogue_targets", seeded)
+        assert self.KIND in str(refusal.value)
+
+    @pytest.mark.sqlite_only(reason="Postgres text holds no NUL, and a boolean column no 2")
+    @pytest.mark.parametrize(
+        ("column", "value", "constraint"),
+        [
+            # `GLOB` stops at a NUL, so only the top level clause sees past it.
+            ("source", b"added_0123abcd\x00x", KIND),
+            ("record_schema", b"marc\x00xml", TYPED),
+            ("label", b"A\x00regional catalogue", TYPED),
+            # Neither 0 nor 1, which SQLite's affinity admits: the `ELSE 0` arm.
+            ("is_seeded", 2, KIND),
+        ],
+        ids=["nul-in-the-key", "nul-in-the-schema", "nul-in-the-label", "a-third-kind"],
+    )
+    def test_a_value_only_a_top_level_or_else_clause_sees_is_refused(
+        self, column: str, value: object, constraint: str
+    ):
+        at_head()
+        row = _as_core_writes_it("catalogue_targets", _TYPED_ROW)
+        values = ", ".join(
+            f"CAST(x'{value.hex()}' AS TEXT)" if name == column and isinstance(value, bytes) else f":{name}"
+            for name in row
+        )
+        bound = row | ({} if isinstance(value, bytes) else {column: value})
+        with engine.begin() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(
+                text(f"INSERT INTO catalogue_targets ({', '.join(row)}) VALUES ({values})"), bound
+            )
+
+        assert constraint in str(refusal.value)
+
+    @pytest.mark.sqlite_only(reason="builds the table alone on a SQLite engine of its own")
+    def test_the_typed_rule_refuses_a_row_claiming_no_isbn_on_its_own(self):
+        """`ck_catalogue_targets_isbn_claim` refuses the same row, so in the
+        migrated table it masks this clause; here it is not installed, and the
+        typed rule is the only one left to refuse."""
+        alone = MetaData()
+        table = Base.metadata.tables["catalogue_targets"].to_metadata(alone)
+        for constraint in list(table.constraints):
+            if isinstance(constraint, CheckConstraint) and constraint.name not in {self.KIND, self.TYPED}:
+                table.constraints.discard(constraint)
+        throwaway = create_engine("sqlite://")
+        alone.create_all(throwaway)
+
+        with throwaway.begin() as connection:
+            connection.execute(table.insert(), _TYPED_ROW)
+        with throwaway.begin() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(
+                table.insert(), _TYPED_ROW | {"source": "added_0123abce", "requires_isbn_claim": False}
+            )
+
+        assert self.TYPED in str(refusal.value)
+
+    @pytest.mark.sqlite_only(reason="a lead byte is text SQLite stores and Postgres refuses as encoding")
+    def test_an_actor_name_behind_a_lead_byte_is_refused(self):
+        """One counted character and two hundred bytes: the byte arm alone faces it."""
+        at_head()
+        smuggled = b"k" + b"\xc0" + b"\x80" * (4 * models.USERNAME_MAX)
+        with engine.begin() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(
+                text(
+                    "INSERT INTO catalogue_roster_events (actor_name, action) "
+                    f"VALUES (CAST(x'{smuggled.hex()}' AS TEXT), 'forked')"
+                )
+            )
+
+        assert "ck_catalogue_roster_events_names" in str(refusal.value)
+
+    NAMES: Final = "ck_catalogue_roster_events_names"
+
+    @pytest.mark.parametrize(
+        ("overrides", "refused_by"),
+        [
+            ({"actor_name": ""}, {NAMES}),
+            ({"actor_name": "k" * 51}, _past_its_width(NAMES)),
+            ({"subject": ""}, {NAMES}),
+            ({"subject": "DNB"}, {NAMES}),
+            ({"subject": "x" * 33}, _past_its_width(NAMES)),
+        ],
+        ids=[
+            "no-actor",
+            "a-long-actor",
+            "an-empty-subject",
+            "a-subject-outside-the-charset",
+            "a-long-subject",
+        ],
+    )
+    def test_a_history_row_outside_its_names_is_refused(
+        self, overrides: dict[str, object], refused_by: set[str]
+    ):
+        at_head()
+        row = {"actor_name": "kim", "action": "forked", "subject": "dnb"} | overrides
+        with pytest.raises(REFUSED_BY_THE_DATABASE) as refusal:
+            self._insert("catalogue_roster_events", row)
+        assert any(name in str(refusal.value) for name in refused_by), str(refusal.value)[:300]
+
+    @pytest.mark.sqlite_only(reason="Postgres text holds no NUL")
+    @pytest.mark.parametrize(
+        ("column", "value"),
+        # `length` and `GLOB` stop at the NUL, so the NUL clause alone sees past it.
+        [("actor_name", b"kim\x00" + b"k" * 60), ("subject", b"dnb\x00DNB")],
+        ids=["nul-in-the-actor", "nul-in-the-subject"],
+    )
+    def test_a_history_name_carrying_a_nul_is_refused(self, column: str, value: bytes):
+        at_head()
+        row = {"actor_name": "kim", "action": "forked", "subject": "dnb"}
+        values = ", ".join(
+            f"CAST(x'{value.hex()}' AS TEXT)" if name == column else f":{name}" for name in row
+        )
+        with engine.begin() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(
+                text(f"INSERT INTO catalogue_roster_events ({', '.join(row)}) VALUES ({values})"), row
+            )
+
+        assert self.NAMES in str(refusal.value)
+
+    def test_a_seeded_row_carrying_a_label_is_refused(self):
+        at_head()
+        seeded = dict(a_catalogue_source_becomes_a_row._SEEDED_ROWS[1]) | {"label": "Mine"}
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._insert("catalogue_targets", seeded)
+
+    @pytest.mark.sqlite_only(reason="a lead byte is text SQLite stores and Postgres refuses as encoding")
+    def test_a_label_behind_a_lead_byte_is_refused(self):
+        """One `x'C0'` and its continuation bytes is one counted character, so
+        the byte arm is the only clause facing it."""
+        at_head()
+        smuggled = b"A" + b"\xc0" + b"\x80" * (4 * models.TARGET_LABEL_MAX)
+        row = _as_core_writes_it("catalogue_targets", _TYPED_ROW | {"label": None})
+        columns = ", ".join(row)
+        values = ", ".join(
+            f"CAST(x'{smuggled.hex()}' AS TEXT)" if name == "label" else f":{name}" for name in row
+        )
+        with engine.begin() as connection, pytest.raises(IntegrityError) as refusal:
+            connection.execute(text(f"INSERT INTO catalogue_targets ({columns}) VALUES ({values})"), row)
+
+        assert "ck_catalogue_targets_typed" in str(refusal.value)
+
+    @pytest.mark.parametrize("timeout", [0.0, 10.5, float("nan")])
+    def test_a_fork_timeout_outside_the_bound_is_refused(self, timeout: float):
+        at_head()
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._insert("catalogue_target_forks", {"source": "dnb", "timeout_seconds": timeout})
+
+    def test_the_upgrade_seeds_every_row_and_drops_an_archived_typed_key(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        seeded = dict(a_catalogue_source_becomes_a_row._SEEDED_ROWS[1])
+        # The columns as they stood at `PREVIOUS`, which is the shape an
+        # archive written then carries: the model's table already has three more.
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM catalogue_targets"))
+            for row in (seeded | {"is_seeded": False}, seeded | {"source": "added_0123abcd"}):
+                connection.execute(
+                    text(
+                        f"INSERT INTO catalogue_targets ({', '.join(row)}) "
+                        f"VALUES ({', '.join(f':{column}' for column in row)})"
+                    ),
+                    row,
+                )
+
+        command.upgrade(schema._alembic_config(), self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT source, is_seeded, enabled FROM catalogue_targets")).all()
+        reconciled = [(source, bool(flag), bool(on)) for source, flag, on in rows]
+        assert reconciled == [(seeded["source"], True, True)]
+
+    def test_the_downgrade_drops_typed_rows_and_both_tables(self):
+        from alembic import command
+
+        at_head()
+        self._insert("catalogue_targets", _TYPED_ROW)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            typed = connection.execute(
+                text("SELECT count(*) FROM catalogue_targets WHERE source = 'added_0123abcd'")
+            ).scalar()
+        assert typed == 0
+        assert {"catalogue_target_forks", "catalogue_roster_events"}.isdisjoint(table_names())
+        assert {"label", "added_at", "enabled"}.isdisjoint(
+            column["name"] for column in inspect(engine).get_columns("catalogue_targets")
+        )
+        assert {self.KIND, self.TYPED}.isdisjoint(
+            check["name"] for check in inspect(engine).get_check_constraints("catalogue_targets")
+        )
+
+
+class TestACopyCanBeWithdrawn:
+    """`3c7e1a9d5b20`: `ck_books_ownership` admits `withdrawn`, and the downgrade
+    narrows it again without leaving a row the narrower list refuses. Run on
+    whichever engine the suite points at."""
+
+    PREVIOUS: Final = "e8c4b19a2f6d"
+    REVISION: Final = "3c7e1a9d5b20"
+
+    @staticmethod
+    def _copy(ownership: str, condition: str | None = None) -> None:
+        with engine.begin() as connection:
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Dune') RETURNING id")
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "INSERT INTO books (instance_id, is_private, ownership, condition) "
+                    "VALUES (:instance, FALSE, :ownership, :condition)"
+                ),
+                {"instance": instance, "ownership": ownership, "condition": condition},
+            )
+
+    @staticmethod
+    def _copies() -> list[tuple[str, str | None]]:
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT ownership, condition FROM books ORDER BY id")).all()
+        return [(str(ownership), condition) for ownership, condition in rows]
+
+    def test_the_upgrade_admits_a_withdrawn_copy(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+
+        self._copy("withdrawn")
+
+        assert self._copies() == [("withdrawn", None)]
+
+    def test_an_ownership_outside_the_enum_is_still_refused(self):
+        at_head()
+        with pytest.raises(REFUSED_BY_THE_DATABASE) as refusal:
+            self._copy("borrowed")
+        assert "ck_books_ownership" in str(refusal.value)
+
+    def test_the_downgrade_writes_withdrawn_back_as_not_owned_and_damaged_as_poor(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        self._copy("withdrawn", "damaged")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self._copies() == [("not_owned", "poor")]
+
+    def test_the_downgrade_refuses_a_withdrawn_copy_again(self):
+        from alembic import command
+
+        at_head()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._copy("withdrawn")
+
+
+class TestARecordNamesItsTypedCatalogue:
+    """`e8c4b19a2f6d`: `instances.record_typed_catalogue`, a key of
+    `catalogue_targets` that removing the row nulls. Run on whichever engine the
+    suite points at, so the `SET NULL` is the server's own on Postgres."""
+
+    PREVIOUS: Final = "d2f18f1aa623"
+    REVISION: Final = "e8c4b19a2f6d"
+    FOREIGN_KEY: Final = "fk_instances_record_typed_catalogue"
+
+    @staticmethod
+    def _named() -> list[tuple[int, str | None]]:
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT id, record_typed_catalogue FROM instances ORDER BY id"))
+            return [(id_, key) for id_, key in rows]
+
+    def test_the_upgrade_keeps_every_instance_naming_none(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO instances (id, title) VALUES (7, 'Dune')"))
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._named() == [(7, None)]
+
+    def test_removing_the_typed_catalogue_nulls_the_key_and_keeps_the_instance(self):
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(Base.metadata.tables["catalogue_targets"].insert(), _TYPED_ROW)
+            connection.execute(
+                text("INSERT INTO instances (id, title, record_typed_catalogue) VALUES (7, 'Dune', :key)"),
+                {"key": _TYPED_ROW["source"]},
+            )
+        assert self._named() == [(7, _TYPED_ROW["source"])], "nothing named it, so this measures nothing"
+
+        with engine.begin() as connection:
+            connection.execute(
+                text("DELETE FROM catalogue_targets WHERE source = :key"), {"key": _TYPED_ROW["source"]}
+            )
+
+        assert self._named() == [(7, None)]
+
+    def test_the_downgrade_drops_the_column_and_its_key_and_keeps_the_instance(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(Base.metadata.tables["catalogue_targets"].insert(), _TYPED_ROW)
+            connection.execute(
+                text("INSERT INTO instances (id, title, record_typed_catalogue) VALUES (7, 'Dune', :key)"),
+                {"key": _TYPED_ROW["source"]},
+            )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        columns = {column["name"] for column in inspect(engine).get_columns("instances")}
+        assert "record_typed_catalogue" not in columns
+        assert self.FOREIGN_KEY not in {key["name"] for key in inspect(engine).get_foreign_keys("instances")}
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT id FROM instances")).scalars().all() == [7]
+
+
+class TestACollectionCanBeReserved:
+    """`da7068a44e9c`: `collections.access`, open for every collection that was
+    there, closed by `ck_collections_access`, and dropped again by the
+    downgrade. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "c4e9a2f71d38"
+    REVISION: Final = "da7068a44e9c"
+
+    @staticmethod
+    def _shelf(access: str | None = None) -> None:
+        """A collection named Reference, with `access` when given and the column's default otherwise."""
+        statement = (
+            "INSERT INTO collections (name, name_folded) VALUES ('Reference', 'reference')"
+            if access is None
+            else "INSERT INTO collections (name, name_folded, access) "
+            "VALUES ('Reference', 'reference', :access)"
+        )
+        with engine.begin() as connection:
+            connection.execute(text(statement), {} if access is None else {"access": access})
+
+    def test_the_upgrade_reads_every_existing_collection_as_open(self):
+        at_revision(self.PREVIOUS)
+        self._shelf()
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT name, access FROM collections")).all() == [
+                ("Reference", "open")
+            ]
+
+    def test_an_access_outside_the_enum_is_refused(self):
+        at_head()
+        with pytest.raises(REFUSED_BY_THE_DATABASE) as refusal:
+            self._shelf(access="secret")
+        assert "ck_collections_access" in str(refusal.value)
+
+    def test_the_downgrade_drops_the_column_and_keeps_the_collection(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._shelf(access="reserved")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "access" not in {column["name"] for column in inspect(engine).get_columns("collections")}
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT name FROM collections")).scalars().all() == ["Reference"]
+
+
+class TestACollectionCanBeRestricted:
+    """`b3d71e5a9c20`: `ck_collections_access` widens to `restricted`, and the
+    downgrade refuses while a collection carries it, since the revision before
+    would show that shelf to every member. Run on whichever engine the suite
+    points at."""
+
+    PREVIOUS: Final = "262cc5ac8939"
+    REVISION: Final = "b3d71e5a9c20"
+
+    @staticmethod
+    def _shelf(access: str) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO collections (name, name_folded, access) "
+                    "VALUES ('Archive', 'archive', :access)"
+                ),
+                {"access": access},
+            )
+
+    def test_the_upgrade_admits_a_restricted_collection(self):
+        at_revision(self.PREVIOUS)
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._shelf("restricted")
+
+        schema.upgrade_to(self.REVISION)
+        self._shelf("restricted")
+
+        with engine.connect() as connection:
+            accesses = connection.execute(text("SELECT access FROM collections")).scalars().all()
+        assert accesses == ["restricted"]
+
+    def test_the_downgrade_narrows_the_check_when_nothing_is_restricted(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._shelf("reserved")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            accesses = connection.execute(text("SELECT access FROM collections")).scalars().all()
+        assert accesses == ["reserved"]
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._shelf("restricted")
+
+    def test_the_downgrade_refuses_while_a_collection_is_restricted(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._shelf("restricted")
+
+        with pytest.raises(RuntimeError, match="restricted"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            accesses = connection.execute(text("SELECT access FROM collections")).scalars().all()
+        assert accesses == ["restricted"]
+
+
+class TestAHouseholdAlreadyRunningHasChosen:
+    """`a828e1f04c7d`: an install with users and no `library_mode` row gains
+    `false`, so a household upgrading never meets the first run screen; an
+    empty install gains nothing, and a stored answer is left as it is."""
+
+    PREVIOUS: Final = "c831d5e2a9f4"
+    REVISION: Final = "a828e1f04c7d"
+
+    @staticmethod
+    def _stored() -> object:
+        with engine.connect() as connection:
+            return connection.execute(text("SELECT value FROM settings WHERE key = 'library_mode'")).scalar()
+
+    @staticmethod
+    def _upgrade_over(*, users: bool, library_mode: str | None = None, null_row: bool = False) -> object:
+        """The `library_mode` row after upgrading an install shaped as given:
+        a row holding `library_mode`, or NULL with `null_row`, or none."""
+        at_revision(TestAHouseholdAlreadyRunningHasChosen.PREVIOUS)
+        with engine.begin() as connection:
+            if users:
+                connection.execute(
+                    text("INSERT INTO users (username, password_hash, is_admin) VALUES ('kim','x',TRUE)")
+                )
+            if library_mode is not None or null_row:
+                connection.execute(
+                    text("INSERT INTO settings (key, value) VALUES ('library_mode', :value)"),
+                    {"value": library_mode},
+                )
+        schema.upgrade_to(TestAHouseholdAlreadyRunningHasChosen.REVISION)
+        return TestAHouseholdAlreadyRunningHasChosen._stored()
+
+    def test_an_install_with_users_and_no_row_gains_false(self):
+        assert self._upgrade_over(users=True) == "false"
+
+    def test_an_empty_install_gains_nothing(self):
+        assert self._upgrade_over(users=False) is None
+
+    def test_a_stored_true_is_untouched(self):
+        assert self._upgrade_over(users=True, library_mode="true") == "true"
+
+    def test_a_null_row_is_filled(self):
+        assert self._upgrade_over(users=True, null_row=True) == "false"
+
+    def test_a_downgrade_keeps_a_stored_true(self):
+        from alembic import command
+
+        self._upgrade_over(users=True, library_mode="true")
+        # Alembic directly: schema.py only ever moves forward.
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self._stored() == "true"
+
+    def test_a_downgrade_takes_back_the_false_it_wrote(self):
+        from alembic import command
+
+        self._upgrade_over(users=True)
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self._stored() is None
+
+
+def _export_page_plan() -> list[str]:
+    """The SQLite plan of the MARCXML export's page read, as the driver received it."""
+    issued: list[tuple[str, Any]] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
+        issued.append((statement, parameters))
+
+    session = SessionLocal()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        # The route's own helper, so the plan is of the query the export runs.
+        _items_after(session, 1, 0, 100)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+        session.close()
+    # The page read itself: a connect pragma or an autobegin statement routed
+    # through the listener would otherwise be planned in its place.
+    statement, parameters = next(
+        (statement, parameters)
+        for statement, parameters in issued
+        if statement.lstrip().upper().startswith("SELECT") and "FROM books" in statement
+    )
+    with engine.connect() as connection:
+        plan = connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters).all()
+    return [str(row[-1]) for row in plan]
+
+
+class TestTheExportReadsThePageItAsksFor:
+    """Revision ad3a0a53bd15 and `models.Book`'s `ix_books_deleted_at_instance_id`.
+
+    SQLite runs with no statistics, so a plan does not depend on the rows and an
+    empty database shows the plan a full one gets. The two reflection arms are
+    engine neutral, so the gate runs them under `backend-pg` as well.
+    """
+
+    PREVIOUS = "d825b2a7c4e1"
+    REVISION = "ad3a0a53bd15"
+    SORTED = "USE TEMP B-TREE FOR ORDER BY"
+
+    @staticmethod
+    def _indexes() -> dict[str, list[str | None]]:
+        return {str(index["name"]): index["column_names"] for index in inspect(engine).get_indexes("books")}
+
+    def test_the_upgrade_adds_the_instance_order_index_beside_the_plain_one(self):
+        at_revision(self.PREVIOUS)
+
+        schema.upgrade_to(self.REVISION)
+
+        indexes = self._indexes()
+        assert indexes["ix_books_deleted_at_instance_id"] == ["deleted_at", "instance_id"]
+        assert indexes["ix_books_deleted_at"] == ["deleted_at"]
+
+    def test_the_model_declares_the_index_the_revision_builds(self):
+        """`TestTheMigrationsAndTheModelsAgree` compares no indexes, and a
+        `metadata.create_all` database is built from the model alone."""
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+
+        books = Base.metadata.tables["books"]
+        declared = {str(index.name): [column.name for column in index.columns] for index in books.indexes}
+
+        for name in ("ix_books_deleted_at_instance_id", "ix_books_deleted_at"):
+            assert declared[name] == self._indexes()[name]
+
+    def test_the_downgrade_drops_the_instance_order_index_and_keeps_the_plain_one(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        indexes = self._indexes()
+        assert "ix_books_deleted_at_instance_id" not in indexes
+        assert indexes["ix_books_deleted_at"] == ["deleted_at"]
+
+    @pytest.mark.sqlite_only(reason="reads SQLite's query plan")
+    def test_without_the_index_each_page_sorts_the_shelf(self):
+        """The arm that says the check can see a sort at all.
+
+        Taken at head with the index dropped, not at `PREVIOUS`: the head ORM
+        selects every column a later revision adds, which `PREVIOUS` lacks.
+        """
+        at_head()
+        with engine.begin() as connection:
+            connection.exec_driver_sql("DROP INDEX ix_books_deleted_at_instance_id")
+
+        assert self.SORTED in _export_page_plan()
+
+    @pytest.mark.sqlite_only(reason="reads SQLite's query plan")
+    def test_after_the_upgrade_a_page_is_read_in_instance_order(self):
+        at_head()
+
+        plan = _export_page_plan()
+
+        assert self.SORTED not in plan
+        assert any("ix_books_deleted_at_instance_id" in line for line in plan)
+
+
+class TestEveryOlderOwnedCopyIsNumbered:
+    """`e830f2c6b9a3`: every owned copy without an accession number gets the one
+    `accession.mint` gives its id, and every other row is left as it was. Run on
+    whichever engine the suite points at."""
+
+    PREVIOUS: Final = "d830b4e1a7c2"
+    REVISION: Final = "e830f2c6b9a3"
+
+    @staticmethod
+    def _copy(ownership: str = "owned", **book: Any) -> int:
+        with engine.begin() as connection:
+            return book_at_head(connection, "Dune", is_private=False, ownership=ownership, **book)
+
+    @staticmethod
+    def _numbers() -> dict[int, str | None]:
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT id, accession FROM books")).all()
+        return {int(book_id): number for book_id, number in rows}
+
+    def test_an_owned_copy_gets_the_number_minted_from_its_id(self):
+        import accession
+
+        at_revision(self.PREVIOUS)
+        book_id = self._copy()
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._numbers() == {book_id: accession.mint(book_id)}
+
+    def test_a_copy_that_is_not_owned_stays_unnumbered(self):
+        at_revision(self.PREVIOUS)
+        book_id = self._copy("unknown")
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._numbers() == {book_id: None}
+
+    def test_an_id_whose_code_another_copy_holds_stays_unnumbered(self):
+        import accession
+
+        at_revision(self.PREVIOUS)
+        unnumbered = self._copy()
+        holder = self._copy(accession=accession.mint(unnumbered))
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._numbers() == {unnumbered: None, holder: accession.mint(unnumbered)}
+
+    def test_an_id_past_what_a_number_carries_stays_unnumbered(self):
+        import accession
+
+        at_revision(self.PREVIOUS)
+        book_id = self._copy(id=accession.MAX_SERIAL + 1)
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._numbers() == {book_id: None}
+
+    def test_several_copies_are_each_numbered_and_a_numbered_copy_keeps_its_own(self):
+        import accession
+
+        at_revision(self.PREVIOUS)
+        unnumbered = [self._copy() for _ in range(3)]
+        numbered = self._copy(accession=accession.mint(accession.MAX_SERIAL))
+        unknown = self._copy("unknown")
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._numbers() == {
+            **{book_id: accession.mint(book_id) for book_id in unnumbered},
+            numbered: accession.mint(accession.MAX_SERIAL),
+            unknown: None,
+        }
+
+
+class TestACollectionCanAskForApproval:
+    """`a7c2e5f19b84`: `ck_collections_access` widens to `approval`, and the
+    downgrade refuses while a collection carries it, since the revision before
+    would let any member lend from that shelf. Run on whichever engine the
+    suite points at, save the arm reading SQLite's own DDL."""
+
+    PREVIOUS: Final = "e830f2c6b9a3"
+    REVISION: Final = "a7c2e5f19b84"
+
+    @staticmethod
+    def _shelf(access: str) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO collections (name, name_folded, access) "
+                    "VALUES ('Rare books', 'rare books', :access)"
+                ),
+                {"access": access},
+            )
+
+    def test_the_upgrade_admits_an_approval_collection(self):
+        at_revision(self.PREVIOUS)
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._shelf("approval")
+
+        schema.upgrade_to(self.REVISION)
+        self._shelf("approval")
+
+        with engine.connect() as connection:
+            accesses = connection.execute(text("SELECT access FROM collections")).scalars().all()
+        assert accesses == ["approval"]
+
+    @pytest.mark.sqlite_only(reason="reads the DDL SQLite keeps in sqlite_master")
+    def test_the_upgrade_keeps_the_collections_autoincrement(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            statement = connection.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'collections'")
+            ).scalar_one()
+        assert "AUTOINCREMENT" in statement.upper()
+
+    def test_the_downgrade_refuses_while_a_collection_asks_for_approval(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._shelf("approval")
+
+        with pytest.raises(RuntimeError, match="approval"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            accesses = connection.execute(text("SELECT access FROM collections")).scalars().all()
+        assert accesses == ["approval"]
+
+
+class TestLoanTermsPerPatronCategory:
+    """`e841a3c9b2d7`: `loan_rules.category_id` and `max_open_requests`. The
+    row that was there becomes the default terms with its values, and the
+    downgrade keeps only that row. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "b3e8d1a6f2c7"
+    REVISION: Final = "e841a3c9b2d7"
+
+    @staticmethod
+    def _rules() -> list[tuple]:
+        with engine.connect() as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(
+                    text("SELECT loan_period_days, renewals_allowed, max_concurrent_loans FROM loan_rules")
+                )
+            ]
+
+    def test_the_upgrade_keeps_the_existing_rule_as_the_default(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (loan_period_days, renewals_allowed, max_concurrent_loans) "
+                    "VALUES (21, 3, 4)"
+                )
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT category_id, loan_period_days, renewals_allowed, max_concurrent_loans, "
+                    "max_open_requests FROM loan_rules"
+                )
+            ).all()
+        assert [tuple(row) for row in rows] == [(None, 21, 3, 4, None)]
+
+    def test_the_upgrade_keeps_only_the_lowest_id_the_desk_read(self):
+        """The higher id goes in first, so neither insertion order nor the highest id passes."""
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (id, loan_period_days, renewals_allowed, max_concurrent_loans) "
+                    "VALUES (5, 7, 1, 2)"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (id, loan_period_days, renewals_allowed, max_concurrent_loans) "
+                    "VALUES (2, 21, 3, 4)"
+                )
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._rules() == [(21, 3, 4)]
+
+    def test_the_downgrade_drops_a_categorys_terms_and_keeps_the_default(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO patron_categories (id, name, name_folded, created_at) "
+                    "VALUES (1, 'Staff', 'staff', '2026-11-29 12:00:00')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (category_id, loan_period_days, renewals_allowed) "
+                    "VALUES (NULL, 21, 3), (1, 90, 9)"
+                )
+            )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "category_id" not in {column["name"] for column in inspect(engine).get_columns("loan_rules")}
+        assert self._rules() == [(21, 3, None)]
+
+
+class TestLoanTermsFollowTheShelf:
+    """`f848a2c7d1e3`: `loan_rules.collection_id`, the no limits CHECK, and
+    `uq_loan_rules_one_per_key` over both keys, built outside the batch since
+    SQLite reflection does not see an expression index. Run on whichever
+    engine the suite points at."""
+
+    PREVIOUS: Final = "f844a1c0d2b7"
+    REVISION: Final = "f848a2c7d1e3"
+
+    @staticmethod
+    def _shelf_and_category() -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO patron_categories (id, name, name_folded, created_at) "
+                    "VALUES (1, 'Staff', 'staff', '2026-11-29 12:00:00')"
+                )
+            )
+            connection.execute(
+                text("INSERT INTO collections (id, name, name_folded) VALUES (1, 'DVDs', 'dvds')")
+            )
+
+    def test_the_upgrade_keeps_every_row_on_no_collection(self):
+        at_revision(self.PREVIOUS)
+        self._shelf_and_category()
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (category_id, loan_period_days, renewals_allowed) "
+                    "VALUES (NULL, 21, 3), (1, 90, 9)"
+                )
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT category_id, collection_id, loan_period_days FROM loan_rules ORDER BY id")
+            ).all()
+        assert [tuple(row) for row in rows] == [(None, None, 21), (1, None, 90)]
+
+    @pytest.mark.parametrize("category", ["NULL", "1"])
+    def test_after_the_upgrade_two_rows_for_one_collection_key_are_refused(self, category):
+        """The index survives the rebuild: a second row for the key fails."""
+        at_revision(self.PREVIOUS)
+        self._shelf_and_category()
+        schema.upgrade_to(self.REVISION)
+        insert = text(
+            f"INSERT INTO loan_rules (category_id, collection_id, renewals_allowed) VALUES ({category}, 1, 0)"
+        )
+        with engine.begin() as connection:
+            connection.execute(insert)
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(insert)
+
+    def test_after_the_upgrade_a_collection_row_with_a_limit_is_refused(self):
+        at_revision(self.PREVIOUS)
+        self._shelf_and_category()
+        schema.upgrade_to(self.REVISION)
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (collection_id, renewals_allowed, max_concurrent_loans) "
+                    "VALUES (1, 0, 2)"
+                )
+            )
+
+    def test_the_downgrade_refuses_while_a_collection_has_terms(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._shelf_and_category()
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO loan_rules (collection_id, renewals_allowed) VALUES (1, 0)"))
+
+        with pytest.raises(RuntimeError, match="loan terms of its own"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+    def test_the_downgrade_with_no_collection_row_keeps_one_row_per_category(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "collection_id" not in {column["name"] for column in inspect(engine).get_columns("loan_rules")}
+        insert = text("INSERT INTO loan_rules (category_id, renewals_allowed) VALUES (NULL, 0)")
+        with engine.begin() as connection:
+            connection.execute(insert)
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(insert)
+
+
+class TestAPatronHasASurnameAndGivenNames:
+    """`c5a2e9f17d34`: `patrons.name` split by `split_name` into the two names,
+    each folded, and joined again by the downgrade. Run on whichever engine the
+    suite points at."""
+
+    PREVIOUS: Final = "c826b3d1e7a5"
+    REVISION: Final = "c5a2e9f17d34"
+
+    @staticmethod
+    def _names() -> list[tuple[Any, ...]]:
+        with engine.connect() as connection:
+            return [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT surname, given_names, surname_folded, given_names_folded"
+                        " FROM patrons ORDER BY id"
+                    )
+                )
+            ]
+
+    def test_the_upgrade_splits_each_name_and_folds_both_halves(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            for card, name in [
+                ("C1", "Anna Müller"),
+                ("C2", "Ursula K. Le Guin"),
+                ("C3", "Søren"),
+                ("C4", "Öz, Ece"),
+                ("C5", "Martin Luther King, Jr."),
+                ("C6", "Ito, JR"),
+            ]:
+                connection.execute(
+                    text("INSERT INTO patrons (card_number, name) VALUES (:card, :name)"),
+                    {"card": card, "name": name},
+                )
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._names() == [
+            ("Müller", "Anna", "muller", "anna"),
+            ("Le Guin", "Ursula K.", "le guin", "ursula k."),
+            ("Søren", None, "søren", None),
+            ("Öz", "Ece", "oz", "ece"),
+            ("King Jr.", "Martin Luther", "king jr.", "martin luther"),
+            ("Ito", "JR", "ito", "jr"),
+        ]
+
+    def test_the_downgrade_joins_the_names_given_names_first(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO patrons (card_number, surname, given_names, surname_folded) "
+                    "VALUES ('C1', 'Müller', 'Anna', 'muller'), ('C2', 'Cher', NULL, 'cher')"
+                )
+            )
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT name FROM patrons ORDER BY id")).scalars().all() == [
+                "Anna Müller",
+                "Cher",
+            ]
+
+
+class TestAFeeIsPaidOrWaivedAtTheDesk:
+    """Revision e831b4c7d2f6, which adds `receipts` and `fee_settlements`.
+
+    The CHECKs are the models' and `TestTheMigrationsAndTheModelsAgree`
+    compares them; what is pinned here is the key a repeated payment is
+    answered by, and that the downgrade leaves the fees it settled."""
+
+    PREVIOUS = "f842b7c3e9d1"
+
+    _RECEIPT = text(
+        "INSERT INTO receipts (patron_id, currency, total_minor, method, taken_at, "
+        "taken_by_user_id, at_station, request_key) "
+        "VALUES (1, 'EUR', 100, 'cash', '2026-03-01 09:00:00', 1, FALSE, 'k-1')"
+    )
+
+    def _with_a_fee(self) -> None:
+        at_head()
+        with engine.connect() as connection:
+            connection.execute(
+                text("INSERT INTO users (username, password_hash, is_admin) VALUES ('kim', 'x', TRUE)")
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO patrons (card_number, surname, given_names, surname_folded) "
+                    "VALUES ('C1', 'Lee', 'Pat', 'lee')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO fees (patron_id, kind, currency, amount_minor, reason, charged_at) "
+                    "VALUES (1, 'manual', 'EUR', 300, 'Lost card', '2026-03-01 09:00:00')"
+                )
+            )
+            connection.commit()
+
+    def test_a_request_key_is_taken_once(self):
+        self._with_a_fee()
+
+        with engine.connect() as connection:
+            connection.execute(self._RECEIPT)
+            connection.commit()
+            with pytest.raises(IntegrityError, match="request_key"):
+                connection.execute(self._RECEIPT)
+
+    def test_the_downgrade_drops_both_tables_and_keeps_the_fees(self):
+        from alembic import command
+
+        self._with_a_fee()
+
+        assert {"receipts", "fee_settlements"} <= table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert not ({"receipts", "fee_settlements"} & table_names())
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT amount_minor FROM fees")).scalars().all() == [300]
+
+
+class TestALoanLentPastTheLimitKeepsATrace:
+    """`f841b6d2e4a9`: `loans.lent_past_limit_by_user_id`, nullable, so a loan
+    out before it carries no trace. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "e831b4c7d2f6"
+    REVISION: Final = "f841b6d2e4a9"
+
+    @staticmethod
+    def _loan_columns() -> set[str]:
+        return {column["name"] for column in inspect(engine).get_columns("loans")}
+
+    def test_the_upgrade_adds_the_trace_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert "lent_past_limit_by_user_id" in self._loan_columns()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "lent_past_limit_by_user_id" not in self._loan_columns()
+
+
+class TestAPaidCardFeeExtendsTheRegistration:
+    """Revision f831c6e4b2a9, which adds `card_fee_rules` and the card fee
+    kind. Its CHECKs are the models' and `TestTheMigrationsAndTheModelsAgree`
+    compares them; what is pinned here is that the downgrade refuses to drop
+    a card fee and passes where none is stored."""
+
+    PREVIOUS = "f841b6d2e4a9"
+
+    def _with_a_card_fee_rule(self) -> None:
+        at_head()
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO patrons (card_number, surname, given_names, surname_folded) "
+                    "VALUES ('C1', 'Lee', 'Pat', 'lee')"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO card_fee_rules (category_id, amount_minor, created_at) "
+                    "VALUES (NULL, 2000, '2026-03-01 09:00:00')"
+                )
+            )
+            connection.commit()
+
+    def test_the_downgrade_refuses_while_a_card_fee_is_stored(self):
+        from alembic import command
+
+        self._with_a_card_fee_rule()
+        with engine.connect() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO fees (patron_id, kind, currency, amount_minor, card_fee_rule_id, "
+                    "charged_at) "
+                    "VALUES (1, 'card_fee', 'EUR', 2000, 1, '2026-03-01 09:00:00')"
+                )
+            )
+            connection.commit()
+
+        with pytest.raises(RuntimeError, match="A card fee is stored"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+        assert "card_fee_rules" in table_names()
+
+    def test_the_downgrade_drops_the_rules_where_no_card_fee_is_stored(self):
+        from alembic import command
+
+        self._with_a_card_fee_rule()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "card_fee_rules" not in table_names()
+
+
+class TestAPatronCarriesStaffNotes:
+    """`d4e8b2a61c57`: `patron_notes`, a new table, so there is nothing to
+    backfill. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "a842e6d2c4f1"
+    REVISION: Final = "d4e8b2a61c57"
+
+    def test_the_upgrade_adds_the_table_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert "patron_notes" in table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "patron_notes" not in table_names()
+
+
+class TestASignedInPatronAsksForAPickup:
+    """`c825f27a1b3e`: `ck_pickups_source` widens to `patron`, the rebuild keeps
+    the partial live index and never reuses an id, and the downgrade relabels a
+    patron's pickup `lectern`. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "d4e8b2a61c57"
+    REVISION: Final = "c825f27a1b3e"
+
+    @staticmethod
+    def _copy() -> int:
+        with engine.begin() as connection:
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Atlas') RETURNING id")
+            ).scalar_one()
+            copy: int = connection.execute(
+                text("INSERT INTO books (instance_id, is_private) VALUES (:instance, FALSE) RETURNING id"),
+                {"instance": instance},
+            ).scalar_one()
+        return copy
+
+    @staticmethod
+    def _pickup(book: int, source: str) -> int:
+        with engine.begin() as connection:
+            pickup: int = connection.execute(
+                text(
+                    "INSERT INTO pickups (book_id, loaned_to_name, source) "
+                    "VALUES (:book, 'Kim', :source) RETURNING id"
+                ),
+                {"book": book, "source": source},
+            ).scalar_one()
+        return pickup
+
+    @staticmethod
+    def _sources() -> list[str]:
+        with engine.connect() as connection:
+            return list(connection.execute(text("SELECT source FROM pickups ORDER BY id")).scalars())
+
+    def test_the_upgrade_admits_a_patrons_pickup(self):
+        at_revision(self.PREVIOUS)
+        book = self._copy()
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._pickup(book, "patron")
+
+        schema.upgrade_to(self.REVISION)
+        self._pickup(book, "patron")
+
+        assert self._sources() == ["patron"]
+
+    def test_the_rebuild_keeps_the_live_index_partial(self):
+        """A closed pickup and then a live one on one copy are both admitted, and a
+        second live one is not: a full unique index refuses the second row, the
+        partial one only the third."""
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        book = self._copy()
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO pickups (book_id, loaned_to_name, source, state, closed_at) "
+                    "VALUES (:book, 'Kim', 'desk', 'cancelled', CURRENT_TIMESTAMP)"
+                ),
+                {"book": book},
+            )
+        self._pickup(book, "desk")
+
+        with pytest.raises(IntegrityError):
+            self._pickup(book, "patron")
+
+    def test_the_rebuild_never_reuses_an_id(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        first = self._pickup(self._copy(), "patron")
+        with engine.begin() as connection:
+            connection.execute(text("DELETE FROM pickups"))
+
+        assert self._pickup(self._copy(), "patron") > first
+
+    def test_the_downgrade_relabels_a_patrons_pickup_lectern(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._pickup(self._copy(), "patron")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self._sources() == ["lectern"]
+
+
+class TestAPatronWaitsForATitle:
+    """`d843b6e1a7c4`: the `holds` table, and `ck_pickups_source` widened to a
+    pickup a hold filed. The downgrade refuses while either names a patron's
+    place. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "c825f27a1b3e"
+    REVISION: Final = "d843b6e1a7c4"
+
+    @staticmethod
+    def _a_copy_and_a_patron() -> tuple[int, int, int]:
+        """An instance, a copy of it and a patron, by SQL: their ids."""
+        with engine.begin() as connection:
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Dune') RETURNING id")
+            ).scalar_one()
+            book = connection.execute(
+                text("INSERT INTO books (instance_id) VALUES (:instance) RETURNING id"),
+                {"instance": instance},
+            ).scalar_one()
+            patron = connection.execute(
+                text(
+                    "INSERT INTO patrons (card_number, surname, surname_folded) "
+                    "VALUES ('C1', 'Lee', 'lee') RETURNING id"
+                )
+            ).scalar_one()
+        return instance, book, patron
+
+    @staticmethod
+    def _pickup_by_a_hold(book: int, patron: int) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO pickups (book_id, source, loaned_to_patron_id) "
+                    "VALUES (:book, 'hold', :patron)"
+                ),
+                {"book": book, "patron": patron},
+            )
+
+    def test_the_upgrade_admits_a_pickup_a_hold_filed(self):
+        at_revision(self.PREVIOUS)
+        _, book, patron = self._a_copy_and_a_patron()
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._pickup_by_a_hold(book, patron)
+
+        schema.upgrade_to(self.REVISION)
+        self._pickup_by_a_hold(book, patron)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT source FROM pickups")).scalars().all() == ["hold"]
+
+    @pytest.mark.sqlite_only(reason="reads the DDL SQLite keeps in sqlite_master")
+    @pytest.mark.parametrize("table", ["pickups", "holds"])
+    def test_the_upgrade_declares_autoincrement(self, table):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            statement = connection.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :table"), {"table": table}
+            ).scalar_one()
+        assert "AUTOINCREMENT" in statement.upper()
+
+    @pytest.mark.parametrize("by_a_pickup", [False, True], ids=["a hold", "a pickup of source hold"])
+    def test_the_downgrade_refuses_while_a_patron_holds_a_place(self, by_a_pickup):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        instance, book, patron = self._a_copy_and_a_patron()
+        if by_a_pickup:
+            self._pickup_by_a_hold(book, patron)
+        else:
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "INSERT INTO holds (instance_id, patron_id, source) "
+                        "VALUES (:instance, :patron, 'desk')"
+                    ),
+                    {"instance": instance, "patron": patron},
+                )
+
+        with pytest.raises(RuntimeError, match="queue"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+    def test_an_empty_queue_downgrades_and_drops_the_table(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "holds" not in inspect(engine).get_table_names()
+
+    def test_a_pickup_gains_the_admin_who_put_it_aside_past_the_limit_and_loses_it_on_the_way_down(self):
+        from alembic import command
+
+        def columns() -> set[str]:
+            return {column["name"] for column in inspect(engine).get_columns("pickups")}
+
+        def foreign_keys() -> set[str | None]:
+            return {key["name"] for key in inspect(engine).get_foreign_keys("pickups")}
+
+        at_revision(self.PREVIOUS)
+        assert "over_limit_by_user_id" not in columns()
+        schema.upgrade_to(self.REVISION)
+        assert "over_limit_by_user_id" in columns()
+        assert "fk_pickups_over_limit_by_user_id" in foreign_keys()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "over_limit_by_user_id" not in columns()
+
+
+class TestACopyCanBeLost:
+    """`f844a1c0d2b7`: `ck_books_ownership` admits `lost`, `loans` gains
+    `lost_at`, and the downgrade writes a lost copy back as withdrawn. The
+    `loans` rebuild is what could turn `uq_loans_one_open_per_book` plain, so
+    one arm drives it with rows. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "d843b6e1a7c4"
+    REVISION: Final = "f844a1c0d2b7"
+
+    @staticmethod
+    def _copy(ownership: str) -> int:
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO users (username, password_hash, is_admin) VALUES ('kim', 'x', TRUE)")
+            )
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Dune') RETURNING id")
+            ).scalar_one()
+            return connection.execute(
+                text(
+                    "INSERT INTO books (instance_id, is_private, ownership) "
+                    "VALUES (:instance, FALSE, :ownership) RETURNING id"
+                ),
+                {"instance": instance, "ownership": ownership},
+            ).scalar_one()
+
+    @staticmethod
+    def _lend(book_id: int, returned: bool) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loans (book_id, loaned_to_name, loaned_by_user_id, loaned_at, returned_at) "
+                    "VALUES (:book, 'Kim', (SELECT MIN(id) FROM users), :at, :returned)"
+                ),
+                {"book": book_id, "at": "2026-01-01", "returned": "2026-01-02" if returned else None},
+            )
+
+    def test_the_upgrade_admits_a_lost_copy(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+
+        self._copy("lost")
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT ownership FROM books")).scalars().all() == ["lost"]
+
+    def test_the_rebuilt_loans_table_still_refuses_only_a_second_open_loan(self):
+        at_revision(self.PREVIOUS)
+        book_id = self._copy("owned")
+        self._lend(book_id, returned=True)
+        schema.upgrade_to(self.REVISION)
+
+        self._lend(book_id, returned=True)
+        self._lend(book_id, returned=False)
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._lend(book_id, returned=False)
+
+    def test_the_downgrade_writes_a_lost_copy_back_as_withdrawn_and_drops_the_columns(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        self._copy("lost")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT ownership FROM books")).scalars().all() == ["withdrawn"]
+        columns = {column["name"] for column in inspect(engine).get_columns("loans")}
+        assert not {"lost_at", "lost_by_user_id"} & columns
+
+
+class TestAPatronMaySayItCameBack:
+    """`e844b2d6f1a3`: `loans` gains the claim columns, and two checks: a claim
+    is whole or absent, and a lost loan is closed. Driven with rows, on
+    whichever engine the suite points at."""
+
+    PREVIOUS: Final = "c825b7e2d4a6"
+    REVISION: Final = "e844b2d6f1a3"
+    #: Stands for the one user's id, which the engine numbers.
+    KIM: Final = "kim"
+
+    @staticmethod
+    def _loan(**columns: object) -> None:
+        names = "".join(f", {name}" for name in columns)
+        values = "".join(f", :{name}" for name in columns)
+        with engine.begin() as connection:
+            if connection.execute(text("SELECT COUNT(*) FROM users")).scalar_one() == 0:
+                connection.execute(
+                    text("INSERT INTO users (username, password_hash, is_admin) VALUES ('kim', 'x', TRUE)")
+                )
+            kim = connection.execute(text("SELECT MIN(id) FROM users")).scalar_one()
+            kept = TestAPatronMaySayItCameBack.KIM
+            bound = {name: kim if value == kept else value for name, value in columns.items()}
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Dune') RETURNING id")
+            ).scalar_one()
+            book = connection.execute(
+                text("INSERT INTO books (instance_id, is_private) VALUES (:instance, FALSE) RETURNING id"),
+                {"instance": instance},
+            ).scalar_one()
+            connection.execute(
+                text(
+                    f"INSERT INTO loans (book_id, loaned_to_name, loaned_by_user_id, loaned_at{names}) "
+                    f"VALUES (:book, 'Kim', :kim, '2026-01-01'{values})"
+                ),
+                {"book": book, "kim": kim, **bound},
+            )
+
+    def test_a_whole_claim_is_admitted(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        self._loan()
+        self._loan(claimed_returned_at="2026-01-03", claimed_by_user_id=self.KIM)
+
+    @pytest.mark.parametrize(
+        "half", [{"claimed_returned_at": "2026-01-03"}, {"claimed_by_user_id": "kim"}], ids=["date", "who"]
+    )
+    def test_half_a_claim_is_refused(self, half):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        self._loan()
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._loan(**half)
+
+    def test_a_lost_loan_that_is_open_is_refused(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        self._loan(lost_at="2026-01-03", returned_at="2026-01-03")
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._loan(lost_at="2026-01-03")
+
+    def test_the_rebuilt_loans_table_still_refuses_only_a_second_open_loan(self):
+        """The rebuild is what could turn `uq_loans_one_open_per_book` plain."""
+        lost = TestACopyCanBeLost
+        at_revision(self.PREVIOUS)
+        book_id = lost._copy("owned")
+        lost._lend(book_id, returned=True)
+        schema.upgrade_to(self.REVISION)
+
+        lost._lend(book_id, returned=True)
+        lost._lend(book_id, returned=False)
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            lost._lend(book_id, returned=False)
+
+    def test_the_downgrade_drops_the_columns(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+        columns = {column["name"] for column in inspect(engine).get_columns("loans")}
+        assert not {"claimed_returned_at", "claimed_by_user_id"} & columns
+
+
+class TestWhenALoanWasIssuedIsIndexed:
+    """`a2356bc99f9c`: `ix_loans_loaned_at`, which the library's statistics read
+    four times per overview (`analytics._issued_on`). Run on whichever engine the
+    suite points at."""
+
+    PREVIOUS: Final = "2640d3b6fcb5"
+    REVISION: Final = "a2356bc99f9c"
+
+    @staticmethod
+    def _indexes() -> dict[str, list[str | None]]:
+        return {str(index["name"]): index["column_names"] for index in inspect(engine).get_indexes("loans")}
+
+    def test_the_upgrade_adds_the_index_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert self._indexes()["ix_loans_loaned_at"] == ["loaned_at"]
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "ix_loans_loaned_at" not in self._indexes()
+
+    def test_the_model_declares_the_index_the_revision_builds(self):
+        """`TestTheMigrationsAndTheModelsAgree` compares no indexes, and a
+        `metadata.create_all` database is built from the model alone."""
+        at_revision(self.REVISION)
+
+        loans = Base.metadata.tables["loans"]
+        declared = {str(index.name): [column.name for column in index.columns] for index in loans.indexes}
+
+        assert declared["ix_loans_loaned_at"] == self._indexes()["ix_loans_loaned_at"]
+
+
+class TestTheTallyTablesAndTheirBackfill:
+    """`c4e19b7d2a06`: the three tally tables, the statistics epoch, and the
+    months before it reconstructed from `circulation_months` and the loans
+    still kept. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "a2356bc99f9c"
+    REVISION: Final = "c4e19b7d2a06"
+
+    def test_the_upgrade_writes_the_epoch_and_the_downgrade_drops_it_and_the_tables(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        with engine.connect() as connection:
+            written = connection.execute(
+                text("SELECT value FROM settings WHERE key = 'statistics_epoch'")
+            ).scalar()
+        assert datetime.fromisoformat(str(written)) <= datetime.now(UTC).replace(tzinfo=None)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            left = connection.execute(
+                text("SELECT count(*) FROM settings WHERE key = 'statistics_epoch'")
+            ).scalar()
+        assert left == 0
+        assert {"tally_months", "tally_days", "tally_hours"}.isdisjoint(table_names())
+
+    def test_a_month_a_gone_copy_left_is_counted_under_no_collection(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO circulation_months (book_id, year, month, issued, renewed, returned_late)"
+                    " VALUES (987654, 2020, 3, 4, 1, 0)"
+                )
+            )
+
+        command.upgrade(schema._alembic_config(), self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT measure, collection_id, format, value FROM tally_months ORDER BY measure")
+            ).all()
+        assert [tuple(row) for row in rows] == [("issued", 0, "", 4), ("renewed", 0, "", 1)]
+
+    def test_a_kept_loan_counts_its_issue_its_return_its_days_and_its_lateness(self):
+        loan = (
+            datetime(2026, 10, 1, 9),
+            datetime(2026, 10, 15, 9),
+            "2026-11-02 10:00:00",
+            1,
+            7,
+            None,
+            3,
+            2,
+            "hardcover",
+        )
+
+        counts = count_library_events.reconstructed([], [loan], UTC)
+
+        dims = (False, 2, "hardcover", 3, "patron")
+        assert dict(counts) == {
+            (2026, 10, "issued", *dims): 1,
+            (2026, 10, "renewed", *dims): 1,
+            (2026, 11, "returned", *dims): 1,
+            (2026, 11, "loan_days", *dims): 32,
+            (2026, 11, "returned_late", *dims): 1,
+        }
+
+    def test_a_month_of_a_copy_private_now_counts_nowhere(self):
+        counts = count_library_events.reconstructed([(2020, 3, 4, 0, 0, 1, None, 1)], [], UTC)
+
+        assert not counts
+
+    def test_a_kept_loan_on_a_restricted_shelf_is_counted_as_restricted(self):
+        loan = (datetime(2026, 10, 1, 9), None, None, 0, None, 5, None, 2, None)
+
+        counts = count_library_events.reconstructed([], [loan], UTC, restricted=frozenset({2}))
+
+        assert {key[3] for key, value in counts.items() if value} == {True}
+
+    def test_a_held_copy_is_counted_added_in_the_month_it_was_added(self):
+        copies = [("2025-12-31 23:30:00", None, "hardcover"), (datetime(2026, 1, 5, 9), 2, None)]
+
+        counts = count_library_events.reconstructed(
+            [], [], ZoneInfo("Europe/Berlin"), restricted=frozenset({2}), copies=copies
+        )
+
+        assert dict(counts) == {
+            (2026, 1, "added", False, 0, "hardcover", 0, ""): 1,
+            (2026, 1, "added", True, 2, "", 0, ""): 1,
+        }
+
+    def test_a_loan_still_out_counts_only_its_issue_and_renewals(self):
+        loan = (datetime(2026, 10, 1, 9), None, None, 0, None, 5, None, None, None)
+
+        counts = count_library_events.reconstructed([], [loan], UTC)
+
+        assert {key[2]: value for key, value in counts.items() if value} == {"issued": 1}
+
+
+class TestACopyRecordsHowItCameAndWhyItLeft:
+    """`d5a2e8c1f374`: `acquisition`, `withdrawn_at` and `withdrawal_reason` on `books`."""
+
+    PREVIOUS: Final = "c4e19b7d2a06"
+    REVISION: Final = "d5a2e8c1f374"
+    ADDED: Final = {"acquisition", "withdrawn_at", "withdrawal_reason"}
+
+    @staticmethod
+    def _book_columns() -> set[str]:
+        return {column["name"] for column in inspect(engine).get_columns("books")}
+
+    def test_the_upgrade_adds_the_three_columns(self):
+        at_revision(self.PREVIOUS)
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._book_columns() >= self.ADDED
+
+    def test_the_downgrade_drops_them(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self.ADDED.isdisjoint(self._book_columns())
+
+
+class TestAShelfReadInTheBuilding:
+    """`f848c3a1b5d7`: `ck_collections_access` widens to `reading_room`, `loans`
+    gains `in_building`, false on every loan already there, and the downgrade
+    writes a reading room shelf back as reserved. Run on whichever engine the
+    suite points at."""
+
+    PREVIOUS: Final = "a2356bc99f9c"
+    REVISION: Final = "f848c3a1b5d7"
+
+    @staticmethod
+    def _shelf(access: str) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO collections (name, name_folded, access) VALUES ('Study', 'study', :access)"
+                ),
+                {"access": access},
+            )
+
+    @staticmethod
+    def _accesses() -> list[str]:
+        with engine.connect() as connection:
+            return list(connection.execute(text("SELECT access FROM collections")).scalars().all())
+
+    def test_the_upgrade_admits_a_reading_room_collection(self):
+        at_revision(self.PREVIOUS)
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._shelf("reading_room")
+
+        schema.upgrade_to(self.REVISION)
+        self._shelf("reading_room")
+
+        assert self._accesses() == ["reading_room"]
+
+    def test_a_loan_already_out_is_not_in_the_building(self):
+        at_revision(self.PREVIOUS)
+        TestACopyCanBeLost._lend(TestACopyCanBeLost._copy("owned"), returned=False)
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT in_building FROM loans")).scalars().all() == [False]
+
+    @pytest.mark.sqlite_only(reason="reads the DDL SQLite keeps in sqlite_master")
+    def test_the_upgrade_keeps_the_collections_autoincrement(self):
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            statement = connection.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'collections'")
+            ).scalar_one()
+        assert "AUTOINCREMENT" in statement.upper()
+
+    def test_the_downgrade_writes_a_reading_room_back_as_reserved_and_drops_the_column(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._shelf("reading_room")
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert self._accesses() == ["reserved"]
+        assert "in_building" not in {column["name"] for column in inspect(engine).get_columns("loans")}
+
+
+class TestTheHoursCarryTheirZone:
+    """`b848e2d4c6f1`: where hours are stored and no zone is, the server's zone
+    becomes the library's (owner, Q239 of ticket 848); a stored zone and an
+    install with no hours are left as they are."""
+
+    PREVIOUS: Final = "f848c3a1b5d7"
+    REVISION: Final = "b848e2d4c6f1"
+
+    HOURS: Final = '{"week": {"mon": [{"opens": "09:00", "closes": "18:00"}]}, "exceptions": []}'
+
+    @staticmethod
+    def _store(key: str, value: str) -> None:
+        with engine.begin() as connection:
+            statement = text("INSERT INTO settings (key, value) VALUES (:key, :value)")
+            connection.execute(statement, {"key": key, "value": value})
+
+    @staticmethod
+    def _zone() -> list[str]:
+        with engine.connect() as connection:
+            statement = text("SELECT value FROM settings WHERE key = 'library_time_zone'")
+            return list(connection.execute(statement).scalars().all())
+
+    def test_stored_hours_gain_the_servers_zone(self, monkeypatch):
+        at_revision(self.PREVIOUS)
+        self._store("opening_hours", self.HOURS)
+        monkeypatch.setenv("TZ", "Europe/Vienna")
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._zone() == ["Europe/Vienna"]
+
+    def test_a_zone_already_chosen_is_left(self, monkeypatch):
+        at_revision(self.PREVIOUS)
+        self._store("opening_hours", self.HOURS)
+        self._store("library_time_zone", "Asia/Tokyo")
+        monkeypatch.setenv("TZ", "Europe/Vienna")
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._zone() == ["Asia/Tokyo"]
+
+    def test_an_install_with_no_hours_gains_no_zone(self, monkeypatch):
+        at_revision(self.PREVIOUS)
+        self._store("opening_hours", "{}")
+        monkeypatch.setenv("TZ", "Europe/Vienna")
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._zone() == []
+
+
+class TestACopyWaitsOnTheCounterAsItsRuleSays:
+    """`c825b7e2d4a6`: `loan_rules.pickup_hold_days`, seven on every row there (Q103)."""
+
+    PREVIOUS: Final = "c825e4a7b9d1"
+    REVISION: Final = "c825b7e2d4a6"
+
+    def test_the_upgrade_gives_every_rule_seven_days_and_keeps_one_row_per_key(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO loan_rules (loan_period_days, renewals_allowed) VALUES (21, 3)")
+            )
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            days = connection.execute(text("SELECT pickup_hold_days FROM loan_rules")).scalars().all()
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO loan_rules (loan_period_days, renewals_allowed) VALUES (7, 0)")
+            )
+        assert days == [7]
+
+
+class TestALostLoanIsCharged:
+    """`a844c5e7b3d9`: the replacement and processing fees and the found settlement (ticket 844)."""
+
+    PREVIOUS: Final = "0eaf66830619"
+    REVISION: Final = "a844c5e7b3d9"
+
+    @staticmethod
+    def _a_patron() -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO patrons (card_number, surname, given_names, surname_folded) "
+                    "VALUES ('C1', 'Lee', 'Pat', 'lee')"
+                )
+            )
+
+    def test_the_downgrade_refuses_while_a_replacement_is_charged(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._a_patron()
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO fees "
+                    "(patron_id, kind, currency, amount_minor, replacement_source, charged_at) "
+                    "VALUES (1, 'replacement', 'EUR', 1200, 'price', '2026-03-01 09:00:00')"
+                )
+            )
+
+        with pytest.raises(RuntimeError, match="lost loan's charge"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+    def test_with_no_lost_charge_the_downgrade_drops_the_columns(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        columns = {column["name"] for column in inspect(engine).get_columns("fees")}
+        assert not columns & {"replacement_source", "found_at"}
+
+
+class TestAFoundCopyIsRefunded:
+    """`d844f2a6c1e8`: the `refunds` ledger table (ticket 844)."""
+
+    PREVIOUS: Final = "f845b2e4d8a1"
+    REVISION: Final = "d844f2a6c1e8"
+
+    def test_the_downgrade_refuses_while_a_refund_is_stored(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.begin() as connection:
+            for statement in (
+                "INSERT INTO users (username, password_hash, is_admin) VALUES ('kim','x',TRUE)",
+                "INSERT INTO patrons (card_number, surname, given_names, surname_folded) "
+                "VALUES ('C1', 'Lee', 'Pat', 'lee')",
+                "INSERT INTO fees (patron_id, kind, currency, amount_minor, replacement_source, charged_at) "
+                "VALUES (1, 'replacement', 'EUR', 1200, 'price', '2026-03-01 09:00:00')",
+                "INSERT INTO refunds (patron_id, fee_id, currency, amount_minor, method, given_at, "
+                "given_by_user_id, at_station, request_key) VALUES (1, 1, 'EUR', 500, 'cash', "
+                "'2026-03-02 09:00:00', 1, FALSE, '00000000-0000-4000-8000-000000000000')",
+            ):
+                connection.execute(text(statement))
+
+        with pytest.raises(RuntimeError, match="A refund is stored"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+    def test_with_no_refund_the_downgrade_drops_the_table(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "refunds" not in inspect(engine).get_table_names()
+
+
+class TestLoanTermsBoundRequests:
+    """`f841c5a2d9e7`: every row keyed by no collection that named no request
+    limit takes the five the patron's door held it to; a typed figure and a
+    collection's row are left alone. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "d844f2a6c1e8"
+    REVISION: Final = "f841c5a2d9e7"
+
+    def test_the_upgrade_writes_five_only_where_a_borrower_row_named_none(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            for statement in (
+                "INSERT INTO patron_categories (id, name, name_folded, created_at) VALUES "
+                "(1, 'Staff', 'staff', '2026-03-01 09:00:00'), (2, 'Child', 'child', '2026-03-01 09:00:00')",
+                "INSERT INTO collections (id, name, name_folded, access) VALUES (1, 'Ref', 'ref', 'open')",
+                "INSERT INTO loan_rules (id, category_id, collection_id, renewals_allowed, "
+                "max_open_requests) VALUES (1, NULL, NULL, 2, NULL), (2, 1, NULL, 2, NULL), "
+                "(3, 2, NULL, 2, 9), (4, NULL, 1, 2, NULL)",
+            ):
+                connection.execute(text(statement))
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT id, max_open_requests FROM loan_rules ORDER BY id")).all()
+        assert [tuple(row) for row in rows] == [(1, 5), (2, 5), (3, 9), (4, None)]
+
+
+class TestAStocktakeMayWalkACollection:
+    """`c824d4a1b7e9`: `stocktakes.collection_id` and a nullable `location`.
+    A walk of a location reads as it did, a row naming both is refused, and the
+    downgrade refuses while a walk of a collection is kept, since the revision
+    before needs a location on every row."""
+
+    PREVIOUS: Final = "a844c5e7b3d9"
+    REVISION: Final = "c824d4a1b7e9"
+
+    @staticmethod
+    def _walker() -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO users (id, username, password_hash, is_admin) VALUES (1, 'kim', 'x', TRUE)")
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO collections (id, name, name_folded, access) VALUES (1, 'Ref', 'ref', 'open')"
+                )
+            )
+
+    @staticmethod
+    def _walk(location: str | None, collection_id: int | None) -> None:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO stocktakes (started_by_user_id, location, collection_id) "
+                    "VALUES (1, :location, :collection_id)"
+                ),
+                {"location": location, "collection_id": collection_id},
+            )
+
+    def test_the_upgrade_keeps_a_walk_of_a_location(self):
+        at_revision(self.PREVIOUS)
+        self._walker()
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO stocktakes (started_by_user_id, location) VALUES (1, 'A')"))
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT location, collection_id FROM stocktakes")).all()
+        assert [tuple(row) for row in rows] == [("A", None)]
+
+    def test_a_walk_naming_a_location_and_a_collection_is_refused(self):
+        at_revision(self.REVISION)
+        self._walker()
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            self._walk("A", 1)
+
+    def test_the_downgrade_refuses_while_a_walk_of_a_collection_is_kept(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._walker()
+        self._walk(None, 1)
+
+        with pytest.raises(RuntimeError, match="collection"):
+            command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            kept = connection.execute(text("SELECT collection_id FROM stocktakes")).scalars().all()
+        assert kept == [1]

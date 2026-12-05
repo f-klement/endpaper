@@ -4,10 +4,15 @@ import AdminSettings from "../components/AdminSettings";
 import SettingsSubPage from "../components/SettingsSubPage";
 import ToggleField from "../components/ToggleField";
 import { useSettings } from "../hooks";
+import AddedCataloguesSection from "./components/AddedCatalogues";
 import CatalogueLoginsSection from "./components/CatalogueLoginsSection";
 import CredentialKeySection from "./components/CredentialKeySection";
 import GoogleBooksSection from "./components/GoogleBooksSection";
+import LinkResolverSection from "./components/LinkResolverSection";
+import OpenAccessRunSection from "./components/OpenAccessRunSection";
+import OpenAccessSection from "./components/OpenAccessSection";
 import ProviderSection from "./components/ProviderSection";
+import RegistrySection from "./components/RegistrySection";
 
 /**
  * Where a book's details come from.
@@ -36,7 +41,19 @@ export default function CatalogueSettingsPage() {
       <AdminSettings state={state}>
         {(settings) => (
           <>
-            <ProviderSection settings={settings} onSave={state.save} />
+            <ProviderSection
+              settings={settings}
+              onSave={state.save}
+              isSaving={state.isSaving}
+            />
+
+            {/* Under the list it would one day join: a pick is recorded
+                here and not yet asked, which its hint says. */}
+            <RegistrySection />
+
+            {/* Typed by address, under the lists a build ships. It draws
+                nothing where the deployment does not offer it. */}
+            <AddedCataloguesSection />
 
             {/* Logins first, the key they are sealed with beneath them: the
                 notice on an unreadable login points down at it, and a key with
@@ -46,6 +63,27 @@ export default function CatalogueSettingsPage() {
             <CredentialKeySection settings={settings} />
 
             <GoogleBooksSection
+              settings={settings}
+              isSaving={state.isSaving}
+              onSave={state.save}
+            />
+
+            {/* Under Google Books: both are services a lookup asks, and
+                this one asks on a member's request from a book page, or on
+                an admin's run below it. */}
+            <OpenAccessSection
+              settings={settings}
+              isSaving={state.isSaving}
+              onSave={state.save}
+            />
+
+            {/* Under the address it sends: the same two services, asked
+                of the whole library by an admin rather than of one book. */}
+            <OpenAccessRunSection />
+
+            {/* Under the open access lookups: another way a book page leads a
+                member to a copy, through the library's own resolver. */}
+            <LinkResolverSection
               settings={settings}
               isSaving={state.isSaving}
               onSave={state.save}

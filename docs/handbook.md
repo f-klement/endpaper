@@ -35,6 +35,7 @@ German; this handbook is English only.
 - [Catalogue sources and logins](#catalogue-sources-and-logins)
 - [Reminder channels](#reminder-channels)
 - [Library mode and the public catalogue](#library-mode-and-the-public-catalogue)
+- [A Lectern for visitors](#a-lectern-for-visitors)
 - [SRU and Z39.50 for other libraries](#sru-and-z3950-for-other-libraries)
 - [Seeing the library as a member](#seeing-the-library-as-a-member)
 - [Backup and restore in the app](#backup-and-restore-in-the-app)
@@ -70,7 +71,7 @@ portal neither is shown, because the portal owns your session.
 **Settings, Your account** shows your email address, which is optional. No reminder is sent
 to it: reminder mail goes to the addresses under **Send reminders to**. Below it is the history
 of your account: who approved a password reset and how your address was confirmed. A KOReader
-device signs in with a separate password made on the same screen
+device and a reading app sign in with a separate password made on the same screen
 ([Reading the shelf from an ebook reader](#reading-the-shelf-from-an-ebook-reader)).
 
 ### Installing on a phone
@@ -253,10 +254,15 @@ On a book's page, **Lending this copy** records a loan. Under **Who is borrowing
 back** if you like, press **Loan**, and **Mark as Returned** when it comes back.
 
 **Lending** on the same section says whether you would part with the book: **Happy to lend**,
-**Using it myself right now** or **Never lent**. Lending a book marked never lent asks first.
+**Using it myself right now** or **Never lent**. Lending a book marked never lent asks first, and
+so does lending a copy filed in a collection the library keeps as not for loan. A copy filed in
+a reading room collection has no **Due back** to set: it is lent for the day and due back at
+closing, and its loan reads **Reading room** wherever loans are listed.
 
-A digital copy is not lent, because Endpaper holds no file. **Request access** asks its holder,
-who answers with **Grant** or **Decline** and hands the file over outside the app.
+A file the library lends is borrowed from a reading app
+([Reading the shelf from an ebook reader](#reading-the-shelf-from-an-ebook-reader)). Otherwise a
+digital copy is not lent: **Request access** asks its holder, who answers with
+**Grant** or **Decline** and hands the file over outside the app.
 
 **Loans** in the top bar lists every loan on a book you can see, with how long each book has been out and how far a
 late one is past its date. **Active only** and **Overdue only** narrow it.
@@ -287,7 +293,7 @@ The menu holds the other ways in:
 |---|---|
 | **Series** | Every series, with the volumes missing from it. |
 | **Authors** | Everybody the shelf credits, each linking to their books ([Folding author spellings and duplicates](#folding-author-spellings-and-duplicates)). |
-| **Collections** | Named parts of the shelf, such as physical against ebook. A book is in one collection or none; use tags for the rest. |
+| **Collections** | Named parts of the shelf, such as physical against ebook. A book is in one collection or none; use tags for the rest. An admin can press **Mark not for loan** on a collection: lending a copy filed in it then asks first, and a scanning station refuses it. **Lend in the reading room only** lends every copy filed in it for the day, never renewed; a hold or a request is offered such a copy only when no other copy is in. **Lend as usual** undoes either mark. |
 | **Quotes** | Every quote the library can see. |
 | **Stats** | What is on the shelf, who added it, what got finished when and the pages read. Every count leaves out what you cannot see. |
 
@@ -328,8 +334,8 @@ device; the wallpaper is switched off when your system asks for more contrast.
 
 ### Reading the shelf from an ebook reader
 
-Endpaper keeps no book files and serves no catalogue feed to a reader. What it does connect to
-is KOReader's progress sync.
+Two things connect a reader: KOReader's progress sync, and in library mode a catalogue a reading
+app borrows files from. Both sign in with the same sync password.
 
 1. Under **Settings, Your account, KOReader sync**, press **Make a sync password**. Copy it: it
    is shown only once.
@@ -341,10 +347,25 @@ a day, with the book marked read when you reach the end. A file whose fingerprin
 when you added it from a folder is matched to its book by itself. Any other waits: the account
 page counts the documents waiting for a book, and **This book** under **KOReader** on the
 book's page links one. **Make a new sync password** or **Sign out every device** ends every
-device's session.
+device's session, the reading apps' below included.
 
-If the library sits behind a sign-in portal, KOReader has to reach it past the portal; that is
-for whoever runs it ([sign-in modes](configuration.md#sign-in-modes)).
+**Borrowing a file from a reading app.** In library mode, a book whose file the library lends
+can be borrowed from an app that reads OPDS 2 catalogues, such as Thorium. KOReader reads the
+catalogue from version 2026.07 and downloads what you have borrowed, but it cannot borrow:
+its **Borrow** button stays greyed out, so borrow in another app first.
+
+1. Make a sync password, as in step 1 above.
+2. In the app, add a catalogue (in KOReader, **OPDS catalog**) with the library's address
+   followed by `/opds`, such as `https://books.example.org/opds`.
+3. When the app asks, give your **Username** and the **sync password**, never your own
+   password.
+
+**Books to borrow** lists the files you may borrow, with how many copies are free; borrowing one
+offers its download. **Your loans** holds what you have borrowed, each downloadable three times within
+48 hours of the borrow. The app sees the books you see in the library, and nothing more.
+
+If the library sits behind a sign-in portal, KOReader and a reading app have to reach it past
+the portal; that is for whoever runs it ([sign-in modes](configuration.md#sign-in-modes)).
 
 ## For admins
 
@@ -434,38 +455,96 @@ certificates are always checked.
 
 ### Library mode and the public catalogue
 
-**Public catalogue** holds two switches, and both are off until you turn them on.
+**Public catalogue** holds several switches, and every one is off until you turn it on.
 
 **Library mode** (**Catalogue this library as a library**) is for a library or an archive. It
 shows the call number and the subject headings, puts ownership and reading status away, opens
 the shelf on the dense list, and turns on MARC import (**Take a catalogue across**) and MARC
-export. Every member sees every overdue loan on a book they can see, not only their own. It publishes
-nothing.
+export. Every member sees every overdue loan on a book they can see, not only their own. On the
+scan page, each record offered by the title search or by a file name lookup names the catalogues it
+came from. It publishes nothing.
 
 **Publishing** (**Let anyone search this catalogue**) is a second decision, refused while library
 mode is off. Before it publishes, Endpaper shows exactly what a visitor will see and what they
 will not:
 
 - Shown: search, and one record per book with its bibliographic facts, tags and classifications.
-- Not shown: who owns a book, whether it is lent, who has read it, where it is shelved, what it
-  cost, and every note.
+- Not shown: who owns a book, whether it is lent (unless you show availability, below), who has
+  read it, where it is shelved, what it cost, and every note.
 - Private books and the trash stay private
   ([Private and shared books](#private-and-shared-books)).
 
-Once published, the login page links the catalogue as **Browse the public catalogue**. **See what a visitor sees** opens it. Search engines are
-told to stay away until **Let search engines index it** is turned on separately. Turning library
-mode back off withdraws the catalogue.
+Once published, a visitor who is not signed in lands on the catalogue where the login page
+would have been, and the login page links it as **Browse the public catalogue**. The catalogue's
+**Sign in** opens the login page and returns to the page the visitor was on, and **Set up this
+device** opens the choice of staff sign in, a scanning station or a Lectern. **See what a visitor
+sees** opens the catalogue. Search engines are told to stay away until **Let search engines
+index it** is turned on separately. Turning library mode back off withdraws the catalogue.
+
+**Show whether a book is on the shelf or on loan** adds one line to each published record: on the
+shelf, or on loan. It starts off, and it can be turned on only once the catalogue is published. A
+title with several copies reads as on the shelf while any public copy is in. A visitor sees
+whether it is out now, and one who keeps checking can tell when that changes; nobody sees when it
+is due back or who has it, and a private copy counts for nothing.
+
+### A Lectern for visitors
+
+A Lectern is a computer in the reading room that shows visitors the catalogue in the building:
+the published records, plus how many copies are on the shelf now and where they stand. It works
+while library mode is on, whether or not the catalogue is published online, over HTTPS, and not
+while a proxy signs people in. It shows no private book, no due date and no sign in.
+
+To join one, open **Settings**, **Data and accounts**, **Scanning stations**, choose **Lectern for visitors**,
+name it, and press **Show a code**. Open the address under the code in the browser that will run
+the Lectern; a phone that scans the code opens it in its own browser instead. The code works
+once, for five minutes. The Lectern then keeps working for 90 days, until you press **Revoke**
+beside it, or until a restore ends it; after that it says its pass has ended, and you join it
+again with a new code.
+
+Two minutes after the last touch or key, the Lectern clears itself for the next visitor: the
+search, the filters, anything half typed, and the scroll.
+
+To keep the computer on the Lectern and nothing else, start Chromium or Microsoft Edge in kiosk
+mode on the Lectern's address, after joining it once in an ordinary window of the same browser.
+Joining signs that browser out of Endpaper, so no staff sign in stays on a public computer. A
+password the browser itself saved is the browser's, so join from a browser profile nobody signs
+in with.
+
+```bash
+chromium --kiosk https://library.example/visit
+msedge --kiosk https://library.example/visit --edge-kiosk-type=fullscreen
+```
+
+Kiosk mode hides the address bar and the browser's menus, so a visitor cannot leave the page. A
+computer can also install the Lectern from the browser's install button, which opens it full
+screen on the same address. The Lectern's token sits in that browser's storage, and kiosk mode
+keeps it out of casual reach: a copy reads the catalogue in the building from anywhere until you
+revoke the Lectern, which ends it at once.
 
 ### SRU and Z39.50 for other libraries
 
 **SRU** is how another library's software searches a catalogue. A published catalogue answers
 it at `/sru` on the same address: a CQL query in, MARCXML records out, and `operation=explain`
 tells a client which indexes exist. It exposes exactly what the public catalogue does, behind the
-same two switches. With either switch off it does not answer.
+same two switches and one of its own: **Serve this catalogue over SRU**, under *Protocols for
+other libraries* on the public catalogue settings page. That switch starts off on a new
+installation, and it can be turned on only once the catalogue is published. An installation whose
+catalogue was already published when it upgraded to the switch finds it on, so SRU keeps
+answering there. With any of the three off, `/sru` answers 404.
 
 **Z39.50 is not served.** It is a binary protocol over raw TCP, and the
 [feature list](featurelist.md#deliberately-not-built) says why it is left out. Give another
 library the SRU address instead.
+
+**OAI-PMH** is how a union catalogue or an aggregator collects a catalogue rather than
+searching it. A published catalogue answers it at `/oai` on the same address, behind the same
+two switches and one of its own: **Let aggregators harvest this catalogue over OAI-PMH**, beside
+the SRU switch. It starts off on every installation, new or upgraded, and can be turned on only
+once the catalogue is published and a **Repository contact address** is saved below the switch.
+Every aggregator is shown that address, so use a role address rather than a person's. Give the aggregator the base URL, `https://` and your address
+followed by `/oai`; `?verb=Identify` on it shows what the aggregator will see first. Records are
+offered as `oai_dc` and `marc21`, and a record that leaves the published catalogue is reported
+as deleted, so the aggregator drops it too. With any of the three off, `/oai` answers 404.
 
 ### Seeing the library as a member
 

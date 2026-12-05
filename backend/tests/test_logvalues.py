@@ -1,9 +1,10 @@
 """Tests for `backend/logvalues.py`: the bound on what an untrusted value logs."""
 
 import logging
+from typing import cast
 
 import pytest
-from sqlalchemy import insert, text
+from sqlalchemy import Table, insert, text
 from sqlalchemy.exc import DBAPIError, StatementError
 
 from enums import BookFormat, member_or
@@ -62,8 +63,8 @@ class TestTheDegradeCannotFillADisk:
     def test_the_column_still_refuses_a_shape_a_string_column_refuses(self, db) -> None:
         """The write half. `str()` in the bind would store `"{'a': 1}"` here,
         which is a forged value in a column whose read end then logs it on every
-        page. An archive carries dictionaries and `backup._parse_row` passes
-        them through untouched.
+        page. An archive carries dictionaries, which `backup._refuse_a_structure`
+        refuses before the insert; this pins the column's own refusal behind it.
 
         **Through the mapped table, which is the door `backup.restore` uses**
         (`backup.py`, Core insert). The first version of this test wrote through
@@ -72,9 +73,19 @@ class TestTheDegradeCannotFillADisk:
         refused by sqlite3 either way and the test therefore **passed with the
         defect put back**. A test that cannot see the code it names is the
         weaker half of a pair that looks like two.
+
+        **Into `books` with a real `instance_id`**: the archive's `books` rows
+        carry no title, which lives on the instance, and a dangling id would be
+        refused by the foreign key whatever the bind did.
         """
+        held = Book(title="Shaped")
+        db.add(held)
+        db.flush()
+
         with pytest.raises((DBAPIError, StatementError)):
-            db.execute(insert(Book), {"title": "Shaped", "format": {"a": 1}})
+            db.execute(
+                insert(cast(Table, Book.__table__)), {"instance_id": held.instance_id, "format": {"a": 1}}
+            )
         db.rollback()
 
     @pytest.mark.sqlite_only(reason="reads SQLite's storage class with typeof()")

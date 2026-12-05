@@ -200,6 +200,20 @@ export function useTranslation(): LocaleContextValue {
 }
 
 /**
+ * Its children under the nearest locale, or under one of their own where
+ * there is none.
+ *
+ * For a screen an error boundary draws. The app's outermost boundary sits
+ * above the locale provider, so that a crash inside a provider still draws
+ * something; there a fallback calling `useTranslation` would throw from inside
+ * the boundary and leave the blank page the boundary exists to prevent.
+ */
+export function WithLocale({ children }: { children: ReactNode }) {
+  if (useContext(LocaleContext) !== null) return children;
+  return <LocaleProvider>{children}</LocaleProvider>;
+}
+
+/**
  * A name list in the order a reader of the chosen language expects.
  *
  * The door to `lib/nameOrder`, and the only one a component should use.

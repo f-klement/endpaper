@@ -163,7 +163,7 @@ describe("the appearance picker", () => {
     ).toBeInTheDocument();
   });
 
-  it("groups the wallpapers under their two families", () => {
+  it("groups the wallpapers under their families", () => {
     renderPicker();
 
     expect(
@@ -171,6 +171,9 @@ describe("the appearance picker", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: "Decorated papers" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Other traditions" }),
     ).toBeInTheDocument();
   });
 
@@ -233,6 +236,19 @@ describe("the appearance picker", () => {
     expect(
       screen.getByText(/not affiliated with, or endorsed by, Morris & Co/),
     ).toBeInTheDocument();
+  });
+
+  it("links the third party notices the image ships, and the engine's", () => {
+    renderPicker();
+
+    expect(
+      screen.getByRole("link", { name: "Third party notices" }),
+    ).toHaveAttribute("href", "/licences/third-party.txt");
+    expect(
+      screen.getByRole("link", {
+        name: "The printed ISBN reader's text recognition engine",
+      }),
+    ).toHaveAttribute("href", "/licences/tesseract.txt");
   });
 
   it("says nothing about contrast while the wallpaper is on", () => {

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Locale, type SettingsUpdate } from "../../../api/generated/model";
 import { Icon } from "../../../components";
 import { useTranslation, type Translate } from "../../../i18n";
-import { paletteEntry, useTheme, WALLPAPER_OFF } from "../../../theme";
+import { paletteName, useTheme, WALLPAPER_OFF } from "../../../theme";
 import { PATTERNS } from "../../../theme/patterns";
 import { SettingsSection } from "../../components";
 import { MODE_LABELS } from "../../types";
@@ -79,7 +79,7 @@ export default function AppearanceSettingsPage() {
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-medium text-paper-900 dark:text-paper-100">
               {t("theme.summary", {
-                palette: paletteEntry(appearance.palette).label,
+                palette: paletteName(appearance.palette, t),
                 mode: t(MODE_LABELS[appearance.mode]),
                 wallpaper: wallpaperName(appearance.wallpaper, t),
               })}

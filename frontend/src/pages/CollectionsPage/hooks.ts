@@ -16,9 +16,13 @@ import {
   useDeleteCollection,
   useListCollections,
   useRenameCollection,
+  useSetCollectionAccess,
 } from "../../api/generated/endpoints/collections/collections";
 import { getGetStatsQueryKey } from "../../api/generated/endpoints/stats/stats";
-import type { CollectionOut } from "../../api/generated/model";
+import type {
+  CollectionAccess,
+  CollectionOut,
+} from "../../api/generated/model";
 import { useInvalidate } from "../../api/invalidate";
 
 export interface UseCollectionsResult {
@@ -38,6 +42,10 @@ export interface UseCollectionsResult {
   remove: (collection: CollectionOut) => void;
   isRemoving: boolean;
   removeError: unknown;
+
+  setAccess: (collection: CollectionOut, access: CollectionAccess) => void;
+  isSettingAccess: boolean;
+  setAccessError: unknown;
 }
 
 export function useCollections(): UseCollectionsResult {
@@ -69,6 +77,10 @@ export function useCollections(): UseCollectionsResult {
   const rename = useRenameCollection({
     mutation: { onSuccess: refreshEverything },
   });
+  // The mark changes no book payload: a book page reads it off this list.
+  const setAccess = useSetCollectionAccess({
+    mutation: { onSuccess: refreshList },
+  });
   const remove = useDeleteCollection({
     mutation: { onSuccess: refreshEverything },
   });
@@ -91,5 +103,10 @@ export function useCollections(): UseCollectionsResult {
     remove: (collection) => remove.mutate({ collectionId: collection.id }),
     isRemoving: remove.isPending,
     removeError: remove.error,
+
+    setAccess: (collection, access) =>
+      setAccess.mutate({ collectionId: collection.id, data: { access } }),
+    isSettingAccess: setAccess.isPending,
+    setAccessError: setAccess.error,
   };
 }

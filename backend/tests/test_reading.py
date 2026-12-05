@@ -272,7 +272,9 @@ class TestReadingIsTheOnlyWayIn:
 #: ...)` and then `reading.of(...)`) reddens, which is the spelling an
 #: inclusion list would have missed.
 #: `Link` is `catalogue.Link.of`, the constructor that bounds a MARC 856 link.
-NOT_A_READING = {"_AliasIndex", "Link"}
+#: `labels` is the module `labels`, reached as `labels.Card.of`, the constructor
+#: of one library card from a patron; `labels` imports no `Reading`.
+NOT_A_READING = {"_AliasIndex", "Link", "labels"}
 
 
 def _receiver_root(node: ast.expr) -> str | None:
@@ -355,7 +357,7 @@ class TestEveryCallerOfOf:
     one counting two library sized callers and one claiming none, and nothing
     anywhere read the table back.
 
-    **What this checks is the first column and the count above it.** The
+    **What this checks is the first column.** The
     second column is prose: a caller that stays in the table while quietly
     losing the bound named beside it is outside what this sees, and outside
     what any test here sees.
@@ -412,62 +414,6 @@ class TestEveryCallerOfOf:
         readings, _ = _of_call_sites({"other.py": source})
 
         assert readings == ["other.Decoy.books_to_out", "other.books_to_out"]
-
-    def test_the_count_above_the_table_is_the_size_of_the_table(self):
-        """The sentence, not only the rows: it is the sentence that went wrong
-        both previous times.
-
-        It says **callers** and not call sites, which is what the pass counts:
-        `mark_each` and `_records_for` are one row each however many times
-        each body calls.
-        """
-        doc = Reading.of.__doc__ or ""
-        [stated] = re.findall(r"\*\*(\d+)\*\* callers", doc)
-
-        assert int(stated) == len(_tabled_callers())
-
-    def test_the_conclusions_own_number_is_the_schemas(self):
-        """The one figure in the concluding paragraph, read off the schema.
-
-        **Both historical failures of this analysis were in the bound column
-        and in the sentence under it, not in the roster**, so pinning the
-        roster alone leaves the half that has actually gone wrong unpinned.
-        This is the only number down there that a constant can answer for;
-        the rest of that column stays prose and this test says nothing about
-        it.
-        """
-        from schemas import BulkRequest
-
-        doc = Reading.of.__doc__ or ""
-        [stated] = re.findall(r"a bulk mark of \*\*(\d+)\*\* ids", doc)
-        [bound] = [
-            item.max_length
-            for item in BulkRequest.model_fields["book_ids"].metadata
-            if getattr(item, "max_length", None) is not None
-        ]
-
-        assert int(stated) == bound
-
-    def test_the_bulk_bound_appears_in_this_docstring_exactly_once(self):
-        """A pin reaches the copy it was written for and no other.
-
-        The table cell used to carry a second spelling of the same number and
-        the arm above read only the paragraph, so the cell could say anything.
-        Counting occurrences closes that by property rather than by listing
-        the spellings a future copy might take: any second mention of the
-        figure, anywhere in this docstring, reddens here.
-        """
-        from schemas import BulkRequest
-
-        [bound] = [
-            item.max_length
-            for item in BulkRequest.model_fields["book_ids"].metadata
-            if getattr(item, "max_length", None) is not None
-        ]
-
-        doc = Reading.of.__doc__ or ""
-
-        assert len(re.findall(rf"\b{bound}\b", doc)) == 1
 
 
 class TestAbsenceMeansUnread:

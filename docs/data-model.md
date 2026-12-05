@@ -21,8 +21,10 @@ key/value store for runtime settings (`settings`).
 
       Collection ◄──── collection_id ───── Book       (one collection, or none)
                                             │
-                                            └──────► Classification
-                                                     (DDC 004, GND 4203576-4 Schatz)
+                                            └── instance_id ──► Instance   (the shared description)
+                                                                  │
+                                                                  └──► Classification, PendingHeading,
+                                                                       BookIdentifier, OnlineLink
 ```
 
 ## Tables
@@ -104,6 +106,45 @@ constraints hold what is true: the three approval columns move together, and a c
 only on a row somebody approved. `code_hash` is deliberately outside the first of those,
 because an approved row with no code is the ordinary spent state.
 
+**`stations`.** A joined device, one row from the code an admin shows to the revocation.
+`kind` says which: a `station` scanning as its member, or a `visitor`, the Lectern, the
+catalogue terminal for visitors. Pending, it holds a SHA-256 of the one time secret and its
+expiry; redeemed, the secret is cleared and `enrolled_at` and `expires_at`, when its pass
+ends (30 days for a station, 90 for a Lectern), are set; revoked, `revoked_at` is. Four check
+constraints hold it: the secret and its expiry move together, an enrolled row holds no
+secret, so a second redemption has nothing to match, `kind` is one of the two, and
+`enrolled_at` and `expires_at` are null together. `user_id` is the member a station acts
+as, so a Book scanned on it names that person in `added_by_user_id`; a Lectern's is the
+admin who joined it, which it never acts as, so that admin's delete cascades to it. `epoch`
+is the token epoch the secret was minted under: redemption refuses an old one, and the
+admin's list calls an enrolled row `ended` once it is from an earlier epoch or `expires_at`
+has passed. `stations.py` is the only writer apart from deleting the member, which cascades,
+a restore, which replaces the table, and `auth`, which reads the row on every request a device
+makes, so a revocation or a lapse takes effect at once, and stamps `last_seen_at` at most once
+a minute; a device seen within two minutes is listed online. `reported_*` and `wedge_seen_at`
+are what a station last reported of itself (its browser, its camera count, when keyboard wedge
+input last arrived), shown to the admin and read by no rule.
+
+**`printers`.** A printer an admin declared on a station, since no browser can list one: a
+name unique on its station, and what it is loaded with, exactly one of a `paper` size or a
+label `stock` named as the label stocks name it. Deleted with its station. `stations.py` is
+the only writer apart from that cascade and a restore.
+
+**`device_asks`.** A device asking to be joined, from the ask to its approval or its expiry
+ten minutes on; nothing else is kept. `code_hash` is a SHA-256 of the eight character code
+the device shows and an admin types; `poll_hash` one of the 256 bit secret the device polls
+with. Approving deletes the row and writes a pending `stations` row whose `secret_hash` is
+the ask's `poll_hash`, so the code alone redeems nothing and the device redeems as a shown
+code does. `kind` is what the device asked to be, which the admin may overrule; `address`
+is where it asked from; `epoch` is the token epoch, refused after a restore as a station's
+is. No foreign key. `stations.py` is the only writer apart from a restore.
+
+**`validation_callers`.** An EZproxy server an admin allowed to ask the patron validation door.
+`name` is unique and is what the admin knows it by; `secret_hash` is a
+SHA-256 of the 256 bit secret the server made for it, shown to the admin once; `last_asked_at`
+is when it last reached the door with that secret. Removing the row withdraws the caller at
+once. No foreign key. `patron_access.py` is the only writer apart from a restore.
+
 `appearance_palette`, `appearance_mode` and `appearance_wallpaper` are the member's own
 look, nullable, with NULL meaning "has not chosen" rather than a value. Columns rather than
 a `user_preferences` table: it is a one-to-one with no history, and a side table would add a
@@ -112,15 +153,36 @@ have to remember to create. They are deliberately absent from `UserOut`; see
 [theming.md](theming.md).
 
 **`books`.** The catalogue, one row per **object on the shelf** rather than per title.
-Everything in it that is not the work is already per copy: `location`, `condition`,
-`format`, `lending`, `ownership` and the four purchase columns.
+Everything in it is per copy: `location`, `condition`, `format`, `lending`, `ownership` and
+the four purchase columns. What the copy is a copy of is its row of `instances`, named by
+`instance_id`, which is not null.
+
+**`instances`.** The description every copy of one title shares: `title`, `isbn`, the work detail
+(`subtitle`, `author`, `publisher`, `year`, `description`, `page_count`, `language`,
+`categories`, `google_books_id`, `series_name`, `series_index`), the provenance pair
+`record_origin` and `record_modified_here`, and `record_typed_catalogue` beside them. Every surface still reads these as a Book's, so
+their paragraphs below stand under `books`: `models.Book` reads and writes each through its
+instance, and `models.BOOK_COLUMNS` is the one list of a Book's columns over both tables. The
+rules are in *Instances and items*.
 
 `isbn` is nullable, which is deliberate: SQL treats NULLs as distinct, so any number of
-manually-added books can coexist without an ISBN. It is unique through
-`uq_books_isbn_single_copy`, a **partial** index over the rows whose `copy_group` is null,
-which is what lets a library own two paperbacks of one title while a re-scan of a book
-already on the shelf is still refused. See *Copies* below. `added_by_user_id` is nullable so
+manually-added books can coexist without an ISBN. **No index makes it unique**: the add door
+refuses an ISBN any Book holds, and the copy button is how a library owns two paperbacks of
+one title. See *Copies* below. `added_by_user_id` is nullable so
 deleting an account does not cascade away its books.
+
+**A harvested Book has no owner.** `harvest_id` names the `harvests` run that created it,
+and `ck_books_harvested_is_nobodys_and_public` lets a row name one only while
+`added_by_user_id` is null and `is_private` is false. So a harvested Book is on every
+member's shelf and on the public one, and `PATCH /api/books/{id}/privacy` answers **409**
+to making it private: an ownerless private row would be seen by nobody. Every other write
+sets an adder and no route deletes an account, so a Book with neither an adder nor a harvest
+is a row written outside the application; an admin may purge it. `harvest_id` stays with the row
+it was written on; a copy made from it is somebody's, and does not inherit it.
+`harvested_identifier` is the OAI identifier of the record the harvest created the row from,
+and a later harvest of the same repository matches it before the ISBN, so a Book whose title
+or author was corrected since is still found rather than created again. It stays with its row
+as `harvest_id` does.
 
 Every ISBN is canonicalised to **ISBN-13 on the way in** (`backend/isbn.py`), so the same
 book cannot be added twice under its ISBN-10 and ISBN-13 spellings. An ISBN that fails its
@@ -131,11 +193,24 @@ never be matched against any metadata source.
 or import it came from, and whether anything here has changed its description since. Two
 columns rather than one, because MARC's `040` keeps the original cataloguing agency apart from
 the modifying one, and a hand corrected national library record is neither purely theirs nor
-purely this library's. Who writes each is on `models.Book`; both are null on a row older than
+purely this library's. Who writes each is on `models.Instance`; both are null on a row older than
 them, which every surface shows as unknown. The origin is published, the flag is not.
+
+`record_typed_catalogue` says which typed catalogue (`catalogue_targets`, written by an admin)
+the record came from, where `record_origin` is `typed_catalogue`, and is null for every other
+origin. Removing that catalogue nulls it and keeps the record, which a member then reads as from
+a catalogue since removed. A member sees the catalogue's label, never its address; the public
+catalogue names the origin alone, since the label is an admin's own text.
 
 `ownership` records whether a copy is **physically on the shelf**: `owned`, `not_owned` or
 `unknown`. It is deliberately **not** the same axis as read status. See below.
+
+**`lost`** is a copy that left the shelf without the library choosing it. Only its own
+verbs move it: declaring its loan lost, marking a copy on the shelf lost, and finding it on
+the book page or by a desk return scan. An ownership edit, one copy or a selection, answers
+409 `lost_by_verb` to setting or clearing it, save withdrawing it. A lost copy is not lent,
+labelled or counted available, writes no MARC holding, and is not expected by a stocktake;
+the public catalogue still lists it, as it lists a withdrawn one.
 
 `lending` records whether the library will lend the copy: `happy`, `in_use` or `never`,
 and null while nobody has been asked. A third axis again, and not a fact about right now:
@@ -206,9 +281,9 @@ until `PRAGMA foreign_keys` was turned on: it is off by default in SQLite, which
 `ForeignKey` in `models.py` a comment. See *Connection settings* below.
 
 **`collections`.** Named parts of the shelf, pointed at by `books.collection_id`. One per
-book or none, and never a privacy boundary: filing changes nothing about who can see a book.
-Which collections a member is told about is decided by the books in them. See *Collections*
-below.
+book or none. Filing changes nothing about who can see a book, except onto a collection marked
+`restricted`, which only admins see. Which collections a member is told about is decided by
+that mark and by the books in them. See *Collections* below.
 
 **`user_books`.** Per-person read status, rating, reading dates (`unread` / `want_to_read` /
 `reading` / `read` / `did_not_finish`) and the "ask me about this book" flag. This is the table
@@ -218,15 +293,19 @@ has to treat a missing row as unread, and the API fills in `"unread"` when build
 `my_status`. Setting anything on a book with no row creates one, which is why the discuss
 endpoint reads like the status and rating ones.
 
-**Cover images are files** under `data/covers/<book id>.<ext>`, not a column. `cover_url` is
-the pointer a client renders: `/covers/<id>.<ext>` for a cover this app holds, the remote URL
-for a book whose download failed. `docs/decisions.md` records why that rather than a BLOB,
+**Cover images are files** under `data/covers/<instance id>.<ext>`, not a column. `cover_url` is
+the pointer a client renders, held by the instance: for a cover this app holds it is stored as
+`/covers/<instance id>.<ext>` and every item shows it as `/covers/<book id>.<ext>` (owner, Q225),
+so no URL names an instance, and the route resolves the item through `Shelf` before it serves
+its instance's file. For a book whose download failed it is the remote URL. A held URL is never
+a member's input: a create refuses one and an enrichment ignores one. A cover a member replaced carries a `?v=` version, because
+the file keeps its name and a browser keeps an image for a week. `docs/decisions.md` records why that rather than a BLOB,
 with the measurements, and what it costs.
 
 The cost, in one line so it is not rediscovered: **a row delete does not delete a file.**
-Purging a book, emptying the trash and merging two books each deal with the cover
-explicitly, and nothing decides whether a cover exists by reading `cover_url`. The column and
-the directory can drift, so the filesystem is the authority.
+The file goes when its instance does, with the last item that holds it, and a merge writes the
+cover it keeps under the keeper's instance; nothing decides whether a cover exists by reading
+`cover_url`. The column and the directory can drift, so the filesystem is the authority.
 
 **`classifications`.** What a published scheme says a book is about: a scheme, a number
 and the caption that scheme gave the number, as three columns rather than the one string
@@ -259,11 +338,45 @@ sorts and a GND number does not. `sort=ddc` and `sort=lcc` are what read that di
 each orders a shelf under its own scheme's filing rule, and there is no equivalent for
 GND or LCSH, which are subject vocabularies with no order to offer.
 
+**`classification_schemes`.** One row per scheme a heading may quote, keyed on the code
+`classifications.scheme` carries (migration `8cfb39d1d900`), with a name and the filing rule
+its numbers file under: `dewey`, `lcc` or `generic`, the names Koha gives them.
+`fk_classifications_scheme` holds every heading to a row, so a library may catalogue under a
+scheme of its own, the Regensburger Verbundklassifikation say, without a release. A member's
+post naming a code with no row is refused with a 422, as it was while the scheme was an enum;
+a record's heading under one is dropped and logged.
+
+The four above are seeded and locked: no rename, no new rule, no delete, because readers
+produce them, `sort=ddc` and `sort=lcc` order by two of them and the MARC export writes
+fields for them. A library's own scheme may be renamed, and deleted only while no heading
+quotes it: the refusal names how many books still do, counted over the books the admin can
+see and their trash, and says it is that count. **Its rule is fixed when it is defined**, because every stored
+`sort_key` was computed under it; a different rule means deleting the unused scheme and
+defining it again. Authority schemes (`author_identifiers.scheme`) stay an enum: an identifier there
+is only ever written by a reader, so a scheme without one would be a row that lies.
+
+**`vocabulary_copies` and `vocabulary_labels`.** The local copy of each declared subject
+vocabulary, GND subjects and LCSH (migration `ae3dd7d65835`). `vocabulary_labels` holds a row
+per label: the scheme, the `generation` (which load wrote it), the entry's `identifier` in
+the form an import stores, the `label`, and whether it is the `preferred` one; the others
+are the entry's variants. `vocabulary_copies` holds a row per scheme naming its current
+generation, the entry count, when this application fetched it and the source's own release
+date.
+
+**Both are in the library's database rather than a file beside it**, so the copy rides the
+backup, the export and the restore with everything else, at the cost of making each of
+those larger by the vocabularies' size. **A load never edits the copy in use**: it writes
+the next generation beside it in short transactions, then one commit points
+`vocabulary_copies` at it and the old generation is deleted. Until that commit every lookup
+reads the previous copy, and a load that fails leaves it answering. A vocabulary whose
+licence permits no copy has no row in either. `backend/vocabulary_copy.py` is the only
+writer outside a restore, which refuses while a load runs, and an admin starts a load under `/api/settings/vocabularies`.
+
 **A heading also records what it was asserting** (migration `a1e7c93b60df`). `kind` holds
 `content` or `carrier`, read from the record's MARC `$2`, or nothing at all. The German national
 library writes a content type and a carrier type into the same subject fields as a subject,
-each with a `(DE-588)` number on it, so `Hochschulschrift` and `CD-ROM` were stored as
-assertions about what a book is about. A carrier is the physical form of the thing.
+each with a `(DE-588)` number on it, so without `kind` `Hochschulschrift` and `CD-ROM` would
+read as assertions about what a book is about. A carrier is the physical form of the thing.
 
 **A column rather than two more schemes**, because `$2 gnd`, `$2 gnd-content` and
 `$2 gnd-carrier` all name the GND: the number means the same thing and resolves at the same
@@ -281,14 +394,14 @@ in; the migration says why nothing can correct a stored row from stored data.
 
 **The shelf position is stored, not computed** (migration `f1c30ab27d84`).
 `classifications.sort_key` holds what the scheme's filing rule returned for that number,
-written by a `@validates` hook on the model in the way `collections.name_folded` is, and
-derived again in `backup.restore`, which inserts through Core and fires no hook. It is the
+written by `models._file_the_numbers` as the row is flushed, under the rule the scheme's row
+names, and derived again in `backup.restore`, which inserts through Core and fires no hook. It is the
 column a shelf order reads. Koha stores the same thing under the name `cn_sort`.
 
 The key is not the number: a Library of Congress key pads its three parts, so `Q1` files as
 thirteen characters, which is why the column is wider than `number` rather than the same
-size. The rule used to be written a second time as SQL and rebuilt per row on every listing,
-which is what the column replaced.
+size. The column exists so the rule is not written a second time as SQL and rebuilt per row
+on every listing.
 
 **So a change to a filing rule is a change to stored data.** Nothing recomputes the column
 on read, deliberately, so editing a rule in `filing.py` needs a revision that recomputes it;
@@ -301,7 +414,9 @@ it goes in `number` and `label` stays empty, because putting the same words in b
 state one fact twice. What that costs is worth knowing: a heading the Library of Congress
 later revises (`Afro-Americans` became `African Americans`) changes this scheme's
 identifier, where a GND number survives its own recaptioning. That is also why LCSH sorts
-last at the ceiling.
+last at the ceiling. A MARC `650 $a` is stored without its closing full stop
+(`Subfields.heading_label`), the form a local copy's label and the MODS heading take, and
+migration `c2015421927e` put rows stored earlier into it.
 
 | Scheme | Comes from | Caption |
 |---|---|---|
@@ -312,8 +427,8 @@ last at the ceiling.
 
 `number` is 120 characters, which is LCSH's doing. A notation never approaches it; an LCSH
 heading carries its subdivisions (`Computer software -- Development`), and the longest of
-1,559 measured live is 91. A bound of 40, which is what the column held until 2026-08-24,
-refuses 399 of them, 25.6%, and refuses exactly the subdivided ones.
+1,559 measured live is 91. A bound of 40 would refuse 399 of them, 25.6%, and exactly the
+subdivided ones.
 
 **Open Library's `subjects` are not on this list, and that is the decision rather than an
 omission.** They are uncontrolled strings somebody typed (`open_syllabus_project`,
@@ -323,10 +438,10 @@ values the Library of Congress mixes into one record (`fast`, `lcshac`, `rvm`, `
 the rest): each is a separate authority file, so folding them into `lcsh` would make the
 scheme name a lie. Argued in [`decisions.md`](decisions.md).
 
-**A subject heading now arrives with the vocabulary the record declared and the identifier
+**A subject heading arrives with the vocabulary the record declared and the identifier
 it gave, and neither is stored.** `catalogue.Subject` carries the words, the `$2` code and
 the `$0` value, so `Ευρώπη` from the National Library of Greece keeps `nlgaf` and
-`urn:nbn:gr:nlg:01-A273635` where both used to be discarded. What reaches the database is
+`urn:nbn:gr:nlg:01-A273635`. What reaches the database is
 still the words, in `books.categories`, because `scheme` here is a closed four member enum
 and a declared vocabulary is an open set: twelve distinct codes turned up in one day's
 sampling of four catalogues, against a MARC source code list holding hundreds. Giving them
@@ -336,16 +451,16 @@ a store is a separate change, and mapping one vocabulary onto another is refused
 missing.** The two things that consume a record's subjects, the tag suggestion and the
 `categories` string, both take the words alone and would be wrong to do otherwise: showing
 one word twice because two vocabularies claim it is a worse page, not a better one. So
-this change is visible in no response and in no column today. What it is for is the
-tickets that come after it, which cannot record membership of a list nothing records.
+the two fields are visible in no response and in no column. They exist so that a later
+store can record membership of a list, which nothing can do while nothing records the list.
 
-What it does change is inside the record, where the fold now keeps assertions apart that it
-used to merge. `Roemisches Recht` is a `gnd` subject and a `local` one on the same German
-record, 15 of 765 live (record, label) pairs are that shape, and one of the two used to be
-dropped as a duplicate. A word one field declared and another restated undeclared is still
-one subject, 169 of the same 765, which is what the German `689` chain does to every
-heading it was built from. The joined `categories` string is unchanged either way: it
-carries each word once, in the order the first record used.
+What they do change is inside the record, where the fold keeps two assertions of one word
+apart when they name different vocabularies. `Roemisches Recht` is a `gnd` subject and a
+`local` one on the same German record, 15 of 765 live (record, label) pairs are that shape,
+and the fold keeps both rather than dropping one as a duplicate. A word one field declared
+and another restated undeclared is still one subject, 169 of the same 765, which is what the
+German `689` chain does to every heading it was built from. The joined `categories` string is
+unchanged either way: it carries each word once, in the order the first record used.
 
 **An author identifier is not one of these.** The DNB writes it in the same `$0`, and
 `100 $0` says who wrote the book where every scheme here says what the book is about. It is
@@ -369,14 +484,16 @@ suggestion" is argued in [decisions.md](decisions.md). See
 
 **At most 8 per book**, counted by both capped writers of the table rather than only by the
 request schema (`backup.restore` is the third writer and is deliberately uncapped: it
-reinstates a database rather than adding to one): they are additive across requests and neither the enrichment apply endpoint
+reinstates a database rather than adding to one; so is the upgrade that moved the headings
+onto the instance, which unites the headings of its copies, so an instance may hold more than
+8 and then takes no new one until some are removed): they are additive across requests and neither the enrichment apply endpoint
 nor the merge carries a rate limiter, and `BookOut.classifications` is on every listing row,
 so an inflated book is paid for on every page that contains it. At the ceiling an incoming
 heading is dropped rather than a stored one evicted, and **which one survives is decided by
 order**: `classifications.bounded_headings` sorts by kind and then by scheme before it slices, so a carrier is
 dropped before any subject and a Dewey number outranks a subject
 heading, and that is done there rather than in a parser because by then `_merge` has
-concatenated up to fifteen catalogues, which is every catalogue whose reader produces one. An
+concatenated the headings of every catalogue whose reader produces one. An
 uploaded MARC file produces them too, one record at a time. The order is DDC, LCC, GND, LCSH; the two subject
 vocabularies come last because a record supplies several of each and one classification, and
 GND comes before LCSH because its number is an identifier that outlives its caption where an
@@ -396,11 +513,13 @@ index cannot collapse.
 field holds the notation and the printed schedule holds the words. Since the DNB moved to
 MARC21 on 2026-08-24 **no source supplies a Dewey caption at all**, where `dc:subject` used
 to answer `830 Deutsche Literatur`. A GND heading still arrives captioned, and
-`catalogue.Record` still fills a missing caption from any source that has one. Unique per book, scheme
-and number (`uq_classifications_book_scheme_number`), so selecting the same record twice
-fills nothing in twice; **not** unique on the number alone, because a book carries a DDC and
-an LCC at once and often two DDC numbers at two precisions. `ON DELETE
-CASCADE`, like `book_tags` and unlike `notes`: a heading means nothing without its book.
+`catalogue.Record` still fills a missing caption from any source that has one. A heading
+hangs off the **instance**, so every copy of a title reads the same headings. Unique per
+instance, scheme and number (`uq_classifications_instance_scheme_number`), so selecting the
+same record twice, from one copy or from two, fills nothing in twice; **not** unique on the
+number alone, because a book carries a DDC and an LCC at once and often two DDC numbers at
+two precisions. `ON DELETE CASCADE` from `instances`: a heading means nothing without the
+description it belongs to, and the instance goes with its last item.
 
 **`reading_progress`.** An append-only log of where a member has got to in a book. One
 row is one moment somebody recorded a position, and nothing ever updates one. See
@@ -431,38 +550,115 @@ book's adder when the request was made, kept when a merge moves the row to anoth
 and never the requester (`ck_access_requests_two_parties`). A table of its own rather than a kind of loan:
 `models.AccessRequest` says why.
 
-**`loans`.** One row per lending event, never deleted. `returned_at IS NULL` identifies
-the single active loan; a returned loan is retained as history. Two separate foreign keys
+**`loan_requests`.** A member's lend of a copy on an approval collection, waiting for an
+admin. The borrower and `due_at` are as asked, exactly one borrower
+(`ck_loan_requests_one_borrower`); the period from `requested_at` to `due_at` is counted
+again from the collection, and a null `due_at` takes the borrower's terms then.
+`status` is `pending` until an admin approves or declines it or its requester cancels it, and
+`decided_by_user_id` and `decided_at` are set exactly when it is not pending
+(`ck_loan_requests_decision`). Approving files a `pickups` row naming it, and the loan issues
+when the borrower collects the copy, so the row records a decision and no loan of its own.
+Erasing a patron deletes a request naming them.
+
+**`pickups`.** One row per copy put aside for one borrower, so that every loan reader keeps
+reading `loans` alone. Exactly one borrower (`ck_pickups_one_borrower`), as a loan request
+names one, so the loan its collection issues has the same borrower. `source` is the door
+that filed it: `lectern`, `approval` (with `loan_request_id`), `desk`, `hold`, or `patron`, a
+signed in patron's own request, which `circulation.may_file` refuses on an expired card or at the
+fee block, and otherwise allows one live per title and no more live than the patron's terms'
+`max_open_requests` (`circulation.request_limit`, null for none; the default terms start at
+five). The patron may withdraw their own
+(`lending.cancel_for_patron`). `state` is
+`requested`, `fetching` or `ready` while it holds the copy, then `collected` (with
+`loan_id`), `cancelled`, `lapsed`, or `not_found` where the fetcher could not find the copy
+on its shelf; `closed_at` is set exactly when it is closed
+(`ck_pickups_closed`), and a `ready` row carries the `expires_at` it goes back at
+(`ck_pickups_ready_until`), fixed when it is made ready from the borrower's terms'
+`pickup_hold_days` and moved off closed days. A row that reached the counter (`ready_at`)
+and then lapsed or was cancelled is a put back task until `put_back_at` is stamped: by the
+fetch inbox's Put back, or when a loan or a new pickup takes the copy, which then needs no
+putting back. `patron_notified_at` is when the ready notice reached the patron the copy is
+put aside for, null until it has, so a failed mail is tried again on the next run.
+`lapsing_notified_at` is the same for the reminder sent within the lapsing lead of
+`expires_at`, also stamped when the ready mail itself went out inside that lead.
+`uq_pickups_one_live_per_book`, a partial unique index over the live states, refuses a
+second pickup of a copy. **A copy is in when it has no open loan and no live pickup**, and
+`lending.unavailable_on` and its SQL form `lending.out_now` are the
+one reading of that: a `ready` row past `expires_at` reads as lapsed before anything stores
+it, and the first write that touches it stores `lapsed`. Three readers keep to open loans:
+the stocktake, because a held copy never left the library and the walk expects it on its
+shelf, and the member's book payload and the desk's copy list, which show a held copy as
+not on loan. A copy held for one borrower is refused to another with 409
+`held_for_another`, and the desk's checkout of a scan naming several copies offers neither
+one held for another nor, when one is held for that patron, any other. A merge that would
+hold one copy for two live pickups, or for one while it is on loan, is refused with 409
+`held_twice`. A copy with a live pickup is out, so the trash refuses it as it refuses a copy
+on loan. Erasing a patron deletes the pickups naming them.
+
+**`holds`.** One row per patron waiting for one title, so it names `instance_id` and no copy:
+a hold has none until one comes in. Patrons only; `source` is the door that placed it:
+`patron`, `lectern` or `desk`. `state` is `waiting` while it holds a place, then `filled`
+(with `pickup_id`), `cancelled` or `expired`; `closed_at` is set exactly when it is closed
+(`ck_holds_closed`). `uq_holds_one_waiting_per_patron_title`, a partial unique index over
+`waiting`, gives a patron one place per title. **The position is computed, never stored**:
+one plus the waiting holds on the title placed earlier, by `placed_at` then `id`
+(`lending.positions`). A waiting row past its `not_wanted_after` reads as expired before
+anything stores it, and the next write touching the queue stores `expired`. Placing one
+where a copy is in files a `requested` pickup on that copy instead; a title with no copy a
+pickup may bind takes no queue. The patron's `max_open_requests` counts waiting holds and
+live pickups together, and an admin who places one past it is stored in
+`over_limit_by_user_id`, on the hold or, where a copy is in, on the pickup. An admin
+approving a request for a patron at the limit is never refused and is stored the same way,
+on its pickup. A merge moves
+the losing title's queue to the survivor, keeping the earlier place where one patron
+waited on both. A copy coming back is captured for the first in line (`lending.capture`):
+the hold is closed `filled` by an UPDATE that still requires `waiting`, so two copies coming
+back at once fill two holds, and a `requested` pickup of source `hold` names its patron. A
+suspended hold and one whose patron's card has expired, on the library's date, are skipped
+and keep their place. A loan of a copy a hold could bind to a patron waiting for its title
+closes their hold `filled` with no pickup, by the lender, so the queue does not put the next
+copy aside for a patron who has one.
+Erasing a patron deletes their holds; the retention prune deletes closed
+ones, and a waiting one past its `not_wanted_after` by the same period.
+
+**`loans`.** One row per lending event. `returned_at IS NULL` identifies the single
+active loan; a returned loan is retained as history for as long as the retention period
+keeps it, which in a household is for ever (`circulation.retention`, below). Two separate foreign keys
 point at `users` (borrower and lender), which is why the relationships declare explicit
 `foreign_keys=`. `due_at` is optional, because most library lending has no deadline;
 `is_overdue` is **computed per request, never stored**, since a stored flag would be wrong
 from the moment the deadline passed until something happened to write to the row.
 
-**Who may issue a loan.** The instance holding the copy, and no other. The book is in one
+**Who may issue a loan.** The deployment holding the copy, and no other. The book is in one
 house, and the person who hands it over is the one who records it, which gives one writer
-per loan: no consensus, no reconciliation, and no window in which two instances both
+per loan: no consensus, no reconciliation, and no window in which two deployments both
 issue. That matters because `uq_loans_one_open_per_book` is a cross row invariant rather
 than a value, so two issuers is not a conflict a merge rule repairs, it is a book out with
 two people at once. `loaned_by_user_id` is that claim, and no route lets a caller supply it:
-it is the member this instance resolved from a session.
-`backend/tests/test_house_rules.py::TestOneInstanceIssuesALoan` pins both halves, the places
+it is the member this deployment resolved from a session.
+`backend/tests/test_house_rules.py::TestOneDeploymentIssuesALoan` pins both halves, the places
 that write the table and what the issuer is bound to, and names what it cannot see.
 
 **A restore is the exception and is not a route.** `backup.restore` inserts `loans` from an
 archive through Core, so the issuer of a restored loan is whatever the archive holds, which
 is the same deliberate unfiltered reach that makes a backup a backup.
 
-`notified_at` is the one piece of state the overdue digest keeps: when a reminder last
-went out for this loan, or null if none ever has. Stamped only after a delivery that
-succeeded, so a failed one retries on the next run. Without it the digest either sends
+`notified_at` is the one piece of state the overdue digest keeps: when the digest last
+went out on a channel for this loan, or null if it never has. Stamped only after a delivery
+that succeeded, so a failed one retries on the next run. Without it the digest either sends
 once and forgets a book that is still out, or repeats the same list every hour.
+`patron_notified_at` is the same for the patron's own notice: when a mail about the loan
+last reached the patron holding it. Each audience reads and stamps its own column, so a
+failure on one never silences the other. `due_soon_notified_at` is when the due soon notice
+reached the patron; a renewal after it (`renewed_at`) makes the loan due soon again, once.
 
 **A borrower need not be a member.** `loaned_to_user_id` is nullable, and
 `loaned_to_name` holds a free-text name (120 characters) for somebody with no account: a
 neighbour, a colleague, a book club. The whole point of recording a loan is remembering
 who has the book, and the people most likely to keep one are exactly those who will never
-have a login here. **Exactly one of the two is set**, and that rule has one spelling in each
-language: `models.ONE_BORROWER_SQL`, which is the text the CHECK constraint
+have a login here. A **patron**, below, is the third kind: `loaned_to_patron_id`. **Exactly
+one of the three is set**, or none beside `borrower_anonymised_at`, and that rule has one
+spelling in each language: `models.ONE_BORROWER_SQL`, which is the text the CHECK constraint
 `ck_loans_one_borrower` is built from, and `models.names_exactly_one_borrower`, which is
 what `LoanCreate` applies. In the database rather than in the schema alone, for the same
 reason the open-loan rule is an index: a restore and an import both write rows without going
@@ -486,8 +682,413 @@ what caught the predicate reading an empty string as no name where SQL reads it 
 borrower, and, once the cases included whitespace that is not a space, the `trim()`
 difference above.
 
+`renewals` counts how often the circulation desk has renewed the loan, written by
+`lending.renew` alone, so the loan rule's limit is read off the row rather than off a
+history that retention may have deleted. `renewed_at` is when it last did, and
+`lending.renew` refuses another renewal within `lending.RENEWAL_REPEAT_WINDOW` of it, so two
+desks scanning the same copy spend one renewal rather than two.
+
+`lent_past_limit_by_user_id` (nullable, foreign key to `users`) is the admin who lent the loan
+past the borrower's loan limit, by sending `acknowledge_limit`, which only an admin may send, from
+their own session and never from a station. Null for a loan within the limit. It names the
+lender, so erasing the patron leaves it, and it is served to an admin alone.
+
+`in_building` (not null, default false) marks a reading room loan, lent for the day from a
+`reading_room` collection and written once at issue. It is kept on the loan rather than read
+off the shelf, so marking the shelf open later never makes the loan renewable. Such a loan
+is due at the day's closing, never renewed, stamped with no fee rule, left out of the
+patron's overdue mail and never moved off a closed day; staff see it overdue after closing.
+
 Lending **from** an external, a book the library has borrowed rather than lent, is
 deliberately not a loan. See [decisions.md](decisions.md).
+
+**`loan_rules`.** What the circulation desk applies to a loan it issues or renews: the
+loan period in days (null issues no due date), how many renewals one loan may have, how
+many open loans one borrower may hold and how many live requests (null is no limit; every
+request door reads the second through `circulation.request_limit`, and `DEFAULT_RULE` names
+five), and `pickup_hold_days`, how many days a copy made ready waits on the
+counter (7 unless set, `ck_loan_rules_pickup_hold`), read with the limits. One row per key of a patron category and a collection, either null
+for the default on that side, held by `uq_loan_rules_one_per_key` over
+`coalesce(category_id, 0), coalesce(collection_id, 0)`. A row naming a collection carries
+no limits (`ck_loan_rules_shelf_sets_no_limits`): a limit is about the borrower.
+`circulation.terms_for` reads the period and renewals from the first row of `(category,
+collection)`, `(default, collection)`, `(category, default)`, `(default, default)`, so the
+copy's shelf outranks the borrower's category, and the limits from `(category, default)`,
+else `(default, default)`; either half falls back to `circulation.DEFAULT_RULE`, so a fresh
+database needs no seed. In a household no category and no collection is read. In library
+mode members and admins borrow under the category the `member_loan_category` setting names,
+else the default, and retiring that category is refused while it is named. Retiring a
+category deletes its rows, its cells included; deleting a collection deletes its rows in
+the same transaction, since `collection_id` carries a foreign key with no `ondelete`. CHECK
+constraints bound each count to what is a typo rather than a policy. Before revision
+`f841c5a2d9e7` a null request limit meant five at the patron's door; that revision wrote five on
+each such row keyed by no collection, and a restore of a backup taken before it does the same.
+
+How long a returned loan is kept is not a column here but two settings,
+`loan_retention` and `loan_retention_confirmed`. A household's default keeps every loan
+and a library's is `circulation.LIBRARY_RETENTION_DAYS`, but a default deletes nothing:
+pruning starts once an admin has applied a period, and then follows that period. A period
+that would delete loans sooner than the one in force is refused until the admin sends back
+the count it deletes. The overdue ticker runs the deletion, so `ENABLE_OVERDUE_TICKER=false`
+stops it too.
+
+**`circulation_months`.** What deleted loans came to, per item and calendar month: loans
+`issued`, renewals made on them (`renewed`) and returns after the due date
+(`returned_late`), keyed on `(book_id, year, month)`, the
+month being the one the loan was issued in. A loan is counted from the rows `DELETE ...
+RETURNING` hands back, the retention prune's or a Book's purge's, in the transaction that
+deletes it, so a crash loses neither and a second prune racing the first counts nothing
+twice. A merge into a public keeper adds the loser's months into the keeper's; a private
+keeper takes none, and a public loser's months stay under its id with its title. An admin
+reads the sums at `GET /api/loans/circulation/statistics`; no member or patron route reads
+the table.
+
+**Not a loan, and kept for ever.** There is no borrower on it, no patron category and no
+day: in a small library a count per day re-identifies a visit, so the month is the finest
+grain (owner, 2026-11-23). With no personal data it has no retention of its own.
+
+**No foreign key on `book_id`**, as on `oai_tombstones` and for its reason: the row outlives
+the Book, and a key would cascade it away or block the purge. The id stays the item's
+because a Book id is never issued twice, and `harvest.wholesale` raises the id counter past
+these rows after a restore as it does past a tombstone.
+
+**A private Book's loans are counted nowhere** (owner, 2026-11-23): they are a member's own
+lending rather than the library's circulation, so they are deleted at the prune or the purge
+and leave no row. `title` is written only when a public Book is purged or folded into a
+private one, and names only an item that is gone; a live item is named at read time through
+`Shelf.seen_by_the_public`.
+
+**Privacy is judged when a loan is deleted** (owner, 2026-11-23). A loan does not record
+whether its Book was private when it was issued, so the prune and the purge read the Book as
+it stands. A Book made private counts none of its loans deleted after that, and one made
+public counts them. The months it was counted while public stay, in the item list and in the
+totals, unnamed: the admin saw those loans when they were made, and the line reads like a
+trashed public copy's.
+
+**`tally_months`.** How often one kind of event happened in one calendar month of the
+library's zone: a loan issued, renewed or returned, a request decided, a fee charged or a
+receipt taken, a patron enrolled, a copy added or withdrawn, a notice sent. Keyed on the
+month, the `measure` and the dimensions in force at the event (`restricted`, collection,
+format, patron category, borrower kind, door, `detail`, currency), each `0` or `''` where the
+event had none, never null, because the key is a primary key and `ON CONFLICT` never matches
+one null with another. `value` counts the events and `amount_minor` sums money in the
+row's currency. Counted at the event, in its transaction, by `tallies` alone, and summed by
+the database, so two desks counting into one month lose nothing.
+
+**No Book, no patron, no member and no day**: a count finer than the month per copy or per
+group of patrons re-identifies a visit (owner, Q214 B). **No foreign keys**, as on
+`circulation_months`: a collection or category deleted later keeps its history, and
+`collection_name` names the collection as it was called at the latest event. **A private
+Book's event counts nowhere**; money counts whatever copy it was over, since a receipt has no
+one copy to refuse by. A copy on a restricted shelf counts under `restricted`, which a
+member's figure leaves out. The months before `statistics_epoch`, a row in `settings`, are
+reconstructed once by the revision that made the table. Kept for ever: the rows name nobody.
+
+**`tally_days`.** The same counts per day of the library's zone, library wide: no dimension
+but `restricted`, which names nobody and keeps a restricted shelf's events out of a member's
+figure. Written beside every `tally_months` row.
+
+**`tally_hours`.** The desk's load: loans, returns, renewals and payments per hour of each
+ISO weekday, summed over a month, so a cell is a habit rather than a visit. Keyed on the
+year, month, weekday, hour, `measure` and `restricted`.
+
+**`borrower_years`.** That one patron borrowed at least once in one calendar year of the
+library's zone, keyed on `(patron_id, year)`, so a year's active borrowers (ISO 2789) outlive
+the loans the retention deletes (owner, Q215 B). The one statistics table keyed by a patron,
+so it holds no copy, no date and no count. Written by `tallies.count_borrower` at the issue;
+a private copy's loan writes nothing. Deleted with the patron, by the erasure and by the
+foreign key's cascade. The patron's export carries them, as `borrower_years`.
+
+**`snapshot_months`.** The ledger of month end snapshots: one row per month taken, keyed on
+`(year, month)`, with `taken_at` and `reconstructed`. `snapshots.catch_up` reads it, so a
+month is taken once even when the hourly ticker and an admin's
+`POST /api/statistics/snapshots` race, and a month whose other tables hold no row still reads as
+taken rather than missing. `reconstructed` is true when the month was taken over a day after
+it ended or after a later month was due: what it records is a later day's state, read back
+through the timestamps the rows carry. A first run takes the month just ended alone.
+
+**`stock_months`.** What the library held at one month end, written by `snapshots.py` alone
+from `Shelf.of_the_library`, so a member's private Book counts nowhere. No Book and no title:
+a row is a count. A **cell** (`cut`) splits every library copy by `restricted`,
+`collection_id`, `format`, folded `location_key`, `ownership`, `condition` and purchase
+`currency`, carrying `copies`, `priced` and `priced_minor`, and sums over any of them. Titles
+do not sum over cells, so two **whole** rows per month carry the owned copies and distinct
+`titles`: `held` over every owned copy, for an admin, and `open` without the restricted
+shelves, for a member. No foreign keys, as on `circulation_months`: a collection deleted later
+keeps its history under `collection_name`. A dimension with no value holds
+`snapshots.NONE_ID` or `NONE_CODE`, never null, so the primary key holds one row per cell.
+
+**`register_months`.** Who was on the patron register at one month end, per
+`patron_category_id` (`snapshots.NONE_ID` for no category, no foreign key): `registered`,
+`valid` (a card unset or valid on the month's last day), `with_account`, `with_email` and
+`fee_exempt`. A count over a group, never a patron, and a group is patron data, so only an
+admin reads it.
+
+**`hours_months`.** The opening hours one month was scheduled for, from the table in force
+when it was taken: `scheduled_minutes`, `open_days` and `closed_days`, dated closures taken
+off (`OpeningHours.spans_on`). Written only where an admin entered hours, so no row reads as
+no hours entered, never as a month closed throughout.
+
+**`balance_months`.** What patrons owed at one month end, per currency and age band
+(`fees.OWED_BANDS`, by days since each fee was charged): `owed_minor` and the `fees` it is
+over. Read back from the fee ledger (`fees.outstanding_at`), so a month taken late is exact.
+One row per band holding anything owed.
+
+**Kept for ever** (owner, Q228): nothing deletes a row from any of the five, and none
+names a person.
+
+**`patrons`.** A registered borrower who is not a member: a card number (unique, indexed,
+stored upper cased so `a12` and `A12` are one card, the number a person reads off the card and
+never the primary key; issued as eleven digits by `patrons.issue_card_number` when an admin
+types none, `accession.py` says why that shape; a typed one that reads as a copy's number or
+an ISBN is refused, so a scan by shape never takes the card for a copy), a `surname` and
+optional `given_names`, each with a stored fold (`surname_folded`, `given_names_folded`:
+`models.fold_patron_name`, case and accents, which the searches match, since SQLite folds
+ASCII alone in a query), optional contact
+details (email, phone, street, house number, postcode, city), an optional `expires_on` and
+`enrolled_at`. **The most sensitive table here**, a real person's contact details under the
+GDPR, so four rules bind on it:
+
+| Rule | Where it is held |
+|---|---|
+| Only an admin reads or writes it, but for the desk | `routers/patrons.py` puts `require_admin` on the register's router, ahead of the lookup, so a member is a 403 for every id, existing or not. The search needs a term and returns at most 50 rows. It is a POST carrying the term in its body, so no request line a proxy or the server logs names a patron. In library mode a member searches at `POST /api/patron-search`, a 404 in a household: the names by contains, folded, read surname first where the term has a comma, and the card only whole or by its last four, never the email; each row the names, the card's last four and its expiry; at most 25 rows and no next page. **So every member reads patron personal data in library mode** (Q231): a member also registers a patron at `POST /api/patron-registrations`, writing the contact details and reading back the names, the whole card number and the expiry alone, with no fee terms; reads a patron's open fees, takes a payment and charges the yearly card fee at its rule's amount (Q267) with no name, card number or reason on any; and reads one patron's staff record at `GET /api/patron-records/{patron_id}`, with no contact detail (Q132). `docs/security.md` has the table of what each door reads |
+| A loan names its patron to an admin alone | `POST /api/loans` with `loaned_to_patron_id` is an admin's, and any member's in library mode; a household member is a 403, checked before the lookup, so a missing id and a real one answer alike. Every loan says `to_patron`, a flag and never the id. An admin's loan also carries `patron`, the names and card number and no contact detail, on the book's loan badge, the loans and overdue pages and a lend or return; every other reader gets null there. `patrons.named_on_loans` is the one lookup, and it reads nothing for a non admin. The overdue digest a channel receives has no reader and names no patron. The admin's patron record lists the patron's open loans, read through the admin's own `Loans.seen_by` |
+| It never reaches the public catalogue, not a field and not a count | no public schema has a patron field and no public route joins the table; `tests/test_nothing_private_leaves.py` sweeps every unauthenticated answer with a patron on loan |
+| Deletion works whatever the loan history | `patrons.erase`, the one erasure for a single delete and any bulk one: it clears `loaned_to_patron_id` on each of the patron's loans, stamps `borrower_anonymised_at`, then deletes the row. The loan keeps its book and its dates |
+
+The foreign key from `loans` has no `ondelete`, so a delete that skipped `patrons.erase` is
+refused rather than leaving a loan pointing at nobody. The admin's backup archive carries the
+table like every other; an archive taken before an erasure brings the patron back if
+restored, which is the archive's nature rather than a path around the rule. On SQLite,
+`secure_delete` (set in `database.py`) zeroes the erased row in its page, so the database file
+loses the name at the next checkpoint; the WAL file keeps the old page until later writes
+overwrite it. On Postgres the row stays in a dead tuple until vacuum reclaims it. No guarantor:
+it would store a second person's data for a case nobody has asked for.
+
+**`withdrawn_card_numbers`.** A card number given up when its card was replaced
+(`POST /api/patrons/{patron_id}/card`) or an edit changed it (`PATCH`), through
+`patrons.change_card`: `number`, the primary key, and `withdrawn_at`. **No
+patron column**: a bare number is about nobody once nothing links it, so `patrons.erase` has
+nothing to delete here, and erasing a patron withdraws nothing. The minter never issues a
+withdrawn number, an admin cannot type one onto a patron, and the desk answers one 409
+`card_withdrawn` rather than 404, so the counter keeps a lost card.
+
+A patron also carries their fee terms, read only where the record is: `fee_exempt`, the no
+fees mark (false unless an admin sets it), and `category_id`, a nullable foreign key to
+`patron_categories`, null meaning the uncategorised rules. Both are library mode only: a
+household's write drops them and its read answers null.
+
+`forgets_returned_loans`, false by server default, is the patron's "forget my returned loans".
+While it is on, `lending.close` takes the patron off each loan at its return and stamps
+`borrower_anonymised_at`, as `patrons.erase` does, and turning it on does the same at once to
+every loan of theirs already back. The loans stay, with their copy and dates, so the circulation
+counts do not move. The patron sets it from their own card and the desk on the record, whether
+or not the patron has an account; `lending.set_forgetting` is the one write of it. A fee on a
+forgotten loan keeps its `loan_id` while unsettled, so the patron can see what it is for, and
+loses it once settled (`lending.forget_settled_fees`), except a replacement whose copy is not yet
+found, which the find refunds through its loan. A void that makes a fee owed again after that
+leaves it naming no loan.
+
+**`patron_categories`.** A label an admin gives a group of patrons, whose one effect is which
+overdue rules apply: `name` (1 to 40 characters), `name_folded` (its full case folding,
+unique among the rows not retired, by the partial index `uq_patron_categories_current_name`),
+`created_at` and `retired_at`. Nothing is seeded and no row is special. **About a person**,
+since a library may name one after a concession, so it is admin only and reaches no patron,
+public or channel surface. **Retired, never deleted**: `POST
+/api/fees/categories/{category_id}/retire` is refused while any patron carries it, and
+otherwise supersedes its rules, so the rule history keeps its foreign key and a retired name
+may be taken again.
+
+**`fee_rules`.** What a late loan is charged, for one key of `category_id` (nullable, foreign
+key to `patron_categories`) and `collection_id` (nullable, **no foreign key**: deleting a
+collection supersedes its rules through `fees.collection_gone`). Null on either side is the
+default. `amount_minor` per `per` (`day` or `week`) after `grace_days`, at most `cap_minor`
+per loan, with `skip_closed_days`; **`amount_minor` null is a free rule**, which charges
+nothing and stops the lookup, and carries no period, grace or cap (`ck_fee_rules_shape`,
+`ck_fee_rules_per`). Every amount is integer minor units of the library's currency
+(`money.py`). **Append only**: a change inserts a row and stamps `superseded_at` on the one
+it replaces, and a removal stamps it with no successor; `uq_fee_rules_one_current_per_key`,
+over the coalesced key where `superseded_at` is null, holds one current rule per key on both
+engines. `created_by_user_id` is provenance, read by nothing. Which rule a loan follows is
+`fees.terms_for`: the no fees mark, then the category, then the collection, then the default.
+
+**`card_fee_rules`.** The yearly card fee, for one `category_id` (nullable, foreign key to
+`patron_categories`; null is the default). `amount_minor` (1 to `FEE_AMOUNT_MAX_MINOR`,
+`ck_card_fee_rules_amount`), **null for a free rule**, which charges nothing and stops the
+lookup. Append only as `fee_rules`, one current rule per category
+(`uq_card_fee_rules_one_current_per_key`), and a retired category supersedes its card fee
+rule too. Which rule a patron follows is `fees.card_fee_rule_for`: the no fees mark, then the
+category, then the default.
+
+**`loans.lost_at`** and **`loans.lost_by_user_id`** (both nullable, the second a foreign key
+to `users`) mark a loan declared lost. A declare closes the loan by `returned_at`, which
+every reader of an open loan already reads, and stamps `lost_at` with the same instant, so
+`lost_at` is what tells that close from a return. The overdue fee is frozen at the declare;
+nothing accrues after it, since the loan is closed. Finding the copy later leaves the loan
+lost. `lending.close_as_lost` is the one writer. **A declare charges the patron the
+copy's replacement** and a processing fee beside it (`fees.charge_loss`, under `fees` below).
+`ck_loans_lost_is_closed` holds that a lost loan carries its `returned_at`.
+
+**`loans.claimed_returned_at`** and **`loans.claimed_by_user_id`** (both nullable, the second
+a foreign key to `users`) record an admin taking a borrower's word that a loan came back when
+nobody found the copy. A claim keeps the loan open: it still counts toward the borrower's open
+loans, but it is no longer overdue or chased, and its late days stop at the claim. A return
+later, a declare lost or a stocktake that sees the copy charges the late days up to the claim
+and no further. Withdrawing the claim clears both columns, so the chase and the late days
+resume from the due date. A loan that came back keeps its claim, which is what the patron
+record's claim count reads. `lending.claim` and `lending.withdraw_claim` are the writers, and
+`ck_loans_whole_claim` holds the pair together.
+
+**`loans.fee_rule_id`** (nullable, foreign key to `fee_rules`, indexed) is the rule a loan to
+a patron is charged under, written by `fees.stamp` at issue and again at each renewal, from the
+rules, the category and the mark as they stand then. A rule, a category or a mark changed while
+a loan is out moves it only at its next renewal. Null for a member, a typed name, a loan made
+while fees were not in force, and a no fees patron.
+
+**`fees`.** One charge to one patron: `kind` (`overdue`, `manual`, `card_fee`, `replacement` or
+`processing`), `currency`
+(the library's when charged), `amount_minor` (1 to `FEE_MAX_MINOR`, `ck_fees_amount`),
+`charged_at`. An overdue fee carries `loan_id`, `fee_rule_id`, `late_days` and `charged_days`
+and no `reason`; a manual one a `reason` and none of those; a card fee its `card_fee_rule_id`
+and the amount that rule charged when it was written, and none of the others
+(`ck_fees_kind_columns`). **A replacement and a processing fee are a lost loan's charge**,
+written at the declare with its `loan_id` and nothing else of the others: the replacement
+carries `replacement_source` (`price`, `default` or `typed`, `ck_fees_replacement_source`),
+null on every other kind. The computed amount is the copy's `purchase_price_minor` where it
+reads in the library's currency, a price with no currency read as the library's and one its
+decimals cannot hold falling through, else the `lost_replacement_minor` setting, else none;
+the processing fee is the `lost_processing_minor` setting beside every replacement. The no
+fees mark stops both computed amounts and never a typed one. **A found copy cancels its
+replacement**: `found_at` is stamped once, what is left settles as `found`, and what was paid
+on it, less the refunds not voided, is a refund due, computed by `fees.refund_due` and never stored; the processing and
+overdue fees stay owed. A void of a payment on a found replacement settles the part it reopens
+as `found` too, so a found copy never owes again. **A card fee settled in full moves `patrons.expires_on`** to a year
+after the later of that date and today in the library's zone, a null one read as today, 29
+February landing on 28 February, and keeps the prior date and the new one in `extends_from`
+and `extended_to`. A void reopening it moves the date back where it still equals
+`extended_to`, and clears both. **A void is refused while a later card fee of the patron
+moved the date on from this one's `extended_to`**: voided first, it would leave the later
+year standing and reopen this fee, so paying it again would sell a third year for two
+payments. The later receipt is voided first. One card fee per patron may be unsettled. **Written once and never moved**: `fees.freeze`
+writes an overdue fee at a return and before a late loan is renewed, in the same transaction,
+and nowhere else: a copy that is out is refused the trash and a merge away (`copy_on_loan`). A rule's cap spans every
+overdue fee on one loan, and a fee past `FEE_MAX_MINOR` is written at it. While a late loan is
+out, what it would owe is `LoanOut.accruing_minor`, computed per request for an admin and never
+stored. `patron_id` names the patron until `patrons.erase` clears it and `loan_id` together and
+stamps `anonymised_at` (`ck_fees_one_patron`); the amount stays. The retention prune keeps
+every loan a fee names, in the predicate its count reads too, until the fee is settled in
+full; a purge of the copy keeps the fee and clears its `loan_id`, and so does a forget once the
+fee is settled (`forgets_returned_loans` above). **The fee's currency is fixed
+once it is stored**: the settings refuse a new currency while any fee exists.
+
+**What a patron owes is read, never stored**: each fee's amount less its payments on receipts
+not voided and its waivers and write offs, summed by `fees.balance`, the one reader.
+
+**`receipts`.** One payment taken at the desk: `patron_id`, `currency`, `total_minor` (1 to
+`FEE_MAX_MINOR`, `ck_receipts_total`), `method` (`cash`, `card`, `transfer` or `other`,
+`ck_receipts_method`), `request_key` (unique, `uq_receipts_request_key`: the payment form's
+UUID, so a payment sent twice is one receipt), `taken_at`, `taken_by_user_id` and `at_station`.
+**A void is three columns set together or none** (`voided_at`, `voided_by_user_id`,
+`void_reason`, `ck_receipts_void`), and a receipt is voided once; nothing else on it changes
+but `patron_id`, which retention and erasure clear. A voided receipt's payments count for
+nothing, so what they paid is owed again; a receipt that paid a fee no longer naming a patron
+is never voided, since that would make a debt nobody owes.
+
+**`fee_settlements`.** Append only: one row per fee a settlement touched, never edited or
+deleted. `fee_id`, `kind` (`payment`, `waiver`, `write_off` or `found`, `ck_fee_settlements_kind`),
+`amount_minor` (`ck_fee_settlements_amount`), `at`, `by_user_id` and `reason`. A payment names
+its `receipt_id` and the admin; a waiver carries a reason and the admin; a write off, which
+`patrons.erase` writes for what is left, carries neither; a found settlement names who
+recorded the find and no reason, since finding the copy is the reason
+(`ck_fee_settlements_kind_columns`).
+A payment is allocated oldest fee first unless it names its fees, and never past what is owed.
+
+**`refunds`.** Money given back on one fee, a found copy's paid replacement: `patron_id`
+beside `anonymised_at` (`ck_refunds_one_patron`), `fee_id`, `currency`, `amount_minor` (1 to
+`FEE_MAX_MINOR`, `ck_refunds_amount`), `method` (`ck_refunds_method`), `request_key` (unique,
+`uq_refunds_request_key`, as a receipt's), `given_at`, `given_by_user_id` and `at_station`.
+**Never more than is due back**, checked as it is written. A void is the receipt's three
+columns (`ck_refunds_void`), once; nothing else changes but the patron, which retention and
+erasure clear, and no row is deleted. A refund changes no balance. **A receipt is not voided
+while a refund gives back what it paid**: judged per fee, the fee's payments left after the
+void against its refunds not voided, since which refund gave back which payment is not
+recorded. The refund is voided first.
+
+**Retention.** `circulation.prune` calls `fees.anonymise_settled_before` at the loan cutoff,
+behind the same confirmation: a fee settled in full, charged before the cutoff and with no
+settlement on or after it loses its patron, and a receipt taken before the cutoff loses its
+patron once no fee it paid still names one. **A fee keeps its patron while money is due back on
+it, however long past the cutoff, until the refund is given**: a lapse would keep the patron's
+money with nobody named to give it back. Its lost loan is still pruned at the cutoff. A fee also
+keeps its patron while a refund on it was given or voided on or after the cutoff; a refund
+loses its patron once its fee no longer names one. The amounts stay. `patrons.erase` writes off what is
+left and then anonymises every fee, receipt and refund of the patron.
+
+**`patron_accounts`.** A patron's own sign in, at most one per patron: a username (unique,
+stored lower case, a namespace apart from `users.username` with no check across the two), a
+bcrypt `password_hash`, `password_set_at` and `password_set_via` (`invite`, `mail`, `desk` or
+`self`, shown to the patron so a reset they did not ask for is visible), `created_at` and
+`last_sign_in_at`. **A table of its own rather than columns on `patrons`**, so a hash is never
+one schema field away from the admin's search; a missing row means no account yet. Nobody
+registers: a row exists only because an admin invited the patron and the patron redeemed the
+code. `patron_access.py` writes it, `patrons.forget_accounts` deletes it, for the desk's close
+and inside `patrons.erase`'s transaction alike, and the foreign key has no `ondelete`, so a
+delete that skipped it is refused. Off outside library mode, over plain HTTP and under proxy
+auth.
+
+**`patron_codes`.** A one time code for a patron, from the desk or asked for at the forgotten
+password form: `purpose` (`invite` or `reset`), `delivery` (`mail` or `slip`), `code_digest`
+(unique), `issued_by_user_id` (the admin who issued it; null for a reset the patron asked for,
+and once that admin is deleted), `created_at`, `expires_at` (seven days from the desk, an hour
+for a reset the patron asked for) and `used_at`. **Who asked is read off the lifetime**, never
+off `issued_by_user_id`, which a deleted admin nulls. **Only
+an HMAC of the normalised code under `SECRET_KEY` is stored**: the code is found without a
+username, so it needs an indexed digest, as a station secret does, and keyed because the
+archive carries the column and never the key. A changed key ends every live code. The plaintext is served once, in the
+response that issues a slip; a mailed code goes to the patron's address and the desk never sees
+it. One live code from the desk per patron, the desk's previous unused one deleted when it
+issues a new one; a reset the patron asked for deletes nothing, so a stranger who knows the
+username cannot end a desk slip, and redeeming any reset marks the patron's other unused codes
+used. A code is spent by compare and set on `used_at`. `patron_access.purge` deletes used and
+expired codes once `RESET_MAIL_EVERY` has passed since their issue, since the 15 minute quiet
+between reset mails reads them. Both tables ride the backup archive.
+
+**`patron_sessions`.** One signed in patron: `account_id` (foreign key, no `ondelete`),
+`device_id` (the Lectern it was opened at, null from home; no foreign key, since a revoked
+device ends the session by `patron_access`'s check), `started_at`, `last_seen_at` and
+`ended_at`. **The row is what makes sign out real**: a patron's token names its row, read on
+every request, so a row ended or gone refuses the token at once, wherever a copy of it is.
+`patron_access.live_session` ends a session idle 30 minutes or 12 hours old, and a password
+change ends every other session of the account. `patrons.forget_accounts` deletes the rows
+before the account, and `patron_access.purge` those ended a day ago or a day past the cap. Ids are never reused (AUTOINCREMENT on SQLite), for a station's reason.
+
+**`patron_sign_in_failures`.** Patron sign in guesses counted under a `key`, **in the
+database** because the in process limiter forgets on a restart, which an attacker can ask
+for. A guess is counted before its password is compared, so guesses in flight together cannot
+each pass a check none has counted yet. A `name:<digest>` row, keyed on a SHA 256 digest of the
+normalised name so its length is fixed, exists for a name **whether or not an account holds
+it**, so a refusal is no roster: `in_a_row` (ten rest the name for 15 minutes), `since_success` (fifty
+hold it until a reset, or 30 days) and the `resting_until` and `held_at` they stamp; a success
+deletes the row. A `door:<digest>` row counts the validation door's checks on a name the
+same way, apart from its sign in's row; it never holds, and each rest doubles the last from 15 minutes up
+to a day, read off `since_success`, which a right answer resets. One `deployment` row
+counts failures across sign in, the door and refused invite and reset codes in an hourly
+window (`window_started_at`, `in_window`), and `window_paged` makes the hundredth page the
+admins once. One `reset mails` row counts the forgotten password form's
+mails the same way: past the hundredth in its hour none goes, and the admins are paged once. No
+foreign key: the key is a name typed at the form, not an account. Only `patron_access.py`
+writes it. `patron_access.purge` deletes a row quiet a day that never reached a hold, a door row
+that has rested once it is quiet 30 days, and a
+hold past 30 days. Both tables ride the backup archive.
+
+**`patron_notes`.** What staff wrote about a patron at the desk (Q133): `patron_id`,
+`body` (at most 2000 characters), `written_by_user_id`, `written_at` and `edited_at`, null
+until an admin changes the text. Any member in library mode reads and adds them on the staff
+record; an admin edits and deletes. **Never on the patron's screen and never secret from
+them**: a note about a person is personal data the right of access reaches, so the admin's
+export of a patron carries every one, and the field says so where it is typed. Only the staff
+record and that export read the table; `patrons.erase` deletes a patron's notes with the row.
+It rides the backup archive.
 
 **`notes`.** Free text, attached to a book and authored by a user. `is_private` says
 whether it is the author's alone: false, which is every note written through the app, means
@@ -520,7 +1121,7 @@ what let an imported review out. [decisions.md](decisions.md) carries the reason
   worked around: a passage from a roman-numbered preface has no page here and goes in
   unpaged.
 
-A quote hangs off the **book row**, not off `copy_group`, because a page number is a fact
+A quote hangs off the **book row**, not off its instance, because a page number is a fact
 about an edition. It is visible to whoever can see the book, like a **shared** note and
 unlike reading progress, and it carries no privacy flag of its own: a quote is a
 transcription of the book's words where a note is the member's own. Both choices are argued
@@ -542,16 +1143,16 @@ KOReader key already names the file by its fingerprint. Not keyed on a Book, so 
 leaves it alone.
 
 **`book_identifiers`.** What a store, or a Calibre library, calls a book, where that is
-not an ISBN: a `scheme`, a `value`, and the book it hangs off. `asin`, `B00J4YQKHY` is one
+not an ISBN: a `scheme`, a `value`, and the instance it hangs off, so every copy carries it. `asin`, `B00J4YQKHY` is one
 row; `google_books`, `zyTCAlFPjgYC` is another; `calibre_uuid` carries a Calibre record's
 `books.uuid`, which an add matches on.
 
-**Not `books.isbn`, and that is the whole reason the table exists.** That column is the
+**Not `instances.isbn`, and that is the whole reason the table exists.** That column is the
 importer's match key and the lookup key, and every path into it check digits its input.
 Most ASINs are ten characters beginning `B` and pass no such test, so a row carrying one
 there matches nothing and corrupts the deduplication for the rows that do. **For a printed
 edition Amazon reuses the ISBN-10**, which does check digit: measured on the scan path, 4 of
-8 `ASIN`/`AMAZON` values are one. That value is two facts, so `books.isbn` takes the
+8 `ASIN`/`AMAZON` values are one. That value is two facts, so `instances.isbn` takes the
 canonical ISBN-13 and the row here keeps the token Amazon issued. Two of the four wired
 stores are in exactly that position: a Kindle for PC catalogue carries an ASIN on every
 entry and no ISBN, 1,032 of 1,032 over two published captures, and a Play Books Takeout
@@ -560,7 +1161,7 @@ carries a Google Books volume id and no ISBN anywhere.
 **A table rather than a nullable column per scheme**, and the case that decides it is
 `POST /api/books/merge`: it folds up to 20 rows into one and moves their children across,
 so one book really does end up carrying an ASIN and a volume id. The unique key is
-`(book_id, scheme, value)` rather than `(book_id, scheme)` for the same reason. Two Kindle
+`(instance_id, scheme, value)` rather than `(instance_id, scheme)` for the same reason. Two Kindle
 entries a member declared the same book are two ASINs, and a key on the scheme alone would
 answer that with an `IntegrityError` instead of keeping the fact.
 
@@ -581,17 +1182,38 @@ id is compared as sent, because Google's are case sensitive; an ASIN is upper ca
 carries them, the archive holds them and a merge moves them;
 `/duplicates` still groups on a normalised title and author, and the published catalogue
 withholds them, because where a household shops is not a fact about the work. A row carries
-no member: its visibility is the book's entirely, which is what puts it in
-`BOOK_OWNED_TABLES`.
+no member: its visibility is its items' entirely, which is what puts it in
+`INSTANCE_CHILDREN`.
 
 **`online_links`.** What a catalogue record says is online about a book: MARC `856`, a
 `url`, the record's link text in `label`, and `relation` from the second indicator
 (`resource`, `version`, `related`, or null where the record states none). Written only by
 the MARC import and written back only by the MARC export; **never fetched**, and never a
 member's file reference, which the export never writes. The URL is `http` or `https` with
-a host (`custom_fields.web_link`, then `ck_online_links_scheme`), at most eight to a book.
-A row carries no member, so it is in `BOOK_OWNED_TABLES` and on the published catalogue:
-it is a fact about the object as a catalogue record.
+a host (`custom_fields.web_link`, then `ck_online_links_scheme`), at most eight to an
+instance, which every copy reads. A row carries no member, so it is in `INSTANCE_CHILDREN`
+and on the published catalogue: it is a fact about the edition as a catalogue record.
+
+**`cover_images`.** Further images of a book beside the shelf cover: the back, the spine, a
+dust jacket variant. A row is an id and the file's `extension`; the file is `image_<id>` in
+the covers directory, named by the row rather than the book, so a merge carries the row to
+the survivor and moves no file. At most seven to a book through the upload. The shelf
+cover is the instance's `cover_url`, and choosing an image for the shelf swaps the two. Served
+behind the book's read rule and nowhere else: not on a listing, the OPDS feed, the export
+or the published catalogue. A row carries no member, so it is in `BOOK_OWNED_TABLES`.
+
+**`pending_headings`.** A heading a harvested record carries, waiting on an admin: the
+`harvest_id` of the run that raised it, then `scheme`, `number`, `label` and `kind` as a
+`classifications` row has them, and `settled_at`, null while it waits. A harvest raises them
+only on a Book the record is, one it created or one keyed by `harvested_identifier`; a Book
+matched by ISBN or by author and title gets none. An admin confirms or discards a Book's whole
+set (`/api/books/{id}/pending-headings`), and either sets `settled_at` rather than deleting the
+row, so the next harvest of the record raises only a heading it newly carries. They hang off
+the instance, as the headings they would join do, and at most eight wait on one. `scheme`
+has no foreign key, so a suggestion never blocks deleting a scheme; the confirm drops one
+whose scheme has gone. A merge leaves a losing instance's to the cascade, and the archive
+holds them. A row carries no member, so it is in `INSTANCE_CHILDREN`; it is served to
+an admin only, and never on a listing, the export or the published catalogue.
 
 **`digital_references`.** Where a member says one of their book files is: a `root_label`,
 a `relative_path` beneath it, and a fingerprint. **Never the file.** Endpaper takes no
@@ -670,6 +1292,80 @@ book, like a tag and unlike a note. It is not served on `BookOut`: like notes an
 has its own route, so a listing of 25 books does not load it to render something no listing
 shows.
 
+**`digital_copies`.** A file library mode may lend: one per Book, which must be an ebook.
+`store_path` is where the file is inside the folder the operator mounts as
+`LENDING_STORE_DIR`, stored as the server resolved it, and checked to name an EPUB or PDF
+file inside that folder when an admin writes it and again on every read, since a restore
+stores it unchecked. **Unlike a reference, the server can read this
+file**; it keeps no copy of it.
+
+* `rights_basis` is why it may be lent: `public_domain`, `open_licence`, `own_work` or
+  `licensed`. Null records the file and leaves it **not lendable**.
+* `licence_id` is an open licence's SPDX id, present exactly when the basis is
+  `open_licence`. `copies_held` is how many copies a licence grants, present exactly when
+  the basis is `licensed`, and at least 1.
+* `attested_by_user_id` and `attested_at` record the admin who set the basis and when,
+  present exactly when there is a basis. A deleted account leaves the date.
+* `lcp_content_id` is the Readium LCP content the file's encryption is held under
+  (experimental), asked of the License Server before it is stored. Unique, and only on a file
+  with a basis; a changed `store_path` or a withdrawn basis clears it.
+
+`ck_digital_copies_basis` holds those pairings for a restore, which runs no schema. How
+many may borrow at once follows the basis: no limit for the first three, `copies_held` for
+a licensed file. Like a reference it carries no member of its own and is visible to
+whoever can see the Book. A merge keeps the keeper's file, else the lowest id loser's, and
+carries none onto a Book that is not a public ebook: the file goes with its loser.
+
+**`digital_loans`.** A member's loan of a Book's file, library mode only: `borrower_user_id`,
+`started_at`, `ends_at` and an early `given_back_at`. A loan is **active** while it is not
+returned and `ends_at` is still ahead, read against the clock, so a loan expires at its end
+with nothing run and no column saying so. `ends_at` is `started_at` plus the
+`digital_loan_days` setting (14 by default); a running loan keeps its end when the setting
+changes. No fee, renewal or overdue reminder applies. `mark` is 16 random hex digits,
+unique, the one thing the delivered file carries; only this row ties it to a member.
+`downloads` counts the download link's uses, at most three, by one conditional `UPDATE` so
+two requests cannot both take the last (`ck_digital_loans_downloads` keeps it non negative).
+
+* How many active loans a file holds at once is its basis's concurrency, above, and one
+  member holds at most one of it. The borrow counts after its own insert under the Book's
+  hold (`database.hold_book_ceilings`), so concurrent borrowers stay inside the limit.
+* Book owned and member owned: listed from the Shelf first, then a member reads their own
+  loans and an admin every loan on a Book the admin may see.
+* A merge moves every loan to the keeper; a purge takes them with the Book.
+  `ck_digital_loans_period` holds `ends_at` after `started_at` and a return not before it.
+* Trashing the Book, withdrawing its file or clearing the file's basis ends every active loan
+  of it then, stamped in `given_back_at` as an early return is: a restore brings none back.
+* The returned loans retention (`loan_retention`, above) deletes the file loans that ended
+  before its cutoff in the same prune, and counts them in the figure the admin confirms. They
+  add nothing to `circulation_months`.
+
+**`oai_tombstones`.** A Book that an OAI-PMH harvester could once see and no longer can:
+its `book_id` and the `datestamp` it left at, and nothing else, so a deleted header carries
+no more than an id that was once public. No foreign key, because the Book may be gone; ids
+are never issued twice, a restore included, so the id never comes to name another Book.
+Written only by `backend/harvest.py`, which also keeps `books.oai_datestamp`, the time a
+published record last changed, a child row included. A Book that was never public never
+gets a row, and neither does one that left before the provider first answered a request
+(the `oai_first_served` setting). See [security.md](security.md#oai-pmh).
+
+**`harvests`.** One row per run of the OAI-PMH harvester, the import that reads another
+repository: its `base_url`, `set_spec` and `metadata_prefix`, the admin who started it
+(`run_by_user_id`, nullable like every adder), `started_at`, `finished_at` (null while it
+runs) and two counts, `records_seen` and `records_added`. A run also keeps the format it
+read (`metadata_format`, null on a row from before the column) and, when a cap, the deadline
+or a busy repository cut it short, where it stopped: `resume_token`, the token that asks for
+the page it stopped in or before (null for the first request), and `resume_skip`, the records
+of that page it had read, null on a run read to the end. A run that carried on from one cut
+short names it in `continues_harvest_id`, with no foreign key, because a restore inserts this
+table's rows in no particular order; see [decisions.md](decisions.md), *A truncated harvest
+carries on as a new run*. It stands where an owner would on each Book it created
+(`books.harvest_id`), because an account standing there would be
+adopted, with its Books, by any proxy or LDAP identity of the same name. Not the
+`oai_tombstones` above, which belong to this server's own provider. The repository is a
+setting, `oai_harvest_base_url`, beside its switch `oai_harvest_enabled`: refused on
+without an address (**409**), and admitted at a household address over http or https,
+so it is the one setting that makes the server connect where a person typed.
+
 **`settings`.** A small key/value store for things an admin changes at runtime rather than
 at deploy time: the Google Books toggle and API key, the Goodreads lookup toggle, the
 default language, the days between reminders, and one group per reminder channel: the
@@ -729,20 +1425,43 @@ ungated, so a field whose every value sits on somebody's private book is deletab
 admin and a 404 to rename. `routers/books.rename_custom_field` carries the pair.
 
 **`catalogue_targets`.** One catalogue source as a row: its address, transport, which
-indexes it answers on, and the bounds a search is held to. The primary key holds a
-`CatalogueSource` value, and it is a `String(32)` with no CHECK: what closes the set is
-`sources.Plan.parse`, which validates a stored settings row against the enum, rather than
-anything in the column.
+indexes it answers on, and the bounds a search is held to. Two kinds of row, told apart by
+`is_seeded` and the key, and `ck_catalogue_targets_kind` couples the two: a **seeded** row
+is keyed by a `CatalogueSource` value and carries no label, no date and no switch of its
+own; a **typed** row, a catalogue an admin added, is keyed by `added_` and eight lower hex
+digits and carries all three. `ck_catalogue_targets_typed` holds what a typed row may be:
+an ISBN lookup over SRU or Z39.50, with no secret, no meter and no search. Neither rule
+closes the set of seeded keys: `sources.Plan.parse` does, by validating a stored settings
+row against the enum.
 
-**Seeded and read by nothing on any lookup path, and that is a security property rather
-than an oversight.** `main.seed_catalogue_targets` reconciles these rows against `targets.SEEDED`
-on every start, so a corrected constant reaches the table instead of drifting from it; what
-the lookup path asks is the module constant, never the row. `fetch.py` and `z3950.py` both
-argue they need no host allowlist **because** a target's address is a constant, so
-**reading an address off one of these rows** is a security decision with its own ticket
-rather than a refactor. Editing a row is harmless while nothing reads it, which is the
-order those two changes have to happen in. `is_seeded` is what a row somebody edits would
-lose, which is also what would stop it being reconciled.
+**A seeded row's address is read by nothing on any lookup path, and that is a security
+property rather than an oversight.** `main.seed_catalogue_targets` reconciles the seeded rows
+against `targets.SEEDED` on every start, so a corrected constant reaches the table instead of
+drifting from it, and the lookup path asks the module constant, never the row. `fetch.py` and
+`z3950.py` argue they need no host allowlist **because** such an address is a constant. A typed
+row's address is the exception, and it is why the row's door is derived from the key's type
+(`targets.Target.door`) rather than from a column: every SRU and Z39.50 request asks
+`fetch.admit` for its door, and the typed door refuses there until it is built. No writer
+clears `is_seeded`, so a library's edit of a seeded source is never a row here.
+
+**`catalogue_target_forks`.** A library's own edit of one seeded source, keyed by the
+`CatalogueSource` value, so one per source. An overlay rather than a copy: it holds only
+the edited `timeout_seconds` and when it was made, and has no address column, so a seed
+correction in a later release still reaches a forked source and no fork can carry an
+address. `forks.py` is its one writer, in library mode only; outside it `forks.with_forks`
+reads no row, so a fork waits in the table and the source is asked as shipped. A row keyed by a
+source this build does not know, or whose bound this build's `targets.Target` refuses, is
+skipped on read.
+
+**`catalogue_roster_events`.** The append only history of every change to the library's
+catalogue configuration: forks, the list reset, the seeded plan's order and switches,
+registry picks and drops, typed catalogues and restores. `roster_log.record` is the one
+writer, in the transaction of the change it describes. The actor is kept by id with no
+foreign key and by name, so a deleted account keeps its history; each side's snapshot is
+JSON bounded at 8 KiB. No route updates or deletes a row, with one exception: `backup.restore`
+replaces the whole table with the archive's rows, as it does every table it carries, so the
+history is only as trustworthy as the archive. A restore is to append a `RESTORED` event as
+the record of that; until its writer exists, nothing marks one.
 
 **`catalogue_credentials`.** A login at one catalogue's server, sealed. Two columns: the
 `source` it is for, and an `envelope`.
@@ -784,7 +1503,7 @@ holdings selectable as a source answering another member's scan, which is the me
 from the row id**, and that is a defect this table would otherwise have shipped with:
 SQLite reuses `max(rowid) + 1` after a delete unless the column is declared
 `AUTOINCREMENT`, and this one is not, so a key of `opds-<id>` would hand a newly added
-server the sealed login of the one that used to have that id. Randomness rather than
+server the sealed login of a deleted one that had that id. Randomness rather than
 `AUTOINCREMENT` because sixteen hex characters cannot be reused at all, where the keyword
 only stops the counter going backwards. The `opds-` prefix is
 what keeps the two key spaces in `catalogue_credentials.source` apart, and it is enforced
@@ -940,9 +1659,8 @@ person with no decision required of anybody, while `JRR Tolkien` is not: that fo
 spaces dropped too, which also folds `Ann Aker` into `Anna Ker`, so it is offered as a
 suggestion instead. See [decisions.md](decisions.md), *Three keys*.
 
-**Two stored tables, and they answer different questions about the same key.** That
-sentence used to read "`author_aliases` is the one stored table in the feature", which
-stopped being true when `author_identifiers` arrived.
+**Two stored tables, `author_aliases` and `author_identifiers`, answer different questions
+about the same key.**
 
 **`author_aliases`** holds decisions rather than data:
 
@@ -968,6 +1686,8 @@ means:
 | `identifier` | the number, stored bare without MARC's `(DE-588)` wrapper |
 | `provenance` | `catalogue` where a record for this book's own ISBN asserted it, `member` where a person confirmed a candidate |
 | `created_by_user_id` | set on a `member` row and null on a `catalogue` one, by check constraint. Provenance: read by nothing but the archive's whole table select, and named by no schema field |
+| `asserted_by` | which file the number came from, `enums.AuthoritySupplier`, with no default. `catalogue` exactly where provenance is `catalogue`; `unrecorded` on a row stored before the column, never guessed from provenance |
+| `checked_by` | a second file that tied the same number to the same person, or null. Never `member` or `unrecorded`, neither being a file, and never the file in `asserted_by`. lobid checks a member's GND number only where its record for that number names the author. Setting it once is the only change a stored row ever takes |
 
 **Per spelling, not per person**, which is the same shape as the aliases and for a sharper
 reason: two spellings a member folded into one author may carry different numbers, and that
@@ -996,46 +1716,225 @@ credited to a spelling that resolves to that person. Merging an author nobody ca
 
 The **mapping** is library wide: every member resolves a spelling to the same person, so
 identity does not fork per reader and an old link resolves the same way for everybody. A
-collection's name is **not** the comparison it used to be here, because which collections a
-member is told about depends on the books in them. What is filtered beside the shelf is what a member has evidence for: a folded
-spelling is listed, and its undo offered, only where it appears on a book they can see.
+collection's name is **not** a fair comparison here, because which collections a member is
+told about depends on the books in them. What is filtered beside the shelf is what a member
+has evidence for: a folded spelling is listed, and its undo offered, only where it appears on
+a book they can see.
 
 ## Copies
 
 A library that genuinely owns two paperbacks of one title has two objects, and the whole
-of the previous paragraph is per object. So a copy is a **second row**, and `copy_group` is
-what joins it to the first.
+of the previous paragraph is per object. So a copy is a **second row**, an item of the same
+instance as the first (*Instances and items*).
 
-**The token is the difference between a copy and a duplicate**, and that distinction is the
-feature. Two rows with no group naming the same book are an accident: the partial unique
-index refuses the second one, and `/duplicates` offers whatever slipped past it for merge.
-Two rows sharing a group are a deliberate statement by somebody who pressed "add another
-copy", and neither the index nor the duplicate finder touches them.
+**The instance is the difference between a copy and a duplicate**, and that distinction is
+the feature. Two instances naming the same book are an accident: the add door refuses a
+second one by its ISBN, and `/duplicates` offers whatever slipped past it for merge. Two items
+of one instance are a deliberate statement by somebody who pressed "add another copy", and
+neither the door nor the duplicate finder touches them.
 
 | | Accidental duplicate | Deliberate copy |
 |---|---|---|
 | How it arises | A re-scan, a CSV import, a hand entry | `POST /api/books/{id}/copies`, one press |
-| `copy_group` | null on both rows | the same token on every row |
-| The unique index | refuses it | does not apply |
-| `/duplicates` | offers it for merge | collapses the group to one row and never reports it |
+| The instance | one each | one, shared |
+| The add door | refuses a second ISBN | does not apply: the copy carries its instance's |
+| `/duplicates` | offers it for merge | answers one row per instance and never reports the copies |
 | Merging them | the point | allowed, and means "they were never two objects" |
 
-An **opaque shared label, not a self-referencing foreign key.** "Is a copy of" is symmetric:
-two paperbacks are peers and neither is the original. A self-FK would invent a distinguished
-row, and a distinguished row needs a rule for what happens when it is purged, which five
-delete paths would each have to remember. A shared label needs no such rule. It is not a
-foreign key either, so nothing dangles when a member of the group is destroyed.
+**The add door is the ISBN's rule, and no database index backs it.** `_free_the_isbn` asks
+`recognition` over the Books the caller can see, the Shelf and the trash view: 409 naming the
+Book that holds the ISBN, 409 bare where two instances tie, and a purge of the caller's own
+trashed holders first. **A Book the caller cannot see refuses nothing** (owner, Q222): the add
+creates the caller's own Book beside it, a duplicate only they see, and no answer, count or
+error says the other exists. One ISBN is one Book among the Books a member can see. The CSV, OPDS and MARC importers
+and the harvest refuse the same way, by `recognition` over an index built once at the start
+of the run. A plain unique index cannot say the rule, since the instances a split left share
+an ISBN (owner, Q209), and a partial one would need a marker on them kept up to date, which
+is the retired copy group token by another name. **The cost, accepted (owner, Q212)**: two
+adds of one ISBN racing past the door both land, as two instances, and so does any add or
+import landing an ISBN while a long import runs, since its index was built before. Before,
+the second answered 500, and an import lost its whole file. `/duplicates` offers each such
+pair for merge, which is the remedy.
 
-**Cleared when a group shrinks to one row, and only on a purge.** The token is what suspends
-the unique index for that ISBN, so a group of one should be exclusive again. Never on a
-trash: a trashed copy can be restored, and clearing the token underneath it would leave two
-formerly grouped rows with one ISBN and no token, which is exactly what the index refuses.
-The restore would then fail on a button that has nothing to do with copies.
+**No distinguished row.** "Is a copy of" is symmetric: two paperbacks are peers and neither
+is the original, and the instance they share is neither of them. So a purge needs no rule: a
+purged copy leaves the others on the instance, the last one's purge sweeps it, and a trashed
+copy stays an item and comes back a copy on restore.
 
 **Loans needed no change.** `uq_loans_one_open_per_book` is one open loan per book row, and
 a copy is a book row, so "one is lent out and one is on the shelf" is already expressible. A
 copy **count** column could not have said that, which is why this is rows: see
 [decisions.md](decisions.md).
+
+**The accession number is per row.** `books.accession` is the code on a copy's label,
+unique over every row, trashed ones included. It is minted from the row id
+(`backend/accession.py` says why it has the shape it has) when a copy comes to be owned, in
+both modes: added owned by any door, or set to owned later. An unconfirmed import or a
+wanted book has none. An owned copy older than numbering on adding is numbered by the upgrade
+`e830f2c6b9a3`, unless its id is past what a number carries or another row already
+carries the number its id mints, which a merge's moved number can be; such a copy stays
+unnumbered, and the bulk action and a stocktake's tick leave it so. Once given it never
+changes: an edit, trash and a restore keep it, and a merge fills the keeper's from a loser
+but never overwrites one. A keeper that takes an owned copy's number this way becomes owned
+if it was unconfirmed or wanted, since the merge says the two rows were one object and one
+of them was held. Library mode shows it large on the copy's page, to be pencilled inside
+the cover before any label exists; a household shows it at normal size among the copy's
+details. Member only: no public surface carries it.
+
+**`books.existing_number` is the number a copy carried before this app**, stamped or written in
+from a card catalogue era, recorded by a member on the copy (`PATCH /api/books/{id}`) and read
+by every scan as a second label: the desk, maintenance, `GET /api/books/scanned` and the
+stocktake find the copy by either column (`Shelf.labelled`). Upper cased, unique over every row
+like the label, and refused in the shape of a label, a library card or an ISBN, sound check
+digit or not, so a scan never reads it two ways and a misread code stays unreadable at the desk
+(`accession.existing_number`). A merge keeps the accession number of a copy it dropped on a
+keeper without an existing number, or else a dropped copy's existing number, so a pencilled
+number still finds the copy. Shown in the copy's details in both
+modes, and beside the large number in library mode. Member only, like the accession number.
+
+**`spine_label_printed_at` and `item_label_printed_at`** are when a member last confirmed that
+label of the copy came out of the printer, null until then. Two, because a spine is reprinted
+on reclassification while the item label, which carries the code, stays. Only
+`POST /api/labels/printed` sets them, on the member's word and never on a download. The spine
+stamp clears when the class number the copy reads changes: a heading of its instance added,
+removed or renumbered, or the copy moved onto another instance, a merge's included
+(`models.py`). Nothing clears the item stamp, since the accession number never changes. A merge
+carries the item stamp with the accession number, and fills a missing spine stamp from the
+latest loser (`folding.py`). Member only, like the number.
+
+## Instances and items
+
+A Book row is an **item**: one physical or digital object, with its location, condition,
+price, accession number, loans and readers. What the object is a copy of is its **instance**,
+the bibliographic description every copy shares: title, author, publisher and the rest of what
+a catalogue record supplies. Two paperbacks of one title are two items of one instance.
+
+**The split landed in phases, each a migration.** `title`, the ISBN, the
+work facts and the provenance pair are on `instances`, and so are the four tables that describe
+the edition: `classifications`, `pending_headings`, `book_identifiers` and `online_links`. So is
+the cover: its file is named `<instance id>.<ext>`, and every item shows it under its own id.
+`copy_group` is retired: a copy is an item of the same instance. The table of features
+holds now, because it says what each feature is about rather than where its columns sit; a row marked
+not yet built places a planned feature.
+
+**Two records, not FOLIO's three** (owner, 2026-09-05). What FOLIO keeps on a holdings record,
+call number, location and condition, lives on the item. A holdings layer earns its place when
+one institution has branches holding one title differently, and this is a two person archive.
+Do not reopen it per feature: the table says which layer each one is about.
+
+| Feature | Layer |
+|---|---|
+| The accession number and the existing number | item |
+| Spine and item labels: an item label carries the item's accession number, a spine the instance's class number under the sheet's scheme, read through the item (`routers/labels.py`) | item |
+| The circulation desk, loans, patron loans, loan rules and the retention of returned loans | item |
+| Loan statistics: `circulation_months` is keyed on the item's id and outlives it | item |
+| A scanning station: it adds items, and an ISBN it scans is recognised against instances | both |
+| A call number the library assigns, not yet built | item, standing in for holdings |
+| The class numbers and subject headings a call number is derived from | instance |
+| Identifiers, online links | instance |
+| MARC export | instance: one record each, each item the requester sees an `852` and `876` holding |
+| Reading status, progress, notes, quotes, highlights, file references | item |
+| OAI-PMH and SRU records, MARC `001` | item, by its id (below) |
+
+**Privacy stays on the item.** An instance has no `is_private` and no adder: it is visible to
+whoever sees one of its items, and `Shelf` joins it by construction, so `visible_to` reads the
+same columns it always did. A query over `instances` that does not go through `Shelf` is a
+disclosure, and the privacy guard covers that table and its children for that reason. Anyone
+who may write one item edits the shared description, and the edit reaches every sibling, one
+another member has since made private included. The one refusal is the other direction: an edit
+of the shared description from a private item goes through only when every item of the instance
+is private and was added by that member; otherwise it is refused, and that member edits only the
+item's own fields, or the description from a public item of their own (owner, 2026-11-23).
+Without it a private item's adder would publish their text on a public sibling, or show it to
+the member holding another private one. The four tables are part of the description: a heading
+picked, a pending set confirmed or discarded, an identifier or a link removed from such an item
+is refused the same way. A bulk door skips rather than refuses: an import matching such an item
+fills its own fields and writes none of its record's headings or links, and the identifier
+backfill leaves it out. A new Book or a new copy is never refused.
+
+**An instance never stands empty.** Destroying its last item destroys it in the same flush,
+and so does repointing it to another instance. Two session listeners in `models.py` are the
+door: one before every flush, which a purge, an empty trash, a merge and a repoint all pass,
+and one after a bulk DELETE on `books`. A Core write on a connection passes neither, so the
+restore sweeps itself. Whether an instance is still held is asked past every viewer, since
+another member's private item holding it must keep it.
+Trashing the last item leaves the instance, invisible, so a restore from the trash needs
+nothing. A record the library does not hold is an item with `ownership` UNKNOWN, as it always
+was.
+
+**Item ids are the public ids.** OAI identifiers, MARC `001`, public URLs and
+accession numbers all name items, and `books` keeps its id sequence. At the migration each
+instance takes the lowest id of the items it is built from, and the instance sequence starts
+above every book id then held. So a later move of a protocol to instances would keep the
+identifier of every single copy record that existed at the migration, and of none added after:
+a copy added later takes a Book id and no instance id, so the two sequences overlap. That is
+harmless: a cover file is keyed by an instance id and its URL by a Book id (owner, Q225), and
+neither is read as the other. The MARC export, one record per instance, writes in `001` the
+lowest id of the items the requester sees in it, never the instance's id: that could be another
+title's item id, or name a copy the requester cannot see. Each item's id is in its `876 $a`.
+
+**Drifted copies collapse to the widest audience's description.** Nothing stopped a member
+editing one copy and not its sibling, so a copy group becomes one instance by a fixed rule: a
+public row before a private one (owner, 2026-11-22), then within one audience a live row before
+a trashed one, since the public cannot see a trashed row (which binds only a public audience),
+then the oldest id. A gap is filled only from a row of the same or a wider audience, and within
+the winner's audience from a live row before a trashed one; every value that loses is kept as a private note on its own item, for
+that item's adder, or for the lowest id admin where the item has none (owner, 2026-11-23). The
+note is dropped only on a deployment with no admin. A group whose rows are all private, to several adders, splits instead into
+one instance per adder, each collapsed by the same rule, since those rows never share an
+audience (owner, 2026-11-23); a null adder counts as its own adder. So each winner is either
+public or has the one adder of every row in its group, and a gap is never filled from a row
+less visible than the winner. A split group's instances share its ISBN, which no index
+refuses: *Copies* says why. A backup taken before the split restores through the
+same rule: the restore calls the upgrade's own function over the archive's rows, so the two
+cannot drift. Only an archive the rule cannot read, one with books from both sides of the split
+or a book whose id, title, copy group or adder a backup could not have written, is refused,
+with nothing changed.
+
+**The ISBN moved by the same rule** (revision `e5d608a3183d`). Each instance takes the first
+ISBN of its winner's audience, its items ranked public, live, then oldest; an item whose own
+ISBN differs keeps it as a private note, for its adder or the lowest id admin. None was
+expected to differ, since a copy took the ISBN of the book it copied. A backup taken before
+that revision restores through its `move_isbn`, after the split's rule where the archive is
+older still, and a book row it cannot read is refused with nothing changed.
+
+**The four child tables moved by the same rule**, applied to a set rather than a value. Per
+instance, its items ranked public, live, then oldest, the rows of every item in the winner's
+audience are kept on the instance, the first in rank winning a repeat of the unique key: a union
+of rows one audience has already seen discloses nothing. A row of an item outside that audience,
+a private item of a public instance, does not reach the instance; where its key is not kept, it
+becomes a line of one private note on its item, for its adder or the lowest id admin. No ceiling
+is applied at the upgrade or the restore: the caps bind writers, and a dropped heading nothing
+regenerates is a loss with no note. A backup taken before that revision restores through the
+same function. **The ceilings count per instance**, so `database.hold_book_ceilings` locks the
+instance's row with the item's on Postgres: two copies each holding only their own row would
+both count seven and both add one.
+
+**A merge still says two rows were one object.** It merges the items, and when their instances
+differ the loser's other items become items of the keeper's instance, by a declared transfer
+set refused at import when short like `folding.TRANSFERS`; the emptied instance is swept. The
+folded instance takes its description by the collapse rule (owner, 2026-11-24): public before
+private, then live before trashed, then the keeper's, then the oldest. Live before trashed
+keeps one rule with the upgrade and decides nothing in a merge today, since both parties are
+read from the member's live shelf. The keeper's ranks before the oldest, so a merge of two
+public descriptions keeps the one the member chose. A gap fills only from a description of the
+winner's audience, and a private item whose description lost keeps its differing values as a
+private note, for its adder or the lowest id admin as at the upgrade. A merge of items all
+private keeps the upgrade's split, which is a reading of the collapse rule rather than its
+words: moving another adder's item would show that adder a description it never chose. So only
+the keeper's adder's items follow, a gap fills from the loser only where the keeper's
+description reaches nobody else, and another adder's item keeps its own instance. The ISBN
+is part of the description, so a private keeper takes a public loser's and keeps its own as
+a note, and a private loser's never fills a public keeper. The loser is deleted, and its
+ISBN is what a rescan recognises the book by, so it is kept as a private note on the keeper
+for the loser's adder, once for each instance that leaves. A merging member sees only their own
+private Books, so that adder is always the merger. The four child tables follow the same
+audience: a losing instance's rows reach the folded one only from the winner's audience, under
+the ceilings, and a row outside it is noted for the private copy that held it.
+
+**`stocktakes`.** One walk of one shelf location or one collection, by the member who started it, and only that member reads it or appends to it, because what it expected is computed under their shelf. Columns: `started_by_user_id` (cascades with the member), `location` (compared by equality with `books.location`), `collection_id` (a walk of a collection: its expected copies and its name are asked of `Shelving` for the starter on every read, so a collection made restricted later loses both at once; a deleted collection sets it null and keeps the frozen report), `at_station` (a joined station started it, so the report reads the shelf without the member's private copies), `started_at`, `closed_at` and `frozen_result`. Open, the report is derived on read from the sightings and the catalogue as it stands. Closing freezes it into `frozen_result` as JSON and deletes the sightings, so "this shelf was checked on this date and these were missing" stays true however the books move afterwards. A check constraint ties the two together: `closed_at` and `frozen_result` are both null or both set, so a closed stocktake never reads as open nor an open one as stale. A second names at most one shelf: `location` or `collection_id`, never both; a row naming neither is a walk of a collection since deleted. Rows outlive every release, so a field added to the frozen report takes a default.
+
+**`stocktake_sightings`.** One scan during an open stocktake. Columns: `stocktake_id` (cascades), `code` as scanned with the wedge's noise dropped from either end, `client_id`, `seen_at` and `by_search`, set where a walker chose the copy from a search rather than scanning it. A tick stores the copy's accession number as its code, numbering an owned copy that carried none first, the one write a stocktake makes to `books`. It holds the code and never a book id, so a merge, a purge or a restore needs no policy here and `folding.py` is untouched: the copies a code names are resolved on read. `client_id` is the device's own name for the scan and is unique within a stocktake, so a batch pushed twice adds nothing the second time. `seen_at` is when the device read it, which orders a batch pushed late among the rest.
 
 ## Collections
 
@@ -1060,9 +1959,11 @@ for libraries that never asked for the feature, and renaming a seeded string lat
 migration. So "in no collection" is an ordinary permanent state, like a null `format` or
 `lending`, and the API names it: `GET /api/books?unfiled=true`.
 
-**Never a privacy boundary.** Any member may create one, rename it, and file any book they
-can write to. Filing changes nothing about who can see the book: a book's visibility is
-decided by `visible_to()` alone, which is not given a collection to consult.
+**A privacy boundary only when marked `restricted`.** Any member may create one, rename it,
+and file any book they can write to on any collection but a restricted one. Filing changes
+nothing else about who can see the book: a book's visibility is decided by `visible_to()`
+alone, which reads the collection's mark and nothing else about it (*`restricted` is the one
+value that hides*, below).
 `Collection.created_by_user_id` is provenance: no query reads it except the archive, which
 selects every column of every table it takes and so reads this one while naming it nowhere,
 and no schema declares a field named for it. That is what keeps that true rather than merely
@@ -1072,9 +1973,9 @@ an instrument of its own.
 
 **A label is not library wide, and the count was never the only thing it could disclose.** A
 collection is named to a member when a book they can see is filed in it, when a book they can
-see in the trash is, or when no book at all is. The excluded case is the one that leaked: a shelf
-holding books none of which that member may see, whose name told them those books exist. Both
-the count and the row set apply the same question now; `backend/disclosure.py` is the one place
+see in the trash is, or when no book at all is. The excluded case is the one that would leak: a
+shelf holding books none of which that member may see, whose name tells them those books exist.
+Both the count and the row set apply the same question; `backend/disclosure.py` is the one place
 it is answered, for tags and custom fields as well, and `backend/shelving.py` asks it for the
 list, for the rename and for every write that files a book.
 
@@ -1088,6 +1989,50 @@ database rather than a loop in the handler, because a restore and a hand-edited 
 the table without passing through one, and a row pointing at a destroyed collection is a
 dangling foreign key. That makes `PRAGMA foreign_keys=ON` load bearing here.
 
+**`access` is how the library handles every copy filed there**: `open`, as every collection
+was, or `reserved`, for reference, display or closed stacks. Only an admin sets it, at
+`PUT /api/collections/{id}/access`; filing stays any member's, because reserved hides
+nothing and `visible_to()` does not read it. A copy in a reserved collection lends as a copy
+marked never lent does: refused once at a member's session with `not_lendable`, then lent
+with the acknowledgement. A station's desk refuses it outright with `reserved_at_a_station`,
+which no acknowledgement passes. The mark is read off the shelf at the moment of the loan,
+never copied onto the copy, so a copy filed there later follows it. `ck_collections_access`
+closes the value set, as `ck_books_ownership` does, so a stray value is refused rather than
+read as open.
+
+**`restricted` is the one value that hides**: a collection seen by admins only, the
+library's own private shelf. `visible_to()` and `in_trash_for()` read it as an arm beside
+`is_private`, with an admin test read live off `users`, and the public shelf reads it with
+no admin branch, so the public catalogue, availability, the Lectern, SRU, OAI and the digest
+channels never count or name a copy on it. The two arms never read each other: an admin's
+own private copy on a restricted shelf is still that admin's alone. Only an admin is told
+such a collection exists, so only an admin files a copy in or out; a member who creates a
+collection under a restricted one's name is answered 409 rather than given the row, which
+tells them a shelf they may not see holds that name. Deleting one, or opening it again, shows
+every copy on it that is not private to every member, and the confirmation before either says
+so. Its copies are never
+lent, by anybody (`code: restricted`), and marking a shelf restricted while a copy on it is
+out, or filing a lent copy onto one, is refused with a 409, since either would take the
+loan out of its borrower's and its lender's sight. The downgrade past the revision that
+added it refuses while any collection carries it.
+
+**`approval` hides nothing and gates the loan**: every member sees a copy on it, and an
+admin's own session lends it. A member's lend files a `loan_requests` row an admin approves,
+putting the copy aside for its borrower to collect, or declines, and a station's desk is
+refused with `approval_at_a_station`, since a station is a shared device. Only an admin
+files a copy into or out of one, and a member may not make a copy on it private. A copy
+already private when its collection was marked approval is lent as any copy, since no
+admin sees it (`lending.needs_approval`). The downgrade past the revision that added it
+refuses while any collection carries it.
+
+**`reading_room` hides nothing and lends for the day**: every copy on it is lent inside the
+building by any door, a station included, marked on the loan as `in_building` and due at
+the library's last closing that day in its time zone, else at 23:59 local (a closed day, no
+hours stored, a household, or a lend after closing; UTC with no zone chosen), and never
+before the lend. A typed due date is refused, and so is a renewal, and so is a digital loan
+of its file, which would leave the building. The downgrade past the revision that added it writes
+each such collection back as `reserved`, the nearest mark before it.
+
 **The name is unique case insensitively**, through `uq_collections_name_folded`, a unique
 index on the stored `name_folded`. "Ebooks" and "ebooks" as two shelves is a typo nothing
 downstream can tell apart.
@@ -1096,12 +2041,12 @@ downstream can tell apart.
 written on every ORM write of the name. `name` itself stays exactly what somebody typed,
 because that is what a picker shows.
 
-**It used to be a functional index on `lower(name)`, and that was ASCII only** (issue #77).
-SQLite folds the 26 ASCII letters and leaves every other letter alone, so `Ästhetik` and
-`ästhetik` were two shelves while `Fiction` and `fiction` were one. `COLLATE NOCASE` folds
-the same 26 letters: measured, `'Ästhetik' = 'ästhetik' COLLATE NOCASE` is 0. A Unicode
-aware `lower()` in SQLite needs the ICU extension, which this image does not build. So the
-fold moved to Python, where it is correct, and the copy that a stored column implies is
+**A functional index on `lower(name)` would be ASCII only** (issue #77). SQLite folds the
+26 ASCII letters and leaves every other letter alone, so `Ästhetik` and `ästhetik` would be
+two shelves while `Fiction` and `fiction` are one. `COLLATE NOCASE` folds the same 26
+letters: measured, `'Ästhetik' = 'ästhetik' COLLATE NOCASE` is 0. A Unicode aware `lower()`
+in SQLite needs the ICU extension, which this image does not build. So the fold is in
+Python, where it is correct, and the copy that a stored column implies is
 kept in step by having exactly one place that derives it. `backup.restore` is the one
 writer a validator cannot reach, because Core `insert()` never fires one, so `_parse_row`
 recomputes the value on the way in.
@@ -1109,19 +2054,19 @@ recomputes the value on the way in.
 ### With copies
 
 `collection_id` is **per row, so per copy**, exactly like `location`: the paperback and the
-epub of one title are two objects and belong on different shelves. A group therefore spans
+epub of one title are two objects and belong on different shelves. An instance therefore spans
 collections, and `POST /api/books/{id}/copies` does not inherit the field, unlike
 `is_private`, which it does. The difference is the test for any future per-copy field:
 privacy is inherited because getting it wrong discloses a book, and a collection is not
 because getting it wrong is visible and one press to correct.
 
-`copy_count` still counts the whole group across collections. It answers "how many do we
-own", not "how many are on this screen".
+`copy_count` still counts every item of the instance across collections. It answers "how
+many do we own", not "how many are on this screen".
 
-The unique ISBN index stays **table-wide** rather than gaining a collection scope. Scoping
-it would let "add this book to Ebooks too" create a second ungrouped row with the same ISBN,
-which is the exact state the constraint exists to refuse. Putting one title in two
-collections is a copy, made deliberately, with a token.
+The add door's ISBN refusal stays **table-wide** rather than gaining a collection scope.
+Scoping it would let "add this book to Ebooks too" create a second instance with the same
+ISBN, which is the exact state the refusal exists to prevent. Putting one title in two
+collections is a copy, made deliberately, with the copy button.
 
 ## Three axes, not one
 
@@ -1164,8 +2109,8 @@ scanned the barcode on its back cover.
 
 ## Cascades
 
-Deleting a book removes its `user_books`, `loans`, `access_requests`, `notes`, `book_tags`,
-`digital_references` and `custom_field_values` rows. Deleting a custom field definition removes its values, and
+Deleting a book removes its `user_books`, `loans`, `access_requests`, `loan_requests`, `pickups`, `notes`, `book_tags`,
+`digital_references`, `cover_images` and `custom_field_values` rows, and a purge removes the image files once it commits. Deleting an instance, which the sweep does with its last item, removes its `classifications`, `pending_headings`, `book_identifiers`, `online_links` and `holds` rows and, once it commits, its cover file. Deleting a custom field definition removes its values, and
 `custom_fields.remove` does that itself rather than trusting the cascade, for the reason
 `delete_tag` clears its association rows: SQLite enforces a foreign key only while
 `PRAGMA foreign_keys` is on, and a migration's connection does not have it. A member's `member_logins` and `readwise_books` rows cascade from `users`, the rule that a
@@ -1193,9 +2138,9 @@ and_(
 **Every query that returns or counts books applies it, and none of them says so.**
 `backend/shelf.py` owns the predicate: a caller asks `Shelf.seen_by(db, member_id)` and
 narrows what comes back, so visibility is a property of how the query was built rather
-than something each endpoint has to remember. It used to be retyped at each call site,
-and forgetting it in a new endpoint leaked other people's private books with nothing else
-in the stack to catch it.
+than something each endpoint has to remember. Retyped at each call site, it would be
+forgotten in some new endpoint, which would leak other people's private books with nothing
+else in the stack to catch it.
 
 **The trashed check rides along here on purpose.** Deleting a book stamps `deleted_at`
 rather than dropping the row, so an accidental delete can be undone. Hiding a trashed book
@@ -1216,14 +2161,14 @@ Three details worth keeping:
   looks more idiomatic and is completely wrong.
 - Fetching another user's private book returns **404, not 403**. A 403 would confirm that
   a book with that id exists, which is exactly what privacy is meant to withhold.
-- The ISBN uniqueness check in `_create_book` deliberately does **not** apply it. The
-  constraint is table-wide, so a clash with somebody else's private book is still a clash.
-  That also makes it the one query that sees trashed rows, which is why re-adding a book
-  the caller added, once it is in the trash, purges that row rather than reporting a
-  conflict about a book nobody can see. A trashed book another member added holding the
-  same ISBN stops the purge, the caller's own rows included: a public one answers 409
-  `in_trash`, and a private one, which is not in the caller's trash view, answers the 409
-  with no code.
+- The ISBN check in `_create_book` applies it too. Somebody else's private book holding
+  the ISBN is no clash: the caller gets their own Book, since a 409 would confirm the
+  hidden one exists (owner, Q222). The check also reads the caller's trash view, which is
+  why re-adding a book the caller added, once it is in the trash, purges that row rather
+  than reporting a conflict about a book they cannot see on the shelf. A trashed public
+  book another member added holding the same ISBN stops the purge, the caller's own rows
+  included, and answers 409 `in_trash`; another member's trashed private book is not in
+  the trash view and refuses nothing.
 
 **A custom field value obeys this rule without carrying a copy of it.** Every reader and
 writer in `custom_fields.py` takes `Book` objects rather than book ids, and a `Book` can only
@@ -1295,7 +2240,7 @@ when Readwise reports the highlight deleted; a KOReader sidecar carries no delet
 import never removes one. A member deletes their own by hand, and `deleted_highlights`
 keeps it deleted. A row moved to another Book by either source is private again.
 
-### A private book never leaves the instance
+### A private book never leaves the deployment
 
 **Never sent, not never shown**, and the difference is which side of the wire has to be
 trusted. "Never shown" is a rule every client has to carry, including clients written
@@ -1328,11 +2273,11 @@ source cannot see. What is still reachable, named rather than closed, is fabrica
 instance without calling it into being at all (`__new__` with `object.__setattr__`), which
 is not construction and which nobody arrives at by accident.
 
-**`marc.write` still takes a plain iterable of books, on purpose.** Its caller is a member
+**`marc.stream` takes plain records rather than an `Outbound`, on purpose.** Its caller is a member
 exporting their own shelf, which legitimately carries that member's own private books to
 the member who added them. Two serialisers with two types is the evidence the boundary is
 on the right axis: `Outbound` does not mean "serialised", it means "addressed to somebody
-this instance cannot name".
+this deployment cannot name".
 
 Five things enforce it, each seeing what the others cannot:
 
@@ -1434,13 +2379,12 @@ per-month statistic reads it under `user_id` and the history reads it under
 `(user_id, book_id)`, so the composite serves both, and a second index on an append-only
 table would be a write cost with no read behind it.
 
-**One ISBN per uncopied book** (migration `b1e7c94a2d05`). `uq_books_isbn_single_copy`, a
-partial unique index on `books(isbn) WHERE copy_group IS NULL`, which replaced the plain
-UNIQUE the column used to carry. `ix_books_isbn` survives it, rebuilt non-unique, because
-the scan flow still looks an ISBN up on every add: the index is the lookup, the partial one
-is the rule. `deleted_at` is deliberately **not** in the predicate. A trashed row keeps its
-claim on the ISBN, which is the trap `_create_book` frees the holders to resolve, and excluding
-trashed rows here would move that trap rather than remove it.
+**The ISBN lookup, and no ISBN rule** (migration `e5d608a3183d`). `ix_instances_isbn`, a
+plain index on `instances(isbn)`, because the scan flow looks an ISBN up on every add. It
+replaced `uq_books_isbn_single_copy`, the partial unique index on `books(isbn) WHERE
+copy_group IS NULL` that `b1e7c94a2d05` made, and `ix_books_isbn`: the rule is the add
+door's, as *Copies* says. A trashed row keeps its claim on the ISBN at the door, which is the
+trap `_create_book` frees the holders to resolve.
 
 **One file reference per location per book** (migration `b2e94f7c1a03`).
 `uq_digital_references_location`, a unique index on
@@ -1468,6 +2412,13 @@ every author request (it is one row per merge a library has made) and never sear
 **Lending willingness** (migration `d1a7f36b9c58`). `ix_books_lending`, for the same reason
 `ix_books_format` exists: "what could we lend the book club" is a filter over the whole
 catalogue, which is a browse action rather than a search.
+
+**The live shelf in instance order** (migration `ad3a0a53bd15`).
+`ix_books_deleted_at_instance_id`, on `books(deleted_at, instance_id)`, beside
+`ix_books_deleted_at`. SQLite keeps no statistics here and reads the live shelf through the
+`deleted_at` index, whose equal keys sit in id order, so a page in id order stops early and
+a page in instance order sorted the whole shelf, once per page of the MARCXML export. The
+second index serves that order; `models.Book` says what else was measured.
 
 `reading_progress.book_id` is indexed as well, for the reason in *Foreign keys* above
 rather than for any query: it is a child of a table whose rows get deleted, and purging a

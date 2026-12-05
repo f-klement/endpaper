@@ -496,8 +496,7 @@ export function namesTheGenerator(value: string): boolean {
  *
  * **Here because reading the namespace is a reference to it**, which the one
  * door rule refuses everywhere but this module. `tests/propertyBudget.test.ts`
- * pins the list by equality, so a version that adds a runner, a plugin or a
- * global reds once and somebody decides which side of the door it is on.
+ * checks that every name its door lists is still exported.
  */
 export function fastCheckExports(): string[] {
   const names = Object.keys(fastCheck);

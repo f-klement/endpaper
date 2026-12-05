@@ -499,7 +499,7 @@ class TestARunNeverDropsACoverItDidNotChoose:
         """What the `url != book.cover_url` guard in the run's own `record` buys.
 
         Not the `UPDATE`, which the unit of work elides for an equal value, measured
-        with a cursor listener. `Book._store_covers_over_https` **drops** a value it
+        with a cursor listener. `Instance._store_covers_over_https` **drops** a value it
         finds unrenderable, `backup.restore` writes this column through Core where
         `@validates` does not fire, and `covers.resolve_and_store` answers with
         `supplied` when the download fails. So an unrenderable stored cover comes
@@ -508,16 +508,17 @@ class TestARunNeverDropsACoverItDidNotChoose:
 
         The value is written here the way `restore` writes it, through Core.
         """
-        from models import Book
+        from models import Book, Instance
 
         book = make_book(admin["headers"], title="Restored")
         stored = "//cdn.example/x.jpg"
-        db.query(Book).filter(Book.id == book["id"]).update({"cover_url": stored})
+        instance = db.get(Book, book["id"]).instance_id
+        db.query(Instance).filter(Instance.id == instance).update({"cover_url": stored})
         db.commit()
         monkeypatch.setattr(
             covers,
             "resolve_and_store",
-            lambda book_id, isbn, supplied, budget=None: supplied,
+            lambda instance_id, isbn, supplied, budget=None: supplied,
         )
 
         body = client.post("/api/books/covers/backfill", headers=admin["headers"]).json()

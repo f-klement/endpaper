@@ -1,11 +1,11 @@
 import { Link } from "react-router-dom";
 
-import type { PublicBookOut } from "../../../api/generated/model";
+import type { LibraryBookOut } from "../../../api/generated/model";
 import { useTranslation } from "../../../i18n";
 import CoverImage from "../../components/CoverImage";
 
 interface PublicBookCardProps {
-  book: PublicBookOut;
+  book: LibraryBookOut;
 }
 
 /**

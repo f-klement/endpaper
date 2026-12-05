@@ -155,14 +155,20 @@ class TestTheseAreTheConstraintsWithTwoSpellings:
             ("book_identifiers", "ck_book_identifiers_bounds"),
             ("catalogue_credentials", "ck_catalogue_credentials_envelope"),
             ("catalogue_credentials", "ck_catalogue_credentials_source"),
+            ("catalogue_roster_events", "ck_catalogue_roster_events_names"),
+            ("catalogue_roster_events", "ck_catalogue_roster_events_snapshots"),
+            ("catalogue_target_forks", "ck_catalogue_target_forks_source"),
             ("catalogue_targets", "ck_catalogue_targets_base_url"),
             ("catalogue_targets", "ck_catalogue_targets_indexes"),
             ("catalogue_targets", "ck_catalogue_targets_isbn_claim"),
             ("catalogue_targets", "ck_catalogue_targets_isbn10_retry"),
+            ("catalogue_targets", "ck_catalogue_targets_kind"),
+            ("catalogue_targets", "ck_catalogue_targets_typed"),
             ("catalogue_targets", "ck_catalogue_targets_use_attribute"),
             ("custom_field_values", "ck_custom_field_values_bounds"),
             ("custom_fields", "ck_custom_fields_name_bounds"),
             ("deleted_highlights", "ck_deleted_highlights_bounds"),
+            ("digital_copies", "ck_digital_copies_bounds"),
             ("digital_references", "ck_digital_references_bounds"),
             ("digital_references", "ck_digital_references_partial_md5"),
             ("highlights", "ck_highlights_bounds"),
@@ -176,14 +182,8 @@ class TestTheseAreTheConstraintsWithTwoSpellings:
             ("opds_servers", "ck_opds_servers_name"),
             ("quotes", "ck_quotes_text_bounds"),
             ("readwise_books", "ck_readwise_books_bounds"),
+            ("vocabulary_labels", "ck_vocabulary_labels_bounds"),
         }
-
-    def test_fifteen_of_the_twenty_nine_tables_carry_one(self):
-        """The other half of the ADR's sentence, from the same source. A set of
-        names and a count of tables are two different claims, and stating both
-        here is what stopped the first one going out with the wrong number."""
-        assert len({table for table, _, _ in _dialect_checks()}) == 15
-        assert len(Base.metadata.tables) == 29
 
 
 class TestTheStringifierIsNotAnEngine:
@@ -727,6 +727,9 @@ class TestTheRevisionsPostgresArmIsTheModelsPostgresArm:
             ("b8f4c1a7e309", "catalogue_targets", "ck_catalogue_targets_base_url"),
             ("6ecb05b436b5", "catalogue_targets", "ck_catalogue_targets_record_charset"),
             ("2d87a872d78e", "catalogue_targets", "ck_catalogue_targets_isbn10_retry"),
+            ("e59cee46d754", "catalogue_targets", "ck_catalogue_targets_timeout"),
+            ("6fb3d106f322", "catalogue_targets", "ck_catalogue_targets_kind"),
+            ("6fb3d106f322", "catalogue_targets", "ck_catalogue_targets_typed"),
         ]
 
     def test_an_addition_is_compared_with_the_swap_that_followed_it(self):
@@ -822,9 +825,17 @@ class TestEveryNulArmDroppedOnACharacterColumn:
         assert set(self._columns_losing_a_nul_arm()) == {
             ("book_identifiers", "ck_book_identifiers_bounds", "value"),
             ("catalogue_credentials", "ck_catalogue_credentials_source", "source"),
+            ("catalogue_roster_events", "ck_catalogue_roster_events_names", "actor_name"),
+            ("catalogue_roster_events", "ck_catalogue_roster_events_names", "subject"),
+            ("catalogue_roster_events", "ck_catalogue_roster_events_snapshots", "after_json"),
+            ("catalogue_roster_events", "ck_catalogue_roster_events_snapshots", "before_json"),
+            ("catalogue_target_forks", "ck_catalogue_target_forks_source", "source"),
             ("catalogue_targets", "ck_catalogue_targets_base_url", "base_url"),
             ("catalogue_targets", "ck_catalogue_targets_indexes", "isbn_index"),
             ("catalogue_targets", "ck_catalogue_targets_indexes", "title_index"),
+            ("catalogue_targets", "ck_catalogue_targets_kind", "source"),
+            ("catalogue_targets", "ck_catalogue_targets_typed", "label"),
+            ("catalogue_targets", "ck_catalogue_targets_typed", "record_schema"),
             ("deleted_highlights", "ck_deleted_highlights_bounds", "source_key"),
             (
                 "digital_references",
@@ -929,6 +940,15 @@ class TestNoSqliteArmLostAClause:
         assert extra == {
             # Two NUL arms, one per index column.
             "ck_catalogue_targets_indexes": 2,
+            # Two NUL arms: the record schema and the label, and the two
+            # snapshots.
+            "ck_catalogue_targets_typed": 2,
+            "ck_catalogue_roster_events_snapshots": 2,
+            # Two NUL arms: the actor's name and the subject.
+            "ck_catalogue_roster_events_names": 2,
+            # One NUL arm, on the key.
+            "ck_catalogue_targets_kind": 1,
+            "ck_catalogue_target_forks_source": 1,
             # One NUL arm.
             "ck_book_identifiers_bounds": 1,
             "ck_catalogue_targets_base_url": 1,

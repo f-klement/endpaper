@@ -8,8 +8,8 @@
 type StorageMethod = "getItem" | "setItem" | "removeItem";
 
 /**
- * Run `body` with `localStorage.<method>` throwing, and put the method back
- * once `body` has finished.
+ * Run `body` with `<storage>.<method>` throwing, `localStorage` unless another
+ * storage is named, and put the method back once `body` has finished.
  *
  * **On the instance, never on `Storage.prototype`.** happy-dom binds its own
  * copy of each storage method onto the instance the first time the method is
@@ -27,10 +27,11 @@ type StorageMethod = "getItem" | "setItem" | "removeItem";
 export function whileStorageRefuses<T>(
   method: StorageMethod,
   body: () => T,
+  storage: Storage = localStorage,
 ): T {
-  const original = localStorage[method];
+  const original = storage[method];
   const install = (value: unknown): void => {
-    Object.defineProperty(localStorage, method, {
+    Object.defineProperty(storage, method, {
       configurable: true,
       writable: true,
       value,

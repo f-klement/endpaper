@@ -35,11 +35,13 @@ from pydantic import ValidationError
 from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
+import logs
 from catalogue import Heading
 from database import hold_book_ceilings
 from enums import ClassificationScheme, HeadingKind
+from errors import MetAnotherChange
 from logvalues import clipped
-from models import Book, Classification
+from models import Book, Classification, filing_rules
 from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK, ClassificationIn
 
 logger = logging.getLogger("endpaper.classifications")
@@ -69,9 +71,10 @@ logger = logging.getLogger("endpaper.classifications")
 #: still a keeping rule rather than a display one, since nothing draws them
 #: in this order, but it is no longer invisible when it drops one.
 #:
-#: A scheme missing from here sorts last rather than raising, so adding one to
-#: `ClassificationScheme` cannot break the ceiling by forgetting this.
-SCHEME_ORDER: Final[dict[ClassificationScheme, int]] = {
+#: A scheme missing from here sorts last rather than raising, which is every
+#: scheme a library defined: no reader produces one, so only a member's own
+#: post carries it, and the four a catalogue supplies keep their order.
+SCHEME_ORDER: Final[dict[str, int]] = {
     ClassificationScheme.DDC: 0,
     ClassificationScheme.LCC: 1,
     ClassificationScheme.GND: 2,
@@ -116,8 +119,8 @@ def kind_of(kind: HeadingKind | None) -> HeadingKind:
 
     **Narrow rather than tolerant, and the first version was tolerant for a
     reason that turned out to be false.** It took `object` and degraded, citing
-    `filing.sort_key_for` and the archive `backup.restore` inserts through Core.
-    That analogy does not hold: `sort_key_for` **is** called on the restore
+    `filing.sort_key_under` and the archive `backup.restore` inserts through Core.
+    That analogy does not hold: `sort_key_under` **is** called on the restore
     value, at `backup._parse_row`, and this is not called on a column value
     anywhere. What guards the column is `ck_classifications_kind`, which is the
     strong side of the split `tests/test_house_rules.py` holds, so the tolerance
@@ -147,18 +150,16 @@ def bounded_headings(entries: Iterable[Heading]) -> list[ClassificationIn]:
     field is the first thing a full book should lose, and before this it was
     kept ahead of a Library of Congress subject heading because its number
     happened to be a GND one. A parser can only order the record in front of it,
-    and by the time a list reaches here a merge has concatenated up to fifteen
-    catalogues, which is every catalogue whose reader builds a `Heading`: the
+    and by the time a list reaches here a merge has concatenated the headings of
+    every catalogue whose reader builds a `Heading`: the
     leading source's subject headings sit in front of the second catalogue's
     Dewey number and the Library of Congress's call number, which are then the
     first things dropped. Ordering here is what makes "the Dewey number
     survives" true of a book rather than of a record.
 
-    **Catalogues rather than sources, because a catalogue is not the only
-    thing that builds one.** `marc._record` builds headings out of an uploaded
-    file and `evidence.confirm_file_headings` hands them to this function, so a claim
-    about every *source* was false by one. The count itself is derived rather
-    than restated, by `tests/test_classifications.py`.
+    **A catalogue is not the only thing that builds one.** `marc._record` builds
+    headings out of an uploaded file and `evidence.confirm_file_headings` hands
+    them to this function.
     """
     headings: list[ClassificationIn] = []
     for entry in entries:
@@ -172,7 +173,11 @@ def bounded_headings(entries: Iterable[Heading]) -> list[ClassificationIn]:
                 )
             )
         except ValidationError:
-            logger.info("Discarded an unusable classification: %s", clipped(entry))
+            logger.info(
+                "Discarded an unusable classification: %s",
+                clipped(entry),
+                extra=logs.event("classification.discarded", reason="unusable"),
+            )
     # Stable, so within one kind and scheme the catalogues keep the order they
     # answered in and the leading source still wins.
     headings.sort(
@@ -184,20 +189,19 @@ def bounded_headings(entries: Iterable[Heading]) -> list[ClassificationIn]:
     return headings[:MAX_CLASSIFICATIONS_PER_BOOK]
 
 
-def _key(scheme: str, number: str) -> tuple[ClassificationScheme, str]:
-    """The pair the unique index is on, with the scheme coerced through the enum.
+def _key(scheme: str, number: str) -> tuple[str, str]:
+    """The pair the unique index is on, with the scheme as the plain code.
 
-    A stored row's `scheme` comes back from a plain VARCHAR as a `str` and the
-    payload's is a `ClassificationScheme`, so comparing them raw works only for
-    as long as that is a `StrEnum`; coercing removes the dependency instead of
-    commenting on it.
+    A heading from a reader carries a `ClassificationScheme`, and a stored row
+    or a member's post carries a `str`. `str()` makes the three one type, so
+    the comparison does not rest on the enum being a `StrEnum`.
     """
-    return ClassificationScheme(scheme), number
+    return str(scheme), number
 
 
 def _headings_to_add(
     stored: Sequence[Classification], headings: Sequence[ClassificationIn]
-) -> dict[tuple[ClassificationScheme, str], ClassificationIn]:
+) -> dict[tuple[str, str], ClassificationIn]:
     """The headings `add_headings` inserts into `stored` as loaded, by `_key`.
 
     **The one place that says whether a row is added**: the check before the
@@ -209,7 +213,7 @@ def _headings_to_add(
     """
     held = {_key(entry.scheme, entry.number) for entry in stored}
     room = MAX_CLASSIFICATIONS_PER_BOOK - len(stored)
-    adds: dict[tuple[ClassificationScheme, str], ClassificationIn] = {}
+    adds: dict[tuple[str, str], ClassificationIn] = {}
     for heading in headings:
         if len(adds) >= room:
             break
@@ -239,7 +243,7 @@ def add_headings(book: Book, headings: Sequence[ClassificationIn], db: Session) 
     may happen more than once. A writer that replaced the set would churn the
     table on every selection, and one that appended blindly would deposit a
     second copy of every heading.
-    `uq_classifications_book_scheme_number` refuses the second copy at the
+    `uq_classifications_instance_scheme_number` refuses the second copy at the
     database, and this refuses it before the flush, where there is still a
     request to answer.
 
@@ -285,6 +289,7 @@ def add_headings(book: Book, headings: Sequence[ClassificationIn], db: Session) 
     makes this call add less, and every insert below follows the lock and the
     re-read. Filling in a caption or a kind adds no row.
     """
+    headings = _quoting_a_scheme(headings, db)
     if not headings:
         return []
     _hold_if_adding(book, headings, db)
@@ -305,10 +310,13 @@ def add_headings(book: Book, headings: Sequence[ClassificationIn], db: Session) 
                 book.id,
                 len(existing),
                 heading.number,
+                extra=logs.event(
+                    "classification.dropped", book_id=book.id, count=len(existing), reason="limit"
+                ),
             )
             continue
         row = Classification(
-            book=book,
+            instance=book.instance,
             scheme=new.scheme,
             number=new.number,
             label=new.label,
@@ -320,6 +328,41 @@ def add_headings(book: Book, headings: Sequence[ClassificationIn], db: Session) 
     return changed
 
 
+def _quoting_a_scheme(headings: Sequence[ClassificationIn], db: Session) -> Sequence[ClassificationIn]:
+    """`headings` less any whose scheme has no row, each dropped with a log line.
+
+    **Dropped rather than refused** on the paths that reach here with one, a
+    MARC upload and a catalogue lookup, by `bounded_headings`' rule: a record
+    is a third party's, and one heading under a scheme nobody defined should
+    not fail the whole book, which `fk_classifications_scheme` would do at the
+    flush as a 500. A member's own post is refused before this, with a 422
+    naming the field (`routers.books._refuse_unknown_schemes`).
+    """
+    unknown = set(unknown_schemes(headings, db))
+    for index in sorted(unknown):
+        logger.info(
+            "Discarded a classification under a scheme with no row: %s",
+            clipped(headings[index].scheme),
+            extra=logs.event("classification.discarded", reason="unknown_scheme"),
+        )
+    return (
+        [heading for index, heading in enumerate(headings) if index not in unknown] if unknown else headings
+    )
+
+
+def unknown_schemes(headings: Sequence[ClassificationIn], db: Session) -> list[int]:
+    """The positions in `headings` of each heading whose scheme has no row.
+
+    The table is read only where a heading names a scheme outside
+    `ClassificationScheme`, whose rows cannot be deleted, so a catalogue's
+    headings cost no statement here.
+    """
+    if all(heading.scheme in ClassificationScheme for heading in headings):
+        return []
+    known = filing_rules(db)
+    return [index for index, heading in enumerate(headings) if heading.scheme not in known]
+
+
 def _hold_if_adding(book: Book, headings: Sequence[ClassificationIn], db: Session) -> None:
     """Take `add_headings`' lock and re-read the stored headings, where this
     call would add a row to a Book already in the database.
@@ -327,9 +370,14 @@ def _hold_if_adding(book: Book, headings: Sequence[ClassificationIn], db: Sessio
     The two conditions and why each is there are `add_headings`' last two
     paragraphs."""
     if inspect(book).persistent and _headings_to_add(book.classifications, headings):
-        hold_book_ceilings(db, book.id)
+        if not hold_book_ceilings(db, book.id):
+            raise MetAnotherChange
         db.flush()
-        db.refresh(book, ["classifications"])
+        # The instance too: a merge that committed while this waited may have
+        # moved the Book onto the keeper's and swept the old one, and a row
+        # added to the old one is refused by its foreign key as a 500.
+        db.refresh(book, ["instance_id", "instance"])
+        db.refresh(book.instance, ["classifications"])
 
 
 def _fill_in(stored: Classification, heading: ClassificationIn) -> bool:

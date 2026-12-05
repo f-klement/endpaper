@@ -2,7 +2,14 @@ import { useState } from "react";
 
 import { Button, EmptyState, ErrorState } from "../../components";
 import { useTranslation } from "../../i18n";
-import { Page, PageCount, PageHeader, SearchBar } from "../components";
+import {
+  CatalogueFilters,
+  NO_CATALOGUE_FILTERS,
+  Page,
+  PageCount,
+  PageHeader,
+  SearchBar,
+} from "../components";
 import PublicBookCard from "./components/PublicBookCard";
 import PublicShell from "./components/PublicShell";
 import { usePublicCatalogue, type UsePublicCatalogueResult } from "./hooks";
@@ -35,7 +42,8 @@ import { usePublicCatalogue, type UsePublicCatalogueResult } from "./hooks";
 export default function PublicCataloguePage() {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
-  const catalogue = usePublicCatalogue(query);
+  const [filters, setFilters] = useState(NO_CATALOGUE_FILTERS);
+  const catalogue = usePublicCatalogue(query, filters);
 
   if (catalogue.isClosed) {
     return (
@@ -72,9 +80,18 @@ export default function PublicCataloguePage() {
           />
         </div>
 
+        <CatalogueFilters
+          value={filters}
+          onChange={setFilters}
+          books={catalogue.books}
+        />
+
         <ResultCount catalogue={catalogue} />
 
-        <Results catalogue={catalogue} query={query} />
+        <Results
+          catalogue={catalogue}
+          narrowed={query !== "" || filters !== NO_CATALOGUE_FILTERS}
+        />
       </Page>
     </PublicShell>
   );
@@ -107,10 +124,11 @@ function ResultCount({ catalogue }: { catalogue: UsePublicCatalogueResult }) {
 /** The error, the empty answer, or the list with its load more control. */
 function Results({
   catalogue,
-  query,
+  narrowed,
 }: {
   catalogue: UsePublicCatalogueResult;
-  query: string;
+  /** Whether a search or a filter is in force, so an empty list is not an empty catalogue. */
+  narrowed: boolean;
 }) {
   const { t } = useTranslation();
   if (catalogue.error && !catalogue.isClosed) {
@@ -121,7 +139,7 @@ function Results({
       <EmptyState
         icon="search"
         title={t("public.noResults")}
-        hint={query ? t("public.noResultsHint") : t("public.emptyHint")}
+        hint={narrowed ? t("public.noResultsHint") : t("public.emptyHint")}
       />
     );
   }

@@ -4,7 +4,9 @@ import { Link } from "react-router-dom";
 import { OwnershipStatus } from "../../api/generated/model";
 import { Button, EmptyState, ErrorState } from "../../components";
 import { Page, PageCount, PageHeader, SearchBar } from "../components";
+import LabelDialog from "../components/LabelDialog";
 import { useTranslation } from "../../i18n";
+import { fileableCollections } from "../../lib/fileableCollections";
 import BookFilters from "./components/BookFilters";
 import BookGrid from "./components/BookGrid";
 import BookList from "./components/BookList";
@@ -15,6 +17,7 @@ import OverdueBanner from "./components/OverdueBanner";
 import SavedSearches from "./components/SavedSearches";
 import SelectionBar from "./components/SelectionBar";
 import UnconfirmedBanner from "./components/UnconfirmedBanner";
+import VocabularyOfferBanner from "./components/VocabularyOfferBanner";
 import {
   useBookSelection,
   useBrokenSenders,
@@ -24,6 +27,7 @@ import {
   useViewChoice,
   useMyOverdue,
   useUnconfirmedCount,
+  useVocabularyOffer,
 } from "./hooks";
 import { hasActiveFilters, isWishlist } from "./types";
 
@@ -34,7 +38,12 @@ import { hasActiveFilters, isWishlist } from "./types";
  * and each child below receives plain values and callbacks. That is what keeps
  * the components reusable and testable without a query client.
  */
-export default function Home() {
+export default function Home({
+  isAdmin,
+}: {
+  /** Whether the reader is an admin, who alone files into a marked collection. */
+  isAdmin: boolean;
+}) {
   const { t } = useTranslation();
   const library = useLibrary();
   // The three choices this browser remembers, each behind one name. They are
@@ -45,9 +54,14 @@ export default function Home() {
   const columns = useColumnChoice();
   const saved = useSavedSearches(library.filters);
   const selection = useBookSelection();
+  // Whether the dialog is open and for which ids, as one value. The ids are
+  // the selection as it opened, and stay equal to it: the dialog changes no
+  // selection and the page behind it is inert while it is up.
+  const [labelling, setLabelling] = useState<number[] | null>(null);
   const unconfirmed = useUnconfirmedCount();
   const overdue = useMyOverdue();
   const brokenSenders = useBrokenSenders();
+  const vocabularyOffer = useVocabularyOffer();
   const [showTagPanel, setShowTagPanel] = useState(false);
   // Its own flag rather than one "which panel is open" value, so opening the
   // classification panel does not close the tag panel: the two narrow the same
@@ -90,19 +104,25 @@ export default function Home() {
       />
 
       {/* Hidden while selecting: the reader is already doing the thing the
-          banner would be asking them to do. All three, for the same reason.
+          banner would be asking them to do. All four, for the same reason.
 
           Overdue first: a book somebody else is holding past its date is the
-          one of the three with a person waiting at the other end. The broken
+          one of the four with a person waiting at the other end. The broken
           channel is next because it is about the app rather than the shelf,
-          and the unconfirmed nudge is last because its books are not going
-          anywhere. Each renders nothing when its own count is zero, so the
-          usual library page still has none of them. */}
+          then the unconfirmed nudge, whose books are not going anywhere. The
+          vocabulary offer is last: nothing is wrong without a copy, and a
+          lookup asks the source live meanwhile. Each renders nothing when it
+          has nothing to say, so the usual library page still has none of them. */}
       {!selection.isSelecting && (
         <>
           <OverdueBanner count={overdue} />
           <ChannelAlertBanner senders={brokenSenders} />
           <UnconfirmedBanner count={unconfirmed} onReview={reviewUnconfirmed} />
+          <VocabularyOfferBanner
+            offer={vocabularyOffer.offer}
+            onDismiss={vocabularyOffer.dismiss}
+            isDismissing={vocabularyOffer.isDismissing}
+          />
         </>
       )}
 
@@ -119,6 +139,7 @@ export default function Home() {
           setShowClassificationPanel((open) => !open)
         }
         onFilterChange={library.update}
+        offersOrigin={library.offersOrigin}
         locations={library.locations}
         collections={library.collections}
         view={view}
@@ -148,9 +169,10 @@ export default function Home() {
           selectedCount={selection.selectedIds.length}
           isApplying={selection.isApplying}
           result={selection.result}
+          resultOf={selection.resultOf}
           error={selection.error}
           tags={library.tags}
-          collections={library.collections}
+          collections={fileableCollections(library.collections, isAdmin)}
           // Only the books actually loaded into the grid. "Select all" cannot
           // honestly mean rows the reader has not paged in yet.
           onSelectAll={() =>
@@ -159,9 +181,11 @@ export default function Home() {
           onClear={selection.clear}
           onApply={selection.apply}
           onRun={selection.run}
+          onPrintLabels={() => setLabelling(selection.selectedIds)}
           onDone={selection.stop}
         />
       )}
+      <LabelPrinting bookIds={labelling} onClose={() => setLabelling(null)} />
     </Page>
   );
 }
@@ -307,4 +331,16 @@ function LibraryShelf({
       onLoadMore={library.loadMore}
     />
   );
+}
+
+/** The print dialog, while it has copies to print. */
+function LabelPrinting({
+  bookIds,
+  onClose,
+}: {
+  bookIds: number[] | null;
+  onClose: () => void;
+}) {
+  if (bookIds === null) return null;
+  return <LabelDialog bookIds={bookIds} onClose={onClose} />;
 }

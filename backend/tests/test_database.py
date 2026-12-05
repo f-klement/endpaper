@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import threading
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Final
+from typing import Final, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -23,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.x509.oid import NameOID
 from sqlalchemy import event, exc, inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 import database
@@ -31,6 +33,7 @@ from tests.corpus import BACKEND, application_modules
 
 TREE_GUARDS = {
     "TestEveryEngineHidesItsParameters": ("application_modules",),
+    "TestEveryRowLockIsSpelledInDatabase": ("application_modules",),
 }
 
 #: A Postgres URL of the one spelling this project supports, for the arms that
@@ -216,6 +219,32 @@ class TestEveryEngineHidesItsParameters:
         assert files >= {"database.py", "scripts/postgres_database.py", "migrations/env.py"}
 
 
+class TestEveryRowLockIsSpelledInDatabase:
+    """`database.hold_book_ceilings` states the one lock order: every instance
+    first, then the items, each in ascending id. Its takers live in database.py,
+    so a lock spelled anywhere else is a path choosing its own order, and two
+    such paths deadlock. **An UPDATE or DELETE locks without spelling it**, which
+    this cannot see; `harvest._before_flush` holds for the unit of work."""
+
+    def test_no_module_but_database_spells_a_row_lock(self):
+        spelled = sorted(
+            f"{path.relative_to(BACKEND)}:{line}"
+            for path in application_modules()
+            if path.name != "database.py"
+            for line, source in enumerate(path.read_text().splitlines(), start=1)
+            if _ROW_LOCK.search(source)
+        )
+        assert spelled == [], f"a row lock outside database.py: {spelled}"
+
+    def test_the_search_sees_the_locks_database_takes(self):
+        """Anti vacuity: a pattern matching nothing would pass the rule above."""
+        assert len(_ROW_LOCK.findall((BACKEND / "database.py").read_text())) >= 3
+
+
+#: Every way to ask for a row lock: in SQL text, or through SQLAlchemy.
+_ROW_LOCK: Final = re.compile(r"FOR (NO KEY )?UPDATE|FOR (KEY )?SHARE|with_for_update")
+
+
 class TestSqlitePragmas:
     """Every one of these is off or too short by default in SQLite. Marked one
     by one rather than as a class, because the dangling reference arm reads no
@@ -251,6 +280,20 @@ class TestSqlitePragmas:
     @pytest.mark.sqlite_only(reason="reads SQLite's pragmas")
     def test_a_busy_database_waits_rather_than_erroring(self, pragma):
         assert pragma("busy_timeout") == 5000
+
+    @pytest.mark.sqlite_only(reason="reads SQLite's pragmas")
+    def test_deleted_content_is_zeroed_whatever_the_build_default(self):
+        """Off, an erased patron stays in the file's free space. Read off a
+        connection switched off first, because the suite's SQLite, like the
+        image's, is built with it on, and a read of the pool would pass with
+        the setting deleted. `test_patrons.py` reads the file for the name."""
+        raw = sqlite3.connect(":memory:")
+        try:
+            raw.execute("PRAGMA secure_delete=OFF")
+            database._sqlite_pragmas(raw, None)
+            assert raw.execute("PRAGMA secure_delete").fetchone() == (1,)
+        finally:
+            raw.close()
 
 
 class TestForeignKeyIndexes:
@@ -333,63 +376,36 @@ class TestSynchronousIsWhitelisted:
         assert database._synchronous() == "FULL"
 
 
-def _the_queue_pool() -> QueuePool:
-    """The engine's pool, narrowed to the class whose defaults the figures are about.
+class TestThePoolHoldsTheCapacityTheAvailabilityArgumentsName:
+    """`metadata._HARDER_AT_ONCE` and the backfill's slots and deadline argue from
+    how many connections the pool admits before a caller waits.
 
-    **The narrowing is what makes the private reads type check**, and it is also the
-    premise of both arms: `size`, `_max_overflow` and `_timeout` are `QueuePool`'s,
-    and neither figure is a statement about a pool that does not queue. Narrowing
-    rather than casting is the honest assertion, because this file's own argument for
-    asserting the capacity instead of setting it is that `pool_size` is a `TypeError`
-    on a pool that does not queue: a URL producing one makes these figures meaningless
-    rather than wrong, and that is worth failing on by name once.
-    """
-    pool = database.engine.pool
-    assert isinstance(pool, QueuePool), (
-        f"the engine's pool is a {type(pool).__name__}, which has neither of the "
-        "defaults the two arms below are about"
-    )
-    return pool
-
-
-class TestThePoolsCapacityIsTheFigureTwoArgumentsRestOn:
-    """The pool admits fifteen connections, and three comments argue from that.
-
-    **Nothing in this repository sets it.** `create_engine` is called with no
-    `pool_size` and no `max_overflow`, so the fifteen is `QueuePool`'s own default
-    of five plus ten. A SQLAlchemy release can move a number that three pieces of
-    reasoning stand on without touching a line of this tree beyond the pin.
-
-    **What rests on it.** `metadata._HARDER_AT_ONCE` refuses to let anything wait
-    on its semaphore, because a waiter holds one of these for as long as it waits.
-    `routers/books.py`'s backfill deadline is derived from how many of them one
-    member may hold. Both are arguments about availability, so a silent change is
-    the kind nobody notices until a pool is empty.
-
-    **Asserted rather than set**, because the engine is built from a URL that is
-    not always file backed and `pool_size` is a `TypeError` on a pool class that
-    does not queue. So this is the instrument: it fails on the bump rather than
-    after it, and it names the comments to correct.
-
-    The overflow has no public accessor, which is why it is read privately here.
+    **Measured by filling the pool, not by reading its arguments back**: a
+    capacity larger than the figure lets the next caller in at once, and a smaller
+    one blocks the filling loop until `pool_timeout` raises. Either goes red.
     """
 
-    def test_the_pool_admits_fifteen(self) -> None:
-        pool = _the_queue_pool()
+    def test_a_caller_past_the_capacity_waits_until_a_connection_comes_back(self):
+        pool = database.engine.pool
+        assert isinstance(pool, QueuePool), f"the engine's pool is a {type(pool).__name__}, not a queue"
+        capacity = database.POOL_SIZE + database.POOL_OVERFLOW
+        held = [pool.connect() for _ in range(capacity - pool.checkedout())]
+        served = threading.Event()
 
-        assert pool.size() + pool._max_overflow == 15, (
-            "the pool's capacity moved. Three comments argue from fifteen: "
-            "`metadata._HARDER_AT_ONCE`, and the backfill's deadline and slot "
-            "comments in `routers/books.py`. Correct them, or set the size "
-            "explicitly here and say why this number"
-        )
+        def one_more() -> None:
+            pool.connect().close()
+            served.set()
 
-    def test_a_waiter_gives_up_rather_than_waiting_for_ever(self) -> None:
-        """The other default the availability arguments rest on."""
-        assert _the_queue_pool()._timeout == 30.0, (
-            "`pool_timeout` moved, which changes how long a request parked on an "
-            "exhausted pool holds its worker"
-        )
+        waiter = threading.Thread(target=one_more, daemon=True)
+        try:
+            waiter.start()
+            assert not served.wait(0.2), "the pool admitted a caller past its capacity"
+            held.pop().close()
+            assert served.wait(5), "a returned connection did not reach the waiting caller"
+        finally:
+            for connection in held:
+                connection.close()
+            waiter.join(5)
 
 
 class TestEveryTlsModeIsTheContextItsNamePromises:
@@ -544,6 +560,80 @@ class TestTheDefaultChangesNoDeploymentsBehaviour:
     def test_a_sqlite_url_is_untouched(self) -> None:
         """The primary target opens no socket, so none of this reaches it."""
         assert database._connect_args("sqlite:///./data/library.db", "", "") == {"check_same_thread": False}
+
+
+class TestAPostgresUrlNamingAnotherDriverIsRefused:
+    """Every Postgres spelling but pg8000 stops startup naming the one that works.
+
+    The pg8000 spelling passing is the rest of this file: every TLS arm builds
+    connect arguments from `_PG_URL`.
+    """
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "postgresql://endpaper:secret@db.invalid:5432/endpaper",
+            "postgres://endpaper:secret@db.invalid:5432/endpaper",
+            "postgresql+psycopg2://endpaper:secret@db.invalid:5432/endpaper",
+        ],
+    )
+    def test_the_refusal_names_the_working_scheme_and_not_the_password(self, url: str) -> None:
+        with pytest.raises(RuntimeError, match=r"postgresql\+pg8000://") as refused:
+            database._connect_args(url, "", "")
+
+        assert "secret" not in str(refused.value)
+
+    def test_the_refusal_wins_over_a_tls_setting_beside_it(self) -> None:
+        """The TLS refusal would say the URL is wrong without saying how."""
+        with pytest.raises(RuntimeError, match="carries only pg8000"):
+            database._connect_args("postgresql://u:p@db.invalid/endpaper", "require", "")
+
+    def test_startup_says_so_before_sqlalchemy_asks_for_psycopg(self, tmp_path: Path) -> None:
+        """Through a real import, because the order is the whole fix.
+
+        A refusal placed after `create_engine` never runs: the engine imports
+        psycopg first, the child's `except RuntimeError` does not catch the
+        `ModuleNotFoundError`, and no verdict is printed.
+        """
+        said = _what_the_import_child_refused("postgresql://u:p@127.0.0.1:1/db", tmp_path)
+
+        assert "carries only pg8000" in said, said
+
+
+#: What the import child prints in front of the refusal it caught.
+_REFUSED_MARKER = "REFUSED:"
+
+#: A child that imports the application's own module and reports a refusal raised
+#: at import, and only that kind: any other exception escapes and prints nothing.
+_IMPORT_CHILD = f"""
+import sys
+sys.path.insert(0, {str(BACKEND)!r})
+try:
+    import database
+except RuntimeError as error:
+    print("{_REFUSED_MARKER}" + str(error).replace(chr(10), " "))
+"""
+
+
+def _what_the_import_child_refused(url: str, tmp_path: Path) -> str:
+    """The refusal a fresh interpreter raised importing `database` under `url`."""
+    finished = subprocess.run(
+        [sys.executable, "-c", _IMPORT_CHILD],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(tmp_path),
+            "DATA_DIR": str(tmp_path),
+            "DATABASE_URL": url,
+            "SECRET_KEY": "a" * 40,
+        },
+    )
+    for line in finished.stdout.splitlines():
+        if line.startswith(_REFUSED_MARKER):
+            return line[len(_REFUSED_MARKER) :]
+    return f"no verdict: stdout={finished.stdout!r} stderr={finished.stderr!r}"
 
 
 class TestASettingTheConnectionCannotHonourIsRefused:
@@ -1408,6 +1498,34 @@ class TestTheSessionZoneIsALiteralAndNotAnEnvironmentRead:
         assert isinstance(argument, ast.JoinedStr), ast.unparse(argument)
         assert interpolated == ["_SESSION_TIME_ZONE"]
         assert shadows == [], "the listener rebinds the name it interpolates"
+
+
+#: One pass's rows as `_rows` answers them: the instances held, then the items.
+_HELD, _MOVED = [(1, 10), (2, 10)], [(1, 10), (2, 11)]
+
+
+class TestTheCeilingHoldDecidesFromWhatItRead:
+    """`hold_book_ceilings` on Postgres, with its statements' rows scripted, so
+    the whole suite reaches the decision a pass makes. What the server locks is
+    `test_database_ceilings_on_a_real_server.py`'s."""
+
+    @pytest.mark.parametrize(
+        ("passes", "held"),
+        [
+            pytest.param([_HELD, _HELD], True, id="every Book on the instance it held"),
+            pytest.param([_HELD, _MOVED, _MOVED, _MOVED], True, id="a Book moved under the hold starts over"),
+            pytest.param([_HELD, [(1, 10)]], False, id="a Book gone under its lock"),
+            pytest.param([[(1, 10)], [(1, 10)]], False, id="a Book swept with its instance"),
+            pytest.param([[(1, 10)], _MOVED, _MOVED, _MOVED], True, id="a swept instance whose Book moved"),
+        ],
+    )
+    def test_the_hold_answers_whether_every_book_is_still_there(self, monkeypatch, passes, held):
+        answers = list(passes)
+        monkeypatch.setattr(database, "_rows", lambda _db, _statement, **_ids: answers.pop(0))
+        dialect = SimpleNamespace(name="postgresql")
+        postgres = cast(Session, SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=dialect)))
+
+        assert (database.hold_book_ceilings(postgres, 2, 1), answers) == (held, [])
 
 
 class TestOnRollback:

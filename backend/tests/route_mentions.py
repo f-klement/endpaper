@@ -13,9 +13,10 @@ Three matching rules, each closing a hole a plain template match leaves open:
 
 * **A `{name:path}` route matches only prose spelling it exactly.** Matched as a
   template, `/api/{rest:path}` would make every `/api/...` path live.
-* **A literal fills a `{name}` slot only where the declared type accepts it.**
-  The type is read from every dependency of the route as well as its handler,
-  so `5` fills a `{book_id}` an integer dependency declares and `bulk` does not.
+* **A literal fills a `{name}` slot only where the declared type accepts it**,
+  or its declared pattern where it has one. Both are read from every dependency
+  of the route as well as its handler, so `5` fills a `{book_id}` an integer
+  dependency declares and `bulk` does not.
 * **A placeholder, `{x}`, `<x>` or `:x`, fills a whole segment** that holds a
   slot, so `/covers/<id>` names `/covers/{book_id}.{extension}`. One inside a
   segment, as in `<id>.<ext>`, stands for one slot; `:x` counts only whole.
@@ -55,6 +56,7 @@ from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from fastapi.routing import APIRoute
+    from pydantic.fields import FieldInfo
 
 METHODS: Final = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 
@@ -103,6 +105,20 @@ class Mention:
     relative: bool
 
 
+def _slot_kind(info: FieldInfo) -> object:
+    """A slot's declared pattern where it has one, else its annotation.
+
+    The pattern is what FastAPI holds a literal to, so without it a `str` slot
+    such as `/rules/{category}/{collection}`'s takes any literal, and every
+    two segment relative mention in route context matches that route's tail.
+    """
+    for constraint in info.metadata:
+        pattern = getattr(constraint, "pattern", None)
+        if isinstance(pattern, str):
+            return re.compile(pattern)
+    return info.annotation
+
+
 def route_table(routes: Iterable[APIRoute]) -> tuple[Route, ...]:
     """The table, from the app's routes. Slot types come from the whole
     dependency tree, since a dependency declares `{book_id}` where its handler
@@ -115,7 +131,7 @@ def route_table(routes: Iterable[APIRoute]) -> tuple[Route, ...]:
             dependant = stack.pop()
             stack.extend(dependant.dependencies)
             for field in dependant.path_params:
-                slots[field.name] = field.field_info.annotation
+                slots[field.name] = _slot_kind(field.field_info)
         table.append(Route(route.path, frozenset(route.methods or ()), tuple(sorted(slots.items()))))
     return tuple(table)
 
@@ -126,6 +142,8 @@ def app_segments(table: Iterable[Route]) -> frozenset[str]:
 
 
 def _accepts(kind: object, literal: str) -> bool:
+    if isinstance(kind, re.Pattern):
+        return kind.search(literal) is not None
     if kind is int:
         return literal.isdigit()
     if isinstance(kind, type) and issubclass(kind, enum.Enum):

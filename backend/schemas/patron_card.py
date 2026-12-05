@@ -1,0 +1,205 @@
+"""What a signed in patron reads of their own loans, and the one switch they set.
+
+**Built field by field in `routers/patron.py`, never off a row**, so nothing
+the desk reads about a patron or a copy is one `model_validate` away: no email,
+phone, address or card number, no fee category (ticket 841), no shelf or
+location of a copy. `tests/routers/test_patron.py` sweeps every model served
+under `/api/patron` for those names.
+"""
+
+from datetime import date
+
+from pydantic import BaseModel
+
+from enums import FeeKind, FeePer, PaymentMethod
+from schemas.common import UtcDateTime
+
+
+class PatronCardLoanOut(BaseModel):
+    """One loan on a patron's card, open or back.
+
+    `title` and `author` are null for a copy since removed from the catalogue,
+    which the card names "a removed item" with its dates. `renewals_left` is
+    what the loan rule still allows on this loan, 0 when it gives no loan
+    period; null on a loan that is back. `in_building` marks a loan lent
+    for the day in the reading room (ticket 848), which is never renewed: what
+    the loan was, not where the copy stands.
+    """
+
+    id: int
+    title: str | None
+    author: str | None
+    loaned_at: UtcDateTime
+    due_at: UtcDateTime | None
+    returned_at: UtcDateTime | None
+    overdue: bool
+    renewals_left: int | None
+    in_building: bool
+
+
+class PatronCardOut(BaseModel):
+    """A patron's loans: those out, and those back that the library still keeps.
+
+    `history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of
+    `history_total`, as far back as `history_days` (null: as far as any loan
+    is kept). Empty while the patron asks to be forgotten.
+    """
+
+    open: list[PatronCardLoanOut]
+    history: list[PatronCardLoanOut]
+    history_total: int
+    history_days: int | None
+    forgets_returned_loans: bool
+
+
+class PatronHoldOut(BaseModel):
+    """One title the patron waits for, as their Waiting list shows it (ticket 843).
+
+    **Their own place as a number and nothing else of the queue** (owner,
+    question 4 of the 843 round): no count behind them, no other patron.
+    `not_wanted_after` and `suspended_until` are the patron's own dates, null
+    where none is set; a suspended hold keeps its place.
+    """
+
+    id: int
+    title: str
+    author: str | None
+    placed_at: UtcDateTime
+    position: int
+    not_wanted_after: date | None
+    suspended_until: date | None
+
+
+class PatronHoldDates(BaseModel):
+    """The two dates on a hold, set by its patron or an admin, each null for none (ticket 843, Q202, Q204).
+
+    `suspended_until` passes the hold over at capture until that day, its
+    place kept. `not_wanted_after` is the last day the patron still wants the
+    title; the hold ends the day after, and a date already past is refused,
+    as is a pause running past it.
+    Both are written as sent, so a field left out clears its date.
+    """
+
+    suspended_until: date | None = None
+    not_wanted_after: date | None = None
+
+
+class PatronHoldsOut(BaseModel):
+    """The titles the patron waits for, first placed first. A filled hold is its pickup, not listed."""
+
+    waiting: list[PatronHoldOut]
+
+
+class PatronForgetting(BaseModel):
+    """The patron's "forget my returned loans" switch, as they set it."""
+
+    forgets_returned_loans: bool
+
+
+class PatronFeeOut(BaseModel):
+    """One fee on the patron's own record, with what has been paid and forgiven on it (ticket 831).
+
+    `title` is the copy the fee is for: null for a fee naming no loan, such as
+    the yearly card fee or a hand charge, for a copy since removed, and for a
+    settled fee on a loan the patron asked to be forgotten. **Never who
+    charged, took or waived, and never a hand charge's reason** (831 design
+    section 8): those are written about the patron, and the record is read at
+    a Lectern in a public room. `refund_due_minor` is a found copy's money
+    still due back.
+    """
+
+    id: int
+    kind: FeeKind
+    title: str | None
+    currency: str
+    amount_minor: int
+    paid_minor: int
+    forgiven_minor: int
+    owed_minor: int
+    late_days: int | None
+    charged_days: int | None
+    charged_at: UtcDateTime
+    refund_due_minor: int
+
+
+class PatronFeeTermsOut(BaseModel):
+    """What a late loan is charged, as its stamped rule's effects alone.
+
+    **Never the category or the shelf the rule is keyed by** (owner, Q144):
+    the patron learns what applies, never the library's label for them.
+    `amount_minor` per `per`, after `grace_days`, up to `cap_minor`; a free
+    rule's amount is null.
+    """
+
+    amount_minor: int | None
+    per: FeePer | None
+    grace_days: int | None
+    cap_minor: int | None
+    skips_closed_days: bool
+
+
+class PatronLateLoanOut(BaseModel):
+    """One open loan past its due date, and what it would owe if it came back now.
+
+    `so_far_minor` is computed and never stored: the fee is written at the
+    return or the renewal, and may differ by the days between. Null `title`
+    for a copy since removed.
+    """
+
+    loan_id: int
+    title: str | None
+    due_at: UtcDateTime
+    so_far_minor: int
+    terms: PatronFeeTermsOut
+
+
+class PatronReceiptLineOut(BaseModel):
+    """What one payment put toward one fee."""
+
+    fee_id: int
+    amount_minor: int
+
+
+class PatronReceiptOut(BaseModel):
+    """One payment the patron made, newest first. Never who took it or why one was voided."""
+
+    id: int
+    currency: str
+    total_minor: int
+    method: PaymentMethod
+    taken_at: UtcDateTime
+    voided_at: UtcDateTime | None
+    lines: list[PatronReceiptLineOut]
+
+
+class PatronRefundOut(BaseModel):
+    """Money the library gave back on a found copy's replacement. Never who gave it."""
+
+    id: int
+    fee_id: int
+    currency: str
+    amount_minor: int
+    method: PaymentMethod
+    given_at: UtcDateTime
+    voided_at: UtcDateTime | None
+
+
+class PatronOwnFeesOut(BaseModel):
+    """The patron's own money with the library, as their record and a Lectern show it (ticket 831).
+
+    `owed_minor` is what is left of every fee; `late` is each open late loan's
+    estimate, which `owed_minor` never counts. `blocked` says the balance is
+    at the library's limit, so a renewal and a request are refused until the
+    desk is seen; the limit itself is never told. `currency` and
+    `currency_exponent` are the library's, null where none is set. Receipts
+    and refunds reach back as far as the ledger keeps them by name.
+    """
+
+    currency: str | None
+    currency_exponent: int | None
+    owed_minor: int
+    blocked: bool
+    fees: list[PatronFeeOut]
+    late: list[PatronLateLoanOut]
+    receipts: list[PatronReceiptOut]
+    refunds: list[PatronRefundOut]

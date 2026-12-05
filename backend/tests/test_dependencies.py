@@ -19,6 +19,7 @@ from urllib.parse import quote
 import pytest
 
 from dependencies import NUL_REFUSED
+from main import schema_routes
 from tests.helpers import PNG_BYTES, items
 
 # Every endpoint that takes a book id, as (label, method, path suffix, body).
@@ -301,6 +302,14 @@ class TestLoanVisibility:
 #: A value no Postgres text column can hold.
 WITH_A_NUL = "a\x00b"
 
+#: Routes that publish a body no parameter declares and read it themselves,
+#: after the caller is identified, so `refuse_a_nul` never sees it and a
+#: stranger's NUL answers the route's 401 or 404. Kept that way because reading
+#: it at the door would read a stranger's whole chunked post, which
+#: `BodySizeLimitMiddleware` does not bound. Each one's own tests pin the 422
+#: an identified caller gets: `tests/routers/test_lcp.py` for the notify route.
+READ_AFTER_THE_CALLER: frozenset[tuple[str, str]] = frozenset({("POST", "/api/lcp/copies/{book_id}/notify")})
+
 
 def _resolved(document: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
     while "$ref" in schema:
@@ -343,6 +352,8 @@ def _nul_carrying_requests(document: dict[str, Any]) -> list[dict[str, Any]]:
                     found.append(_one(template, method, {**fill, name: WITH_A_NUL}, ("path", name)))
                 else:
                     found.append(_one(template, method, fill, ("query", name), params={name: WITH_A_NUL}))
+            if (method.upper(), template) in READ_AFTER_THE_CALLER:
+                continue
             for media, content in operation.get("requestBody", {}).get("content", {}).items():
                 body = _resolved(document, content.get("schema", {}))
                 key = "json" if media == "application/json" else "data"
@@ -379,6 +390,20 @@ class TestANulIsRefusedWhereverAPublishedRouteTakesText:
                 passed.append(f"{loc} on {where}: {res.status_code} {detail}")
 
         assert passed == [], "\n".join(passed)
+
+    def test_the_routes_reading_their_body_after_the_caller_are_the_pinned_ones(self, client) -> None:
+        """Derived from the app both ways: a route that starts reading its own
+        body is named here with its reason, and a name left behind fails."""
+        document = client.app.openapi()
+        undeclared = {
+            (method, route.path)
+            for route in schema_routes(client.app.routes)
+            if route.body_field is None
+            for method in route.methods or ()
+            if "requestBody" in document["paths"][route.path][method.lower()]
+        }
+
+        assert undeclared == READ_AFTER_THE_CALLER
 
     def test_a_form_text_field_carrying_a_nul_is_refused_by_its_location(self, client) -> None:
         """Every form the schema publishes takes a file alone, so the walk above

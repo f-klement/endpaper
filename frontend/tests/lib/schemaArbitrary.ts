@@ -292,7 +292,10 @@ function objectOf(
   }
   const extra = node["additionalProperties"];
   const named = Object.keys(properties).length > 0;
-  if (!named && extra === undefined) {
+  // `true` on an object naming no field says what the keyword's absence says,
+  // any key with any JSON value; pydantic writes it for `dict[str, Any]`.
+  // Beside named fields it stays refused below, as this reads no such answer.
+  if (!named && (extra === undefined || extra === true)) {
     // An object the schema says nothing about: any JSON object.
     return fc.dictionary(fc.string(), fc.jsonValue({ maxDepth: 1 }), {
       maxKeys: 3,
@@ -309,7 +312,10 @@ function objectOf(
     ),
     { requiredKeys: required },
   ) as fc.Arbitrary<Record<string, unknown>>;
-  if (extra === undefined) return record;
+  // `false` forbids a key the schema does not name, which the record never
+  // draws; pydantic writes it for `extra="forbid"`. Refusing it would make
+  // every operation answering with such a model undrawable.
+  if (extra === undefined || extra === false) return record;
   if (typeof extra !== "object" || extra === null) {
     throw new Error(`${where}: additionalProperties that is not a schema`);
   }

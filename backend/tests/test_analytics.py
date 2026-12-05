@@ -1,0 +1,1613 @@
+"""Tests for backend/analytics.py: the metric registry, the periods, the tabs, and each figure."""
+
+import json
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+
+import pytest
+from sqlalchemy import event
+
+import analytics
+import circulation
+import fees
+import settings_store
+import tallies
+from analytics import METRICS, Filter, Period, PeriodRefused
+from enums import (
+    BookCondition,
+    BookFormat,
+    ClassificationScheme,
+    FeePer,
+    HeadingKind,
+    LendingWillingness,
+    OwnershipStatus,
+    PaymentMethod,
+    RecordOrigin,
+    ReplacementSource,
+    SettingKey,
+    StationKind,
+    StatisticsComparison,
+    StatisticsMetric,
+    StatisticsPeriod,
+    StatisticsTab,
+    Till,
+)
+from models import (
+    Book,
+    BorrowerYear,
+    CirculationMonth,
+    Classification,
+    Collection,
+    DigitalCopy,
+    Fee,
+    Harvest,
+    Loan,
+    Patron,
+    PatronCategory,
+    PendingHeading,
+    Receipt,
+    Refund,
+    Station,
+    StockMonth,
+    Stocktake,
+    TallyDay,
+    User,
+)
+from schemas.fees import FeeTermsIn
+
+NOW = datetime(2026, 11, 30, 12, 0)
+MONTH = Period(date(2026, 11, 1), date(2026, 12, 1))
+
+
+@pytest.fixture
+def lender(db) -> User:
+    user = User(username="desk", password_hash="x")
+    db.add(user)
+    db.commit()
+    return user
+
+
+def _copy(db, lender, **fields) -> Book:
+    if "instance" not in fields:
+        fields.setdefault("title", "A copy")
+    fields.setdefault("ownership", OwnershipStatus.OWNED)
+    book = Book(added_by_user_id=lender.id, **fields)
+    db.add(book)
+    db.flush()
+    return book
+
+
+def _lend(
+    db, book, lender, *, at: datetime, due: datetime | None = None, returned: datetime | None = None
+) -> None:
+    db.add(
+        Loan(
+            book_id=book.id,
+            loaned_to_name="Kim",
+            loaned_by_user_id=lender.id,
+            loaned_at=at,
+            due_at=due,
+            returned_at=returned,
+        )
+    )
+    db.flush()
+
+
+def _restricted(db) -> Collection:
+    archive = Collection(name="Archive", name_folded="archive", access="restricted")
+    db.add(archive)
+    db.flush()
+    return archive
+
+
+def _tile(db, metric: StatisticsMetric, *, admin: bool = True, comparison: Period | None = None):
+    read = analytics.overview(db, MONTH, comparison, NOW, admin=admin)
+    return next(tile for tile in read.tiles if tile.metric is metric)
+
+
+class TestTheRegistry:
+    def test_the_shipped_registry_is_finished(self):
+        assert analytics.unfinished(METRICS, analytics._READERS) == set()
+
+    def test_a_metric_without_a_source_is_unfinished(self):
+        broken = dict(METRICS)
+        broken[StatisticsMetric.ISSUES] = replace(METRICS[StatisticsMetric.ISSUES], sources=frozenset())
+        assert analytics.unfinished(broken, analytics._READERS) == {"issues"}
+
+    def test_a_metric_without_a_filter_is_unfinished(self):
+        broken = dict(METRICS)
+        broken[StatisticsMetric.ISSUES] = replace(METRICS[StatisticsMetric.ISSUES], filters=frozenset())
+        assert analytics.unfinished(broken, analytics._READERS) == {"issues"}
+
+    def test_a_key_with_no_reader_is_unfinished(self):
+        readers: dict[StatisticsMetric, object] = {
+            key: value for key, value in analytics._READERS.items() if key is not StatisticsMetric.ISSUES
+        }
+        assert analytics.unfinished(METRICS, readers) == {"issues"}
+
+    def test_an_item_free_metric_split_by_patron_is_unfinished(self):
+        broken = dict(METRICS)
+        issues = METRICS[StatisticsMetric.ISSUES]
+        broken[StatisticsMetric.ISSUES] = replace(issues, filters=issues.filters | {Filter.PATRON_CATEGORY})
+        assert analytics.unfinished(broken, analytics._READERS) == {"issues"}
+
+    def test_a_patron_metric_may_be_split_by_patron(self):
+        assert Filter.PATRON_CATEGORY in METRICS[StatisticsMetric.VALID_CARDS].filters
+
+    def test_two_metrics_sharing_a_code_are_both_unfinished(self):
+        broken = dict(METRICS)
+        broken[StatisticsMetric.ISSUES] = replace(METRICS[StatisticsMetric.ISSUES], code="COL1")
+        assert analytics.unfinished(broken, analytics._READERS) == {"issues", "copies_held"}
+
+    def test_a_member_may_not_read_a_figure_from_patron_data(self):
+        assert not analytics.readable_by(StatisticsMetric.VALID_CARDS, admin=False)
+
+    def test_a_member_may_read_an_item_free_figure(self):
+        assert analytics.readable_by(StatisticsMetric.ISSUES, admin=False)
+
+
+class TestPeriods:
+    @pytest.mark.parametrize(
+        ("kind", "start", "end"),
+        [
+            (StatisticsPeriod.DAY, date(2026, 11, 18), date(2026, 11, 19)),
+            (StatisticsPeriod.WEEK, date(2026, 11, 16), date(2026, 11, 23)),
+            (StatisticsPeriod.MONTH, date(2026, 11, 1), date(2026, 12, 1)),
+            (StatisticsPeriod.QUARTER, date(2026, 10, 1), date(2027, 1, 1)),
+            (StatisticsPeriod.YEAR, date(2026, 1, 1), date(2027, 1, 1)),
+        ],
+    )
+    def test_a_calendar_period_is_the_span_holding_the_day(self, kind, start, end):
+        assert analytics.period(kind, date(2026, 11, 18), None, None) == Period(start, end)
+
+    def test_a_custom_period_includes_its_last_day(self):
+        chosen = analytics.period(StatisticsPeriod.CUSTOM, NOW.date(), date(2026, 3, 1), date(2026, 3, 9))
+        assert chosen == Period(date(2026, 3, 1), date(2026, 3, 10))
+
+    def test_a_custom_period_running_backwards_is_refused(self):
+        with pytest.raises(PeriodRefused):
+            analytics.period(StatisticsPeriod.CUSTOM, NOW.date(), date(2026, 3, 9), date(2026, 3, 1))
+
+    def test_a_custom_period_past_the_budget_is_refused(self):
+        start = date(2000, 1, 1)
+        last = start + timedelta(days=analytics.CUSTOM_DAYS_MAX)
+        with pytest.raises(PeriodRefused):
+            analytics.period(StatisticsPeriod.CUSTOM, NOW.date(), start, last)
+
+    def test_a_day_past_the_last_year_is_refused_rather_than_overflowing(self):
+        with pytest.raises(PeriodRefused):
+            analytics.period(StatisticsPeriod.YEAR, date(9999, 12, 31), None, None)
+
+    def test_the_previous_month_is_the_calendar_month_before(self):
+        march = Period(date(2026, 3, 1), date(2026, 4, 1))
+        beside = analytics.compared_with(StatisticsPeriod.MONTH, march, StatisticsComparison.PREVIOUS)
+        assert beside == Period(date(2026, 2, 1), date(2026, 3, 1))
+
+    def test_the_previous_custom_period_is_as_long_and_just_before(self):
+        chosen = Period(date(2026, 3, 1), date(2026, 3, 11))
+        beside = analytics.compared_with(StatisticsPeriod.CUSTOM, chosen, StatisticsComparison.PREVIOUS)
+        assert beside == Period(date(2026, 2, 19), date(2026, 3, 1))
+
+    def test_the_same_week_last_year_starts_on_a_monday(self):
+        week = analytics.period(StatisticsPeriod.WEEK, date(2026, 11, 18), None, None)
+        beside = analytics.compared_with(StatisticsPeriod.WEEK, week, StatisticsComparison.LAST_YEAR)
+        assert beside is not None
+        assert beside.start.weekday() == 0
+
+    def test_the_same_day_last_year_of_a_leap_day_is_the_28th(self):
+        leap = Period(date(2028, 2, 29), date(2028, 3, 1))
+        beside = analytics.compared_with(StatisticsPeriod.DAY, leap, StatisticsComparison.LAST_YEAR)
+        assert beside == Period(date(2027, 2, 28), date(2027, 3, 1))
+
+    def test_no_comparison_is_none(self):
+        assert analytics.compared_with(StatisticsPeriod.MONTH, MONTH, StatisticsComparison.NONE) is None
+
+    def test_a_period_starts_at_midnight_in_the_librarys_zone(self, db):
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Europe/Berlin")
+        assert analytics._instant(db, date(2026, 7, 1)) == datetime(2026, 6, 30, 22, 0)
+
+
+class TestTheFigures:
+    def test_stock_counts_owned_copies_and_not_wanted_ones(self, db, lender):
+        _copy(db, lender)
+        _copy(db, lender, ownership=OwnershipStatus.NOT_OWNED)
+        db.commit()
+        assert _tile(db, StatisticsMetric.COPIES_HELD).reading.value == 1
+
+    def test_stock_leaves_a_members_private_book_out(self, db, lender):
+        _copy(db, lender, is_private=True)
+        db.commit()
+        assert _tile(db, StatisticsMetric.COPIES_HELD).reading.value == 0
+
+    def test_two_copies_of_one_title_are_one_title(self, db, lender):
+        first = _copy(db, lender)
+        _copy(db, lender, instance=first.instance)
+        db.commit()
+        assert _tile(db, StatisticsMetric.TITLES_HELD).reading.value == 1
+
+    def test_an_issue_of_a_copy_trashed_since_still_counts(self, db, lender):
+        book = _copy(db, lender)
+        _lend(db, book, lender, at=datetime(2026, 11, 10))
+        book.deleted_at = datetime(2026, 11, 20)
+        db.commit()
+        assert _tile(db, StatisticsMetric.ISSUES).reading.value == 1
+
+    def test_an_issue_of_a_private_book_counts_nowhere(self, db, lender):
+        book = _copy(db, lender, is_private=True)
+        _lend(db, book, lender, at=datetime(2026, 11, 10))
+        db.commit()
+        assert _tile(db, StatisticsMetric.ISSUES).reading.value == 0
+
+    def test_an_issue_outside_the_period_is_not_counted_and_is_compared(self, db, lender):
+        book = _copy(db, lender)
+        _lend(db, book, lender, at=datetime(2026, 10, 10))
+        db.commit()
+        october = Period(date(2026, 10, 1), date(2026, 11, 1))
+        tile = _tile(db, StatisticsMetric.ISSUES, comparison=october)
+        assert (tile.reading.value, tile.compared.value if tile.compared else None) == (0, 1)
+
+    def test_issues_reaching_past_the_retention_window_are_marked_partial(self, db, lender):
+        """A library keeps a returned loan 90 days by default, so January is
+        past the window at the end of November and November is inside it."""
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        tile = _tile(db, StatisticsMetric.ISSUES, comparison=Period(date(2026, 1, 1), date(2026, 2, 1)))
+        assert tile.compared is not None
+        assert (tile.reading.complete, tile.compared.complete) == (True, False)
+
+    def test_a_figure_of_the_state_now_carries_no_comparison(self, db, lender):
+        tile = _tile(db, StatisticsMetric.COPIES_HELD, comparison=MONTH)
+        assert tile.compared is None
+
+    def test_overdue_loans_fall_into_bands_by_days_late(self, db, lender):
+        for days_late in (3, 20, 60, 200):
+            due = NOW - timedelta(days=days_late)
+            _lend(db, _copy(db, lender), lender, at=NOW - timedelta(days=300), due=due)
+        _lend(db, _copy(db, lender), lender, at=NOW - timedelta(days=1), due=NOW + timedelta(days=13))
+        db.commit()
+        reading = _tile(db, StatisticsMetric.OVERDUE_NOW).reading
+        assert (reading.value, dict(reading.parts)) == (4, {"1_7": 1, "8_30": 1, "31_90": 1, "over_90": 1})
+
+    def test_a_card_valid_until_today_is_valid_and_one_lapsed_yesterday_is_not(self, db):
+        db.add_all(
+            [
+                Patron(card_number="C1", surname="Lee", expires_on=NOW.date()),
+                Patron(card_number="C2", surname="Kim", expires_on=None),
+                Patron(card_number="C3", surname="Ode", expires_on=NOW.date() - timedelta(days=1)),
+            ]
+        )
+        db.commit()
+        assert _tile(db, StatisticsMetric.VALID_CARDS).reading.value == 2
+
+    def test_a_member_is_sent_no_figure_from_patron_data(self, db):
+        metrics = {tile.metric for tile in analytics.overview(db, MONTH, None, NOW, admin=False).tiles}
+        assert StatisticsMetric.VALID_CARDS not in metrics
+
+    def test_the_backlog_counts_a_copy_once_and_each_step_it_lacks(self, db, lender):
+        done = _copy(db, lender, accession="E00001", location="A1")
+        db.add(Classification(instance_id=done.instance_id, scheme="ddc", number="823"))
+        # Stamped after the heading lands: a new heading clears a printed spine
+        # label, since the label shows the heading (`models`).
+        db.flush()
+        done.spine_label_printed_at = NOW
+        _copy(db, lender, location="  ")
+        db.commit()
+        reading = _tile(db, StatisticsMetric.PROCESSING_BACKLOG).reading
+        assert (reading.value, dict(reading.parts)) == (
+            1,
+            {"unnumbered": 1, "unlabelled": 1, "unclassified": 1, "unshelved": 1},
+        )
+
+
+class TestARestrictedCopy:
+    """decisions.md, *A restricted collection*: a member's figures leave it out, an admin's count it."""
+
+    COPY_FIGURES = (
+        StatisticsMetric.COPIES_HELD,
+        StatisticsMetric.TITLES_HELD,
+        StatisticsMetric.ISSUES,
+        StatisticsMetric.OVERDUE_NOW,
+        StatisticsMetric.PROCESSING_BACKLOG,
+    )
+
+    @pytest.fixture
+    def kept_back(self, db, lender) -> Book:
+        book = _copy(db, lender, collection_id=_restricted(db).id)
+        _lend(db, book, lender, at=datetime(2026, 11, 10), due=NOW - timedelta(days=3))
+        db.commit()
+        return book
+
+    @pytest.mark.parametrize("metric", COPY_FIGURES)
+    def test_an_admin_counts_it(self, db, kept_back, metric):
+        assert _tile(db, metric, admin=True).reading.value == 1
+
+    @pytest.mark.parametrize("metric", COPY_FIGURES)
+    def test_a_member_does_not(self, db, kept_back, metric):
+        assert _tile(db, metric, admin=False).reading.value == 0
+
+    def test_a_member_does_not_count_an_issue_of_one_trashed_since(self, db, kept_back):
+        kept_back.deleted_at = datetime(2026, 11, 20)
+        db.commit()
+        assert _tile(db, StatisticsMetric.ISSUES, admin=False).reading.value == 0
+
+    def test_an_admin_counts_an_issue_of_one_trashed_since(self, db, kept_back):
+        kept_back.deleted_at = datetime(2026, 11, 20)
+        db.commit()
+        assert _tile(db, StatisticsMetric.ISSUES, admin=True).reading.value == 1
+
+
+class TestTheBacklogIsPhysicalStock:
+    def _backlog(self, db) -> int:
+        db.commit()
+        return _tile(db, StatisticsMetric.PROCESSING_BACKLOG).reading.value
+
+    def test_an_ebook_is_not_waiting(self, db, lender):
+        _copy(db, lender, format=BookFormat.EBOOK)
+        assert self._backlog(db) == 0
+
+    def test_an_audiobook_with_no_carrier_is_a_file_and_not_waiting(self, db, lender):
+        _copy(db, lender, format=BookFormat.AUDIOBOOK)
+        assert self._backlog(db) == 0
+
+    def test_an_audiobook_on_a_carrier_is_waiting(self, db, lender):
+        disc = _copy(db, lender, format=BookFormat.AUDIOBOOK)
+        db.add(
+            Classification(
+                instance_id=disc.instance_id,
+                scheme=ClassificationScheme.GND,
+                number="4139307-7",
+                kind=HeadingKind.CARRIER,
+            )
+        )
+        assert self._backlog(db) == 1
+
+    def test_a_copy_holding_a_lending_file_is_not_waiting(self, db, lender):
+        book = _copy(db, lender)
+        db.add(DigitalCopy(book_id=book.id, store_path="a.epub"))
+        assert self._backlog(db) == 0
+
+    def test_a_copy_of_no_format_is_waiting(self, db, lender):
+        _copy(db, lender)
+        assert self._backlog(db) == 1
+
+
+def _family(db, tab: StatisticsTab, metric: StatisticsMetric, *, admin: bool = True):
+    db.commit()
+    read = analytics.family(db, tab, MONTH, None, NOW, admin=admin)
+    return next(tile.reading for tile in read.tiles if tile.metric is metric)
+
+
+def _catalogue(db, metric: StatisticsMetric):
+    return _family(db, StatisticsTab.CATALOGUE, metric)
+
+
+class TestTheTabs:
+    def test_a_tab_holds_its_own_figures_alone(self, db):
+        read = analytics.family(db, StatisticsTab.DEVICES, MONTH, None, NOW, admin=True)
+        assert {tile.metric for tile in read.tiles} == {StatisticsMetric.DEVICES, StatisticsMetric.LABELS}
+
+    def test_a_member_is_offered_no_system_tab(self):
+        assert StatisticsTab.SYSTEM not in analytics.tabs(admin=False)
+
+    def test_an_admin_is_offered_the_system_tab(self):
+        assert StatisticsTab.SYSTEM in analytics.tabs(admin=True)
+
+    def test_a_member_reads_no_system_figure(self, db):
+        assert analytics.family(db, StatisticsTab.SYSTEM, MONTH, None, NOW, admin=False).tiles == ()
+
+
+class TestCatalogueQuality:
+    def test_a_title_lacking_an_isbn_counts_once_however_many_copies_it_has(self, db, lender):
+        first = _copy(db, lender)
+        _copy(db, lender, instance=first.instance)
+        assert dict(_catalogue(db, StatisticsMetric.MISSING_FIELDS).parts)["isbn"] == 1
+
+    def test_a_title_with_a_category_lacks_no_subject(self, db, lender):
+        _copy(db, lender, categories="Fiction")
+        assert dict(_catalogue(db, StatisticsMetric.MISSING_FIELDS).parts)["subject"] == 0
+
+    def test_a_private_book_lacks_nothing_the_library_counts(self, db, lender):
+        _copy(db, lender, is_private=True)
+        assert _catalogue(db, StatisticsMetric.MISSING_FIELDS).value == 0
+
+    def test_record_origins_are_sorted_into_kinds(self, db, lender):
+        _copy(db, lender, record_origin=RecordOrigin.MANUAL)
+        _copy(db, lender, record_origin=RecordOrigin.DNB)
+        _copy(db, lender)
+        parts = dict(_catalogue(db, StatisticsMetric.RECORD_ORIGIN).parts)
+        assert parts == {"hand": 1, "catalogue": 1, "unknown": 1}
+
+    def test_a_record_changed_here_counts_beside_every_title(self, db, lender):
+        _copy(db, lender, record_modified_here=True)
+        _copy(db, lender)
+        reading = _catalogue(db, StatisticsMetric.EDITED_HERE)
+        assert (reading.value, reading.parts) == (1, (("titles", 2),))
+
+    def test_a_settled_heading_is_no_longer_authority_work(self, db, lender):
+        book = _copy(db, lender)
+        harvest = Harvest(base_url="http://10.0.9.9:8080/oai", metadata_prefix="marcxml")
+        db.add(harvest)
+        db.flush()
+        for number, settled in (("1", None), ("2", NOW)):
+            db.add(
+                PendingHeading(
+                    instance_id=book.instance_id,
+                    harvest_id=harvest.id,
+                    scheme="gnd",
+                    number=number,
+                    settled_at=settled,
+                )
+            )
+        assert _catalogue(db, StatisticsMetric.AUTHORITY_WORK).value == 1
+
+    def test_a_copy_with_only_an_existing_number_lacks_an_accession(self, db, lender):
+        _copy(db, lender, existing_number="A 12")
+        parts = dict(_catalogue(db, StatisticsMetric.COPY_IDENTITY).parts)
+        assert parts == {"unnumbered": 0, "existing_only": 1}
+
+    def test_a_carrier_heading_classifies_nothing(self, db, lender):
+        disc = _copy(db, lender)
+        db.add(
+            Classification(instance_id=disc.instance_id, scheme="gnd", number="1", kind=HeadingKind.CARRIER)
+        )
+        assert _catalogue(db, StatisticsMetric.CLASSIFICATION_COVERAGE).value == 0
+
+    def test_titles_are_counted_per_scheme(self, db, lender):
+        book = _copy(db, lender)
+        db.add(Classification(instance_id=book.instance_id, scheme=ClassificationScheme.DDC, number="830"))
+        assert _catalogue(db, StatisticsMetric.CLASSIFICATION_COVERAGE).parts == (("ddc", 1),)
+
+    def test_a_private_books_heading_is_in_no_classification_figure(self, db, lender):
+        mine = _copy(db, lender, is_private=True)
+        db.add(Classification(instance_id=mine.instance_id, scheme=ClassificationScheme.DDC, number="830"))
+        reading = _catalogue(db, StatisticsMetric.CLASSIFICATION_COVERAGE)
+        assert (reading.value, reading.parts) == (0, ())
+
+    def test_locations_differing_in_case_alone_are_near_duplicates(self, db, lender):
+        _copy(db, lender, location="Shelf A")
+        _copy(db, lender, location="shelf  a")
+        _copy(db, lender, location="Shelf B")
+        reading = _catalogue(db, StatisticsMetric.LOCATION_HYGIENE)
+        assert (reading.value, dict(reading.parts)["near_duplicates"]) == (3, 2)
+
+
+def _frozen(**fields) -> str:
+    return json.dumps({"version": 2, "sightings": 0, "seen": [], "searched": []} | fields)
+
+
+def _closed(db, lender, report: str, *, at: datetime = NOW, location: str = "Shelf A") -> Stocktake:
+    walk = Stocktake(
+        started_by_user_id=lender.id, location=location, started_at=at, closed_at=at, frozen_result=report
+    )
+    db.add(walk)
+    db.flush()
+    return walk
+
+
+def _walked(db, lender, collection_id: int | None, report: str) -> Stocktake:
+    """A walk of a collection closed at `NOW`; a None id is one since deleted."""
+    walk = Stocktake(
+        started_by_user_id=lender.id,
+        location=None,
+        collection_id=collection_id,
+        started_at=NOW,
+        closed_at=NOW,
+        frozen_result=report,
+    )
+    db.add(walk)
+    db.flush()
+    return walk
+
+
+def _listed(*books: Book) -> list[dict]:
+    return [{"book_id": book.id, "title": "A copy"} for book in books]
+
+
+def _stocktake(db, metric: StatisticsMetric, *, admin: bool = True):
+    return _family(db, StatisticsTab.STOCKTAKE, metric, admin=admin)
+
+
+@pytest.fixture
+def report_reads(db) -> Iterator[list[str]]:
+    """Every statement this test runs that reads a frozen stocktake report."""
+    reads: list[str] = []
+    engine = db.get_bind()
+
+    def heard(_conn, _cursor, statement: str, *_rest) -> None:
+        if "frozen_result" in statement and statement.lstrip().upper().startswith("SELECT"):
+            reads.append(statement)
+
+    event.listen(engine, "before_cursor_execute", heard)
+    yield reads
+    event.remove(engine, "before_cursor_execute", heard)
+
+
+#: SQLite's default ceiling on the values one statement binds.
+SQLITE_BIND_CEILING = 32_766
+
+
+@pytest.fixture
+def widest_bind(db) -> Iterator[list[int]]:
+    """How many values each single statement this test runs binds.
+
+    Read off the statements rather than left to the engine to refuse: the
+    SQLite under test may be built with a higher ceiling than a reader's own."""
+    widths: list[int] = []
+    engine = db.get_bind()
+
+    def heard(_conn, _cursor, _statement, parameters, _context, executemany: bool) -> None:
+        if not executemany:
+            widths.append(len(parameters or ()))
+
+    event.listen(engine, "before_cursor_execute", heard)
+    yield widths
+    event.remove(engine, "before_cursor_execute", heard)
+
+
+class TestStocktakeFigures:
+    def test_the_missing_are_set_beside_the_copies_expected(self, db, lender):
+        gone, there = _copy(db, lender), _copy(db, lender)
+        _closed(db, lender, _frozen(missing=_listed(gone), seen=[there.id]))
+        reading = _stocktake(db, StatisticsMetric.MISSING_AT_STOCKTAKE)
+        assert (reading.value, reading.parts, reading.complete) == (1, (("expected", 2),), True)
+
+    def test_a_report_frozen_before_the_seen_copies_were_stored_is_partial(self, db, lender):
+        _copy(db, lender, location="Shelf A")
+        _closed(db, lender, json.dumps({"version": 1, "sightings": 1, "missing": []}))
+        assert _stocktake(db, StatisticsMetric.MISSING_AT_STOCKTAKE).complete is False
+
+    def test_a_copy_made_private_since_leaves_the_counts(self, db, lender):
+        gone = _copy(db, lender)
+        _closed(db, lender, _frozen(missing=_listed(gone)))
+        gone.is_private = True
+        assert _stocktake(db, StatisticsMetric.MISSING_AT_STOCKTAKE).value == 0
+
+    def test_a_copy_on_a_restricted_shelf_leaves_a_members_counts(self, db, lender):
+        gone = _copy(db, lender, collection_id=_restricted(db).id)
+        _closed(db, lender, _frozen(missing=_listed(gone)))
+        assert _stocktake(db, StatisticsMetric.MISSING_AT_STOCKTAKE, admin=False).value == 0
+
+    def test_a_stocktake_closed_before_the_period_is_not_counted(self, db, lender):
+        _closed(db, lender, _frozen(), at=datetime(2026, 10, 31, 12, 0))
+        assert _stocktake(db, StatisticsMetric.STOCKTAKES).value == 0
+
+    def test_misplaced_copies_are_the_unexpected_and_the_seen_while_out(self, db, lender):
+        stray, back = _copy(db, lender), _copy(db, lender)
+        _closed(db, lender, _frozen(unexpected=_listed(stray), seen_while_out=_listed(back)))
+        assert _stocktake(db, StatisticsMetric.MISPLACED).value == 2
+
+    def test_copies_ticked_by_search_are_set_beside_every_copy_seen(self, db, lender):
+        ticked, scanned, stray = _copy(db, lender), _copy(db, lender), _copy(db, lender)
+        seen = [ticked.id, scanned.id]
+        _closed(db, lender, _frozen(sightings=9, seen=seen, searched=[ticked.id], unexpected=_listed(stray)))
+        reading = _stocktake(db, StatisticsMetric.FOUND_BY_SEARCH)
+        assert (reading.value, reading.parts) == (1, (("sightings", 3),))
+
+    def test_a_private_copy_ticked_by_search_counts_in_no_sighting(self, db, lender):
+        mine, shelved = _copy(db, lender, is_private=True), _copy(db, lender)
+        _closed(db, lender, _frozen(sightings=2, seen=[mine.id, shelved.id], searched=[mine.id]))
+        reading = _stocktake(db, StatisticsMetric.FOUND_BY_SEARCH, admin=False)
+        assert (reading.value, reading.parts) == (0, (("sightings", 1),))
+
+    def test_a_walk_naming_only_private_copies_is_absent_from_the_table_and_the_count(self, db, lender):
+        mine = _copy(db, lender, is_private=True, location="Attic")
+        _closed(db, lender, _frozen(seen=[mine.id], searched=[]), location="Attic")
+        stocktakes = _stocktake(db, StatisticsMetric.STOCKTAKES, admin=False)
+        assert (analytics.walks(db, MONTH, NOW, lender.id, admin=False), stocktakes.value) == ((), 0)
+
+    def test_a_walk_naming_no_copy_where_a_copy_stands_now_is_listed(self, db, lender):
+        _copy(db, lender, location="Shelf A")
+        _closed(db, lender, _frozen(unknown=["X1"]))
+        walks = analytics.walks(db, MONTH, NOW, lender.id, admin=False)
+        assert [walk.location for walk in walks] == ["Shelf A"]
+
+    def test_a_report_naming_more_copies_than_one_statement_may_bind_is_counted(self, db, lender):
+        there = _copy(db, lender)
+        _closed(db, lender, _frozen(seen=[there.id, *range(there.id + 1, there.id + 33_001)]))
+        (walk,) = analytics.walks(db, MONTH, NOW, lender.id, admin=True)
+        assert walk.seen == 1
+
+    def test_no_statement_a_report_naming_more_copies_than_sqlite_binds_binds_past_its_ceiling(
+        self, db, lender, widest_bind
+    ):
+        there = _copy(db, lender)
+        _closed(db, lender, _frozen(seen=[there.id, *range(there.id + 1, there.id + 33_001)]))
+        widest_bind.clear()
+        analytics.walks(db, MONTH, NOW, lender.id, admin=True)
+        assert max(widest_bind) <= SQLITE_BIND_CEILING
+
+    def test_an_admins_walk_of_a_restricted_collection_is_absent_for_a_member_though_it_saw_a_public_copy(
+        self, db, lender
+    ):
+        stray = _copy(db, lender, location="Shelf A")
+        _walked(db, lender, _restricted(db).id, _frozen(unexpected=_listed(stray)))
+        stocktakes = _stocktake(db, StatisticsMetric.STOCKTAKES, admin=False)
+        assert (analytics.walks(db, MONTH, NOW, lender.id, admin=False), stocktakes.value) == ((), 0)
+
+    def test_a_walk_of_a_collection_is_named_to_a_reader_who_may_be_told_of_it(self, db, lender):
+        reference = Collection(name="Reference", name_folded="reference", access="open")
+        db.add(reference)
+        db.flush()
+        there = _copy(db, lender, collection_id=reference.id)
+        _walked(db, lender, reference.id, _frozen(seen=[there.id]))
+        (walk,) = analytics.walks(db, MONTH, NOW, lender.id, admin=False)
+        assert (walk.location, walk.collection) == (None, "Reference")
+
+    def test_a_walk_of_a_collection_walked_no_location(self, db, lender):
+        there = _copy(db, lender)
+        _walked(db, lender, None, _frozen(seen=[there.id]))
+        reading = _stocktake(db, StatisticsMetric.STOCKTAKES)
+        assert (reading.value, reading.parts) == (1, (("locations", 0),))
+
+    def test_a_tab_reads_the_stocktakes_once_for_each_period(self, db, lender, report_reads):
+        _copy(db, lender, location="Shelf A")
+        _closed(db, lender, _frozen())
+        october = Period(date(2026, 10, 1), MONTH.start)
+        analytics.family(db, StatisticsTab.STOCKTAKE, MONTH, october, NOW, admin=True)
+        assert len(report_reads) == 2
+
+    def test_unknown_codes_are_counted(self, db, lender):
+        _copy(db, lender, location="Shelf A")
+        _closed(db, lender, _frozen(unknown=["X1", "X2"]))
+        assert _stocktake(db, StatisticsMetric.UNKNOWN_CODES).value == 2
+
+    def test_a_location_never_walked_is_not_checked_lately(self, db, lender):
+        _copy(db, lender, location="Shelf A")
+        db.commit()
+        assert analytics.unchecked(db, MONTH, NOW, admin=True) == (analytics.Unchecked("Shelf A", None),)
+
+    def test_a_location_walked_this_year_is_checked(self, db, lender):
+        _copy(db, lender, location="Shelf A")
+        _closed(db, lender, _frozen(), at=NOW - timedelta(days=30))
+        assert _stocktake(db, StatisticsMetric.NOT_CHECKED_LATELY).value == 0
+
+
+def _station(db, lender, **fields) -> Station:
+    fields.setdefault("enrolled_at", NOW - timedelta(days=1))
+    fields.setdefault("expires_at", NOW + timedelta(days=90))
+    station = Station(user_id=lender.id, label="Desk", epoch="e", **fields)
+    db.add(station)
+    db.flush()
+    return station
+
+
+def _devices(db, metric: StatisticsMetric):
+    return _family(db, StatisticsTab.DEVICES, metric)
+
+
+class TestDevices:
+    def test_a_revoked_device_is_not_live_and_is_counted_revoked(self, db, lender):
+        _station(db, lender, revoked_at=NOW - timedelta(hours=1))
+        reading = _devices(db, StatisticsMetric.DEVICES)
+        assert (reading.value, dict(reading.parts)["revoked"]) == (0, 1)
+
+    def test_a_pass_ending_within_two_weeks_is_expiring(self, db, lender):
+        _station(db, lender, expires_at=NOW + timedelta(days=3))
+        assert dict(_devices(db, StatisticsMetric.DEVICES).parts)["expiring"] == 1
+
+    def test_a_live_device_counts_under_its_kind(self, db, lender):
+        _station(db, lender, kind=StationKind.VISITOR)
+        assert dict(_devices(db, StatisticsMetric.DEVICES).parts)[StationKind.VISITOR.value] == 1
+
+    def test_a_label_printed_in_the_period_counts_and_one_printed_before_does_not(self, db, lender):
+        _copy(db, lender, spine_label_printed_at=NOW)
+        _copy(db, lender, spine_label_printed_at=datetime(2026, 10, 1, 12, 0))
+        assert dict(_devices(db, StatisticsMetric.LABELS).parts)["printed_spine"] == 1
+
+    def test_a_physical_copy_with_no_item_label_is_counted_without_one(self, db, lender):
+        _copy(db, lender)
+        assert dict(_devices(db, StatisticsMetric.LABELS).parts)["without_item"] == 1
+
+
+class TestSystem:
+    def test_the_database_takes_some_room(self, db):
+        assert dict(_family(db, StatisticsTab.SYSTEM, StatisticsMetric.STORAGE).parts)["database"] > 0
+
+    def test_the_oldest_returned_loan_is_counted_in_days(self, db, lender):
+        book = _copy(db, lender)
+        loaned = NOW - timedelta(days=12)
+        _lend(db, book, lender, at=loaned)
+        book.loans[0].returned_at = loaned
+        reading = _family(db, StatisticsTab.SYSTEM, StatisticsMetric.RETENTION)
+        assert dict(reading.parts)["oldest_returned_days"] == 12
+
+
+# ── Collection, use and circulation (A4) ──────────────────────────────────────
+
+
+def _parts(reading: analytics.Reading) -> dict[str, int]:
+    return dict(reading.parts)
+
+
+def _collection(db, metric: StatisticsMetric, *, admin: bool = True) -> analytics.Reading:
+    return _family(db, StatisticsTab.COLLECTION, metric, admin=admin)
+
+
+def _shelf(db, name: str, access: str = "open") -> Collection:
+    shelf = Collection(name=name, name_folded=name.casefold(), access=access)
+    db.add(shelf)
+    db.flush()
+    return shelf
+
+
+def _gone_month(db, book: Book, year: int, month: int, issued: int = 1) -> None:
+    """The month a deleted loan left behind, as the prune writes it."""
+    db.add(
+        CirculationMonth(book_id=book.id, year=year, month=month, issued=issued, renewed=0, returned_late=0)
+    )
+    db.flush()
+
+
+class TestStockFigures:
+    def test_titles_are_banded_by_how_many_copies_each_has(self, db, lender):
+        first = _copy(db, lender)
+        _copy(db, lender, instance=first.instance)
+        _copy(db, lender)
+        reading = _collection(db, StatisticsMetric.COPIES_PER_TITLE)
+        assert (reading.value, _parts(reading)) == (
+            2,
+            {"copies_1": 1, "copies_2": 1, "copies_3_4": 0, "copies_5_plus": 0},
+        )
+
+    def test_a_copy_with_no_format_is_counted_as_unknown(self, db, lender):
+        _copy(db, lender, format=BookFormat.HARDCOVER)
+        _copy(db, lender)
+        assert _parts(_collection(db, StatisticsMetric.STOCK_BY_FORMAT)) == {"hardcover": 1, "unknown": 1}
+
+    def test_age_counts_a_copy_by_publication_and_by_arrival(self, db, lender):
+        _copy(db, lender, added_at=NOW - timedelta(days=30))
+        parts = _parts(_collection(db, StatisticsMetric.STOCK_AGE))
+        assert (parts["published_unknown"], parts["added_under_1"], parts["added_10_plus"]) == (1, 1, 0)
+
+    def test_condition_counts_a_damaged_copy_and_one_never_graded(self, db, lender):
+        _copy(db, lender, condition=BookCondition.DAMAGED)
+        _copy(db, lender)
+        parts = _parts(_collection(db, StatisticsMetric.CONDITION))
+        assert (parts["damaged"], parts["unknown"]) == (1, 1)
+
+    def test_not_for_loan_counts_a_copy_never_lent_and_one_on_a_reserved_shelf(self, db, lender):
+        _copy(db, lender, lending=LendingWillingness.NEVER)
+        _copy(db, lender, collection_id=_shelf(db, "Reference", "reserved").id)
+        _copy(db, lender)
+        reading = _collection(db, StatisticsMetric.NOT_FOR_LOAN)
+        assert (reading.value, _parts(reading)["never"], _parts(reading)["reserved"]) == (2, 1, 1)
+
+    def test_ownership_states_count_a_withdrawn_copy_beside_the_stock(self, db, lender):
+        _copy(db, lender)
+        _copy(db, lender, ownership=OwnershipStatus.WITHDRAWN)
+        parts = _parts(_collection(db, StatisticsMetric.OWNERSHIP_STATES))
+        assert (parts["owned"], parts["withdrawn"]) == (1, 1)
+
+    def test_a_member_counts_no_copy_on_a_restricted_shelf(self, db, lender):
+        _copy(db, lender, collection_id=_restricted(db).id)
+        assert _collection(db, StatisticsMetric.COPIES_PER_TITLE, admin=False).value == 0
+
+
+class TestUseFigures:
+    def test_turnover_is_issues_over_copies_held_in_hundredths(self, db, lender):
+        book = _copy(db, lender)
+        _copy(db, lender)
+        _lend(db, book, lender, at=NOW)
+        assert _collection(db, StatisticsMetric.TURNOVER).value == 50
+
+    def test_turnover_reads_the_month_end_stock_where_it_was_snapshotted(self, db, lender):
+        _lend(db, _copy(db, lender), lender, at=NOW)
+        db.add(
+            StockMonth(
+                year=2026,
+                month=11,
+                cut="held",
+                restricted=False,
+                collection_id=0,
+                format="",
+                location_key="",
+                ownership="",
+                condition="",
+                currency="",
+                copies=4,
+            )
+        )
+        assert _collection(db, StatisticsMetric.TURNOVER).value == 25
+
+    def test_copies_are_banded_by_their_loans_in_the_period(self, db, lender):
+        book = _copy(db, lender)
+        _copy(db, lender)
+        _lend(db, book, lender, at=NOW - timedelta(days=2), returned=NOW - timedelta(days=1))
+        _lend(db, book, lender, at=NOW)
+        parts = _parts(_collection(db, StatisticsMetric.LOANS_PER_COPY))
+        assert (parts["loans_0"], parts["loans_2_4"]) == (1, 1)
+
+    def test_loans_per_copy_count_the_months_deleted_loans_left(self, db, lender):
+        _gone_month(db, _copy(db, lender), 2026, 11, issued=3)
+        assert _parts(_collection(db, StatisticsMetric.LOANS_PER_COPY))["loans_2_4"] == 1
+
+    def test_a_copy_held_two_years_and_never_lent_is_never_lent(self, db, lender):
+        _copy(db, lender, added_at=NOW - timedelta(days=730))
+        assert _collection(db, StatisticsMetric.NEVER_LENT).value == 1
+
+    def test_a_copy_that_came_last_month_is_not_yet_never_lent(self, db, lender):
+        _copy(db, lender, added_at=NOW - timedelta(days=30))
+        assert _collection(db, StatisticsMetric.NEVER_LENT).value == 0
+
+    def test_a_copy_whose_loans_were_deleted_is_not_never_lent(self, db, lender):
+        _gone_month(db, _copy(db, lender, added_at=datetime(2019, 1, 1)), 2020, 3)
+        assert _collection(db, StatisticsMetric.NEVER_LENT).value == 0
+
+    def test_a_copy_last_lent_seventeen_months_ago_is_idle_at_twelve_and_not_at_twenty_four(self, db, lender):
+        _gone_month(db, _copy(db, lender, added_at=datetime(2020, 1, 1)), 2025, 6)
+        parts = _parts(_collection(db, StatisticsMetric.DEAD_STOCK))
+        assert (parts["idle_12"], parts["idle_24"], parts["copies"]) == (1, 0, 1)
+
+    def test_on_loan_counts_copies_out_beside_those_that_may_be_lent(self, db, lender):
+        _lend(db, _copy(db, lender), lender, at=NOW)
+        _copy(db, lender, lending=LendingWillingness.NEVER)
+        reading = _collection(db, StatisticsMetric.ON_LOAN)
+        assert (reading.value, _parts(reading)["lendable"]) == (1, 1)
+
+
+def _counting_since(db, at: datetime) -> None:
+    settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, at.isoformat())
+
+
+def _circulation(db, metric: StatisticsMetric, *, admin: bool = True) -> analytics.Reading:
+    return _family(db, StatisticsTab.CIRCULATION, metric, admin=admin)
+
+
+class TestCirculationFromTheTallies:
+    def test_renewals_counted_since_before_the_period_are_whole(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.RENEWED, NOW, by=2)
+        reading = _circulation(db, StatisticsMetric.RENEWALS)
+        assert (reading.value, reading.complete) == (2, True)
+
+    def test_renewals_read_partial_where_counting_began_inside_the_period(self, db):
+        _counting_since(db, datetime(2026, 11, 15))
+        tallies.count(db, tallies.Measure.RENEWED, NOW)
+        assert _circulation(db, StatisticsMetric.RENEWALS).complete is False
+
+    def test_issues_are_read_from_the_tallies_where_they_cover_the_period(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.ISSUED, NOW, by=3)
+        assert _circulation(db, StatisticsMetric.ISSUES).value == 3
+
+    def test_a_member_does_not_read_a_restricted_shelfs_tally(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        db.add(TallyDay(day=date(2026, 11, 3), measure="returned", restricted=True, value=4))
+        assert _circulation(db, StatisticsMetric.RETURNS, admin=False).value == 0
+
+    def test_an_admin_reads_a_restricted_shelfs_tally(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        db.add(TallyDay(day=date(2026, 11, 3), measure="returned", restricted=True, value=4))
+        assert _circulation(db, StatisticsMetric.RETURNS).value == 4
+
+    def test_loans_with_renewals_add_issues_and_renewals(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.ISSUED, NOW, by=3)
+        tallies.count(db, tallies.Measure.RENEWED, NOW)
+        assert _circulation(db, StatisticsMetric.LOANS_WITH_RENEWALS).value == 4
+
+    def test_late_returns_are_read_beside_every_return(self, db):
+        tallies.count(db, tallies.Measure.RETURNED, NOW, by=5)
+        tallies.count(db, tallies.Measure.RETURNED_LATE, NOW)
+        reading = _circulation(db, StatisticsMetric.LATE_RETURNS)
+        assert (reading.value, _parts(reading)) == (1, {"returned": 5})
+
+    def test_loan_time_is_the_days_out_over_the_returns(self, db):
+        tallies.count(db, tallies.Measure.RETURNED, NOW, by=4)
+        tallies.count(db, tallies.Measure.LOAN_DAYS, NOW, by=12)
+        assert _circulation(db, StatisticsMetric.LOAN_TIME).value == 3
+
+    def test_refused_renewals_are_read_by_reason(self, db):
+        tallies.count(db, tallies.Measure.RENEW_REFUSED, NOW, tallies.Dims(detail="none_left"), by=2)
+        assert _parts(_circulation(db, StatisticsMetric.RENEWALS_REFUSED)) == {"none_left": 2}
+
+    def test_refused_renewals_over_a_week_read_partial(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        week = analytics.period(StatisticsPeriod.WEEK, NOW.date(), None, None)
+        read = analytics.family(db, StatisticsTab.CIRCULATION, week, None, NOW, admin=True)
+        tile = next(tile for tile in read.tiles if tile.metric is StatisticsMetric.RENEWALS_REFUSED)
+        assert tile.reading.complete is False
+
+
+class TestMostLent:
+    def test_copies_are_listed_most_lent_first(self, db, lender):
+        once, twice = _copy(db, lender, title="Once"), _copy(db, lender, title="Twice")
+        _lend(db, once, lender, at=NOW)
+        _gone_month(db, twice, 2026, 11, issued=2)
+        db.commit()
+        found = analytics.most_lent(db, MONTH, NOW, admin=True)
+        assert [(copy.title, copy.loans) for copy in found.copies] == [("Twice", 2), ("Once", 1)]
+
+    def test_a_member_is_not_shown_a_restricted_shelfs_copy(self, db, lender):
+        _lend(db, _copy(db, lender, collection_id=_restricted(db).id), lender, at=NOW)
+        db.commit()
+        assert analytics.most_lent(db, MONTH, NOW, admin=False).copies == ()
+
+    def test_a_member_is_listed_no_copy_for_one_day(self, db, lender):
+        _lend(db, _copy(db, lender), lender, at=NOW)
+        db.commit()
+        day = analytics.period(StatisticsPeriod.DAY, NOW.date(), None, None)
+        assert analytics.most_lent(db, day, NOW, admin=False).copies == ()
+
+    def test_a_member_reads_the_whole_months_inside_a_period_cutting_one(self, db, lender):
+        book = _copy(db, lender)
+        _lend(db, book, lender, at=datetime(2026, 10, 20), returned=datetime(2026, 10, 27))
+        _lend(db, book, lender, at=NOW)
+        db.commit()
+        found = analytics.most_lent(db, Period(date(2026, 10, 15), date(2026, 12, 1)), NOW, admin=False)
+        assert ([copy.loans for copy in found.copies], found.complete) == ([1], False)
+
+
+def _issued(db, book: Book) -> None:
+    """A loan of `book` issued now, counted as `lending.issue` counts it."""
+    _lend(db, book, lender=db.get(User, book.added_by_user_id), at=NOW)
+    tallies.count(db, tallies.Measure.ISSUED, NOW, tallies.of_copy(book), book=book)
+
+
+class TestCollectionsUse:
+    def test_a_collection_reports_its_copies_loans_and_idle_copies(self, db, lender):
+        novels = _shelf(db, "Novels")
+        _issued(db, _copy(db, lender, collection_id=novels.id))
+        _copy(db, lender, collection_id=novels.id, added_at=datetime(2020, 1, 1))
+        db.commit()
+        found = analytics.collections_use(db, MONTH, NOW, lender.id, admin=False)
+        row = next(row for row in found.collections if row.collection_id == novels.id)
+        assert (row.name, row.copies, row.issues, row.idle) == ("Novels", 2, 1, 1)
+
+    def test_a_member_is_sent_no_row_for_a_restricted_collection(self, db, lender):
+        archive = _restricted(db)
+        _copy(db, lender, collection_id=archive.id)
+        db.commit()
+        found = analytics.collections_use(db, MONTH, NOW, lender.id, admin=False)
+        assert archive.id not in {row.collection_id for row in found.collections}
+
+    def test_copies_filed_nowhere_have_a_row_of_their_own(self, db, lender):
+        _copy(db, lender)
+        db.commit()
+        found = analytics.collections_use(db, MONTH, NOW, lender.id, admin=False)
+        assert next(row.copies for row in found.collections if row.collection_id is None) == 1
+
+    def test_a_loan_stays_with_the_collection_it_was_issued_from(self, db, lender):
+        children, archive = _shelf(db, "Children"), _shelf(db, "Archive")
+        book = _copy(db, lender, collection_id=children.id)
+        _issued(db, book)
+        book.collection_id = archive.id
+        db.commit()
+        found = analytics.collections_use(db, MONTH, NOW, lender.id, admin=False)
+        issues = {row.collection_id: row.issues for row in found.collections}
+        assert (issues[children.id], issues[archive.id]) == (1, 0)
+
+
+class TestWeeding:
+    def test_a_copy_never_lent_is_listed_before_one_lent_long_ago(self, db, lender):
+        lent = _copy(db, lender, title="Lent", added_at=datetime(2019, 1, 1))
+        _gone_month(db, lent, 2021, 4)
+        _copy(db, lender, title="Never", added_at=datetime(2020, 1, 1))
+        db.commit()
+        found = analytics.weeding(db, 24, NOW, lender.id, admin=False)
+        assert [(copy.title, copy.last_lent) for copy in found.copies] == [
+            ("Never", None),
+            ("Lent", date(2021, 4, 1)),
+        ]
+
+    def test_a_copy_lent_inside_the_horizon_is_not_listed(self, db, lender):
+        _lend(db, _copy(db, lender, added_at=datetime(2019, 1, 1)), lender, at=NOW - timedelta(days=40))
+        db.commit()
+        assert analytics.weeding(db, 24, NOW, lender.id, admin=False).total == 0
+
+    def test_a_member_is_not_listed_a_copy_on_a_restricted_shelf(self, db, lender):
+        reserved = _shelf(db, "Hidden", "restricted")
+        _copy(db, lender, added_at=datetime(2019, 1, 1), collection_id=reserved.id)
+        db.commit()
+        assert analytics.weeding(db, 24, NOW, lender.id, admin=False).copies == ()
+
+    def test_a_private_copy_is_not_listed_even_to_its_owner_an_admin(self, db, lender):
+        lender.is_admin = True
+        _copy(db, lender, added_at=datetime(2019, 1, 1), is_private=True)
+        db.commit()
+        assert analytics.weeding(db, 24, NOW, lender.id, admin=True).total == 0
+
+
+# ── The per year loan history ────────────────────────────────────────────────
+
+
+def _returned_loan(
+    db, lender: User, book: Book, issued: datetime, returned: datetime, *, renewals: int = 0
+) -> None:
+    db.add(
+        Loan(
+            book_id=book.id,
+            loaned_to_name="Kim",
+            loaned_by_user_id=lender.id,
+            loaned_at=issued,
+            returned_at=returned,
+            renewals=renewals,
+        )
+    )
+    db.commit()
+
+
+def _item(db, title: str = "Counted") -> Book:
+    book = Book(title=title)
+    db.add(book)
+    db.commit()
+    return book
+
+
+def _prune_at_thirty_days(db) -> None:
+    circulation.set_retention(db, 30, circulation.removable(db, 30, NOW), NOW)
+    circulation.prune(db, NOW)
+    db.commit()
+
+
+class TestLoanHistory:
+    def test_nothing_counted_reads_as_no_year(self, db):
+        found = analytics.loan_history(db, None)
+        assert (found.years, found.year, found.months, found.items) == ([], None, [], [])
+
+    def test_the_newest_year_is_read_when_none_is_named(self, db, lender):
+        old, new = _item(db, "Old"), _item(db, "New")
+        _returned_loan(db, lender, old, datetime(2016, 5, 1), datetime(2016, 5, 9))
+        _returned_loan(db, lender, new, datetime(2025, 2, 1), datetime(2025, 2, 9))
+        _prune_at_thirty_days(db)
+        found = analytics.loan_history(db, None)
+        assert [year for year, _ in found.years] == [2025, 2016]
+        assert found.year == 2025
+        assert [(book_id, title) for book_id, title, _ in found.items] == [(new.id, "New")]
+
+    def test_a_named_year_reads_its_own_months(self, db, lender):
+        book = _item(db)
+        _returned_loan(db, lender, book, datetime(2016, 5, 1), datetime(2016, 5, 9))
+        _returned_loan(db, lender, book, datetime(2016, 7, 1), datetime(2016, 7, 9), renewals=1)
+        _returned_loan(db, lender, book, datetime(2025, 2, 1), datetime(2025, 2, 9))
+        _prune_at_thirty_days(db)
+        found = analytics.loan_history(db, 2016)
+        assert found.months == [(5, analytics.Count(1, 0, 0)), (7, analytics.Count(1, 1, 0))]
+        assert found.items == [(book.id, "Counted", analytics.Count(2, 1, 0))]
+
+    def test_a_book_made_private_since_it_was_counted_goes_unnamed(self, db, lender):
+        book = _item(db, "Diary")
+        _returned_loan(db, lender, book, datetime(2025, 2, 1), datetime(2025, 2, 9))
+        _prune_at_thirty_days(db)
+        book.is_private = True
+        db.commit()
+        assert analytics.loan_history(db, 2025).items == [(book.id, None, analytics.Count(1, 0, 0))]
+
+    def test_a_gone_book_is_named_by_the_title_its_purge_stored(self, db):
+        gone = CirculationMonth(
+            book_id=999, year=2025, month=2, title="Gone", issued=1, renewed=0, returned_late=0
+        )
+        db.add(gone)
+        db.commit()
+        assert analytics.loan_history(db, 2025).items == [(999, "Gone", analytics.Count(1, 0, 0))]
+
+    def test_items_are_listed_most_loaned_first(self, db, lender):
+        once, twice = _item(db, "Once"), _item(db, "Twice")
+        _returned_loan(db, lender, once, datetime(2025, 2, 1), datetime(2025, 2, 9))
+        _returned_loan(db, lender, twice, datetime(2025, 2, 1), datetime(2025, 2, 9))
+        _returned_loan(db, lender, twice, datetime(2025, 6, 1), datetime(2025, 6, 9))
+        _prune_at_thirty_days(db)
+        assert [title for _, title, _ in analytics.loan_history(db, 2025).items] == ["Twice", "Once"]
+
+    def test_a_private_books_pruned_loans_add_nothing_to_the_years_total(self, db, lender):
+        diary, public = Book(title="Diary", is_private=True), _item(db)
+        db.add(diary)
+        db.commit()
+        _returned_loan(db, lender, diary, datetime(2025, 3, 1), datetime(2025, 3, 10))
+        _returned_loan(db, lender, public, datetime(2025, 3, 1), datetime(2025, 3, 10))
+        _prune_at_thirty_days(db)
+        assert analytics.loan_history(db, 2025).years == [(2025, analytics.Count(1, 0, 0))]
+
+
+# ── Patrons and requests (A5) ─────────────────────────────────────────────────
+
+YEAR = Period(date(2026, 1, 1), date(2027, 1, 1))
+
+
+def _patrons(db, metric: StatisticsMetric, *, span: Period = MONTH) -> analytics.Reading:
+    db.commit()
+    read = analytics.family(db, StatisticsTab.PATRONS, span, None, NOW, admin=True)
+    return next(tile.reading for tile in read.tiles if tile.metric is metric)
+
+
+def _register(db, *patrons: dict) -> list[Patron]:
+    rows = [Patron(card_number=f"C{index}", surname="Lee", **fields) for index, fields in enumerate(patrons)]
+    db.add_all(rows)
+    db.flush()
+    return rows
+
+
+def _lend_to(db, book: Book, lender, patron: Patron, *, at: datetime) -> None:
+    db.add(Loan(book_id=book.id, loaned_to_patron_id=patron.id, loaned_by_user_id=lender.id, loaned_at=at))
+    db.flush()
+
+
+class TestSuppression:
+    def test_a_cell_under_the_smallest_group_hides_with_the_smallest_cell_beside_it(self):
+        assert analytics.suppress({"a": 2, "b": 7, "c": 9}) == {"a", "b"}
+
+    def test_cells_at_the_smallest_group_or_over_are_shown(self):
+        assert analytics.suppress({"a": 5, "b": 9}) == frozenset()
+
+    def test_a_cell_of_none_is_shown(self):
+        assert analytics.suppress({"a": 0, "b": 9}) == frozenset()
+
+    def test_two_small_cells_adding_up_under_the_smallest_group_hide_a_third(self):
+        assert analytics.suppress({"a": 1, "b": 1, "c": 6, "d": 8}) == {"a", "b", "c"}
+
+    def test_two_small_cells_adding_up_to_the_smallest_group_hide_no_third(self):
+        assert analytics.suppress({"a": 2, "b": 3, "c": 6}) == {"a", "b"}
+
+    def test_a_lone_small_cell_hides_though_nothing_can_hide_beside_it(self):
+        assert analytics.suppress({"a": 3}) == {"a"}
+
+    def test_a_tie_hides_the_cell_whose_key_sorts_first(self):
+        assert analytics.suppress({"a": 1, "c": 6, "b": 6}) == {"a", "b"}
+
+    def test_a_cell_of_none_hides_beside_a_lone_small_cell(self):
+        assert analytics.suppress({"a": 3, "b": 0}) == {"a", "b"}
+
+
+class TestTheThresholdOnAPatronFigure:
+    def test_hidden_areas_are_sent_as_one_unnamed_part_of_none(self, db):
+        _register(db, *[{"postcode": "10115"}] * 6, {"postcode": "80331"})
+        reading = _patrons(db, StatisticsMetric.CATCHMENT)
+        hidden = analytics.HIDDEN_GROUPS
+        assert (reading.parts, reading.hidden) == (((hidden, 0),), frozenset({hidden}))
+
+    def test_a_shown_area_keeps_its_name_beside_the_hidden_ones(self, db):
+        _register(db, *[{"postcode": "10115"}] * 9, *[{"postcode": "10405"}] * 6, {"postcode": "80331"})
+        reading = _patrons(db, StatisticsMetric.CATCHMENT)
+        assert (reading.parts, reading.value) == ((("101", 9), (analytics.HIDDEN_GROUPS, 0)), 16)
+
+    def test_a_lone_small_area_hides_the_figure_too(self, db):
+        _register(db, *[{"postcode": "10115"}] * 3)
+        reading = _patrons(db, StatisticsMetric.CATCHMENT)
+        assert (reading.value, reading.value_hidden) == (0, True)
+
+    def test_a_lone_small_category_hides_the_figure_too(self, db):
+        kids = PatronCategory(name="Kids", name_folded="kids", created_at=NOW)
+        db.add(kids)
+        db.flush()
+        _register(db, *[{"category_id": kids.id}] * 3)
+        reading = _patrons(db, StatisticsMetric.CARDS_BY_CATEGORY)
+        assert (reading.value, reading.value_hidden, reading.parts) == (
+            0,
+            True,
+            ((analytics.HIDDEN_GROUPS, 0),),
+        )
+
+    def test_two_areas_hiding_fewer_than_the_smallest_group_hide_the_figure_too(self, db):
+        _register(db, {"postcode": "10115"}, *[{"postcode": "80331"}] * 2)
+        assert _patrons(db, StatisticsMetric.CATCHMENT).value_hidden
+
+    def test_every_card_holding_an_email_hides_both_parts(self, db):
+        _register(db, *[{"email": f"p{index}@example.org"} for index in range(3)])
+        reading = _patrons(db, StatisticsMetric.REACHABLE)
+        assert (dict(reading.parts), reading.hidden) == (
+            {"with_email": 0, "without_email": 0},
+            frozenset({"with_email", "without_email"}),
+        )
+
+    def test_a_figure_repeating_a_hidden_part_is_hidden_with_it(self, db):
+        _register(db, *[{}] * 6, {"email": "a@example.org"})
+        reading = _patrons(db, StatisticsMetric.REACHABLE)
+        assert (reading.value, reading.value_hidden) == (0, True)
+
+    def test_a_figure_summing_its_parts_is_shown_when_they_hide(self, db):
+        _register(db, *[{"postcode": "10115"}] * 6, {"postcode": "80331"})
+        assert _patrons(db, StatisticsMetric.CATCHMENT).value == 7
+
+    def test_an_item_free_figure_is_not_thresholded(self, db, lender):
+        _copy(db, lender, format=BookFormat.COMIC)
+        _copy(db, lender, format=BookFormat.HARDCOVER)
+        db.commit()
+        assert _family(db, StatisticsTab.COLLECTION, StatisticsMetric.STOCK_BY_FORMAT).hidden == frozenset()
+
+
+class TestPatronFigures:
+    def test_a_member_is_offered_no_patron_tab(self):
+        assert StatisticsTab.PATRONS not in analytics.tabs(admin=False)
+
+    def test_active_borrowers_count_each_patron_once(self, db, lender):
+        [lee, kim] = _register(db, {}, {})
+        _lend_to(db, _copy(db, lender), lender, lee, at=datetime(2026, 11, 2))
+        _lend_to(db, _copy(db, lender), lender, lee, at=datetime(2026, 11, 9))
+        _lend_to(db, _copy(db, lender), lender, kim, at=datetime(2026, 11, 20))
+        assert _patrons(db, StatisticsMetric.ACTIVE_BORROWERS).value == 2
+
+    def test_active_borrowers_leave_out_a_private_copys_borrower(self, db, lender):
+        [lee] = _register(db, {})
+        _lend_to(db, _copy(db, lender, is_private=True), lender, lee, at=datetime(2026, 11, 2))
+        assert _patrons(db, StatisticsMetric.ACTIVE_BORROWERS).value == 0
+
+    def test_a_whole_year_of_active_borrowers_is_read_from_the_years_they_borrowed(self, db):
+        _counting_since(db, datetime(2025, 1, 1))
+        [lee, kim] = _register(db, {}, {})
+        db.add_all([BorrowerYear(patron_id=lee.id, year=2026), BorrowerYear(patron_id=kim.id, year=2025)])
+        reading = _patrons(db, StatisticsMetric.ACTIVE_BORROWERS, span=YEAR)
+        assert (reading.value, reading.complete) == (1, True)
+
+    def test_a_year_before_counting_began_reads_the_loans_kept(self, db, lender):
+        _counting_since(db, datetime(2026, 6, 1))
+        [lee] = _register(db, {})
+        db.add(BorrowerYear(patron_id=lee.id, year=2026))
+        assert _patrons(db, StatisticsMetric.ACTIVE_BORROWERS, span=YEAR).value == 0
+
+    def test_new_registrations_are_the_tallies(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.ENROLLED, NOW, by=3)
+        reading = _patrons(db, StatisticsMetric.NEW_REGISTRATIONS)
+        assert (reading.value, reading.complete) == (3, True)
+
+    def test_erasures_before_counting_began_read_partial(self, db):
+        _counting_since(db, datetime(2026, 11, 15))
+        assert _patrons(db, StatisticsMetric.ERASURES).complete is False
+
+    def test_cards_lapsed_are_the_cards_whose_last_day_fell_in_the_period(self, db):
+        _register(
+            db,
+            {"expires_on": date(2026, 11, 1)},
+            {"expires_on": date(2026, 11, 30)},
+            {"expires_on": date(2026, 12, 1)},
+            {"expires_on": None},
+        )
+        assert _patrons(db, StatisticsMetric.CARDS_LAPSED).value == 2
+
+    def test_cards_lapsed_sit_beside_the_cards_renewed(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.RENEWED_CARD, NOW, by=6)
+        assert dict(_patrons(db, StatisticsMetric.CARDS_LAPSED).parts) == {analytics.RENEWED: 6}
+
+    def test_a_renewed_count_under_five_is_shown_as_a_library_total(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.RENEWED_CARD, NOW, by=2)
+        reading = _patrons(db, StatisticsMetric.CARDS_LAPSED)
+        assert (dict(reading.parts), reading.hidden) == ({analytics.RENEWED: 2}, frozenset())
+
+    def test_cards_by_category_name_the_category_and_leave_a_lapsed_card_out(self, db):
+        kids = PatronCategory(name="Kids", name_folded="kids", created_at=NOW)
+        db.add(kids)
+        db.flush()
+        _register(
+            db,
+            *[{"category_id": kids.id}] * 5,
+            *[{}] * 6,
+            {"category_id": kids.id, "expires_on": date(2026, 1, 1)},
+        )
+        parts = dict(_patrons(db, StatisticsMetric.CARDS_BY_CATEGORY).parts)
+        assert parts == {"Kids": 5, analytics.NO_GROUP: 6}
+
+    def test_a_postcode_area_keeps_three_characters_without_spaces(self):
+        assert analytics.postcode_area(" sw1a 1aa") == "SW1"
+
+    def test_no_postcode_is_its_own_area(self):
+        assert analytics.postcode_area(None) == analytics.NO_GROUP
+
+    def test_self_service_splits_the_valid_cards_by_account(self, db):
+        _register(db, *[{}] * 5)
+        parts = dict(_patrons(db, StatisticsMetric.SELF_SERVICE).parts)
+        assert parts == {"with_account": 0, "without_account": 5}
+
+    def test_fee_exempt_counts_the_exempt_valid_cards(self, db):
+        _register(db, *[{"fee_exempt": True}] * 5, *[{}] * 5)
+        assert _patrons(db, StatisticsMetric.FEE_EXEMPT).value == 5
+
+    def test_an_empty_email_is_no_email(self, db):
+        _register(db, *[{"email": ""}] * 5, *[{"email": "a@example.org"}] * 5)
+        assert _patrons(db, StatisticsMetric.REACHABLE).value == 5
+
+
+def _requests(db, *, admin: bool = True) -> analytics.Reading:
+    return _family(db, StatisticsTab.REQUESTS, StatisticsMetric.APPROVAL_REQUESTS, admin=admin)
+
+
+class TestApprovalRequests:
+    def test_requests_filed_sit_beside_how_they_were_decided_and_the_mean_wait(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.REQUEST_FILED, NOW, by=4)
+        tallies.count(db, tallies.Measure.REQUEST_APPROVED, NOW, by=2)
+        tallies.count(db, tallies.Measure.REQUEST_DECLINED, NOW)
+        tallies.count(db, tallies.Measure.REQUEST_CANCELLED, NOW)
+        tallies.count(db, tallies.Measure.DECISION_MINUTES, NOW, by=95)
+        reading = _requests(db)
+        assert (reading.value, dict(reading.parts)) == (
+            4,
+            {"approved": 2, "declined": 1, "cancelled": 1, analytics.DECISION_MINUTES: 31},
+        )
+
+    def test_no_decision_waits_no_minutes(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.REQUEST_FILED, NOW)
+        assert dict(_requests(db).parts)[analytics.DECISION_MINUTES] == 0
+
+    def test_a_member_reads_the_requests_off_the_open_shelves(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        db.add(TallyDay(day=date(2026, 11, 3), measure="request_filed", restricted=True, value=4))
+        assert _requests(db, admin=False).value == 0
+
+
+@pytest.fixture
+def till(db, lender) -> User:
+    """A desk taking fees in EUR, the library's zone UTC."""
+    settings = [
+        (SettingKey.LIBRARY_MODE, "true"),
+        (SettingKey.FEES_ENABLED, "true"),
+        (SettingKey.FEE_CURRENCY, "EUR"),
+        (SettingKey.LIBRARY_TIME_ZONE, "UTC"),
+    ]
+    for key, value in settings:
+        settings_store.set_value(db, key, value)
+    return lender
+
+
+def _payer(db, card: str = "C1") -> Patron:
+    patron = Patron(card_number=card, surname="Lee", given_names="Pat")
+    db.add(patron)
+    db.flush()
+    return patron
+
+
+def _charge(db, till: User, patron: Patron, amount: int, at: datetime) -> Fee:
+    fee = fees.charge_by_hand(db, patron, amount, "Lost card", till, at)
+    db.commit()
+    return fee
+
+
+def _pay_by(
+    db, till: User, patron: Patron, total: int, at: datetime, *, method=PaymentMethod.CASH, station=False
+) -> Receipt:
+    payment = fees.Payment(total_minor=total, method=method, request_key=f"k-{at}-{total}", fee_ids=None)
+    receipt, _new = fees.pay(db, patron.id, payment, till, station, at)
+    db.commit()
+    return receipt
+
+
+def _void(db, till: User, receipt: Receipt, at: datetime) -> None:
+    fees.void(db, receipt, "Wrong patron", till, at)
+    db.commit()
+
+
+def _money(db, metric: StatisticsMetric, span: Period = MONTH) -> analytics.Reading:
+    read = analytics.family(db, StatisticsTab.MONEY, span, None, NOW, admin=True)
+    return next(tile.reading for tile in read.tiles if tile.metric is metric)
+
+
+IN_NOVEMBER = datetime(2026, 11, 10, 10, 0)
+IN_OCTOBER = datetime(2026, 10, 10, 10, 0)
+
+
+def _found_and_paid(db, till: User, patron: Patron, amount: int, at: datetime) -> Fee:
+    """A lost copy's replacement of `amount`, paid in full at `at` and found the
+    same instant: all of it is due back."""
+    book = Book(title="Lost")
+    db.add(book)
+    db.flush()
+    loan = Loan(book_id=book.id, loaned_to_patron_id=patron.id, loaned_by_user_id=till.id, loaned_at=at)
+    db.add(loan)
+    db.flush()
+    (fee,) = fees.charge_loss(db, loan, fees.Replacement(amount, ReplacementSource.TYPED), till.id, at)
+    db.commit()
+    _pay_by(db, till, patron, amount, at)
+    fees.found(db, book, till, at)
+    db.commit()
+    return fee
+
+
+def _give_back(
+    db, till: User, fee: Fee, amount: int, at: datetime, *, method=PaymentMethod.CASH, station=False
+) -> Refund:
+    assert fee.patron_id is not None
+    refunding = fees.Refunding(
+        fee_id=fee.id, amount_minor=amount, method=method, request_key=f"r-{at}-{amount}"
+    )
+    refund, _new = fees.give_refund(db, fee.patron_id, refunding, till, station, at)
+    db.commit()
+    return refund
+
+
+def _void_refund(db, till: User, refund: Refund, at: datetime) -> None:
+    fees.void_refund(db, refund, "Gave too much", till, at)
+    db.commit()
+
+
+class TestTheMoneyTab:
+    def test_a_member_is_offered_no_money_tab(self):
+        assert StatisticsTab.MONEY not in analytics.tabs(admin=False)
+
+    def test_a_member_reads_no_money_figure(self, db):
+        assert analytics.family(db, StatisticsTab.MONEY, MONTH, None, NOW, admin=False).tiles == ()
+
+    def test_fees_charged_in_the_period_are_summed_by_kind(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 300, IN_NOVEMBER)
+        _charge(db, till, patron, 500, IN_OCTOBER)
+        reading = _money(db, StatisticsMetric.FEES_CHARGED)
+        parts = {"overdue": 0, "manual": 300, "card_fee": 0, "replacement": 0, "processing": 0}
+        assert (reading.value, dict(reading.parts)) == (300, parts)
+
+    def test_a_fee_in_another_currency_counts_nowhere(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 300, IN_NOVEMBER)
+        settings_store.set_value(db, SettingKey.FEE_CURRENCY, "USD")
+        assert _money(db, StatisticsMetric.FEES_CHARGED).value == 0
+
+    def test_payments_are_settled_by_method_and_waivers_apart(self, db, till):
+        patron = _payer(db)
+        fee = _charge(db, till, patron, 1000, IN_OCTOBER)
+        _pay_by(db, till, patron, 200, IN_NOVEMBER, method=PaymentMethod.CARD)
+        fees.waive(db, fee, 100, "Goodwill", till, IN_NOVEMBER)
+        db.commit()
+        parts = dict(_money(db, StatisticsMetric.FEES_SETTLED).parts)
+        assert (parts["card"], parts["cash"], parts["waived"], parts["voided"]) == (200, 0, 100, 0)
+
+    def test_a_found_replacements_cancelled_rest_is_settled_as_waived(self, db, till):
+        patron = _payer(db)
+        book = Book(title="Lost")
+        db.add(book)
+        db.flush()
+        loan = Loan(
+            book_id=book.id, loaned_to_patron_id=patron.id, loaned_by_user_id=till.id, loaned_at=IN_OCTOBER
+        )
+        db.add(loan)
+        db.flush()
+        fees.charge_loss(db, loan, fees.Replacement(800, ReplacementSource.TYPED), till.id, IN_OCTOBER)
+        fees.found(db, book, till, IN_NOVEMBER)
+        db.commit()
+        parts = dict(_money(db, StatisticsMetric.FEES_SETTLED).parts)
+        assert (parts["waived"], "found" in parts) == (800, False)
+
+    def test_a_void_counts_in_the_period_it_was_made_as_a_negative_line(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 300, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 300, IN_OCTOBER)
+        _void(db, till, receipt, IN_NOVEMBER)
+        november = _money(db, StatisticsMetric.FEES_SETTLED)
+        assert (november.value, dict(november.parts)["voided"]) == (-300, -300)
+
+    def test_a_void_made_since_leaves_a_closed_period_as_it_was(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 300, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 300, IN_OCTOBER)
+        _void(db, till, receipt, IN_NOVEMBER)
+        october = Period(date(2026, 10, 1), date(2026, 11, 1))
+        assert _money(db, StatisticsMetric.FEES_SETTLED, october).value == 300
+
+    def test_what_was_owed_is_read_at_the_periods_end_by_band(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 300, IN_NOVEMBER)
+        _charge(db, till, patron, 700, datetime(2026, 12, 5))
+        reading = _money(db, StatisticsMetric.FEES_OUTSTANDING, Period(date(2026, 11, 1), date(2026, 11, 20)))
+        assert (reading.value, dict(reading.parts)["0_30"]) == (300, 300)
+
+    def test_the_collection_rate_nets_the_periods_voids(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 400, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 100, IN_OCTOBER)
+        _charge(db, till, patron, 400, IN_NOVEMBER)
+        _pay_by(db, till, patron, 300, IN_NOVEMBER)
+        _void(db, till, receipt, IN_NOVEMBER)
+        assert _money(db, StatisticsMetric.FEE_COLLECTION_RATE).value == 50
+
+    def test_a_refund_counts_in_the_period_given_as_a_negative_line_and_its_void_in_the_period_voided(
+        self, db, till
+    ):
+        fee = _found_and_paid(db, till, _payer(db), 800, IN_OCTOBER)
+        refund = _give_back(db, till, fee, 300, IN_OCTOBER)
+        _void_refund(db, till, refund, IN_NOVEMBER)
+        october = Period(date(2026, 10, 1), date(2026, 11, 1))
+        parts = {
+            span: dict(_money(db, StatisticsMetric.FEES_SETTLED, span).parts) for span in (october, MONTH)
+        }
+        assert (parts[october]["refunded"], parts[MONTH]["refunded"]) == (-300, 300)
+
+    def test_the_collection_rate_nets_the_periods_refunds(self, db, till):
+        patron = _payer(db)
+        fee = _found_and_paid(db, till, patron, 800, IN_NOVEMBER)
+        _give_back(db, till, fee, 800, IN_NOVEMBER)
+        _charge(db, till, patron, 200, IN_NOVEMBER)
+        assert _money(db, StatisticsMetric.FEE_COLLECTION_RATE).value == 0
+
+    def test_nothing_charged_reads_a_collection_rate_of_zero(self, db, till):
+        assert _money(db, StatisticsMetric.FEE_COLLECTION_RATE).value == 0
+
+    def test_what_is_accruing_weighs_a_lent_copys_open_loan_alone(self, db, till, monkeypatch):
+        rule = fees.set_rule(db, (None, None), FeeTermsIn(amount_minor=50, per=FeePer.DAY), till.id, NOW)
+        book = _copy(db, till)
+        _lend(db, book, till, at=IN_OCTOBER, due=IN_OCTOBER, returned=IN_NOVEMBER)
+        _lend(db, book, till, at=IN_NOVEMBER, due=IN_NOVEMBER)
+        db.query(Loan).update({Loan.fee_rule_id: rule.id})
+        db.commit()
+        weighed: list[list[Loan]] = []
+
+        def weigh(_db, loans, _now) -> int:
+            weighed.append(list(loans))
+            return 0
+
+        monkeypatch.setattr(fees, "accruing_in_all", weigh)
+        _money(db, StatisticsMetric.FEES_ACCRUING)
+        assert [[loan.returned_at for loan in loans] for loans in weighed] == [[None]]
+
+    def test_an_admin_sees_what_is_owed_on_the_overview(self, db, till):
+        assert StatisticsMetric.FEES_OUTSTANDING in {
+            tile.metric for tile in analytics.overview(db, MONTH, None, NOW, admin=True).tiles
+        }
+
+
+class TestTheCashUp:
+    def test_a_receipt_taken_on_the_day_is_listed_at_its_till(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 300, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 300, IN_NOVEMBER, station=True)
+        found = analytics.cash_up(db, IN_NOVEMBER.date())
+        assert [(line.receipt, line.till) for line in found.taken] == [(receipt.id, Till.STATION)]
+
+    def test_a_void_is_listed_on_the_day_it_was_made_and_not_on_the_day_taken(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 300, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 300, IN_OCTOBER)
+        _void(db, till, receipt, IN_NOVEMBER)
+        assert [line.receipt for line in analytics.cash_up(db, IN_NOVEMBER.date()).voided] == [receipt.id]
+        assert analytics.cash_up(db, IN_OCTOBER.date()).voided == ()
+
+    def test_totals_are_per_till_and_method_taken_and_voided(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 900, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 200, IN_NOVEMBER)
+        _pay_by(db, till, patron, 300, IN_NOVEMBER + timedelta(hours=1), method=PaymentMethod.CARD)
+        _void(db, till, receipt, IN_NOVEMBER + timedelta(hours=2))
+        totals = analytics.cash_up(db, IN_NOVEMBER.date()).totals
+        assert [(t.till, t.method, t.taken_minor, t.voided_minor) for t in totals] == [
+            (Till.DESK, PaymentMethod.CASH, 200, 200),
+            (Till.DESK, PaymentMethod.CARD, 300, 0),
+        ]
+
+    def test_a_refund_is_listed_on_the_day_given_and_leaves_its_tills_total(self, db, till):
+        fee = _found_and_paid(db, till, _payer(db), 800, IN_OCTOBER)
+        refund = _give_back(db, till, fee, 300, IN_NOVEMBER, station=True)
+        found = analytics.cash_up(db, IN_NOVEMBER.date())
+        assert [(line.refund, line.till, line.amount_minor) for line in found.refunded] == [
+            (refund.id, Till.STATION, 300)
+        ]
+        assert [(t.till, t.method, t.taken_minor, t.refunded_minor) for t in found.totals] == [
+            (Till.STATION, PaymentMethod.CASH, 0, 300)
+        ]
+
+    def test_a_refunds_void_is_listed_on_the_day_voided_and_puts_it_back_in_the_till(self, db, till):
+        fee = _found_and_paid(db, till, _payer(db), 800, IN_OCTOBER)
+        refund = _give_back(db, till, fee, 300, IN_OCTOBER)
+        _void_refund(db, till, refund, IN_NOVEMBER)
+        october, november = (analytics.cash_up(db, at.date()) for at in (IN_OCTOBER, IN_NOVEMBER))
+        assert [line.refund for line in november.refunds_voided] == [refund.id]
+        assert (october.refunds_voided, november.refunded) == ((), ())
+        assert [t.refunded_minor for t in november.totals] == [-300]
+
+
+class TestTheMoneyIsBoundedInTheLibrarysZone:
+    """Tokyo is nine hours east of UTC: local midnight is 15:00 UTC the day before.
+
+    A receipt at 00:30 local is stored on the UTC day before, so a day or a month
+    bounded at UTC midnight would put it a day early.
+    """
+
+    def test_a_receipt_is_on_the_cash_up_of_its_local_day(self, db, till):
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Asia/Tokyo")
+        patron = _payer(db)
+        _charge(db, till, patron, 900, IN_OCTOBER)
+        early = _pay_by(db, till, patron, 200, datetime(2026, 11, 17, 15, 30))
+        late = _pay_by(db, till, patron, 300, datetime(2026, 11, 18, 14, 30))
+        taken = {day: analytics.cash_up(db, date(2026, 11, day)).taken for day in (17, 18, 19)}
+        assert {day: [line.receipt for line in lines] for day, lines in taken.items()} == {
+            17: [],
+            18: [early.id, late.id],
+            19: [],
+        }
+
+    def test_a_payment_after_local_midnight_on_the_first_is_in_the_new_month(self, db, till):
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Asia/Tokyo")
+        patron = _payer(db)
+        _charge(db, till, patron, 900, IN_OCTOBER)
+        _pay_by(db, till, patron, 200, datetime(2026, 10, 31, 15, 30))
+        october = Period(date(2026, 10, 1), date(2026, 11, 1))
+        november = _money(db, StatisticsMetric.FEES_SETTLED).value
+        assert (november, _money(db, StatisticsMetric.FEES_SETTLED, october).value) == (200, 0)

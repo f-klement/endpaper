@@ -1,0 +1,34 @@
+{
+  "origin": "recorded 2026-11-30 against v1 server 32570b69d029, test profile",
+  "request": {
+    "server": "license",
+    "method": "POST",
+    "path": "/contents/9b1d4c3e-5f6a-4b7c-8d9e-0f1a2b3c4d5e/license",
+    "query": "",
+    "credentials": "yes",
+    "body": {
+      "provider": "https://library.example.org",
+      "user": {
+        "id": "7d0b4c2e-member-opaque-id"
+      },
+      "encryption": {
+        "user_key": {
+          "text_hint": "The passphrase set in your profile",
+          "hex_value": "6f9b09ff1606495ccc3522216726a77f345705ac00f363f6414184ed4f319063"
+        }
+      },
+      "rights": {
+        "end": "2026-12-21T14:09:58Z"
+      }
+    }
+  },
+  "response": {
+    "status": 404,
+    "content_type": "application/problem+json",
+    "body": {
+      "title": "Not Found",
+      "status": 404,
+      "detail": "Content not found"
+    }
+  }
+}

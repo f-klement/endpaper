@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { BulkAction } from "./bulkAction.ts";
+import type { WithdrawalReason } from "./withdrawalReason.ts";
 
 /**
  * One verb applied to a selection.
@@ -24,4 +25,5 @@ export interface BulkRequest {
    */
   book_ids: number[];
   value?: string | number | null;
+  withdrawal_reason?: WithdrawalReason | null;
 }

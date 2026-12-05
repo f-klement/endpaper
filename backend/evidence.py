@@ -19,8 +19,10 @@ definitions of empty between them. This module is the one place that decides:
   replaces the record, names its catalogue as the origin instead;
 - **whether Classifications cross**: only through a door a Member's choice
   opened, which is ADR 0006 held by which door a caller can reach. `confirm`
-  is the door for a record a Member selected, and `confirm_file_headings` for
-  a MARC file a Member chose to import.
+  is the door for a record a Member selected, `confirm_file_headings` for
+  a MARC file a Member chose to import, `confirm_harvested_headings` for
+  a harvested Book's pending set an admin confirmed, and `confirm_picked_heading`
+  for a heading a Member picked on the Book's heading field.
 
 What stays with the caller: fetching the cover (`routers/books._store_cover`,
 which the create paths share and which runs on a thread from a coroutine) and the
@@ -29,7 +31,7 @@ commit. Ownership on an OPDS sync stays with `importing`, because its gap is
 """
 
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from enum import Enum
 from typing import Any, Final
 
@@ -38,12 +40,14 @@ from sqlalchemy.orm import Session
 
 import book_columns
 import covers
+import logs
 from catalogue import Heading, Record
 from classifications import add_headings, bounded_headings
 from enums import RecordOrigin
 from logvalues import clipped
 from models import Book, blank_as_none
 from schemas import BookMatch
+from schemas.classification import ClassificationIn
 
 logger = logging.getLogger("endpaper.evidence")
 
@@ -202,20 +206,61 @@ def confirm_file_headings(book: Book, headings: Sequence[Heading], db: Session) 
     return add_headings(book, bounded_headings(headings), db)
 
 
-def fill_gaps(book: Book, values: Mapping[str, object]) -> list[str]:
+def confirm_harvested_headings(book: Book, headings: Sequence[ClassificationIn], db: Session) -> list[str]:
+    """Add the pending headings an admin confirmed to `book`, returning the numbers changed.
+
+    `pending_headings.confirm`'s door. A harvest raised them and wrote none
+    (`models.PendingHeading`); the admin confirming the Book's whole set is the
+    choice ADR 0006 asks for, as selecting a picker row is for `confirm`. The
+    headings arrive through `ClassificationIn`, so `add_headings` takes them as
+    they are, and counts the ceiling against what the Book carries.
+    """
+    return add_headings(book, headings, db)
+
+
+def confirm_picked_heading(book: Book, heading: ClassificationIn, db: Session) -> list[str]:
+    """Add the one heading a Member picked on `book`'s heading field, returning
+    the numbers changed.
+
+    `routers.books.add_heading`'s door. The pick is the Member's choice ADR 0006
+    asks for, made on this Book rather than on a record, so there is no record to
+    review first. `add_headings` counts the ceiling against what the Book carries.
+    """
+    return add_headings(book, [heading], db)
+
+
+def fill_gaps(book: Book, values: Mapping[str, object], *, withheld: Collection[str] = ()) -> list[str]:
     """Fill the columns `book` holds nothing in from an imported file's values.
 
     The importers' door. Which columns each importer names stays at that
     importer (ADR 0008): MARC and OPDS by a tuple, CSV by its own literal. This
     refuses a name outside the work's details and `format`, so a mistake there
-    is a `ValueError` in the suite rather than a write.
+    is a `ValueError` in the suite rather than a write. A name in `withheld` is
+    not written, which is how an importer skips the shared description of a
+    private copy (`importing._withheld`).
     """
     unfillable = set(values) - _FILLABLE
     if unfillable:
         raise ValueError(f"No imported file may fill {sorted(unfillable)}")
-    changed = _write(book, values, Policy.FILL_GAPS)
+    allowed = {name: value for name, value in values.items() if name not in withheld}
+    changed = _write(book, allowed, Policy.FILL_GAPS)
     touched(book, changed)
     return changed
+
+
+def would_fill(book: Book, values: Mapping[str, object]) -> list[str]:
+    """The names of `values` that `fill_gaps` would write on `book`, writing nothing.
+
+    How an importer tells a withheld name that cost the file a value from one
+    whose gap was filled long ago: only the first is a description left as it
+    was (`importing._kept_back`). The same `_policy_keeps` as the write, so the
+    two cannot disagree about what a gap is.
+    """
+    return [
+        name
+        for name, incoming in values.items()
+        if not _policy_keeps(name, incoming, getattr(book, name), Policy.FILL_GAPS)
+    ]
 
 
 def touched(book: Book, changed: Iterable[str]) -> None:
@@ -245,6 +290,12 @@ def _replaced(book: Book, record: Record, changed: list[str]) -> None:
     record no catalogue on the roster leads** names no origin, so it is an
     ordinary change, flagged and keeping the origin, rather than an origin
     erased.
+
+    **A typed catalogue's record names which one** (owner, Q219), and any other
+    origin clears that name, so a refresh from the roster does not leave the
+    typed catalogue a record no longer comes from. The key is the row the
+    lookup was just asked through; one removed during the request is refused
+    by the foreign key at the commit rather than stored dangling.
     """
     origin = RecordOrigin.of_catalogue(record.leading)
     if origin is None:
@@ -252,6 +303,7 @@ def _replaced(book: Book, record: Record, changed: list[str]) -> None:
         return
     book.record_origin = origin
     book.record_modified_here = False
+    book.record_typed_catalogue = record.typed_catalogue
 
 
 def _apply_match(book: Book, match: BookMatch, policy: Policy) -> list[str]:
@@ -327,8 +379,12 @@ def _write_cover(book: Book, incoming: str | None, policy: Policy) -> bool:
     Below that it is any other column under `_write`, one a refresh clears: a
     refresh replaces the cover with the record's, clearing it where the record
     has none.
+
+    **An incoming held cover changes nothing.** It can only be a member's choice
+    on `enrich/apply`, and only an upload or a swap puts a held file on an
+    instance: stored, it would be read as naming another instance's file.
     """
-    if covers.is_local(book.cover_url):
+    if covers.is_local(book.cover_url) or covers.is_local(incoming):
         return False
     return bool(_write(book, {"cover_url": incoming}, policy))
 
@@ -355,6 +411,12 @@ def _bounded_match(fields: dict[str, Any]) -> BookMatch:
                 "Dropped %s from a record from %s: the column cannot hold it",
                 ", ".join(sorted(refused)),
                 clipped(fields.get("source")),
+                extra=logs.event(
+                    "record_field.dropped",
+                    source=clipped(fields.get("source")),
+                    dropped=sorted(refused),
+                    reason="schema",
+                ),
             )
             for name in refused:
                 del kept[name]
@@ -362,5 +424,6 @@ def _bounded_match(fields: dict[str, Any]) -> BookMatch:
     logger.info(
         "Discarded a record from %s the schema refused whole",
         clipped(fields.get("source")),
+        extra=logs.event("record.discarded", source=clipped(fields.get("source")), reason="schema"),
     )
     return BookMatch.model_construct()

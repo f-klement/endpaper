@@ -286,8 +286,8 @@ class TestADigitIsNotAlwaysADigit:
     * **`int()` accepts.** An Arabic-Indic zero, `U+0660`, is `isdigit()` and
       `int()` reads it as 0, so a checksum computed over it can pass. That one
       is worse: nothing crashed, `POST /api/books` returned 201, and the stored
-      string was not the ISBN anybody typed, so `uq_books_isbn_single_copy`
-      could no longer see a second copy as the same book.
+      string was not the ISBN anybody typed, so the add door could no longer
+      see a second copy as the same book.
 
     The class returning is stopped by
     `test_house_rules.py::TestAnAlphanumericPredicateIsAlwaysNarrowedToAscii`,
@@ -340,8 +340,8 @@ class TestADigitIsNotAlwaysADigit:
         attributed to the check arm below until a critic measured that one dead.
         A body is what survives into storage: `isbn10_to_isbn13` keeps
         `isbn10[:9]` verbatim, so a non ASCII body becomes a non ASCII ISBN-13,
-        a distinct string that `uq_books_isbn_single_copy` cannot match against
-        the ASCII spelling of the same number. The check digit is discarded and
+        a distinct string that the add door cannot match against the ASCII
+        spelling of the same number. The check digit is discarded and
         recomputed, so it cannot do that.
         """
         forged = self.ARABIC_INDIC_ZERO * 9 + "0"
@@ -381,7 +381,7 @@ class TestADigitIsNotAlwaysADigit:
         not. The denominator is stated above so the next reader can tell a
         recount from a re-run.
 
-        So `uq_books_isbn_single_copy` is untouched by this arm. What it does
+        So the add door is untouched by this arm. What it does
         buy is that `is_valid_isbn10` stops answering True for a string that is
         not an ISBN-10, which is `parse`'s contract about its **input** rather
         than about what it stores. Worth keeping and worth not overselling.

@@ -99,7 +99,7 @@ def is_valid_isbn13(candidate: str) -> bool:
     * An Arabic-Indic zero, `U+0660`, is `isdigit()` and `int()` **accepts** it
       as 0. So a checksum computed over it can pass, and `POST /api/books` with
       `978316148410` and one of those stored that string: a second copy of a
-      book `uq_books_isbn_single_copy` could no longer see as the same one.
+      book the add door could no longer see as the same one.
 
     Both are fixed here rather than at the routers, because every caller of
     `parse` inherits the promise that what comes back is thirteen ASCII digits.

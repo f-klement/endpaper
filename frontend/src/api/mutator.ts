@@ -10,8 +10,16 @@
  * Nothing outside this file should call `fetch` directly.
  */
 
+import { isVisitPath } from "../lib/visit";
+
 const TOKEN_KEY = "token";
 const USER_KEY = "user";
+/**
+ * A Lectern's token, under its own key rather than the session's, so a staff
+ * member signing in on that browser does not inherit the Lectern and the
+ * Lectern never sends a staff member's token from a public screen.
+ */
+const LECTERN_TOKEN_KEY = "endpaper.lectern-token";
 
 export class ApiError extends Error {
   constructor(
@@ -33,6 +41,17 @@ export class ApiError extends Error {
      * ceiling and a file another Book holds.
      */
     readonly code?: string,
+    /**
+     * How many things the refusal is about, when the server counted: the
+     * `count` beside a `code`, so a page can word the refusal in the reader's
+     * language rather than show the server's English sentence.
+     */
+    readonly count?: number,
+    /**
+     * How many seconds a 429 asks the caller to wait, from `Retry-After`, so
+     * a page can say when to try again rather than only that it was refused.
+     */
+    readonly retryAfter?: number,
   ) {
     super(message);
     this.name = "ApiError";
@@ -115,6 +134,147 @@ export function clearSession(): void {
   }
 }
 
+/**
+ * Keep the token a Lectern was joined with, and drop any session this browser
+ * held. Throws where storage refuses, as `setSession` does.
+ *
+ * **The session goes with the join**: an admin shows the code in an ordinary
+ * window, often signed in, and a joined browser never sends that token again,
+ * since the shell draws the Lectern on every path. Kept, it would sit on a
+ * public machine for its week, one escape from the kiosk away from a visitor.
+ */
+export function setLecternToken(token: string): void {
+  localStorage.setItem(LECTERN_TOKEN_KEY, token);
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+/** The Lectern's token, or null; storage that refuses to answer holds none. */
+function lecternToken(): string | null {
+  try {
+    return localStorage.getItem(LECTERN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether this browser holds a Lectern's token. */
+export function hasLecternToken(): boolean {
+  return lecternToken() !== null;
+}
+
+/**
+ * A patron's token (ticket 826), sent to `/api/patron/` and nowhere else, and
+ * the only token sent there: a member signed in on the same browser is never
+ * a patron's session, nor a patron a member's.
+ *
+ * **In the tab's `sessionStorage`, never `localStorage`**, where the member's
+ * token lives: a reload at home keeps the patron signed in and closing the
+ * tab ends it (owner, Q52). Where storage refuses the write, the token is held
+ * in this module instead and the session lasts as long as the page.
+ */
+const PATRON_TOKEN_KEY = "endpaper.patron-token";
+const PATRON_TOKEN_EVENT = "endpaper:patron-token";
+const PATRON_PATH = "/api/patron/";
+const PATRON_SIGN_IN_PATH = "/api/patron/sign-in";
+
+/** Set only while `sessionStorage` refuses, so a token never outlives a cleared tab here. */
+let patronTokenHeld: string | null = null;
+
+/** The signed in patron's token, or null. */
+export function patronToken(): string | null {
+  try {
+    return sessionStorage.getItem(PATRON_TOKEN_KEY) ?? patronTokenHeld;
+  } catch {
+    return patronTokenHeld;
+  }
+}
+
+export function setPatronToken(token: string): void {
+  try {
+    sessionStorage.setItem(PATRON_TOKEN_KEY, token);
+    patronTokenHeld = null;
+  } catch {
+    patronTokenHeld = token;
+  }
+  window.dispatchEvent(new Event(PATRON_TOKEN_EVENT));
+}
+
+export function clearPatronToken(): void {
+  patronTokenHeld = null;
+  try {
+    sessionStorage.removeItem(PATRON_TOKEN_KEY);
+  } catch {
+    // Nothing to do: storage that refuses holds no token to remove.
+  }
+  window.dispatchEvent(new Event(PATRON_TOKEN_EVENT));
+}
+
+/** Call `listener` whenever the patron's token is set or cleared, here or by a 401. */
+export function onPatronTokenChanged(listener: () => void): () => void {
+  window.addEventListener(PATRON_TOKEN_EVENT, listener);
+  return () => window.removeEventListener(PATRON_TOKEN_EVENT, listener);
+}
+
+function isPatronRequest(url: string): boolean {
+  return url.startsWith(PATRON_PATH);
+}
+
+/**
+ * A 401 under `/api/patron/`. From sign in it is a wrong name or password, for
+ * the form to say. From any other route it is the patron's session over (the
+ * server's idle, its cap, a sign out elsewhere), so the patron's token goes,
+ * **and the member's session is left alone**: ending it here would sign a
+ * member out for a patron's expiry.
+ */
+async function patronRefused(
+  url: string,
+  response: Response,
+): Promise<ApiError> {
+  if (!url.startsWith(PATRON_SIGN_IN_PATH)) clearPatronToken();
+  return refusal(response);
+}
+
+/** Drop a Lectern's token the server refused, so a dead credential is not left on a public machine. */
+function clearLecternToken(): void {
+  try {
+    localStorage.removeItem(LECTERN_TOKEN_KEY);
+  } catch {
+    // Nothing to do: the pass ended screen is drawn either way.
+  }
+}
+
+/**
+ * Fired when the Lectern's token stops working: revoked, lapsed, or ended by a
+ * restore. An event for the reason `SESSION_ENDED_EVENT` is one.
+ */
+const LECTERN_PASS_ENDED_EVENT = "endpaper:lectern-pass-ended";
+
+/** Subscribe to that event. Returns the unsubscribe. */
+export function onLecternPassEnded(listener: () => void): () => void {
+  window.addEventListener(LECTERN_PASS_ENDED_EVENT, listener);
+  return () => window.removeEventListener(LECTERN_PASS_ENDED_EVENT, listener);
+}
+
+/**
+ * Whether this request goes out as the Lectern: the page is under `/visit`.
+ * **The path, not the token's presence**, so a browser holding both a staff
+ * session and a Lectern token sends each only from its own screen.
+ */
+function asLectern(): boolean {
+  return isVisitPath(window.location.pathname);
+}
+
+/**
+ * A 401 on the Lectern's screen is its pass ending. **Never `endSession`**,
+ * whose navigation to `/login` would put the login form on a public screen
+ * and drop the staff session this browser may hold for its own screen.
+ */
+function endLecternPass(): void {
+  clearLecternToken();
+  window.dispatchEvent(new Event(LECTERN_PASS_ENDED_EVENT));
+}
+
 /** A character somebody can see: a letter, a digit, punctuation or a symbol. */
 const SEEN = /[\p{L}\p{N}\p{P}\p{S}]/u;
 
@@ -131,23 +291,31 @@ function readable(text: unknown): text is string {
   return typeof text === "string" && SEEN.test(text);
 }
 
+/** What a failed response says, read by `errorDetail`. */
+interface ErrorDetail {
+  message: string;
+  bookId?: number;
+  code?: string;
+  count?: number;
+}
+
 /**
- * An object `detail`, read as a message, a Book it names and a code saying
- * which refusal it is. A message that is not readable falls back to the
- * status text; a book id or code of the wrong type is dropped alone.
+ * An object `detail`, read as a message, a Book it names, a code saying
+ * which refusal it is and a count. A message that is not readable falls back
+ * to the status text; a book id, code or count of the wrong type is dropped
+ * alone.
  */
-function objectDetail(
-  detail: object,
-  statusText: string,
-): { message: string; bookId?: number; code?: string } {
+function objectDetail(detail: object, statusText: string): ErrorDetail {
   const {
     message,
     book_id: bookId,
     code,
+    count,
   } = detail as {
     message?: unknown;
     book_id?: unknown;
     code?: unknown;
+    count?: unknown;
   };
   // The book is kept when the sentence is blank: it is what lets the
   // reader open the copy already on the shelf.
@@ -155,6 +323,7 @@ function objectDetail(
     message: readable(message) ? message : statusText,
     bookId: typeof bookId === "number" ? bookId : undefined,
     code: typeof code === "string" ? code : undefined,
+    count: Number.isInteger(count) ? (count as number) : undefined,
   };
 }
 
@@ -165,7 +334,7 @@ function objectDetail(
 function detailOf(
   detail: unknown,
   statusText: string,
-): { message: string; bookId?: number; code?: string } | undefined {
+): ErrorDetail | undefined {
   if (readable(detail)) return { message: detail };
   // A list with no readable `msg` in it says nothing, and is not then read as
   // an object, which a list also is.
@@ -193,9 +362,7 @@ function fieldMessages(detail: unknown[]): { message: string } | undefined {
  * where a route wanted to say more than a sentence. A non-JSON body is
  * possible too, a reverse proxy's own error page, so all four end up here.
  */
-async function errorDetail(
-  response: Response,
-): Promise<{ message: string; bookId?: number; code?: string }> {
+async function errorDetail(response: Response): Promise<ErrorDetail> {
   try {
     const body: unknown = await response.json();
     const read = detailOf(
@@ -398,12 +565,18 @@ export function isRedirect(response: Response): boolean {
   return response.type === "opaqueredirect";
 }
 
+/** The one token a request carries: the patron's under `/api/patron/`, else the Lectern's or the member's. */
+function bearerFor(url: string): string | null {
+  if (isPatronRequest(url)) return patronToken();
+  return asLectern() ? lecternToken() : getToken();
+}
+
 /**
  * The headers every request through `customFetch` carries: the caller's own,
  * plus the session's token, a content type and what it accepts.
  */
-function requestHeaders(options: RequestInit): Headers {
-  const token = getToken();
+function requestHeaders(url: string, options: RequestInit): Headers {
+  const token = bearerFor(url);
   const isFormData = options.body instanceof FormData;
 
   const headers = new Headers(options.headers);
@@ -477,7 +650,7 @@ export const customFetch = async <T>(
   url: string,
   options: RequestInit = {},
 ): Promise<T> => {
-  const headers = requestHeaders(options);
+  const headers = requestHeaders(url, options);
 
   // `redirect: "manual"` is what makes an edge sign-out detectable. Following
   // it instead, which is the default, turns the proxy's 302 into an opaque
@@ -497,28 +670,48 @@ export const customFetch = async <T>(
     throw new ApiError("Your session has expired. Please sign in again.", 401);
   }
 
+  if (response.status === 401 && isPatronRequest(url)) {
+    throw await patronRefused(url, response);
+  }
+
   // A 401 from a credential endpoint is a rejected sign-in attempt, so it
   // falls through to the ordinary error path below and keeps the server's
   // message.
   if (response.status === 401 && !isCredentialRequest(url)) {
-    endSession();
+    if (asLectern()) endLecternPass();
+    else endSession();
     // Throw rather than resolve: returning undefined here would have every
     // caller render with missing data instead of showing an error.
     throw new ApiError("Your session has expired. Please sign in again.", 401);
   }
 
-  if (!response.ok) {
-    const detail = await errorDetail(response);
-    throw new ApiError(
-      detail.message,
-      response.status,
-      detail.bookId,
-      detail.code,
-    );
-  }
+  if (!response.ok) throw await refusal(response);
 
   return readBody<T>(response);
 };
+
+/** A refused response as the error a caller reads. */
+async function refusal(response: Response): Promise<ApiError> {
+  const detail = await errorDetail(response);
+  return new ApiError(
+    detail.message,
+    response.status,
+    detail.bookId,
+    detail.code,
+    detail.count,
+    retryAfterSeconds(response),
+  );
+}
+
+/**
+ * `Retry-After` in whole seconds, or undefined. Only the seconds form is
+ * read: `ratelimit.py` sends nothing else, and a proxy's HTTP date would be
+ * read against a client clock that need not agree with it.
+ */
+function retryAfterSeconds(response: Response): number | undefined {
+  const header = response.headers.get("retry-after")?.trim() ?? "";
+  return /^\d+$/.test(header) ? Number(header) : undefined;
+}
 
 /**
  * What a download is willing to receive, and deliberately not a wildcard.
@@ -549,7 +742,7 @@ export const customFetch = async <T>(
  * nothing here, so the page arrives anyway.
  */
 const DOWNLOAD_ACCEPT =
-  "text/csv, text/plain, application/marcxml+xml, application/zip, application/json";
+  "text/csv, text/plain, application/marcxml+xml, application/zip, application/pdf, application/epub+zip, application/json";
 
 /**
  * Fetch a file and hand it to the browser as a download.
@@ -559,15 +752,53 @@ const DOWNLOAD_ACCEPT =
  * `customFetch` discards along with the rest of the envelope. It lives here
  * rather than in a page because this file is the API boundary: nothing
  * outside it should be calling `fetch`.
+ *
+ * `body`, when given, is sent as JSON in a POST: the label sheets are asked
+ * for by a list of ids, which a query string does not bound.
  */
 export async function downloadFile(
   url: string,
   fallbackName = "export",
+  body?: unknown,
 ): Promise<void> {
+  const file = await fetchFile(url, fallbackName, body);
+  save(URL.createObjectURL(file.blob), file.name);
+}
+
+/**
+ * Hand text made in the browser to it as a download, such as a table as CSV.
+ * Here beside `downloadFile` because this file alone makes a blob URL (the
+ * house rule on blob URLs says why).
+ */
+export function saveText(text: string, filename: string, type: string): void {
+  save(URL.createObjectURL(new Blob([text], { type })), filename);
+}
+
+/** Hand an object URL to the browser as a download, then release it. */
+function save(objectUrl: string, filename: string): void {
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(objectUrl);
+}
+
+/** A file's bytes and the name the server gave it, or the refusal it sent. */
+async function fetchFile(
+  url: string,
+  fallbackName: string,
+  body: unknown,
+): Promise<{ blob: Blob; name: string }> {
   const token = getToken();
   const headers = new Headers({ Accept: DOWNLOAD_ACCEPT });
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await request(url, { headers, redirect: "manual" });
+  const init: RequestInit = { headers, redirect: "manual" };
+  if (body !== undefined) {
+    headers.set("Content-Type", "application/json");
+    init.method = "POST";
+    init.body = JSON.stringify(body);
+  }
+  const response = await request(url, init);
 
   // Same edge sign-out as in `customFetch`. Without this an expired portal
   // session saves the proxy's redirect page to disk under the export's name.
@@ -580,18 +811,12 @@ export async function downloadFile(
     endSession();
     throw new ApiError("Your session has expired. Please sign in again.", 401);
   }
-  if (!response.ok) {
-    throw new ApiError((await errorDetail(response)).message, response.status);
-  }
+  if (!response.ok) throw await refusal(response);
 
-  const filename = savedName(response, fallbackName);
-
-  const objectUrl = URL.createObjectURL(await response.blob());
-  const anchor = document.createElement("a");
-  anchor.href = objectUrl;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(objectUrl);
+  return {
+    blob: await response.blob(),
+    name: savedName(response, fallbackName),
+  };
 }
 
 /** The name a download is saved under: the server's, or the caller's fallback. */

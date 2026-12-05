@@ -15,8 +15,10 @@ import {
   type CollectionOut,
   type HighlightOut,
   type LoanOut,
+  type LoanRequestOut,
   type NoteOut,
   type PageBookOut,
+  type PatronOut,
   type ProgressOut,
   type QuoteOut,
   type QuoteWithBookOut,
@@ -169,12 +171,64 @@ export function makeLoan(overrides: Partial<LoanOut> = {}): LoanOut {
     id: id(),
     book_id: 1,
     loaned_to_user_id: 2,
+    loaned_to_name: null,
     loaned_by_user_id: 1,
     loaned_at: "2026-02-01T12:00:00Z",
     returned_at: null,
+    lost_at: null,
+    claimed_returned_at: null,
+    due_at: null,
+    is_overdue: false,
+    in_building: false,
+    days_overdue: 0,
+    days_out: 0,
+    to_patron: false,
+    patron: null,
+    past_limit_by: null,
+    accruing_minor: null,
     book: null,
     loaned_to: makeUser({ username: "borrower" }),
     loaned_by: makeUser({ username: "lender" }),
+    ...overrides,
+  };
+}
+
+export function makeLoanRequest(
+  overrides: Partial<LoanRequestOut> = {},
+): LoanRequestOut {
+  return {
+    id: id(),
+    book_id: 1,
+    book_title: "Dune",
+    requested_by: makeUser({ username: "asker" }),
+    requested_at: "2026-02-01T12:00:00Z",
+    status: "pending",
+    decided_at: null,
+    decided_by: null,
+    due_at: null,
+    loaned_to: null,
+    loaned_to_name: "Kim",
+    patron: null,
+    pickup: null,
+    to_patron: false,
+    ...overrides,
+  };
+}
+
+export function makePatron(overrides: Partial<PatronOut> = {}): PatronOut {
+  return {
+    id: id(),
+    card_number: "A-1001",
+    surname: "Lovelace",
+    given_names: "Ada",
+    email: "ada@example.org",
+    phone: null,
+    street: null,
+    house_number: null,
+    postcode: null,
+    city: null,
+    expires_on: null,
+    enrolled_at: "2026-01-01T12:00:00Z",
     ...overrides,
   };
 }
@@ -246,7 +300,13 @@ export function makeQuoteWithBook(
 export function makeCollection(
   overrides: Partial<CollectionOut> = {},
 ): CollectionOut {
-  return { id: id(), name: "Ebooks", book_count: 0, ...overrides };
+  return {
+    id: id(),
+    name: "Ebooks",
+    book_count: 0,
+    access: "open",
+    ...overrides,
+  };
 }
 
 export function makeStats(overrides: Partial<StatsOut> = {}): StatsOut {

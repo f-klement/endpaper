@@ -15,7 +15,7 @@ import { Page, PageHeader } from "../components";
  * links into the library filtered to the collection, which is the same shape
  * the series page already has.
  */
-export default function CollectionsPage() {
+export default function CollectionsPage({ isAdmin }: { isAdmin: boolean }) {
   const { t } = useTranslation();
   const collections = useCollections();
   const [name, setName] = useState("");
@@ -35,7 +35,8 @@ export default function CollectionsPage() {
   const writeError =
     collections.createError ??
     collections.renameError ??
-    collections.removeError;
+    collections.removeError ??
+    collections.setAccessError;
 
   return (
     <Page width="narrow">
@@ -61,7 +62,7 @@ export default function CollectionsPage() {
         </div>
       )}
 
-      <CollectionList collections={collections} />
+      <CollectionList collections={collections} isAdmin={isAdmin} />
     </Page>
   );
 }
@@ -103,8 +104,10 @@ function CreateForm({
 /** The load error, the empty shelf, or a card per collection. */
 function CollectionList({
   collections,
+  isAdmin,
 }: {
   collections: UseCollectionsResult;
+  isAdmin: boolean;
 }) {
   const { t } = useTranslation();
   if (collections.error != null) {
@@ -125,7 +128,10 @@ function CollectionList({
       />
     );
   }
-  const busy = collections.isRenaming || collections.isRemoving;
+  const busy =
+    collections.isRenaming ||
+    collections.isRemoving ||
+    collections.isSettingAccess;
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       {collections.collections.map((collection) => (
@@ -135,6 +141,9 @@ function CollectionList({
           isBusy={busy}
           onRename={collections.rename}
           onDelete={collections.remove}
+          // Only an admin marks a shelf; a member is answered 403, so the
+          // control is not offered rather than offered and refused.
+          onSetAccess={isAdmin ? collections.setAccess : undefined}
         />
       ))}
     </div>

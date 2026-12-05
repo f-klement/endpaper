@@ -86,9 +86,22 @@ const FORMATS = {
   longMonth: { year: "numeric", month: "long", day: "numeric" },
   monthLabel: { year: "numeric", month: "short" },
   time: { hour: "numeric", minute: "numeric", second: "numeric" },
+  wallClock: { hour: "numeric", minute: "2-digit" },
+  weekday: { weekday: "long" },
 } as const;
 
 type Format = keyof typeof FORMATS;
+
+/**
+ * The zone this browser is in, by its IANA name: `Europe/Vienna`.
+ *
+ * **It renders no date, and lives here anyway**, because reading it names
+ * `Intl.DateTimeFormat` and the house rule keeps that name in this module
+ * alone. The formatter cache below keys on it.
+ */
+function browserZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
 
 /**
  * One formatter per locale per format **per zone**, built on first use.
@@ -132,7 +145,7 @@ type Format = keyof typeof FORMATS;
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
 function formatterFor(format: Format, locale: Locale): Intl.DateTimeFormat {
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = browserZone();
   const key = `${locale}|${format}|${zone}`;
   const existing = formatters.get(key);
   if (existing) return existing;
@@ -327,6 +340,18 @@ export function clockTime(
 }
 
 /**
+ * The hour and minute a timestamp falls at, as `wallClock` writes one: `6:00
+ * PM`, `18:00`. For a deadline within the day, such as a reading room loan due
+ * back at closing, where the date says nothing and seconds are noise.
+ */
+export function hourMinute(
+  iso: string | null | undefined,
+  locale: Locale,
+): string {
+  return render("wallClock", iso, locale);
+}
+
+/**
  * The instant a day somebody picked ends, where that person is.
  *
  * **The one function here that reads a date rather than writing one**, and the
@@ -444,5 +469,57 @@ export function monthLabel(yearMonth: string, locale: Locale): string {
     "monthLabel",
     new Date(Number(year), Number(month) - 1),
     locale,
+  );
+}
+
+/**
+ * A wall clock reading the API writes as `HH:MM`, as this locale reads one:
+ * `9:00 AM`, `9:00`. No zone and no day: an opening time is the same reading
+ * wherever the terminal stands. `""` for anything that is not one.
+ */
+export function wallClock(reading: string, locale: Locale): string {
+  const match = /^(\d{2}):(\d{2})$/.exec(reading);
+  if (!match) return "";
+  return formatted(
+    "wallClock",
+    new Date(2024, 0, 1, Number(match[1]), Number(match[2])),
+    locale,
+  );
+}
+
+/**
+ * The name of a weekday, Monday first from 0 to Sunday at 6, as the API orders
+ * a week: `Monday`, `Montag`. Read off a week known to start on a Monday,
+ * 1 January 2024, so the platform spells it rather than a catalogue.
+ */
+export function weekdayName(index: number, locale: Locale): string {
+  return formatted("weekday", new Date(2024, 0, 1 + index), locale);
+}
+
+/** The units `timeAgo` words a span in, coarsest first, each with its length in seconds. */
+const AGO_UNITS: readonly [number, Intl.RelativeTimeFormatUnit][] = [
+  [86400, "day"],
+  [3600, "hour"],
+  [60, "minute"],
+];
+
+/**
+ * How long before `now` an instant was, in its coarsest whole unit: `3 hours
+ * ago`, `vor 3 Stunden`. The platform words it, plurals included, so no
+ * catalogue holds a plural rule. A future instant, a clock skewed between the
+ * server and this device, reads as now rather than as "in 2 minutes".
+ */
+export function timeAgo(iso: string, now: number, locale: Locale): string {
+  const seconds = Math.max(
+    0,
+    Math.floor((now - new Date(iso).getTime()) / 1000),
+  );
+  const [size, unit] = AGO_UNITS.find(([length]) => seconds >= length) ?? [
+    1,
+    "second" as const,
+  ];
+  return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(
+    -Math.floor(seconds / size),
+    unit,
   );
 }

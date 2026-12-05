@@ -1,0 +1,2733 @@
+"""What every library statistic means, and the one module that reads them.
+
+**One definition per metric, as data**: `METRICS` holds each one's design code,
+the tab it opens, the sources that answer it, the grains and filters it takes and
+its privacy class. A metric lacking any of those is refused at import, as
+`book_columns.py` refuses a column classified nowhere, so a figure nobody defined
+cannot reach a screen. The router asks for a family (`overview`), never a table.
+
+**Every count of copies starts at `Shelf.of_the_library`** or its trashed
+twin, so a member's private Book counts nowhere. **A copy on a restricted shelf
+counts for an admin alone** (`_for_the_reader`): a restricted collection is a
+privacy boundary (decisions.md, *A restricted collection*), and a count a member
+reads would give its size back. A figure from patron data is shown to admins
+alone (`Privacy.PATRON`, owner, 2026-11-30); members see the item free figures.
+
+**A figure states its completeness.** Loans are kept for the retention period
+only (`circulation.retention`), so a live count over a period reaching further
+back than that is partial, and says so rather than reading as a quiet drop.
+"""
+
+from collections import Counter
+from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, time, timedelta
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Any, Final, cast
+
+from sqlalchemy import and_, case, exists, func, or_, select, text, true
+from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
+
+import circulation
+import cover_store
+import dialect
+import fees
+import lending
+import notifications
+import snapshots
+import tallies
+from enums import (
+    BookCondition,
+    BookFormat,
+    CollectionAccess,
+    FeeKind,
+    HeadingKind,
+    LabelKind,
+    LendingWillingness,
+    OwnershipStatus,
+    PaymentMethod,
+    RecordOrigin,
+    SettlementKind,
+    StationKind,
+    StatisticsComparison,
+    StatisticsMetric,
+    StatisticsPeriod,
+    StatisticsTab,
+    Till,
+)
+from models import (
+    LABEL_PRINTED_AT,
+    Book,
+    BorrowerYear,
+    CirculationMonth,
+    Classification,
+    Collection,
+    Fee,
+    FeeSettlement,
+    Instance,
+    Loan,
+    Patron,
+    PatronAccount,
+    PatronCategory,
+    PendingHeading,
+    Receipt,
+    Refund,
+    Station,
+    StockMonth,
+    Stocktake,
+    TallyDay,
+    TallyMonth,
+    outside_restricted,
+)
+from schemas.stocktake import StocktakeFrozen, StocktakeFrozenCopy
+from shelf import Shelf
+from shelving import Shelving
+
+
+class Source(StrEnum):
+    """Where a figure's numbers come from (design section 3)."""
+
+    #: Queries over the operational tables: the "now" figures, and any period
+    #: inside the loan retention window.
+    LIVE = "live"
+    #: Counts written in the transaction of the event.
+    TALLY = "tally"
+    #: States written at each month end.
+    SNAPSHOT = "snapshot"
+    #: Figures an admin types in, which no system knows.
+    HAND = "hand"
+
+
+class Grain(StrEnum):
+    """How finely a figure may be read. `NOW` alone means it ignores the period."""
+
+    NOW = "now"
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    QUARTER = "quarter"
+    YEAR = "year"
+    #: Across years, set against each other.
+    ACROSS = "across"
+
+
+class Filter(StrEnum):
+    """What a figure may be narrowed by, on the page's filter bar."""
+
+    COLLECTION = "collection"
+    FORMAT = "format"
+    LOCATION = "location"
+    #: The patron's category, not the copy's: a patron filter.
+    PATRON_CATEGORY = "patron_category"
+    #: Whether the borrower is a patron or a member: a patron filter.
+    BORROWER_KIND = "borrower_kind"
+    DOOR = "door"
+    #: Declared by a figure nothing narrows, a database's size or a device
+    #: count, so that an empty set still reads as a filter forgotten.
+    NOTHING = "nothing"
+
+
+#: The filters that split a figure by patron, which makes it patron data
+#: whatever it counts: issues per patron category is a group of patrons. An
+#: item free figure taking one is refused at import (`unfinished`), so a member
+#: is never sent a patron group unthresholded.
+PATRON_FILTERS: Final = frozenset({Filter.PATRON_CATEGORY, Filter.BORROWER_KIND})
+
+
+class Privacy(StrEnum):
+    """Who may read a figure, by what it is computed from (owner, 2026-11-30)."""
+
+    #: No patron in it: copies, loans, the catalogue. Every member.
+    ITEM_FREE = "item_free"
+    #: Computed from patron data. Admins alone, and no group under
+    #: `SMALLEST_GROUP` is shown.
+    PATRON = "patron"
+    #: Money owed or paid. Admins alone.
+    MONEY = "money"
+    #: The deployment's own health: its storage and its retention. Admins
+    #: alone, who run it (owner, Q218).
+    SYSTEM = "system"
+
+
+#: The smallest group a figure from patron data shows (owner, 2026-11-30). A
+#: smaller one reads "fewer than" this, with the cell that would give it back
+#: hidden too. Nothing on the overview is a group yet; the patron tabs apply it.
+SMALLEST_GROUP: Final = 5
+
+#: How much of a postcode a catchment cell keeps (owner, Q216 B).
+POSTCODE_AREA: Final = 3
+
+#: The part of patrons in no category, or with no postcode. Empty, so no
+#: category an admin names can take it.
+NO_GROUP: Final = ""
+
+#: The one part a named figure's hidden groups merge into (owner, Q244), so
+#: no key names a hidden category or area. A space: a category's name is
+#: trimmed and an area keeps no space, so neither can take it.
+HIDDEN_GROUPS: Final = " "
+
+#: PAT4's part: the cards renewed in the period, a library wide total that
+#: is never thresholded (owner, Q241).
+RENEWED: Final = "renewed"
+
+#: REQ1's part: the mean wait for a decision, in whole minutes.
+DECISION_MINUTES: Final = "decision_minutes"
+
+#: The longest custom period, in days: the cost budget of one request. Ten
+#: years, the span a yearly comparison wants; a wider one is refused with the
+#: limit named rather than run.
+CUSTOM_DAYS_MAX: Final = 3660
+
+
+#: The first and last day a period may touch. A request for year 9999 would step
+#: past `date.max` building its month or its comparison, and answer 500 rather
+#: than a refusal.
+DAYS: Final = (date(1900, 1, 1), date(2999, 12, 31))
+
+
+@dataclass(frozen=True, kw_only=True)
+class Metric:
+    """One figure's definition. Every field is required, and none may be empty."""
+
+    #: The design's code, which the yearly return and the docs cite.
+    code: str
+    tab: StatisticsTab
+    sources: frozenset[Source]
+    grains: frozenset[Grain]
+    filters: frozenset[Filter]
+    privacy: Privacy
+
+
+_STOCK_FILTERS: Final = frozenset({Filter.COLLECTION, Filter.FORMAT, Filter.LOCATION})
+#: A record is a title's, not a copy's, so it has no location to narrow by.
+_RECORD_FILTERS: Final = frozenset({Filter.COLLECTION, Filter.FORMAT})
+_PERIOD_GRAINS: Final = frozenset({Grain.DAY, Grain.WEEK, Grain.MONTH, Grain.QUARTER, Grain.YEAR})
+_MONTH_GRAINS: Final = frozenset({Grain.MONTH, Grain.QUARTER, Grain.YEAR})
+#: A day's tally names no copy (Q214 B), so nothing narrows it yet: the filter
+#: bar reads month rows, which A4 does not.
+_TALLY_FILTERS: Final = frozenset({Filter.NOTHING})
+
+
+def _state_now(
+    tab: StatisticsTab, code: str, filters: frozenset[Filter], *, privacy: Privacy = Privacy.ITEM_FREE
+) -> Metric:
+    """A live figure of the state now."""
+    return Metric(
+        code=code,
+        tab=tab,
+        sources=frozenset({Source.LIVE}),
+        grains=frozenset({Grain.NOW}),
+        filters=filters,
+        privacy=privacy,
+    )
+
+
+def _over_the_period(tab: StatisticsTab, code: str) -> Metric:
+    """A live item free figure over the chosen period, narrowed by location: the stocktake's."""
+    return Metric(
+        code=code,
+        tab=tab,
+        sources=frozenset({Source.LIVE}),
+        grains=_PERIOD_GRAINS,
+        filters=frozenset({Filter.LOCATION}),
+        privacy=Privacy.ITEM_FREE,
+    )
+
+
+def _loans_over(tab: StatisticsTab, code: str, filters: frozenset[Filter], *, months: bool = False) -> Metric:
+    """An item free figure of loans over the chosen period, from the tallies or the kept loans.
+
+    `months`: read from month rows alone, so it takes no grain finer than the month.
+    """
+    return Metric(
+        code=code,
+        tab=tab,
+        sources=frozenset({Source.LIVE, Source.TALLY}),
+        grains=_MONTH_GRAINS if months else _PERIOD_GRAINS,
+        filters=filters,
+        privacy=Privacy.ITEM_FREE,
+    )
+
+
+def _patrons_over(code: str, sources: frozenset[Source]) -> Metric:
+    """A count of patrons over the chosen period: patron data, so an admin's alone.
+
+    It takes no filter yet: the day rows it sums name no category (Q214 B).
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.PATRONS,
+        sources=sources,
+        grains=_PERIOD_GRAINS,
+        filters=_TALLY_FILTERS,
+        privacy=Privacy.PATRON,
+    )
+
+
+def _money(code: str, grains: frozenset[Grain]) -> Metric:
+    """A figure of money owed or paid, read live from the fee ledger: an admin's alone.
+
+    It takes no filter: a fee is a patron's, and the ledger names no copy a
+    collection or a format would narrow by.
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.MONEY,
+        sources=frozenset({Source.LIVE}),
+        grains=grains,
+        filters=frozenset({Filter.NOTHING}),
+        privacy=Privacy.MONEY,
+    )
+
+
+#: Every figure, by its key. Sources name only what is built: a tally or a
+#: snapshot joins a metric's sources with the phase that writes it.
+METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
+    {
+        StatisticsMetric.COPIES_HELD: Metric(
+            code="COL1",
+            tab=StatisticsTab.COLLECTION,
+            sources=frozenset({Source.LIVE}),
+            grains=frozenset({Grain.NOW}),
+            filters=_STOCK_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.TITLES_HELD: Metric(
+            code="COL2",
+            tab=StatisticsTab.COLLECTION,
+            sources=frozenset({Source.LIVE}),
+            grains=frozenset({Grain.NOW}),
+            filters=_STOCK_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.ISSUES: Metric(
+            code="CIR1",
+            tab=StatisticsTab.CIRCULATION,
+            sources=frozenset({Source.LIVE}),
+            grains=frozenset({Grain.DAY, Grain.WEEK, Grain.MONTH, Grain.QUARTER, Grain.YEAR}),
+            filters=_STOCK_FILTERS | {Filter.DOOR},
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.COPIES_PER_TITLE: _state_now(StatisticsTab.COLLECTION, "COL3", _STOCK_FILTERS),
+        StatisticsMetric.STOCK_BY_FORMAT: _state_now(StatisticsTab.COLLECTION, "COL4", _STOCK_FILTERS),
+        StatisticsMetric.STOCK_AGE: _state_now(StatisticsTab.COLLECTION, "COL6", _STOCK_FILTERS),
+        StatisticsMetric.CONDITION: _state_now(StatisticsTab.COLLECTION, "COL7", _STOCK_FILTERS),
+        StatisticsMetric.NOT_FOR_LOAN: _state_now(StatisticsTab.COLLECTION, "COL8", _STOCK_FILTERS),
+        StatisticsMetric.OWNERSHIP_STATES: _state_now(StatisticsTab.COLLECTION, "COL10", _STOCK_FILTERS),
+        StatisticsMetric.TURNOVER: _loans_over(StatisticsTab.COLLECTION, "USE1", _STOCK_FILTERS),
+        StatisticsMetric.LOANS_PER_COPY: _loans_over(StatisticsTab.COLLECTION, "USE2", _STOCK_FILTERS),
+        StatisticsMetric.NEVER_LENT: _state_now(StatisticsTab.COLLECTION, "USE3", _STOCK_FILTERS),
+        StatisticsMetric.DEAD_STOCK: _state_now(StatisticsTab.COLLECTION, "USE5", _STOCK_FILTERS),
+        StatisticsMetric.ON_LOAN: _state_now(StatisticsTab.COLLECTION, "USE8", _STOCK_FILTERS),
+        StatisticsMetric.RENEWALS: _loans_over(StatisticsTab.CIRCULATION, "CIR2", _TALLY_FILTERS),
+        StatisticsMetric.LOANS_WITH_RENEWALS: _loans_over(StatisticsTab.CIRCULATION, "CIR3", _TALLY_FILTERS),
+        StatisticsMetric.RETURNS: _loans_over(StatisticsTab.CIRCULATION, "CIR4", _TALLY_FILTERS),
+        StatisticsMetric.LATE_RETURNS: _loans_over(StatisticsTab.CIRCULATION, "CIR5", _TALLY_FILTERS),
+        StatisticsMetric.LOAN_TIME: _loans_over(StatisticsTab.CIRCULATION, "CIR7", _TALLY_FILTERS),
+        StatisticsMetric.RENEWALS_REFUSED: _loans_over(
+            StatisticsTab.CIRCULATION, "CIR12", _TALLY_FILTERS, months=True
+        ),
+        StatisticsMetric.OVERDUE_NOW: Metric(
+            code="CIR6",
+            tab=StatisticsTab.CIRCULATION,
+            sources=frozenset({Source.LIVE}),
+            grains=frozenset({Grain.NOW}),
+            filters=_STOCK_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.VALID_CARDS: Metric(
+            code="PAT1",
+            tab=StatisticsTab.PATRONS,
+            sources=frozenset({Source.LIVE}),
+            grains=frozenset({Grain.NOW}),
+            filters=frozenset({Filter.PATRON_CATEGORY}),
+            privacy=Privacy.PATRON,
+        ),
+        StatisticsMetric.ACTIVE_BORROWERS: _patrons_over("PAT2", frozenset({Source.LIVE, Source.TALLY})),
+        StatisticsMetric.NEW_REGISTRATIONS: _patrons_over("PAT3", frozenset({Source.TALLY})),
+        StatisticsMetric.CARDS_LAPSED: _patrons_over("PAT4", frozenset({Source.LIVE, Source.TALLY})),
+        StatisticsMetric.ERASURES: _patrons_over("PAT5", frozenset({Source.TALLY})),
+        StatisticsMetric.CARDS_BY_CATEGORY: _state_now(
+            StatisticsTab.PATRONS, "PAT6", frozenset({Filter.PATRON_CATEGORY}), privacy=Privacy.PATRON
+        ),
+        StatisticsMetric.CATCHMENT: _state_now(
+            StatisticsTab.PATRONS, "PAT7", frozenset({Filter.PATRON_CATEGORY}), privacy=Privacy.PATRON
+        ),
+        StatisticsMetric.SELF_SERVICE: _state_now(
+            StatisticsTab.PATRONS, "PAT8", frozenset({Filter.PATRON_CATEGORY}), privacy=Privacy.PATRON
+        ),
+        StatisticsMetric.REACHABLE: _state_now(
+            StatisticsTab.PATRONS, "PAT9", frozenset({Filter.PATRON_CATEGORY}), privacy=Privacy.PATRON
+        ),
+        StatisticsMetric.FEE_EXEMPT: _state_now(
+            StatisticsTab.PATRONS, "PAT10", frozenset({Filter.PATRON_CATEGORY}), privacy=Privacy.PATRON
+        ),
+        StatisticsMetric.APPROVAL_REQUESTS: Metric(
+            code="REQ1",
+            tab=StatisticsTab.REQUESTS,
+            sources=frozenset({Source.TALLY}),
+            grains=_PERIOD_GRAINS,
+            filters=_TALLY_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.PROCESSING_BACKLOG: Metric(
+            code="WRK6",
+            tab=StatisticsTab.CATALOGUE,
+            sources=frozenset({Source.LIVE}),
+            grains=frozenset({Grain.NOW}),
+            filters=_STOCK_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.MISSING_FIELDS: _state_now(StatisticsTab.CATALOGUE, "CAT1", _RECORD_FILTERS),
+        StatisticsMetric.RECORD_ORIGIN: _state_now(StatisticsTab.CATALOGUE, "CAT2", _RECORD_FILTERS),
+        StatisticsMetric.EDITED_HERE: _state_now(StatisticsTab.CATALOGUE, "CAT3", _RECORD_FILTERS),
+        StatisticsMetric.AUTHORITY_WORK: _state_now(StatisticsTab.CATALOGUE, "CAT4", _RECORD_FILTERS),
+        StatisticsMetric.COPY_IDENTITY: _state_now(StatisticsTab.CATALOGUE, "CAT6", _STOCK_FILTERS),
+        StatisticsMetric.CLASSIFICATION_COVERAGE: _state_now(
+            StatisticsTab.CATALOGUE, "CAT7", _RECORD_FILTERS
+        ),
+        StatisticsMetric.LOCATION_HYGIENE: _state_now(StatisticsTab.CATALOGUE, "CAT8", _STOCK_FILTERS),
+        StatisticsMetric.STOCKTAKES: _over_the_period(StatisticsTab.STOCKTAKE, "STK1"),
+        StatisticsMetric.MISSING_AT_STOCKTAKE: _over_the_period(StatisticsTab.STOCKTAKE, "STK2"),
+        StatisticsMetric.MISPLACED: _over_the_period(StatisticsTab.STOCKTAKE, "STK3"),
+        StatisticsMetric.FOUND_BY_SEARCH: _over_the_period(StatisticsTab.STOCKTAKE, "STK4"),
+        StatisticsMetric.UNKNOWN_CODES: _over_the_period(StatisticsTab.STOCKTAKE, "STK5"),
+        StatisticsMetric.NOT_CHECKED_LATELY: _state_now(
+            StatisticsTab.STOCKTAKE, "STK6", frozenset({Filter.LOCATION})
+        ),
+        StatisticsMetric.DEVICES: _state_now(StatisticsTab.DEVICES, "DEV1", frozenset({Filter.NOTHING})),
+        StatisticsMetric.LABELS: Metric(
+            code="DEV8",
+            tab=StatisticsTab.DEVICES,
+            sources=frozenset({Source.LIVE}),
+            grains=_PERIOD_GRAINS,
+            filters=_STOCK_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.STORAGE: _state_now(
+            StatisticsTab.SYSTEM, "SYS1", frozenset({Filter.NOTHING}), privacy=Privacy.SYSTEM
+        ),
+        StatisticsMetric.RETENTION: _state_now(
+            StatisticsTab.SYSTEM, "SYS4", frozenset({Filter.NOTHING}), privacy=Privacy.SYSTEM
+        ),
+        StatisticsMetric.FEES_CHARGED: _money("FEE1", _PERIOD_GRAINS),
+        StatisticsMetric.FEES_SETTLED: _money("FEE2", _PERIOD_GRAINS),
+        StatisticsMetric.FEES_OUTSTANDING: _money("FEE3", _PERIOD_GRAINS),
+        StatisticsMetric.FEES_ACCRUING: _money("FEE6", frozenset({Grain.NOW})),
+        StatisticsMetric.FEE_COLLECTION_RATE: _money("FEE7", _PERIOD_GRAINS),
+    }
+)
+
+
+def readable_by(metric: StatisticsMetric, *, admin: bool) -> bool:
+    """Whether a member, or an admin, may read this figure."""
+    return admin or METRICS[metric].privacy is Privacy.ITEM_FREE
+
+
+def reads_the_period(metric: StatisticsMetric) -> bool:
+    """Whether the figure is over the chosen period, rather than the state now."""
+    return METRICS[metric].grains != {Grain.NOW}
+
+
+# ── Periods ───────────────────────────────────────────────────────────────────
+
+
+class PeriodRefused(ValueError):
+    """A period the request cannot have: an unfinished custom range, or one past the budget."""
+
+
+@dataclass(frozen=True)
+class Period:
+    """A span of whole days in the library's zone: `start` and the day after the last."""
+
+    start: date
+    end: date
+
+    @property
+    def last(self) -> date:
+        """The last day inside the period."""
+        return self.end - timedelta(days=1)
+
+
+def _first_of_quarter(day: date) -> date:
+    return date(day.year, 3 * ((day.month - 1) // 3) + 1, 1)
+
+
+def _months_on(day: date, months: int) -> date:
+    """The first of the month `months` after `day`'s month."""
+    index = day.year * 12 + day.month - 1 + months
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def _calendar(kind: StatisticsPeriod, on: date) -> Period:
+    """The calendar span of this kind holding `on`."""
+    if kind is StatisticsPeriod.DAY:
+        return Period(on, on + timedelta(days=1))
+    if kind is StatisticsPeriod.WEEK:
+        monday = on - timedelta(days=on.weekday())
+        return Period(monday, monday + timedelta(days=7))
+    if kind is StatisticsPeriod.MONTH:
+        return Period(on.replace(day=1), _months_on(on, 1))
+    if kind is StatisticsPeriod.QUARTER:
+        first = _first_of_quarter(on)
+        return Period(first, _months_on(first, 3))
+    return Period(date(on.year, 1, 1), date(on.year + 1, 1, 1))
+
+
+def period(kind: StatisticsPeriod, on: date, start: date | None, last: date | None) -> Period:
+    """The period the bar chose: the span of `kind` holding `on`, or `start` to `last` for custom.
+
+    Raises `PeriodRefused` for a custom range missing a day, running
+    backwards, or longer than `CUSTOM_DAYS_MAX`, and for a day outside `DAYS`.
+    """
+    _refuse_outside_days(on, start, last)
+    if kind is not StatisticsPeriod.CUSTOM:
+        return _calendar(kind, on)
+    if start is None or last is None:
+        raise PeriodRefused("A custom period needs its first and its last day.")
+    if last < start:
+        raise PeriodRefused("A custom period's last day comes before its first.")
+    if (last - start).days >= CUSTOM_DAYS_MAX:
+        raise PeriodRefused(f"A custom period is at most {CUSTOM_DAYS_MAX} days long.")
+    return Period(start, last + timedelta(days=1))
+
+
+def _refuse_outside_days(*days: date | None) -> None:
+    first, final = DAYS
+    if any(day is not None and not first <= day <= final for day in days):
+        raise PeriodRefused(f"A period lies between {first.isoformat()} and {final.isoformat()}.")
+
+
+def _a_year_before(day: date) -> date:
+    """The same date a year earlier; 29 February becomes the 28th."""
+    try:
+        return day.replace(year=day.year - 1)
+    except ValueError:
+        return day.replace(year=day.year - 1, day=28)
+
+
+def compared_with(kind: StatisticsPeriod, chosen: Period, comparison: StatisticsComparison) -> Period | None:
+    """The period `chosen` is set beside, or None.
+
+    **The previous span is a calendar one** for a month, quarter or year, so
+    March is set beside February whatever their lengths; a day, a week and a
+    custom range step back by their own length. **The same span last year** is
+    the ISO week 52 weeks back, so a Monday stays a Monday, and the same dates
+    otherwise.
+    """
+    if comparison is StatisticsComparison.NONE:
+        return None
+    length = chosen.end - chosen.start
+    if comparison is StatisticsComparison.LAST_YEAR:
+        if kind is StatisticsPeriod.WEEK:
+            return Period(chosen.start - timedelta(weeks=52), chosen.end - timedelta(weeks=52))
+        return Period(_a_year_before(chosen.start), _a_year_before(chosen.end))
+    if kind in {StatisticsPeriod.MONTH, StatisticsPeriod.QUARTER, StatisticsPeriod.YEAR}:
+        return _calendar(kind, chosen.start - timedelta(days=1))
+    return Period(chosen.start - length, chosen.start)
+
+
+def today(db: Session, now: datetime) -> date:
+    """`now`, naive UTC, as a date in the library's zone, or in UTC where none is chosen."""
+    return now.replace(tzinfo=UTC).astimezone(fees.zone(db) or UTC).date()
+
+
+def _instant(db: Session, day: date) -> datetime:
+    """The start of `day` in the library's zone, as the naive UTC every stored stamp uses."""
+    local = datetime.combine(day, time(), tzinfo=fees.zone(db) or UTC)
+    return local.astimezone(UTC).replace(tzinfo=None)
+
+
+def _between(ask: _Ask) -> tuple[datetime, datetime]:
+    """The period's first and end instants, naive UTC."""
+    return _instant(ask.db, ask.span.start), _instant(ask.db, ask.span.end)
+
+
+# ── The figures ───────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One figure read: the number, its parts by key, and whether it is whole."""
+
+    value: int
+    parts: tuple[tuple[str, int], ...] = ()
+    complete: bool = True
+    #: The part whose count `value` repeats, where it is one: a share's
+    #: figure is its own part, and hides with it.
+    headline: str | None = None
+    #: The parts hidden as a small group, or as the cell that would give one
+    #: back (`suppress`). A hidden figure is sent as 0.
+    hidden: frozenset[str] = frozenset()
+    #: Parts that are a whole library count beside the figure rather than a
+    #: group of it, so `suppress` never sees them and they are sent as they
+    #: are, as a whole library total is (owner, Q240 and Q241).
+    totals: frozenset[str] = frozenset()
+    #: Parts keyed by a group's own name, a category or a postcode area: the
+    #: hidden ones merge into `HIDDEN_GROUPS` (owner, Q244).
+    named: bool = False
+    #: The value hides though it repeats no part: a named figure's hidden
+    #: groups are too few for it to show, which would give them back.
+    withheld: bool = False
+
+    @property
+    def value_hidden(self) -> bool:
+        """Whether `value` is hidden: a hidden part's count, or `withheld`."""
+        return self.withheld or (self.headline is not None and self.headline in self.hidden)
+
+
+@dataclass(frozen=True)
+class Tile:
+    """One figure on the overview, with its comparison where it reads the period."""
+
+    metric: StatisticsMetric
+    reading: Reading
+    compared: Reading | None
+
+
+@dataclass(frozen=True)
+class Overview:
+    """The overview tab: the period read, the one set beside it, and every tile the reader may see."""
+
+    chosen: Period
+    comparison: Period | None
+    tiles: tuple[Tile, ...]
+
+
+@dataclass(frozen=True)
+class _Ask:
+    """What a reader is handed: the session, the period, the clock, and who reads."""
+
+    db: Session
+    span: Period
+    now: datetime
+    admin: bool
+    #: The stocktakes `_walks` read, by period: STK1 to STK5 each read them, so
+    #: without it one tab reads and parses every frozen report ten times.
+    #: Shared by `replace`, which copies every field it is not handed, and
+    #: keyed by the period because a comparison is the one field it changes.
+    walked: dict[Period, tuple[Walk, ...]] = field(default_factory=dict, compare=False, repr=False)
+
+
+def _for_the_reader(ask: _Ask, shelf: Shelf) -> Shelf:
+    """`shelf`, less the copies on a restricted shelf unless an admin reads.
+
+    **Every copy figure goes through this**, the item free ones included: a
+    member who reads the library's count and their own shelf's has the
+    restricted stock by subtraction, and a collection filter would hand it over
+    outright. Removing it sends members counts over copies `visible_to` hides
+    from them, with nothing red but `TestARestrictedCopy`.
+    """
+    return shelf if ask.admin else shelf.where(outside_restricted())
+
+
+def _library(ask: _Ask) -> Shelf:
+    """The library's copies this reader may count, of any ownership."""
+    return _for_the_reader(ask, Shelf.of_the_library(ask.db))
+
+
+def _library_trash(ask: _Ask) -> Shelf:
+    """The library's trashed copies this reader may count."""
+    return _for_the_reader(ask, Shelf.trashed_of_the_library(ask.db))
+
+
+def _stock(ask: _Ask) -> Shelf:
+    """The library's owned copies this reader may count: what stock means (COL1)."""
+    return _library(ask).where(Book.ownership == OwnershipStatus.OWNED)
+
+
+def _copies_held(ask: _Ask) -> Reading:
+    return Reading(_stock(ask).count())
+
+
+def _titles_held(ask: _Ask) -> Reading:
+    titles = _stock(ask).select(func.count(func.distinct(Book.instance_id))).scalar()
+    return Reading(titles or 0)
+
+
+def _issued_on(shelf: Shelf, start: datetime, end: datetime) -> int:
+    """Loans issued between the two instants over the copies on `shelf`."""
+    count = (
+        shelf.select(func.count(Loan.id))
+        .join(Loan, Loan.book_id == Book.id)
+        .filter(Loan.loaned_at >= start, Loan.loaned_at < end)
+        .scalar()
+    )
+    return count or 0
+
+
+def _kept_since(db: Session, now: datetime) -> datetime | None:
+    """The oldest instant every loan is still kept from, or None where every loan is kept."""
+    days = circulation.retention(db).days
+    return None if days is None else now - timedelta(days=days)
+
+
+def _issues(ask: _Ask) -> Reading:
+    """CIR1: loans issued in the period, from the tallies where they counted all of it.
+
+    Otherwise live, of copies kept or since trashed, and **partial when the
+    period reaches past the retention window**, since a returned loan older
+    than it may have been deleted.
+    """
+    counted, whole = _tallied(ask, tallies.Measure.ISSUED)
+    if whole:
+        return Reading(counted[tallies.Measure.ISSUED])
+    start, end = _between(ask)
+    issued = _issued_on(_library(ask), start, end) + _issued_on(_library_trash(ask), start, end)
+    kept_since = _kept_since(ask.db, ask.now)
+    return Reading(issued, complete=kept_since is None or start >= kept_since)
+
+
+#: The overdue bands, by days past due: each band holds a loan at most this
+#: many days late and more than the band before it. The last has no bound.
+OVERDUE_BANDS: Final = (("1_7", 7), ("8_30", 30), ("31_90", 90))
+OVER_90: Final = "over_90"
+
+
+def _overdue_now(ask: _Ask) -> Reading:
+    """CIR6: open loans past due now, in bands of days late.
+
+    **A sum per band rather than a GROUP BY over a CASE**: the CASE carries
+    bound instants, and PostgreSQL refuses a grouped expression whose
+    parameters it cannot match to the selected one.
+    """
+    now = ask.now
+    floors = [now - timedelta(days=days) for _, days in OVERDUE_BANDS]
+    later = [Loan.due_at < floor for floor in floors]
+    bands = [
+        ~later[0],
+        *(later[index - 1] & ~later[index] for index in range(1, len(later))),
+        later[-1],
+    ]
+    row = (
+        _library(ask)
+        .select(func.count(Loan.id), *(func.sum(case((band, 1), else_=0)) for band in bands))
+        .join(Loan, Loan.book_id == Book.id)
+        .filter(*notifications.overdue_clauses(now))
+        .one()
+    )
+    total, *each = row
+    keys = [key for key, _ in OVERDUE_BANDS] + [OVER_90]
+    return Reading(total or 0, tuple((key, count or 0) for key, count in zip(keys, each, strict=True)))
+
+
+def _valid_cards(ask: _Ask) -> Reading:
+    """PAT1: patrons whose card is unset or valid today.
+
+    `expires_on` is the card's last valid day: the printed card reads "valid
+    until" it. So a card running to 31 December counts on 31 December, which is
+    the day the yearly return reads.
+    """
+    valid = ask.db.query(func.count(Patron.id)).filter(_valid_on(today(ask.db, ask.now))).scalar()
+    return Reading(valid or 0)
+
+
+# ── Patrons and registration (design 4.6) ─────────────────────────────────────
+#
+# Every figure here is patron data (`Privacy.PATRON`): an admin's alone, and
+# each one's parts thresholded by `suppress` before it leaves this module.
+
+
+def _valid_on(on: date) -> ColumnElement[bool]:
+    """A card unset, or valid on `on`: its last valid day is `on` or later (PAT1)."""
+    return Patron.expires_on.is_(None) | (Patron.expires_on >= on)
+
+
+def suppress(cells: Mapping[str, int]) -> frozenset[str]:
+    """The cells a figure from patron data must hide (owner, Q216 B).
+
+    **Primary**: a cell counting someone but fewer than `SMALLEST_GROUP`. A
+    cell of none hides nothing, so it stays while nothing else hides.
+    **Secondary**: while the cells hidden are one, or add up to fewer than
+    `SMALLEST_GROUP`, the smallest cell still shown hides too, **a cell of none
+    included**. Otherwise a total, which the screen shows, less the cells shown
+    gives the hidden one back: 3 valid cards less a shown 0 without an email is
+    3 with one. Two hidden ones of 1 and 1 are given back by their sum of 2.
+    Which cells hid for which reason is not told: a cell known to be large
+    would narrow its neighbour down.
+
+    Ties hide the cell whose key sorts first, so a figure hides the same
+    cells each time it is read.
+    """
+    hidden = {key for key, value in cells.items() if 0 < value < SMALLEST_GROUP}
+    shown = sorted((value, key) for key, value in cells.items() if key not in hidden)
+    while hidden and shown and _recoverable(hidden, cells):
+        hidden.add(shown.pop(0)[1])
+    return frozenset(hidden)
+
+
+def _recoverable(hidden: AbstractSet[str], cells: Mapping[str, int]) -> bool:
+    return len(hidden) == 1 or sum(cells[key] for key in hidden) < SMALLEST_GROUP
+
+
+def _thresholded(reading: Reading) -> Reading:
+    """`reading` with every hidden part, and its value where it repeats one, sent as 0.
+
+    Its `totals` are left out of `suppress`: a library wide count is no group.
+    """
+    hidden = suppress({key: value for key, value in reading.parts if key not in reading.totals})
+    if reading.named and hidden:
+        return _merged(reading, hidden)
+    shown = replace(reading, hidden=hidden)
+    return replace(
+        shown,
+        value=0 if shown.value_hidden else reading.value,
+        parts=tuple((key, 0 if key in hidden else value) for key, value in reading.parts),
+    )
+
+
+def _merged(reading: Reading, hidden: frozenset[str]) -> Reading:
+    """A named figure with its `hidden` groups as one `HIDDEN_GROUPS` part, sent as 0 (owner, Q244).
+
+    A hidden part's own key would say a group of one to four lives in that
+    area. Its value hides too where fewer than two groups, or fewer than
+    `SMALLEST_GROUP` cards, hide: less the parts shown it would give them back.
+    """
+    withheld = _recoverable(hidden, dict(reading.parts))
+    shown = tuple(part for part in reading.parts if part[0] not in hidden)
+    return replace(
+        reading,
+        value=0 if withheld else reading.value,
+        parts=(*shown, (HIDDEN_GROUPS, 0)),
+        hidden=frozenset({HIDDEN_GROUPS}),
+        withheld=withheld,
+    )
+
+
+def _whole_years(span: Period) -> tuple[int, int] | None:
+    """The first and last calendar year of `span`, where it is whole years and nothing else."""
+    aligned = (span.start.month, span.start.day, span.end.month, span.end.day) == (1, 1, 1, 1)
+    return (span.start.year, span.end.year - 1) if aligned else None
+
+
+def _borrowers(shelf: Shelf, start: datetime, end: datetime) -> set[int]:
+    """The patrons issued a loan between the two instants of a copy on `shelf`."""
+    rows = (
+        shelf.select(Loan.loaned_to_patron_id)
+        .join(Loan, Loan.book_id == Book.id)
+        .filter(Loan.loaned_at >= start, Loan.loaned_at < end, Loan.loaned_to_patron_id.is_not(None))
+        .distinct()
+        .all()
+    )
+    return {patron_id for (patron_id,) in rows}
+
+
+def _active_borrowers(ask: _Ask) -> Reading:
+    """PAT2: patrons who borrowed in the period (ISO 2789 active users; owner, Q215 B).
+
+    **Whole calendar years read `borrower_years`**, which outlives the loans,
+    and are whole where the tallies are. Any other period reads the loans kept,
+    and is partial where it reaches past the retention window. A loan to a
+    member counts nowhere here: active users are patrons.
+    """
+    years = _whole_years(ask.span)
+    if years is not None and _tallied_whole(ask):
+        counted = (
+            ask.db.query(func.count(func.distinct(BorrowerYear.patron_id)))
+            .filter(BorrowerYear.year.between(*years))
+            .scalar()
+        )
+        return Reading(counted or 0)
+    start, end = _between(ask)
+    borrowers = _borrowers(_library(ask), start, end) | _borrowers(_library_trash(ask), start, end)
+    kept_since = _kept_since(ask.db, ask.now)
+    return Reading(len(borrowers), complete=kept_since is None or start >= kept_since)
+
+
+def _new_registrations(ask: _Ask) -> Reading:
+    """PAT3: patrons registered in the period (DBS 11), erased ones still counted."""
+    counted, whole = _tallied(ask, tallies.Measure.ENROLLED)
+    return Reading(counted[tallies.Measure.ENROLLED], complete=whole)
+
+
+def _cards_lapsed(ask: _Ask) -> Reading:
+    """PAT4: cards whose last valid day fell in the period, beside the cards renewed in it.
+
+    The lapsed are read from the register as it stands, so a patron erased
+    since is not among them; the renewals are the tallies'.
+    """
+    lapsed = (
+        ask.db.query(func.count(Patron.id))
+        .filter(Patron.expires_on >= ask.span.start, Patron.expires_on < ask.span.end)
+        .scalar()
+    )
+    counted, whole = _tallied(ask, tallies.Measure.RENEWED_CARD)
+    renewed = ((RENEWED, counted[tallies.Measure.RENEWED_CARD]),)
+    return Reading(lapsed or 0, renewed, complete=whole, totals=frozenset({RENEWED}))
+
+
+def _erasures(ask: _Ask) -> Reading:
+    """PAT5: patrons erased in the period, nobody named."""
+    counted, whole = _tallied(ask, tallies.Measure.ERASED)
+    return Reading(counted[tallies.Measure.ERASED], complete=whole)
+
+
+def _cards_by_category(ask: _Ask) -> Reading:
+    """PAT6: valid cards by the category they are in, by its name; `NO_GROUP` for none.
+
+    Two categories of one name are one part: the screen could not tell them apart.
+    """
+    rows = (
+        ask.db.query(PatronCategory.name, func.count(Patron.id))
+        .select_from(Patron)
+        .outerjoin(PatronCategory, PatronCategory.id == Patron.category_id)
+        .filter(_valid_on(today(ask.db, ask.now)))
+        .group_by(PatronCategory.name)
+        .all()
+    )
+    return _grouped(Counter({name or NO_GROUP: count for name, count in rows}))
+
+
+def postcode_area(postcode: str | None) -> str:
+    """A postcode's first `POSTCODE_AREA` characters, spaces left out, upper case; `NO_GROUP` for none.
+
+    Never the whole postcode: a street's few cards would be a group of one (Q216 B).
+    """
+    return "".join((postcode or "").split()).upper()[:POSTCODE_AREA] or NO_GROUP
+
+
+def _catchment(ask: _Ask) -> Reading:
+    """PAT7: valid cards by postcode area."""
+    rows = (
+        ask.db.query(Patron.postcode, func.count(Patron.id))
+        .filter(_valid_on(today(ask.db, ask.now)))
+        .group_by(Patron.postcode)
+        .all()
+    )
+    areas: Counter[str] = Counter()
+    for postcode, count in rows:
+        areas[postcode_area(postcode)] += count
+    return _grouped(areas)
+
+
+def _grouped(cells: Counter[str]) -> Reading:
+    """Every cell as a part keyed by its group's name, largest first, under their total."""
+    return Reading(
+        cells.total(), tuple(sorted(cells.items(), key=lambda cell: (-cell[1], cell[0]))), named=True
+    )
+
+
+def _share_of_valid(ask: _Ask, clause: ColumnElement[bool], keys: tuple[str, str]) -> Reading:
+    """The valid cards `clause` holds for, as the first part, and the rest as the second."""
+    held, valid = (
+        ask.db.query(func.coalesce(func.sum(case((clause, 1), else_=0)), 0), func.count(Patron.id))
+        .filter(_valid_on(today(ask.db, ask.now)))
+        .one()
+    )
+    return Reading(held, ((keys[0], held), (keys[1], valid - held)), headline=keys[0])
+
+
+def _self_service(ask: _Ask) -> Reading:
+    """PAT8: valid cards whose patron opened an account of their own."""
+    account = exists().where(PatronAccount.patron_id == Patron.id)
+    return _share_of_valid(ask, account, ("with_account", "without_account"))
+
+
+def _reachable(ask: _Ask) -> Reading:
+    """PAT9: valid cards whose patron gave an email address, which a notice can reach."""
+    email = Patron.email.is_not(None) & (Patron.email != "")
+    return _share_of_valid(ask, email, ("with_email", "without_email"))
+
+
+def _fee_exempt(ask: _Ask) -> Reading:
+    """PAT10: valid cards exempt from fees."""
+    return _share_of_valid(ask, Patron.fee_exempt.is_(True), ("exempt", "liable"))
+
+
+# ── Requests (design 4.7) ─────────────────────────────────────────────────────
+
+
+def _approval_requests(ask: _Ask) -> Reading:
+    """REQ1: approval requests filed in the period, beside how many were approved,
+    declined and cancelled in it, and the mean wait for a decision in whole minutes.
+
+    From the tallies alone, so a period before their epoch reads partial. A
+    mean rather than the design's median: the tallies sum the minutes.
+    """
+    counted, whole = _tallied(ask, *_REQUEST_MEASURES)
+    decided = counted[tallies.Measure.REQUEST_APPROVED] + counted[tallies.Measure.REQUEST_DECLINED]
+    mean = counted[tallies.Measure.DECISION_MINUTES] // decided if decided else 0
+    parts = (*((part, counted[measure]) for part, measure in _REQUEST_PARTS), (DECISION_MINUTES, mean))
+    return Reading(counted[tallies.Measure.REQUEST_FILED], parts, complete=whole)
+
+
+_REQUEST_PARTS: Final = (
+    ("approved", tallies.Measure.REQUEST_APPROVED),
+    ("declined", tallies.Measure.REQUEST_DECLINED),
+    ("cancelled", tallies.Measure.REQUEST_CANCELLED),
+)
+_REQUEST_MEASURES: Final = (
+    tallies.Measure.REQUEST_FILED,
+    tallies.Measure.DECISION_MINUTES,
+    *(measure for _, measure in _REQUEST_PARTS),
+)
+
+
+def _backlog_steps() -> tuple[tuple[str, ColumnElement[bool]], ...]:
+    """Each step of processing an owned copy may still lack, as a clause over the copy."""
+    spine = getattr(Book, LABEL_PRINTED_AT[LabelKind.SPINE])
+    return (
+        ("unnumbered", Book.accession.is_(None) & Book.existing_number.is_(None)),
+        ("unlabelled", spine.is_(None)),
+        ("unclassified", ~Instance.classifications.any()),
+        ("unshelved", func.coalesce(func.trim(Book.location), "") == ""),
+    )
+
+
+#: The formats that may be a file rather than an object on a shelf.
+_FILE_FORMATS: Final = (BookFormat.EBOOK, BookFormat.AUDIOBOOK)
+
+
+def _physical() -> ColumnElement[bool]:
+    """Whether a copy is an object on a shelf, which is all processing is about.
+
+    **Physical unless the data says file**: a copy holding a file in the
+    lending store (`Book.digital_copy`) is a file whatever its format, and an
+    ebook or an audiobook is a file unless its title cites a carrier heading
+    (`HeadingKind.CARRIER`, the catalogue's CD or CD-ROM), which makes an
+    audiobook on CD physical. Every other format, and none, is physical. Without
+    it every ebook reads unlabelled and unshelved for ever.
+    """
+    on_a_carrier = Instance.classifications.any(Classification.kind == HeadingKind.CARRIER)
+    some_object = or_(Book.format.is_(None), Book.format.not_in(_FILE_FORMATS), on_a_carrier)
+    return and_(~Book.digital_copy.has(), some_object)
+
+
+def _processing_backlog(ask: _Ask) -> Reading:
+    """WRK6: physical owned copies still lacking a number, a spine label, a heading or a place.
+
+    Physical stock alone (`_physical`): a file is never labelled or shelved.
+    The total counts each copy once, however many steps it lacks; the parts
+    count each step, so they may sum past it.
+    """
+    steps = _backlog_steps()
+    columns = [func.sum(case((clause, 1), else_=0)) for _, clause in steps]
+    any_step = func.sum(case((or_(*(clause for _, clause in steps)), 1), else_=0))
+    row = _stock(ask).where(_physical()).select(any_step, *columns).one()
+    total, *each = row
+    return Reading(total or 0, tuple((key, count or 0) for (key, _), count in zip(steps, each, strict=True)))
+
+
+# ── Catalogue quality (design 4.14) ───────────────────────────────────────────
+
+
+def _blank(column: Any) -> ColumnElement[bool]:
+    """Whether a text column holds nothing but blanks, or nothing."""
+    return func.coalesce(func.trim(column), "") == ""
+
+
+def _titles_where(clause: ColumnElement[bool]) -> ColumnElement[Any]:
+    """The distinct titles among the shelf's copies for which `clause` holds."""
+    return func.count(func.distinct(case((clause, Book.instance_id))))
+
+
+def _copies_where(clause: ColumnElement[bool]) -> ColumnElement[Any]:
+    """The shelf's copies for which `clause` holds."""
+    return func.sum(case((clause, 1), else_=0))
+
+
+def _counted(
+    shelf: Shelf,
+    steps: tuple[tuple[str, ColumnElement[bool]], ...],
+    measure: Callable[[ColumnElement[bool]], ColumnElement[Any]],
+) -> Reading:
+    """One statement: `measure` over any step as the value, and over each step as a part.
+
+    The value counts each row once however many steps it meets, so the parts
+    may sum past it.
+    """
+    columns = [measure(clause) for _, clause in steps]
+    total, *each = shelf.select(measure(or_(*(clause for _, clause in steps))), *columns).one()
+    return Reading(total or 0, tuple((key, count or 0) for (key, _), count in zip(steps, each, strict=True)))
+
+
+def _missing_field_steps() -> tuple[tuple[str, ColumnElement[bool]], ...]:
+    """Each field a title's record may lack. A subject is a category or any heading."""
+    return (
+        ("isbn", _blank(Instance.isbn)),
+        ("author", _blank(Instance.author)),
+        ("year", Instance.year.is_(None)),
+        ("language", _blank(Instance.language)),
+        ("cover", _blank(Instance.cover_url)),
+        ("subject", _blank(Instance.categories) & ~Instance.classifications.any()),
+        ("description", _blank(Instance.description)),
+    )
+
+
+def _missing_fields(ask: _Ask) -> Reading:
+    """CAT1: the titles held lacking any field, and the titles lacking each."""
+    return _counted(_stock(ask), _missing_field_steps(), _titles_where)
+
+
+#: Every origin that is not a catalogue, by the kind CAT2 sorts it under.
+#: Every other origin is a catalogue's (`RecordOrigin`'s own rule), so a
+#: registry refresh adding a catalogue needs no line here.
+_ORIGIN_KINDS: Final[Mapping[RecordOrigin, str]] = MappingProxyType(
+    {
+        RecordOrigin.MANUAL: "hand",
+        RecordOrigin.FILE: "hand",
+        RecordOrigin.CSV_IMPORT: "import",
+        RecordOrigin.MARC_IMPORT: "import",
+        RecordOrigin.OPDS_IMPORT: "import",
+        RecordOrigin.CALIBRE_IMPORT: "import",
+        RecordOrigin.STORE_IMPORT: "import",
+        RecordOrigin.OAI_HARVEST: "harvest",
+        RecordOrigin.TYPED_CATALOGUE: "typed_catalogue",
+    }
+)
+
+
+def _origin_kind(origin: RecordOrigin | None) -> str:
+    """CAT2's kind for an origin; a record that names none, or one nobody can name, is unknown."""
+    if origin is None:
+        return "unknown"
+    return _ORIGIN_KINDS.get(origin, "catalogue")
+
+
+def _record_origin(ask: _Ask) -> Reading:
+    """CAT2: the titles held, by the kind of place their record came from."""
+    rows = (
+        _stock(ask)
+        .select(Instance.record_origin, func.count(func.distinct(Book.instance_id)))
+        .group_by(Instance.record_origin)
+        .all()
+    )
+    kinds: Counter[str] = Counter()
+    for origin, titles in rows:
+        kinds[_origin_kind(origin)] += titles
+    return Reading(sum(kinds.values()), tuple(sorted(kinds.items())))
+
+
+def _edited_here(ask: _Ask) -> Reading:
+    """CAT3: titles held whose record was changed here after it came in, beside every title held."""
+    edited, titles = (
+        _stock(ask)
+        .select(
+            _titles_where(Instance.record_modified_here.is_(True)),
+            func.count(func.distinct(Book.instance_id)),
+        )
+        .one()
+    )
+    return Reading(edited or 0, (("titles", titles or 0),))
+
+
+def _authority_work(ask: _Ask) -> Reading:
+    """CAT4: harvested headings on the titles held that nobody has confirmed, and the titles they sit on."""
+    headings, titles = (
+        _stock(ask)
+        .select(
+            func.count(func.distinct(PendingHeading.id)),
+            func.count(func.distinct(PendingHeading.instance_id)),
+        )
+        .join(PendingHeading, PendingHeading.instance_id == Book.instance_id)
+        .filter(PendingHeading.settled_at.is_(None))
+        .one()
+    )
+    return Reading(headings or 0, (("titles", titles or 0),))
+
+
+def _copy_identity(ask: _Ask) -> Reading:
+    """CAT6: physical copies held without an accession: with no number at all, or an existing one only."""
+    steps = (
+        ("unnumbered", Book.accession.is_(None) & Book.existing_number.is_(None)),
+        ("existing_only", Book.accession.is_(None) & Book.existing_number.is_not(None)),
+    )
+    return _counted(_stock(ask).where(_physical()), steps, _copies_where)
+
+
+def _classifying() -> ColumnElement[bool]:
+    """A heading that classifies the work, which a carrier heading (a CD, a CD-ROM) does not."""
+    return or_(Classification.kind.is_(None), Classification.kind != HeadingKind.CARRIER)
+
+
+def _classification_coverage(ask: _Ask) -> Reading:
+    """CAT7: titles held classified under any scheme, and under each.
+
+    Two statements, each started at `_stock`: a query reshaped after it left
+    the Shelf is one the Shelf guard cannot tell from a query over every Book.
+    """
+    schemes = (
+        _stock(ask)
+        .select(Classification.scheme, func.count(func.distinct(Book.instance_id)))
+        .join(Classification, Classification.instance_id == Book.instance_id)
+        .filter(_classifying())
+        .group_by(Classification.scheme)
+        .order_by(Classification.scheme)
+        .all()
+    )
+    anywhere = (
+        _stock(ask)
+        .select(func.count(func.distinct(Book.instance_id)))
+        .filter(Instance.classifications.any(_classifying()))
+        .scalar()
+    )
+    return Reading(anywhere or 0, tuple((scheme, titles) for scheme, titles in schemes))
+
+
+def _folded(location: str) -> str:
+    """A location as a person reads it: case and runs of blanks ignored."""
+    return " ".join(location.casefold().split())
+
+
+def _locations(ask: _Ask) -> list[str]:
+    """Every shelf location a physical copy held stands at, as typed."""
+    rows = _stock(ask).where(_physical(), ~_blank(Book.location)).select(Book.location).distinct().all()
+    return [location for (location,) in rows]
+
+
+def _location_hygiene(ask: _Ask) -> Reading:
+    """CAT8: distinct locations; those another one differs from in case or blanks alone; copies with none.
+
+    `Book.location` is free text, so "Shelf A" and "shelf  a" are two places
+    to a stocktake, which compares by equality, and one to the person who typed
+    them.
+    """
+    locations = _locations(ask)
+    folds = Counter(_folded(location) for location in locations)
+    near = sum(1 for location in locations if folds[_folded(location)] > 1)
+    unshelved = _stock(ask).where(_physical(), _blank(Book.location)).count()
+    return Reading(len(locations), (("near_duplicates", near), ("unshelved", unshelved)))
+
+
+# ── Stocktake (design 4.9, STK1 to STK6) ──────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Walk:
+    """One stocktake closed in the period, as its frozen report counts it for this reader.
+
+    **Counted over the copies the reader may count now**: a report lists
+    copies by id, and one since made private, or on a restricted shelf a
+    member reads, leaves every count, as it leaves the starter's own report.
+    `sightings` is the copies seen, each once, and `by_search` those a search
+    tick accounted for. `expected`, `seen` and `by_search` are None on a report
+    frozen before they were stored (`schemas.stocktake.FROZEN_VERSION`), whose
+    `sightings` then counts only the copies seen out of place.
+
+    A walk of a collection has no `location` (ticket 824 phase 4). Its
+    `collection` is the name, set by `walks` only where its reader may be told
+    of it (`shelving.Shelving`), and None otherwise and on a deleted one.
+    """
+
+    location: str | None
+    started_at: datetime
+    closed_at: datetime
+    expected: int | None
+    seen: int | None
+    missing: int
+    misplaced: int
+    unknown: int
+    sightings: int
+    by_search: int | None
+    #: The collection walked, by id, never served: `collection` is.
+    collection_id: int | None = None
+    collection: str | None = None
+
+
+@dataclass(frozen=True)
+class Unchecked:
+    """A shelf location with no stocktake closed lately, and when one last closed there, if ever."""
+
+    location: str
+    last_closed: datetime | None
+
+
+#: STK6's "lately": a location no stocktake closed at within this long is listed.
+CHECKED_LATELY: Final = timedelta(days=365)
+
+
+def _listed(frozen: StocktakeFrozen) -> list[StocktakeFrozenCopy]:
+    return [*frozen.missing, *frozen.on_loan, *frozen.unexpected, *frozen.seen_while_out]
+
+
+def _named(frozen: StocktakeFrozen) -> set[int]:
+    """Every copy a report names, by id."""
+    return {copy.book_id for copy in _listed(frozen)} | set(frozen.seen)
+
+
+#: Ids bound per statement. Every report closed in a custom period of up to
+#: ten years is read at once, and SQLite refuses a statement binding more than
+#: 32,766 values with "too many SQL variables" (psycopg past 65,535): one IN
+#: list over a library that walks forty thousand copies is a 500 on the tab.
+_IDS_PER_STATEMENT: Final = 1000
+
+
+def _of(shelf: Shelf, ids: set[int]) -> set[int]:
+    """Which of `ids` are on `shelf`, `_IDS_PER_STATEMENT` at a time."""
+    ordered = sorted(ids)
+    found: set[int] = set()
+    for at in range(0, len(ordered), _IDS_PER_STATEMENT):
+        chunk = ordered[at : at + _IDS_PER_STATEMENT]
+        found.update(book_id for (book_id,) in shelf.where(Book.id.in_(chunk)).select(Book.id).all())
+    return found
+
+
+def _countable(ask: _Ask, reports: list[tuple[Stocktake, StocktakeFrozen]]) -> set[int]:
+    """The ids the reports name that this reader may count: held or trashed, never private."""
+    ids = set().union(*(_named(frozen) for _, frozen in reports))
+    return _of(_library(ask), ids) | _of(_library_trash(ask), ids)
+
+
+def _kept(ids: list[int], countable: set[int]) -> int:
+    return sum(1 for book_id in ids if book_id in countable)
+
+
+def _walk(row: Stocktake, frozen: StocktakeFrozen, countable: set[int]) -> Walk:
+    def kept(copies: list[StocktakeFrozenCopy]) -> int:
+        return _kept([copy.book_id for copy in copies], countable)
+
+    missing, misplaced = kept(frozen.missing), kept(frozen.unexpected) + kept(frozen.seen_while_out)
+    # Recounted rather than read: the stored `sightings` and the ticks count
+    # the starter's private copies too, which nobody else's figure may.
+    searched = None if frozen.searched is None else _kept(frozen.searched, countable)
+    seen = None if searched is None else _kept(frozen.seen, countable)
+    return Walk(
+        location=row.location,
+        started_at=row.started_at,
+        # The query asked for closed rows alone.
+        closed_at=cast(datetime, row.closed_at),
+        expected=None if seen is None else missing + kept(frozen.on_loan) + seen,
+        seen=seen,
+        missing=missing,
+        misplaced=misplaced,
+        unknown=len(frozen.unknown),
+        sightings=(seen or 0) + misplaced,
+        by_search=searched,
+        collection_id=row.collection_id,
+    )
+
+
+def _walks(ask: _Ask) -> tuple[Walk, ...]:
+    """Every stocktake closed in the period that this reader may know of, oldest first, whoever started it.
+
+    Read once per period per request (`_Ask.walked`).
+    """
+    if ask.span not in ask.walked:
+        ask.walked[ask.span] = _walks_read(ask)
+    return ask.walked[ask.span]
+
+
+def _walks_read(ask: _Ask) -> tuple[Walk, ...]:
+    start, end = _between(ask)
+    rows = ask.db.scalars(
+        select(Stocktake)
+        .where(Stocktake.closed_at >= start, Stocktake.closed_at < end)
+        .order_by(Stocktake.closed_at, Stocktake.id)
+    ).all()
+    reports = [(row, StocktakeFrozen.model_validate_json(row.frozen_result or "{}")) for row in rows]
+    countable = _countable(ask, reports)
+    here = set(_locations(ask)) if reports else set()
+    withheld = _restricted_unless_admin(ask) if reports else frozenset()
+    return tuple(
+        _walk(row, frozen, countable)
+        for row, frozen in reports
+        if _known_to_the_reader(row, frozen, countable, here, withheld)
+    )
+
+
+def _restricted_unless_admin(ask: _Ask) -> frozenset[int]:
+    """The ids of the restricted collections, or none when an admin reads."""
+    if ask.admin:
+        return frozenset()
+    query = select(Collection.id).where(Collection.access == CollectionAccess.RESTRICTED.value)
+    return frozenset(ask.db.scalars(query))
+
+
+def _known_to_the_reader(
+    row: Stocktake, frozen: StocktakeFrozen, countable: set[int], here: set[str], withheld: frozenset[int]
+) -> bool:
+    """Whether a walk names a copy this reader may count, or stood where one stands now.
+
+    **A row carries its location and its dates**, so a member's walk of a
+    shelf holding only their private copies, or a restricted shelf a member
+    reads, would otherwise name that location to everyone, counts zero. STK1
+    and its `locations` part follow this, as STK6 follows `_locations`.
+
+    **A walk of a collection** names a copy the reader may count, on a
+    collection that is not restricted to them: an admin's walk of a restricted
+    shelf that saw one misfiled public copy is not a member's to know of.
+    """
+    names = not _named(frozen).isdisjoint(countable)
+    if row.location is None:
+        return names and row.collection_id not in withheld
+    return row.location in here or names
+
+
+def _stocktakes(ask: _Ask) -> Reading:
+    """STK1: stocktakes closed in the period, and the locations they walked.
+
+    A walk of a collection walked none.
+    """
+    walks = _walks(ask)
+    locations = {walk.location for walk in walks if walk.location is not None}
+    return Reading(len(walks), (("locations", len(locations)),))
+
+
+def _missing_at_stocktake(ask: _Ask) -> Reading:
+    """STK2: copies missing at the stocktakes closed in the period, beside the copies expected.
+
+    Partial when a report predates the stored count of copies seen, whose
+    expected copies are then unknown.
+    """
+    walks = _walks(ask)
+    expected = sum(walk.expected or 0 for walk in walks)
+    whole = all(walk.expected is not None for walk in walks)
+    return Reading(sum(walk.missing for walk in walks), (("expected", expected),), complete=whole)
+
+
+def _misplaced(ask: _Ask) -> Reading:
+    """STK3: copies seen where they were not expected, or while recorded as out on loan."""
+    return Reading(sum(walk.misplaced for walk in _walks(ask)))
+
+
+def _found_by_search(ask: _Ask) -> Reading:
+    """STK4: sightings ticked by search, the copies carrying no code to scan, beside every sighting."""
+    walks = _walks(ask)
+    whole = all(walk.by_search is not None for walk in walks)
+    sightings = sum(walk.sightings for walk in walks)
+    return Reading(sum(walk.by_search or 0 for walk in walks), (("sightings", sightings),), complete=whole)
+
+
+def _unknown_codes(ask: _Ask) -> Reading:
+    """STK5: codes read that named no copy."""
+    return Reading(sum(walk.unknown for walk in _walks(ask)))
+
+
+def _unchecked(ask: _Ask) -> tuple[Unchecked, ...]:
+    """Every location of a physical copy held with no stocktake closed there within `CHECKED_LATELY`."""
+    last = dict(
+        ask.db.query(Stocktake.location, func.max(Stocktake.closed_at))
+        .filter(Stocktake.closed_at.is_not(None))
+        .group_by(Stocktake.location)
+        .all()
+    )
+    since = ask.now - CHECKED_LATELY
+    stale = (location for location in _locations(ask) if not _closed_since(last.get(location), since))
+    return tuple(Unchecked(location, last.get(location)) for location in sorted(stale, key=str.casefold))
+
+
+def _closed_since(closed: datetime | None, since: datetime) -> bool:
+    """Whether a location last walked at `closed`, or never, was walked at or after `since`."""
+    return closed is not None and closed >= since
+
+
+def _not_checked_lately(ask: _Ask) -> Reading:
+    """STK6: the locations no stocktake closed at within `CHECKED_LATELY`."""
+    return Reading(len(_unchecked(ask)))
+
+
+# ── Devices (design 4.11, DEV1 and DEV8) ──────────────────────────────────────
+
+
+#: DEV1 lists a live pass ending within this long as expiring.
+EXPIRING_WITHIN: Final = timedelta(days=14)
+
+
+def _device_steps(now: datetime) -> tuple[ColumnElement[bool], tuple[tuple[str, ColumnElement[bool]], ...]]:
+    """Whether a joined device's pass is live now, and DEV1's parts: each kind live, then the rest."""
+    # An enrolled device always has a pass that ends (`ck_stations_pass`).
+    live = and_(Station.enrolled_at.is_not(None), Station.revoked_at.is_(None), Station.expires_at > now)
+    pending = and_(
+        Station.enrolled_at.is_(None), Station.revoked_at.is_(None), Station.secret_expires_at > now
+    )
+    kinds = tuple((kind.value, live & (Station.kind == kind.value)) for kind in StationKind)
+    return live, (
+        *kinds,
+        ("expiring", live & (Station.expires_at <= now + EXPIRING_WITHIN)),
+        ("pending", pending),
+        ("revoked", Station.revoked_at.is_not(None)),
+    )
+
+
+def _devices(ask: _Ask) -> Reading:
+    """DEV1: joined devices whose pass is live; each kind, those expiring soon, codes showing, revoked."""
+    live, steps = _device_steps(ask.now)
+    total, *each = ask.db.query(_copies_where(live), *(_copies_where(clause) for _, clause in steps)).one()
+    return Reading(total or 0, tuple((key, count or 0) for (key, _), count in zip(steps, each, strict=True)))
+
+
+def _labels(ask: _Ask) -> Reading:
+    """DEV8: labels printed in the period, of each kind, and physical copies held still without one.
+
+    **A reprint replaces the stamp**, so a label printed twice counts once, in
+    the period of its last printing. The "without" parts are the state now,
+    the same on both sides of a comparison.
+    """
+    start, end = _between(ask)
+    stamps = {kind: getattr(Book, column) for kind, column in LABEL_PRINTED_AT.items()}
+    printed = tuple((f"printed_{kind}", (stamp >= start) & (stamp < end)) for kind, stamp in stamps.items())
+    without = tuple((f"without_{kind}", stamp.is_(None)) for kind, stamp in stamps.items())
+    labelled = _counted(_library(ask), printed, _copies_where)
+    unlabelled = _counted(_stock(ask).where(_physical()), without, _copies_where)
+    value = sum(count for _, count in labelled.parts)
+    return Reading(value, labelled.parts + unlabelled.parts)
+
+
+# ── System (design 4.17, SYS1 and SYS4) ───────────────────────────────────────
+
+
+#: The database's own size, by engine.
+_DATABASE_BYTES: Final = {
+    "sqlite": "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
+    "postgresql": "SELECT pg_database_size(current_database())",
+}
+
+
+def _database_bytes(db: Session) -> int:
+    # The dialect comes from the bind, not `db.connection()`: a Connection taken
+    # here would pass neither harvest door (test_harvest names every taker).
+    return int(db.execute(text(dialect.for_bind(db.get_bind().dialect, **_DATABASE_BYTES))).scalar() or 0)
+
+
+def _storage(ask: _Ask) -> Reading:
+    """SYS1: bytes the database takes now, and the covers as last measured (`cover_store.bytes_used`)."""
+    database, covers = _database_bytes(ask.db), cover_store.bytes_used(ask.now)
+    return Reading(database + covers, (("database", database), ("covers", covers)))
+
+
+def _retention(ask: _Ask) -> Reading:
+    """SYS4: returned loans the retention in force would delete now, and the oldest one kept, in days."""
+    due = circulation.removable(ask.db, circulation.retention(ask.db).days, ask.now)
+    oldest = lending.oldest_back(ask.db)
+    days = 0 if oldest is None else (ask.now - oldest).days
+    return Reading(due, (("oldest_returned_days", days),))
+
+
+# ── Collection and stock (design 4.1) ─────────────────────────────────────────
+
+
+def _band(value: int, bands: tuple[tuple[str, int], ...]) -> str:
+    """The key of the last band whose floor `value` reaches; `bands` rise from their first floor."""
+    return next(key for key, floor in reversed(bands) if value >= floor)
+
+
+#: COL3's bands: a title held in at least this many copies, and fewer than the next band's.
+COPIES_PER_TITLE: Final = (("copies_1", 1), ("copies_2", 2), ("copies_3_4", 3), ("copies_5_plus", 5))
+
+
+def _copies_per_title(ask: _Ask) -> Reading:
+    """COL3: titles held, by how many copies of each the library holds."""
+    rows = _stock(ask).select(func.count(Book.id)).group_by(Book.instance_id).all()
+    banded = Counter(_band(copies, COPIES_PER_TITLE) for (copies,) in rows)
+    return Reading(len(rows), tuple((key, banded[key]) for key, _ in COPIES_PER_TITLE))
+
+
+def _code_of(member: StrEnum | None) -> str:
+    """A part's key for an enum column: its value, or `unknown` where the copy names none."""
+    return "unknown" if member is None else member.value
+
+
+def _stock_by_format(ask: _Ask) -> Reading:
+    """COL4: copies held, by format."""
+    rows = _stock(ask).select(Book.format, func.count(Book.id)).group_by(Book.format).all()
+    parts = sorted((_code_of(kind), copies) for kind, copies in rows)
+    return Reading(sum(copies for _, copies in parts), tuple(parts))
+
+
+def _age_steps(on: date, now: datetime) -> tuple[tuple[str, ColumnElement[bool]], ...]:
+    """COL6's bands: years since publication, then years since the copy came. Each set covers every copy."""
+    year = on.year
+    added = [now - timedelta(days=365 * years) for years in (1, 5, 10)]
+    return (
+        ("published_0_4", Instance.year >= year - 4),
+        ("published_5_9", Instance.year.between(year - 9, year - 5)),
+        ("published_10_19", Instance.year.between(year - 19, year - 10)),
+        ("published_20_plus", Instance.year <= year - 20),
+        ("published_unknown", Instance.year.is_(None)),
+        ("added_under_1", Book.added_at >= added[0]),
+        ("added_1_4", (Book.added_at < added[0]) & (Book.added_at >= added[1])),
+        ("added_5_9", (Book.added_at < added[1]) & (Book.added_at >= added[2])),
+        ("added_10_plus", Book.added_at < added[2]),
+    )
+
+
+def _stock_age(ask: _Ask) -> Reading:
+    """COL6: copies held, by years since their title was published and since they came."""
+    return _counted(_stock(ask), _age_steps(today(ask.db, ask.now), ask.now), _copies_where)
+
+
+def _condition(ask: _Ask) -> Reading:
+    """COL7: copies held, by condition; `unknown` where none was recorded."""
+    steps = (
+        *((member.value, Book.condition == member) for member in BookCondition),
+        ("unknown", Book.condition.is_(None)),
+    )
+    return _counted(_stock(ask), steps, _copies_where)
+
+
+def _filed_under(access: CollectionAccess) -> ColumnElement[bool]:
+    """Whether a copy is filed in a collection carrying this mark."""
+    return Book.collection_id.in_(select(Collection.id).where(Collection.access == access.value))
+
+
+def _not_for_loan(ask: _Ask) -> Reading:
+    """COL8: copies held that are not freely lent, by why: never lent, in use, or the shelf's mark.
+
+    A restricted shelf counts for an admin alone (`_for_the_reader`), so a
+    member's `restricted` part is always zero.
+    """
+    steps = (
+        ("never", Book.lending == LendingWillingness.NEVER),
+        ("in_use", Book.lending == LendingWillingness.IN_USE),
+        *(
+            (access.value, _filed_under(access))
+            for access in (CollectionAccess.RESERVED, CollectionAccess.RESTRICTED, CollectionAccess.APPROVAL)
+        ),
+    )
+    return _counted(_stock(ask), steps, _copies_where)
+
+
+def _ownership_states(ask: _Ask) -> Reading:
+    """COL10: the library's copies of every ownership, by state, trash excluded."""
+    steps = tuple((member.value, Book.ownership == member) for member in OwnershipStatus)
+    return _counted(_library(ask), steps, _copies_where)
+
+
+# ── Use of stock (design 4.3) ─────────────────────────────────────────────────
+
+
+def _month_index(year: int, month: int) -> int:
+    """A month as one integer, so months compare and step by arithmetic."""
+    return year * 12 + month - 1
+
+
+def _whole_months(span: Period) -> tuple[int, int] | None:
+    """The first and last month index lying wholly inside `span`, or None where none does."""
+    first = _month_index(span.start.year, span.start.month) + (span.start.day != 1)
+    last = _month_index(span.end.year, span.end.month) - 1
+    return None if first > last else (first, last)
+
+
+def _month_aligned(span: Period) -> bool:
+    return span.start.day == 1 and span.end.day == 1
+
+
+def _loans_per_copy(ask: _Ask, shelf: Shelf) -> Counter[int]:
+    """Loans issued in the period per copy on `shelf`: kept loans, and the months deleted ones left.
+
+    **Exact for whole months**: a deleted loan is counted into
+    `circulation_months` by its month of issue, so live loans and those rows
+    never count one loan twice. A period cutting a month reads only the kept
+    loans of that month, which is partial past the retention window.
+    """
+    start, end = _between(ask)
+    lent: Counter[int] = Counter(
+        dict(
+            shelf.select(Book.id, func.count(Loan.id))
+            .join(Loan, Loan.book_id == Book.id)
+            .filter(Loan.loaned_at >= start, Loan.loaned_at < end)
+            .group_by(Book.id)
+            .all()
+        )
+    )
+    months = _whole_months(ask.span)
+    if months is not None:
+        index = CirculationMonth.year * 12 + CirculationMonth.month - 1
+        lent.update(
+            dict(
+                shelf.select(Book.id, func.sum(CirculationMonth.issued))
+                .join(CirculationMonth, CirculationMonth.book_id == Book.id)
+                .filter(index.between(*months))
+                .group_by(Book.id)
+                .all()
+            )
+        )
+    return lent
+
+
+def _per_copy_complete(ask: _Ask) -> bool:
+    """Whether per copy loan counts over the period are whole: kept loans reach it, or it is whole months."""
+    kept_since = _kept_since(ask.db, ask.now)
+    inside = kept_since is None or _instant(ask.db, ask.span.start) >= kept_since
+    return inside or _month_aligned(ask.span)
+
+
+def _turnover(ask: _Ask) -> Reading:
+    """USE1: issues in the period over copies held, in hundredths (ISO 11620 A.2.1.1).
+
+    Copies held is the mean of the month ends inside the period that were
+    snapshotted (`stock_months`), else the stock now, so a year's turnover is
+    not inflated by copies bought in December.
+    """
+    issues = _issues(ask)
+    copies = _mean_stock(ask)
+    value = 0 if copies == 0 else round(issues.value * 100 / copies)
+    return Reading(value, (("issues", issues.value), ("copies", copies)), complete=issues.complete)
+
+
+def _mean_stock(ask: _Ask) -> int:
+    """The mean owned stock over the month ends snapshotted inside the period, else the stock now."""
+    months = _whole_months(ask.span)
+    cut = snapshots.Cut.HELD if ask.admin else snapshots.Cut.OPEN
+    if months is not None:
+        index = StockMonth.year * 12 + StockMonth.month - 1
+        held = (
+            ask.db.query(func.avg(StockMonth.copies))
+            .filter(StockMonth.cut == cut.value, index.between(*months))
+            .scalar()
+        )
+        if held is not None:
+            return round(float(held))
+    return _stock(ask).count()
+
+
+#: USE2's bands of loans per copy in the period.
+LOANS_PER_COPY: Final = (
+    ("loans_0", 0),
+    ("loans_1", 1),
+    ("loans_2_4", 2),
+    ("loans_5_9", 5),
+    ("loans_10_plus", 10),
+)
+
+
+def _loans_per_copy_bands(ask: _Ask) -> Reading:
+    """USE2: copies held, by how often each was lent in the period."""
+    stock = _stock(ask)
+    lent = _loans_per_copy(ask, stock)
+    banded = Counter(_band(loans, LOANS_PER_COPY) for loans in lent.values() if loans)
+    copies = stock.count()
+    banded["loans_0"] = copies - sum(banded.values())
+    return Reading(
+        copies, tuple((key, banded[key]) for key, _ in LOANS_PER_COPY), complete=_per_copy_complete(ask)
+    )
+
+
+#: A copy is not lent "since" a month when it came before it and was not lent
+#: in it or after: USE3 to USE5's horizon, by default, and the weeding list's.
+IDLE_MONTHS: Final = (12, 24, 36)
+#: The horizon USE5's figure and the per collection table read.
+IDLE_DEFAULT: Final = 24
+#: The longest horizon the weeding list takes: twenty years.
+IDLE_MONTHS_MAX: Final = 240
+
+
+@dataclass(frozen=True)
+class Lending:
+    """One copy's loans ever, kept and deleted: the month index of the newest, and how many."""
+
+    last: int | None
+    loans: int
+
+
+def _lending(ask: _Ask) -> dict[int, Lending]:
+    """Every copy held that was ever lent, by id, with its newest loan's month and its loans in all.
+
+    **Month precision**: a deleted loan keeps only its month
+    (`circulation_months`, design principle 4), so a kept one is read to its
+    month too and the two compare.
+    """
+    live = (
+        _stock(ask)
+        .select(Book.id, func.max(Loan.loaned_at), func.count(Loan.id))
+        .join(Loan, Loan.book_id == Book.id)
+        .group_by(Book.id)
+        .all()
+    )
+    gone = (
+        _stock(ask)
+        .select(
+            Book.id,
+            func.max(CirculationMonth.year * 12 + CirculationMonth.month - 1),
+            func.sum(CirculationMonth.issued),
+        )
+        .join(CirculationMonth, CirculationMonth.book_id == Book.id)
+        .group_by(Book.id)
+        .all()
+    )
+    found = {book_id: Lending(_month_index(at.year, at.month), loans) for book_id, at, loans in live}
+    for book_id, last, loans in gone:
+        found[book_id] = _joined(found.get(book_id), Lending(last, loans or 0))
+    return found
+
+
+def _joined(kept: Lending | None, deleted: Lending) -> Lending:
+    if kept is None:
+        return deleted
+    lasts = [last for last in (kept.last, deleted.last) if last is not None]
+    return Lending(max(lasts, default=None), kept.loans + deleted.loans)
+
+
+def _idle_since(ask: _Ask, months: int) -> int:
+    """The month index a copy idle for `months` whole months was last lent before."""
+    on = today(ask.db, ask.now)
+    return _month_index(on.year, on.month) - months
+
+
+def _idle(added_at: datetime, lending: Lending | None, since: int) -> bool:
+    """Whether a copy came before month `since` and was not lent in it or after."""
+    came = _month_index(added_at.year, added_at.month)
+    last = None if lending is None else lending.last
+    return came < since and (last is None or last < since)
+
+
+def _held_copies(ask: _Ask) -> list[tuple[int, datetime]]:
+    return [(book_id, added_at) for book_id, added_at in _stock(ask).select(Book.id, Book.added_at).all()]
+
+
+def _never_lent(ask: _Ask) -> Reading:
+    """USE3: copies held for at least the shortest idle horizon that were never lent, kept or deleted."""
+    lending, since = _lending(ask), _idle_since(ask, IDLE_MONTHS[0])
+    held = _held_copies(ask)
+    never = sum(1 for book_id, added_at in held if book_id not in lending and _idle(added_at, None, since))
+    return Reading(never)
+
+
+def _dead_stock(ask: _Ask) -> Reading:
+    """USE5: copies held not lent in `IDLE_DEFAULT` months, and at each horizon, beside the stock."""
+    lending, held = _lending(ask), _held_copies(ask)
+    idle = {months: _idle_count(held, lending, _idle_since(ask, months)) for months in IDLE_MONTHS}
+    parts = tuple((f"idle_{months}", idle[months]) for months in IDLE_MONTHS)
+    return Reading(idle[IDLE_DEFAULT], (*parts, ("copies", len(held))))
+
+
+def _idle_count(held: list[tuple[int, datetime]], lending: Mapping[int, Lending], since: int) -> int:
+    return sum(1 for book_id, added_at in held if _idle(added_at, lending.get(book_id), since))
+
+
+def _on_loan(ask: _Ask) -> Reading:
+    """USE8: copies held out on loan now, beside the copies held that may be lent."""
+    out = _stock(ask).where(lending.lent_now(Book)).count()
+    lendable = (
+        _stock(ask).where(or_(Book.lending.is_(None), Book.lending != LendingWillingness.NEVER)).count()
+    )
+    return Reading(out or 0, (("lendable", lendable),))
+
+
+# ── Circulation from the tallies (design 4.4) ─────────────────────────────────
+
+
+def _tallied(ask: _Ask, *measures: tallies.Measure) -> tuple[Counter[str], bool]:
+    """Each measure's day rows summed over the period, and whether the tallies counted all of it.
+
+    **Whole only from the counting epoch on** (`tallies.epoch`): a period
+    starting before it reads what was counted since, and says it is partial.
+    A member reads the rows of copies off the restricted shelves alone.
+    """
+    start, end = ask.span.start, ask.span.end
+    rows = (
+        ask.db.query(TallyDay.measure, func.sum(TallyDay.value))
+        .filter(TallyDay.day >= start, TallyDay.day < end)
+        .filter(TallyDay.measure.in_([measure.value for measure in measures]))
+        .filter(_tally_reader(ask, TallyDay.restricted))
+        .group_by(TallyDay.measure)
+        .all()
+    )
+    return Counter({measure: value or 0 for measure, value in rows}), _tallied_whole(ask)
+
+
+def _tallied_whole(ask: _Ask) -> bool:
+    """Whether the tallies counted from the period's first instant on."""
+    epoch = tallies.epoch(ask.db)
+    return epoch is not None and _instant(ask.db, ask.span.start) >= epoch
+
+
+def _tally_reader(ask: _Ask, restricted: Any) -> ColumnElement[bool]:
+    """The tally rows this reader may sum: every row for an admin, the open shelves' for a member."""
+    return true() if ask.admin else restricted.is_(False)
+
+
+def _renewals(ask: _Ask) -> Reading:
+    """CIR2: renewals granted in the period, counted apart from issues (ISO 2789, DBS)."""
+    counted, whole = _tallied(ask, tallies.Measure.RENEWED)
+    return Reading(counted[tallies.Measure.RENEWED], complete=whole)
+
+
+def _loans_with_renewals(ask: _Ask) -> Reading:
+    """CIR3: issues and renewals together, the DBS and PLS total; issues as CIR1 reads them."""
+    issues = _issues(ask)
+    renewals = _renewals(ask)
+    return Reading(
+        issues.value + renewals.value,
+        (("issues", issues.value), ("renewals", renewals.value)),
+        complete=issues.complete and renewals.complete,
+    )
+
+
+def _returns(ask: _Ask) -> Reading:
+    """CIR4: loans returned in the period."""
+    counted, whole = _tallied(ask, tallies.Measure.RETURNED)
+    return Reading(counted[tallies.Measure.RETURNED], complete=whole)
+
+
+def _late_returns(ask: _Ask) -> Reading:
+    """CIR5: loans returned after their due date in the period, beside every return."""
+    counted, whole = _tallied(ask, tallies.Measure.RETURNED_LATE, tallies.Measure.RETURNED)
+    returned = counted[tallies.Measure.RETURNED]
+    return Reading(counted[tallies.Measure.RETURNED_LATE], (("returned", returned),), complete=whole)
+
+
+def _loan_time(ask: _Ask) -> Reading:
+    """CIR7: the mean whole days a loan returned in the period was out, beside the returns it is over."""
+    counted, whole = _tallied(ask, tallies.Measure.LOAN_DAYS, tallies.Measure.RETURNED)
+    returned = counted[tallies.Measure.RETURNED]
+    mean = 0 if returned == 0 else round(counted[tallies.Measure.LOAN_DAYS] / returned)
+    return Reading(mean, (("returned", returned),), complete=whole)
+
+
+def _renewals_refused(ask: _Ask) -> Reading:
+    """CIR12: renewals refused, by reason, over the whole months of the period.
+
+    The reason is a month row's detail alone (`tallies`, Q214 B), so a period
+    cutting a month reads the months wholly inside it and says it is partial.
+    """
+    months = _whole_months(ask.span)
+    rows: list[Any] = []
+    if months is not None:
+        index = TallyMonth.year * 12 + TallyMonth.month - 1
+        rows = (
+            ask.db.query(TallyMonth.detail, func.sum(TallyMonth.value))
+            .filter(TallyMonth.measure == tallies.Measure.RENEW_REFUSED.value, index.between(*months))
+            .filter(_tally_reader(ask, TallyMonth.restricted))
+            .group_by(TallyMonth.detail)
+            .order_by(TallyMonth.detail)
+            .all()
+        )
+    whole = _tallied_whole(ask)
+    parts = tuple((detail or "unknown", value or 0) for detail, value in rows)
+    return Reading(sum(value for _, value in parts), parts, complete=whole and _month_aligned(ask.span))
+
+
+# ── The tables behind the collection and circulation tabs ────────────────────
+
+
+@dataclass(frozen=True)
+class Lent:
+    """One copy among the most lent in a period: its id, its title and its loans in the period."""
+
+    book_id: int
+    title: str
+    loans: int
+
+
+@dataclass(frozen=True)
+class MostLent:
+    """USE6: the copies lent most in a period, and whether every loan of it is counted."""
+
+    copies: tuple[Lent, ...]
+    complete: bool
+
+
+def most_lent(db: Session, chosen: Period, now: datetime, *, admin: bool) -> MostLent:
+    """USE6: the `ITEMS_MAX` copies this reader may count lent most, trash included.
+
+    **A member reads the whole months inside the period alone** (`_per_copy_months`).
+    **A purged copy is left out**: it has no row to say whether this reader
+    may count it, and its stored title would name a restricted shelf's copy
+    to a member. The per year history (`loan_history`) lists it for an admin.
+    """
+    ask = _per_copy_months(_Ask(db, chosen, now, admin))
+    if ask is None:
+        return MostLent((), complete=False)
+    lent = _loans_per_copy(ask, _library(ask)) + _loans_per_copy(ask, _library_trash(ask))
+    top = sorted(lent.items(), key=lambda item: (-item[1], item[0]))[:ITEMS_MAX]
+    titles = _titles(ask, [book_id for book_id, _ in top])
+    copies = tuple(Lent(book_id, titles.get(book_id, ""), loans) for book_id, loans in top)
+    return MostLent(copies, _per_copy_complete(ask) and ask.span == chosen)
+
+
+def _per_copy_months(ask: _Ask) -> _Ask | None:
+    """`ask` over the whole months inside its period where a member reads, or None where none lies inside.
+
+    **A per copy count stops at the month for a member** (owner, 2026-11-23,
+    and Q214 B): a copy's loans on one day name a visit. Removing this hands
+    any member which titles went out on a chosen Tuesday.
+    """
+    if ask.admin:
+        return ask
+    months = _whole_months(ask.span)
+    if months is None:
+        return None
+    first, last = months
+    return replace(ask, span=Period(_first_of(first), _first_of(last + 1)))
+
+
+def _titles(ask: _Ask, ids: list[int]) -> dict[int, str]:
+    """The title of each of these copies this reader may count, held or trashed. `ITEMS_MAX` bounds `ids`."""
+    held = _library(ask).where(Book.id.in_(ids)).select(Book.id, Book.title).all()
+    trashed = _library_trash(ask).where(Book.id.in_(ids)).select(Book.id, Book.title).all()
+    return dict([*held, *trashed])
+
+
+@dataclass(frozen=True)
+class CollectionUse:
+    """One collection's stock and use: USE1, USE5 and USE7 per collection.
+
+    `collection_id` and `name` are None for the copies filed in no collection.
+    """
+
+    collection_id: int | None
+    name: str | None
+    copies: int
+    issues: int
+    idle: int
+
+
+@dataclass(frozen=True)
+class CollectionsUse:
+    """Every collection this reader may know of, with its stock and its use in the period."""
+
+    collections: tuple[CollectionUse, ...]
+    complete: bool
+
+
+def collections_use(
+    db: Session, chosen: Period, now: datetime, viewer_id: int, *, admin: bool
+) -> CollectionsUse:
+    """Copies held, loans in the period and copies idle for `IDLE_DEFAULT` months, per collection.
+
+    **Only the collections the viewer may be told of** (`shelving.Shelving`):
+    a row names its collection and its size, so a collection the viewer may
+    not know would be disclosed by its row. Copies filed in one are left out
+    of every row rather than shown as filed nowhere. A copy is held and
+    idle under the collection it stands in now; **a loan counts under the
+    collection it was issued from** (owner, Q213 A), so a copy moved in June
+    leaves its spring loans where they were. A deleted collection has no row.
+    """
+    ask = _Ask(db, chosen, now, admin)
+    known = {row.id: row.name for row in Shelving.seen_by(db, viewer_id).listable()}
+    held = _stock(ask).select(Book.id, Book.collection_id, Book.added_at).all()
+    issued, complete = _issued_by_collection(ask)
+    lending, since = _lending(ask), _idle_since(ask, IDLE_DEFAULT)
+    rows = {key: [0, issued[key or tallies.NONE_ID], 0] for key in [*known, None]}
+    for book_id, collection_id, added_at in held:
+        row = rows.get(collection_id)
+        if row is not None:
+            row[0] += 1
+            row[2] += _idle(added_at, lending.get(book_id), since)
+    found = tuple(
+        CollectionUse(collection_id, known.get(collection_id) if collection_id is not None else None, *counts)
+        for collection_id, counts in rows.items()
+    )
+    return CollectionsUse(found, complete)
+
+
+def _issued_by_collection(ask: _Ask) -> tuple[Counter[int], bool]:
+    """Loans issued over the whole months of the period, by the collection stamped at the issue.
+
+    Read from the month tallies (Q213 A), so the grain is the month for every
+    reader, and whole only where the tallies counted all of a month aligned
+    period. A member reads the open shelves' rows alone (`_tally_reader`).
+    """
+    months = _whole_months(ask.span)
+    if months is None:
+        return Counter(), False
+    index = TallyMonth.year * 12 + TallyMonth.month - 1
+    rows = (
+        ask.db.query(TallyMonth.collection_id, func.sum(TallyMonth.value))
+        .filter(TallyMonth.measure == tallies.Measure.ISSUED.value, index.between(*months))
+        .filter(_tally_reader(ask, TallyMonth.restricted))
+        .group_by(TallyMonth.collection_id)
+        .all()
+    )
+    issued = Counter({collection_id: value or 0 for collection_id, value in rows})
+    return issued, _tallied_whole(ask) and _month_aligned(ask.span)
+
+
+#: The most rows the weeding list answers at once; `Weeding.total` says how many there are.
+WEEDING_MAX: Final = 5000
+
+
+@dataclass(frozen=True)
+class Idle:
+    """One copy on the weeding list (USE4): what a librarian deciding needs, and no borrower."""
+
+    book_id: int
+    title: str
+    accession: str | None
+    location: str | None
+    collection: str | None
+    added_at: datetime
+    last_lent: date | None
+    loans: int
+    condition: BookCondition | None
+
+
+@dataclass(frozen=True)
+class Weeding:
+    """USE4: copies held not lent in `months` whole months, the longest idle first."""
+
+    months: int
+    total: int
+    copies: tuple[Idle, ...]
+
+
+def weeding(db: Session, months: int, now: datetime, viewer_id: int, *, admin: bool) -> Weeding:
+    """The weeding list: copies held that came before, and were not lent in, the last `months` months.
+
+    Ordered never lent first, then by the newest loan, then by when the copy
+    came, at most `WEEDING_MAX` rows. **A collection is named only where the
+    viewer may be told of it** (`shelving.Shelving`).
+    """
+    ask = _Ask(db, Period(today(db, now), today(db, now)), now, admin)
+    lending, since = _lending(ask), _idle_since(ask, months)
+    rows = (
+        _stock(ask)
+        .select(
+            Book.id,
+            Book.title,
+            Book.accession,
+            Book.location,
+            Book.collection_id,
+            Book.added_at,
+            Book.condition,
+        )
+        .all()
+    )
+    idle = [row for row in rows if _idle(row.added_at, lending.get(row.id), since)]
+    idle.sort(key=lambda row: (_last_of(lending.get(row.id)), row.added_at, row.id))
+    known = {row.id: row.name for row in Shelving.seen_by(db, viewer_id).listable()}
+    copies = tuple(_idle_copy(row, lending.get(row.id), known) for row in idle[:WEEDING_MAX])
+    return Weeding(months, len(idle), copies)
+
+
+def _last_of(lending: Lending | None) -> int:
+    """A sort key: never lent before any month."""
+    return -1 if lending is None or lending.last is None else lending.last
+
+
+def _first_of(index: int) -> date:
+    """The first day of the month at this index (`_month_index`)."""
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def _idle_copy(row: Any, lending: Lending | None, known: Mapping[int, str]) -> Idle:
+    last = None if lending is None or lending.last is None else _first_of(lending.last)
+    return Idle(
+        book_id=row.id,
+        title=row.title,
+        accession=row.accession,
+        location=row.location,
+        collection=known.get(row.collection_id) if row.collection_id is not None else None,
+        added_at=row.added_at,
+        last_lent=last,
+        loans=0 if lending is None else lending.loans,
+        condition=row.condition,
+    )
+
+
+# ── Money (design 4.9) ────────────────────────────────────────────────────────
+#
+# Every figure here is money (`Privacy.MONEY`): an admin's alone. Each reads the
+# fee ledger in the library's currency (`fees.currency`), which cannot change
+# once a fee exists (`fees.currency_in_use`), so no figure adds two currencies.
+#
+# **A void counts in the period it was made, as a negative line** (owner,
+# Q248), as the cash up shows it: a payment stands in the period it was taken
+# whether or not its receipt was voided since, so a closed period never moves.
+
+#: FEE2's part holding the payments voided in the period, as a negative sum.
+VOIDED: Final = "voided"
+#: FEE2's part holding the money given back in the period, as a negative sum:
+#: the refunds given in it less the refunds voided in it, each counted in the
+#: period it was made (Q248). Without it a found replacement's payment would
+#: stand as collected after a refund gave it back.
+REFUNDED: Final = "refunded"
+#: FEE2's parts for what was settled other than by paying, each with the
+#: settlement kinds it sums. A found replacement's cancelled rest is waived
+#: (owner, Q256), as `tallies` counts it, rather than a part of its own.
+_SETTLED_OTHERWISE: Final = (
+    ("waived", (SettlementKind.WAIVER, SettlementKind.FOUND)),
+    ("written_off", (SettlementKind.WRITE_OFF,)),
+)
+
+
+def _in_the_currency(db: Session) -> ColumnElement[bool]:
+    """A fee in the library's currency. None chosen matches no fee."""
+    return Fee.currency == (fees.currency(db) or "")
+
+
+def _fees_charged(ask: _Ask) -> Reading:
+    """FEE1: the fees charged in the period, by kind."""
+    start, end = _between(ask)
+    rows = ask.db.execute(
+        select(Fee.kind, func.sum(Fee.amount_minor))
+        .where(_in_the_currency(ask.db), Fee.charged_at >= start, Fee.charged_at < end)
+        .group_by(Fee.kind)
+    )
+    charged = {kind: int(minor or 0) for kind, minor in rows}
+    parts = tuple((kind.value, charged.get(kind, 0)) for kind in FeeKind)
+    return Reading(sum(minor for _, minor in parts), parts)
+
+
+def _fees_settled(ask: _Ask) -> Reading:
+    """FEE2: what was settled in the period: paid by each method, less the voids
+    made in it and the money given back in it, waived and written off.
+
+    **Grouped by the two columns, never by a CASE folding them**: the CASE
+    would carry bound values, which PostgreSQL refuses in a grouped expression
+    (`_overdue_now`).
+    """
+    start, end = _between(ask)
+    rows = ask.db.execute(
+        select(FeeSettlement.kind, Receipt.method, func.sum(FeeSettlement.amount_minor))
+        .join(Fee, Fee.id == FeeSettlement.fee_id)
+        .outerjoin(Receipt, Receipt.id == FeeSettlement.receipt_id)
+        .where(_in_the_currency(ask.db), FeeSettlement.at >= start, FeeSettlement.at < end)
+        .group_by(FeeSettlement.kind, Receipt.method)
+    )
+    settled = Counter[str]()
+    for kind, method, minor in rows:
+        settled[method if kind == SettlementKind.PAYMENT else kind] += int(minor or 0)
+    paid = tuple((method.value, settled[method]) for method in PaymentMethod)
+    otherwise = tuple((name, sum(settled[kind] for kind in kinds)) for name, kinds in _SETTLED_OTHERWISE)
+    parts = (
+        *paid,
+        (VOIDED, -_voided(ask.db, start, end)),
+        (REFUNDED, -_refunded(ask.db, start, end)),
+        *otherwise,
+    )
+    return Reading(sum(minor for _, minor in parts), parts)
+
+
+def _voided(db: Session, start: datetime, end: datetime) -> int:
+    """The payments on receipts voided between the two instants, whenever each was taken."""
+    voided = db.execute(
+        select(func.sum(FeeSettlement.amount_minor))
+        .join(Fee, Fee.id == FeeSettlement.fee_id)
+        .join(Receipt, Receipt.id == FeeSettlement.receipt_id)
+        .where(
+            _in_the_currency(db),
+            FeeSettlement.kind == SettlementKind.PAYMENT,
+            Receipt.voided_at >= start,
+            Receipt.voided_at < end,
+        )
+    ).scalar()
+    return int(voided or 0)
+
+
+def _refunded(db: Session, start: datetime, end: datetime) -> int:
+    """The money given back between the two instants: the refunds given less
+    the refunds voided, whenever each was given (Q248)."""
+    currency = fees.currency(db) or ""
+    given = db.scalar(
+        select(func.sum(Refund.amount_minor)).where(
+            Refund.currency == currency, Refund.given_at >= start, Refund.given_at < end
+        )
+    )
+    undone = db.scalar(
+        select(func.sum(Refund.amount_minor)).where(
+            Refund.currency == currency, Refund.voided_at >= start, Refund.voided_at < end
+        )
+    )
+    return int(given or 0) - int(undone or 0)
+
+
+def _paid(db: Session, start: datetime, end: datetime) -> int:
+    """The payments taken between the two instants, less those voided and the
+    money given back between them (Q248)."""
+    paid = db.execute(
+        select(func.sum(FeeSettlement.amount_minor))
+        .join(Fee, Fee.id == FeeSettlement.fee_id)
+        .where(
+            _in_the_currency(db),
+            FeeSettlement.kind == SettlementKind.PAYMENT,
+            FeeSettlement.at >= start,
+            FeeSettlement.at < end,
+        )
+    ).scalar()
+    return int(paid or 0) - _voided(db, start, end) - _refunded(db, start, end)
+
+
+def _fees_outstanding(ask: _Ask) -> Reading:
+    """FEE3: what patrons owed at the period's end, or now where it has not ended, by age band.
+
+    Read back from the ledger, exactly (`fees.outstanding_at`); `snapshots`
+    keeps the same figure per month end in `balance_months`.
+    """
+    at = min(_instant(ask.db, ask.span.end), ask.now)
+    code = fees.currency(ask.db)
+    owed = {held.band: held.owed_minor for held in fees.outstanding_at(ask.db, at) if held.currency == code}
+    bands = [band for band, _ in fees.OWED_BANDS] + [fees.OWED_OLDEST]
+    parts = tuple((band, owed.get(band, 0)) for band in bands)
+    return Reading(sum(minor for _, minor in parts), parts)
+
+
+def _fees_accruing(ask: _Ask) -> Reading:
+    """FEE6: what the library's open loans would owe if each came back now.
+
+    Each copy the reader may count joined to its open loan alone by
+    `lending.open_loan_on`, which keeps the open loan's one spelling, so a
+    lent copy's earlier, closed loans never load.
+    """
+    loans = (
+        _library(ask)
+        .select(Loan)
+        .join(Loan, lending.open_loan_on(Book))
+        .filter(Loan.fee_rule_id.is_not(None))
+        .all()
+    )
+    return Reading(fees.accruing_in_all(ask.db, loans, ask.now))
+
+
+def _fee_collection_rate(ask: _Ask) -> Reading:
+    """FEE7, collected against charged this period: the payments of the period,
+    net of its voids and refunds, as a whole percent of the fees charged in it, rounded down.
+
+    A period ratio rather than the share of a month's charges since paid, which
+    would move after the month closed (Q248, Q265). **Over 100 is a true
+    reading**: a payment in the period may settle a fee charged before it.
+    Nothing charged reads 0.
+    """
+    start, end = _between(ask)
+    charged = _fees_charged(ask).value
+    return Reading(_paid(ask.db, start, end) * 100 // charged if charged else 0)
+
+
+@dataclass(frozen=True)
+class CashLine:
+    """One receipt on the cash up: its number, when and how it was taken, at which till, and its void."""
+
+    receipt: int
+    taken_at: datetime
+    method: PaymentMethod
+    total_minor: int
+    till: Till
+    voided_at: datetime | None
+
+
+@dataclass(frozen=True)
+class TillTotal:
+    """What one till took by one method on the day, and what was voided there that day.
+
+    A void is totalled at the till its receipt was taken at, not where the void
+    was made: a receipt keeps no station for its void, so a station receipt
+    voided at the desk lands on the station's row.
+    """
+
+    till: Till
+    method: PaymentMethod
+    taken_minor: int
+    voided_minor: int
+    #: The refunds given at this till that day by this method, less the refunds
+    #: of this till voided that day: money that left the drawer. Negative on a
+    #: day that voided more than it gave.
+    refunded_minor: int
+
+
+@dataclass(frozen=True)
+class RefundLine:
+    """One refund on the cash up: its number, when and how it was given, at which till, and its void."""
+
+    refund: int
+    given_at: datetime
+    method: PaymentMethod
+    amount_minor: int
+    till: Till
+    voided_at: datetime | None
+
+
+@dataclass(frozen=True)
+class CashUp:
+    """One day's receipts taken and voided and refunds given and voided, with
+    their totals per till and method.
+
+    Names no patron and no member (owner, Q217), and no void's reason, which is
+    free text a person typed.
+    """
+
+    day: date
+    currency: str | None
+    taken: tuple[CashLine, ...]
+    voided: tuple[CashLine, ...]
+    totals: tuple[TillTotal, ...]
+    refunded: tuple[RefundLine, ...]
+    refunds_voided: tuple[RefundLine, ...]
+
+
+def cash_up(db: Session, day: date) -> CashUp:
+    """The cash up of one day in the library's zone, in the library's currency.
+
+    A receipt taken that day is listed taken however it stands now, and one
+    voided that day is listed voided whenever it was taken: a void counts on
+    the day it was made (owner, Q248). **A refund is money leaving the till**,
+    so it counts the same way, on the day given as a negative line and its
+    void on the day voided; without it a day with a cash refund overstates
+    the drawer by the refund. **The caller is the gate**: money is an admin's
+    alone (`Privacy.MONEY`).
+    """
+    start, end = _instant(db, day), _instant(db, day + timedelta(days=1))
+    currency = fees.currency(db)
+    taken = _cash_lines(db, currency, Receipt.taken_at, start, end)
+    voided = _cash_lines(db, currency, Receipt.voided_at, start, end)
+    refunded = _refund_lines(db, currency, Refund.given_at, start, end)
+    refunds_voided = _refund_lines(db, currency, Refund.voided_at, start, end)
+    totals = _till_totals(taken, voided, _refunded_per_till(refunded, refunds_voided))
+    return CashUp(day, currency, taken, voided, totals, refunded, refunds_voided)
+
+
+def _refund_lines(
+    db: Session, currency: str | None, stamp: Any, start: datetime, end: datetime
+) -> tuple[RefundLine, ...]:
+    refunds = db.scalars(
+        select(Refund)
+        .where(Refund.currency == (currency or ""), stamp >= start, stamp < end)
+        .order_by(stamp, Refund.id)
+    )
+    return tuple(
+        RefundLine(
+            refund.id,
+            refund.given_at,
+            PaymentMethod(refund.method),
+            refund.amount_minor,
+            Till.STATION if refund.at_station else Till.DESK,
+            refund.voided_at,
+        )
+        for refund in refunds
+    )
+
+
+def _refunded_per_till(
+    given: tuple[RefundLine, ...], voided: tuple[RefundLine, ...]
+) -> Counter[tuple[Till, PaymentMethod]]:
+    """What left each till by each method by refund, net of the refund voids
+    of the day, a void totalled at the till its refund was given at."""
+    net = Counter[tuple[Till, PaymentMethod]]()
+    for line in given:
+        net[line.till, line.method] += line.amount_minor
+    for line in voided:
+        net[line.till, line.method] -= line.amount_minor
+    return net
+
+
+def _cash_lines(
+    db: Session, currency: str | None, stamp: Any, start: datetime, end: datetime
+) -> tuple[CashLine, ...]:
+    receipts = db.scalars(
+        select(Receipt)
+        .where(Receipt.currency == (currency or ""), stamp >= start, stamp < end)
+        .order_by(stamp, Receipt.id)
+    )
+    return tuple(
+        CashLine(
+            receipt.id,
+            receipt.taken_at,
+            PaymentMethod(receipt.method),
+            receipt.total_minor,
+            Till.STATION if receipt.at_station else Till.DESK,
+            receipt.voided_at,
+        )
+        for receipt in receipts
+    )
+
+
+def _till_totals(
+    taken: tuple[CashLine, ...],
+    voided: tuple[CashLine, ...],
+    refunded: Counter[tuple[Till, PaymentMethod]],
+) -> tuple[TillTotal, ...]:
+    """Each till and method the day touched, taken, voided and refunded, in the order the enums give."""
+    took, undid = Counter[tuple[Till, PaymentMethod]](), Counter[tuple[Till, PaymentMethod]]()
+    for line in taken:
+        took[line.till, line.method] += line.total_minor
+    for line in voided:
+        undid[line.till, line.method] += line.total_minor
+    touched = took.keys() | undid.keys() | refunded.keys()
+    return tuple(
+        TillTotal(till, method, took[till, method], undid[till, method], refunded[till, method])
+        for till in Till
+        for method in PaymentMethod
+        if (till, method) in touched
+    )
+
+
+# ── Loan history (the per copy months deleted loans left) ─────────────────────
+
+
+#: The most items `loan_history` lists for one year, the most loaned first. A
+#: year's full list is an inventory, and a screen reads the head of it.
+ITEMS_MAX: Final = 100
+
+
+@dataclass(frozen=True)
+class Count:
+    """Loans issued, renewals and late returns, summed over some months."""
+
+    issued: int
+    renewed: int
+    returned_late: int
+
+
+@dataclass(frozen=True)
+class LoanHistory:
+    """Every year counted, newest first, and one year by month and by item.
+
+    `year` is None when nothing has been counted yet. An item's `title` is None
+    for a Book the public cannot see now and that kept no title: one made
+    private, or one in the bin.
+    """
+
+    years: list[tuple[int, Count]]
+    year: int | None
+    months: list[tuple[int, Count]]
+    items: list[tuple[int, str | None, Count]]
+
+
+def loan_history(db: Session, year: int | None) -> LoanHistory:
+    """The monthly counts deleted loans left, for an admin. `year` None reads the newest.
+
+    Reads no loan. **An item is named at read time**: a live one through
+    `Shelf.seen_by_the_public`, so a Book made private since it was counted
+    goes unnamed, and a purged one by the title its purge stored, so a Book
+    purged ten years ago still has its line.
+    """
+    years = [
+        (counted, Count(*sums))
+        for counted, *sums in db.query(
+            CirculationMonth.year,
+            func.sum(CirculationMonth.issued),
+            func.sum(CirculationMonth.renewed),
+            func.sum(CirculationMonth.returned_late),
+        )
+        .group_by(CirculationMonth.year)
+        .order_by(CirculationMonth.year.desc())
+    ]
+    chosen = year if year is not None else next((counted for counted, _ in years), None)
+    months = [
+        (month, Count(*sums))
+        for month, *sums in db.query(
+            CirculationMonth.month,
+            func.sum(CirculationMonth.issued),
+            func.sum(CirculationMonth.renewed),
+            func.sum(CirculationMonth.returned_late),
+        )
+        .filter(CirculationMonth.year == chosen)
+        .group_by(CirculationMonth.month)
+        .order_by(CirculationMonth.month)
+    ]
+    # The sums are spelled out at each read rather than shared: a reading call
+    # handed a name is one `test_shelf` cannot see the table of.
+    items = [
+        (book_id, title, Count(*sums))
+        for book_id, title, *sums in db.query(
+            CirculationMonth.book_id,
+            func.max(CirculationMonth.title),
+            func.sum(CirculationMonth.issued),
+            func.sum(CirculationMonth.renewed),
+            func.sum(CirculationMonth.returned_late),
+        )
+        .filter(CirculationMonth.year == chosen)
+        .group_by(CirculationMonth.book_id)
+        .order_by(func.sum(CirculationMonth.issued).desc(), CirculationMonth.book_id)
+        .limit(ITEMS_MAX)
+    ]
+    shown = _public_titles(db, [book_id for book_id, _, _ in items])
+    named = [(book_id, shown.get(book_id, stored), count) for book_id, stored, count in items]
+    return LoanHistory(years=years, year=chosen, months=months, items=named)
+
+
+def _public_titles(db: Session, ids: list[int]) -> dict[int, str]:
+    """The title of each of these items the public may see now, by id.
+
+    `ITEMS_MAX` bounds `ids`, so one `IN` holds them all.
+    """
+    public = Shelf.seen_by_the_public(db).where(Book.id.in_(ids))
+    return dict(public.select(Book.id, Book.title).all())
+
+
+_READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingProxyType(
+    {
+        StatisticsMetric.COPIES_HELD: _copies_held,
+        StatisticsMetric.TITLES_HELD: _titles_held,
+        StatisticsMetric.ISSUES: _issues,
+        StatisticsMetric.OVERDUE_NOW: _overdue_now,
+        StatisticsMetric.COPIES_PER_TITLE: _copies_per_title,
+        StatisticsMetric.STOCK_BY_FORMAT: _stock_by_format,
+        StatisticsMetric.STOCK_AGE: _stock_age,
+        StatisticsMetric.CONDITION: _condition,
+        StatisticsMetric.NOT_FOR_LOAN: _not_for_loan,
+        StatisticsMetric.OWNERSHIP_STATES: _ownership_states,
+        StatisticsMetric.TURNOVER: _turnover,
+        StatisticsMetric.LOANS_PER_COPY: _loans_per_copy_bands,
+        StatisticsMetric.NEVER_LENT: _never_lent,
+        StatisticsMetric.DEAD_STOCK: _dead_stock,
+        StatisticsMetric.ON_LOAN: _on_loan,
+        StatisticsMetric.RENEWALS: _renewals,
+        StatisticsMetric.LOANS_WITH_RENEWALS: _loans_with_renewals,
+        StatisticsMetric.RETURNS: _returns,
+        StatisticsMetric.LATE_RETURNS: _late_returns,
+        StatisticsMetric.LOAN_TIME: _loan_time,
+        StatisticsMetric.RENEWALS_REFUSED: _renewals_refused,
+        StatisticsMetric.VALID_CARDS: _valid_cards,
+        StatisticsMetric.ACTIVE_BORROWERS: _active_borrowers,
+        StatisticsMetric.NEW_REGISTRATIONS: _new_registrations,
+        StatisticsMetric.CARDS_LAPSED: _cards_lapsed,
+        StatisticsMetric.ERASURES: _erasures,
+        StatisticsMetric.CARDS_BY_CATEGORY: _cards_by_category,
+        StatisticsMetric.CATCHMENT: _catchment,
+        StatisticsMetric.SELF_SERVICE: _self_service,
+        StatisticsMetric.REACHABLE: _reachable,
+        StatisticsMetric.FEE_EXEMPT: _fee_exempt,
+        StatisticsMetric.APPROVAL_REQUESTS: _approval_requests,
+        StatisticsMetric.PROCESSING_BACKLOG: _processing_backlog,
+        StatisticsMetric.MISSING_FIELDS: _missing_fields,
+        StatisticsMetric.RECORD_ORIGIN: _record_origin,
+        StatisticsMetric.EDITED_HERE: _edited_here,
+        StatisticsMetric.AUTHORITY_WORK: _authority_work,
+        StatisticsMetric.COPY_IDENTITY: _copy_identity,
+        StatisticsMetric.CLASSIFICATION_COVERAGE: _classification_coverage,
+        StatisticsMetric.LOCATION_HYGIENE: _location_hygiene,
+        StatisticsMetric.STOCKTAKES: _stocktakes,
+        StatisticsMetric.MISSING_AT_STOCKTAKE: _missing_at_stocktake,
+        StatisticsMetric.MISPLACED: _misplaced,
+        StatisticsMetric.FOUND_BY_SEARCH: _found_by_search,
+        StatisticsMetric.UNKNOWN_CODES: _unknown_codes,
+        StatisticsMetric.NOT_CHECKED_LATELY: _not_checked_lately,
+        StatisticsMetric.DEVICES: _devices,
+        StatisticsMetric.LABELS: _labels,
+        StatisticsMetric.STORAGE: _storage,
+        StatisticsMetric.RETENTION: _retention,
+        StatisticsMetric.FEES_CHARGED: _fees_charged,
+        StatisticsMetric.FEES_SETTLED: _fees_settled,
+        StatisticsMetric.FEES_OUTSTANDING: _fees_outstanding,
+        StatisticsMetric.FEES_ACCRUING: _fees_accruing,
+        StatisticsMetric.FEE_COLLECTION_RATE: _fee_collection_rate,
+    }
+)
+
+
+def unfinished(
+    metrics: Mapping[StatisticsMetric, Metric], readers: Mapping[StatisticsMetric, object]
+) -> set[str]:
+    """Every key defined or read nowhere, every definition lacking a source, a grain or a filter,
+    every item free one taking a patron filter, and every one sharing its code.
+
+    Takes both registries rather than reading them, so a test can drive it
+    with ones it builds. A key with no definition or no reader is a figure the
+    API offers and nothing computes; a definition with no source is one
+    nothing can answer, and one with no grain or filter one the page cannot
+    place. An item free figure split by patron is patron data sent to members
+    (`PATRON_FILTERS`), and two figures under one code are one line of the
+    yearly return answered twice.
+    """
+    missing = {key.value for key in StatisticsMetric if key not in metrics or key not in readers}
+    empty = {
+        key.value
+        for key, metric in metrics.items()
+        if not (metric.code and metric.sources and metric.grains and metric.filters)
+    }
+    return missing | empty | _split_by_patron(metrics) | _sharing_a_code(metrics)
+
+
+def _split_by_patron(metrics: Mapping[StatisticsMetric, Metric]) -> set[str]:
+    return {
+        key.value
+        for key, metric in metrics.items()
+        if metric.privacy is Privacy.ITEM_FREE and metric.filters & PATRON_FILTERS
+    }
+
+
+def _sharing_a_code(metrics: Mapping[StatisticsMetric, Metric]) -> set[str]:
+    codes = [metric.code for metric in metrics.values()]
+    return {key.value for key, metric in metrics.items() if codes.count(metric.code) > 1}
+
+
+#: Refused at import, for `book_columns._MISFILED`'s reason: it fires on the
+#: machine of whoever added the key and stops every test run until it is
+#: defined, rather than on somebody's library at the first request.
+_UNFINISHED = unfinished(METRICS, _READERS)
+if _UNFINISHED:
+    raise RuntimeError(
+        f"These statistics are not fully defined: {sorted(_UNFINISHED)}. Every "
+        "StatisticsMetric needs a Metric in METRICS with a code of its own, a "
+        "source, a grain and a filter, no patron filter on an item free figure, "
+        "and a reader in _READERS, or the page shows a figure nobody defined."
+    )
+
+#: The overview's tiles, in the order the page draws them.
+OVERVIEW: Final = (
+    StatisticsMetric.COPIES_HELD,
+    StatisticsMetric.TITLES_HELD,
+    StatisticsMetric.ISSUES,
+    StatisticsMetric.OVERDUE_NOW,
+    StatisticsMetric.VALID_CARDS,
+    StatisticsMetric.PROCESSING_BACKLOG,
+    StatisticsMetric.FEES_OUTSTANDING,
+)
+
+
+def overview(
+    db: Session, chosen: Period, comparison: Period | None, now: datetime, *, admin: bool
+) -> Overview:
+    """The overview tab for a member, or an admin: every tile they may read.
+
+    A tile reading the state now carries no comparison: there is no history
+    of states until the month end snapshots exist.
+    """
+    asked = _Ask(db, chosen, now, admin)
+    tiles = tuple(_tile(asked, metric, comparison) for metric in OVERVIEW if readable_by(metric, admin=admin))
+    return Overview(chosen, comparison, tiles)
+
+
+def _tile(asked: _Ask, metric: StatisticsMetric, comparison: Period | None) -> Tile:
+    read = _reader(metric)
+    reading = read(asked)
+    if comparison is None or not reads_the_period(metric):
+        return Tile(metric, reading, None)
+    return Tile(metric, reading, read(replace(asked, span=comparison)))
+
+
+def _reader(metric: StatisticsMetric) -> Callable[[_Ask], Reading]:
+    """The figure's reader, thresholded where it is patron data.
+
+    **The one place `suppress` is applied**, so a patron figure added later
+    is thresholded without its reader remembering to be: a reader returns its
+    cells whole, and this hides them before any screen, export or mail.
+
+    **A value is shown unthresholded because it is the whole library's**
+    (Q240): narrowed by `Filter.PATRON_CATEGORY`, which no route applies yet,
+    valid cards in one category is a group, and must pass `suppress` too.
+    """
+    read = _READERS[metric]
+    if METRICS[metric].privacy is not Privacy.PATRON:
+        return read
+    return lambda asked: _thresholded(read(asked))
+
+
+def family(
+    db: Session, tab: StatisticsTab, chosen: Period, comparison: Period | None, now: datetime, *, admin: bool
+) -> Overview:
+    """One tab's tiles for a member, or an admin: every figure of the tab they may read, in registry order.
+
+    The overview's rule for a comparison holds: a figure of the state now
+    carries none.
+    """
+    asked = _Ask(db, chosen, now, admin)
+    metrics = (key for key, metric in METRICS.items() if metric.tab is tab and readable_by(key, admin=admin))
+    return Overview(chosen, comparison, tuple(_tile(asked, metric, comparison) for metric in metrics))
+
+
+def tabs(*, admin: bool) -> tuple[StatisticsTab, ...]:
+    """The tabs holding a figure this reader may read, in the page's order.
+
+    A member reads no system tab: its every figure is an admin's (`Privacy.SYSTEM`).
+    """
+    held = {metric.tab for key, metric in METRICS.items() if readable_by(key, admin=admin)}
+    return tuple(tab for tab in StatisticsTab if tab in held)
+
+
+def walks(db: Session, chosen: Period, now: datetime, viewer_id: int, *, admin: bool) -> tuple[Walk, ...]:
+    """STK1's table: each stocktake closed in the period, counted over what this reader may count.
+
+    A walk of a collection carries its name where `shelving.Shelving` tells
+    this viewer of it, as `collections_use` names its rows.
+    """
+    found = _walks(_Ask(db, chosen, now, admin))
+    if all(walk.collection_id is None for walk in found):
+        return found
+    known = {row.id: row.name for row in Shelving.seen_by(db, viewer_id).listable()}
+    return tuple(_with_its_name(walk, known) for walk in found)
+
+
+def _with_its_name(walk: Walk, known: Mapping[int, str]) -> Walk:
+    if walk.collection_id is None:
+        return walk
+    return replace(walk, collection=known.get(walk.collection_id))
+
+
+def unchecked(db: Session, chosen: Period, now: datetime, *, admin: bool) -> tuple[Unchecked, ...]:
+    """STK6's list: the locations of copies this reader may count that no stocktake checked lately."""
+    return _unchecked(_Ask(db, chosen, now, admin))

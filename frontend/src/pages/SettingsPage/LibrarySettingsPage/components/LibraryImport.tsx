@@ -7,6 +7,7 @@ import type {
 import { useTranslation } from "../../../../i18n";
 import {
   ConfirmRow,
+  DescriptionsWithheld,
   FilePicker,
   ImportError,
   ResultPanel,
@@ -213,6 +214,7 @@ function ImportResult({
           {t("import.excludedResult", { count: result.excluded ?? 0 })}
         </p>
       )}
+      <DescriptionsWithheld count={result.descriptions_withheld} />
       <TitleList
         heading={t("import.unmatched")}
         titles={result.unmatched_titles}

@@ -143,7 +143,7 @@ export default function StatsPage() {
         }))}
         // Books finished is the one chart worth being pleased about, so it is
         // the one that keeps the bloom. Every other bar is the accent.
-        colorClass="bg-bloom-300"
+        colorClass="text-bloom-300"
         labelWidthClass="w-20"
       />
 
@@ -160,7 +160,7 @@ export default function StatsPage() {
           label: monthLabel(row.month, locale),
           count: row.count,
         }))}
-        colorClass="bg-accent-400"
+        colorClass="text-accent-400"
         labelWidthClass="w-20"
         // Pages, not books: four digits is an ordinary month here, and the
         // default column fits three.
@@ -174,7 +174,7 @@ export default function StatsPage() {
           label: row.username,
           count: row.count,
         }))}
-        colorClass="bg-accent-400"
+        colorClass="text-accent-400"
         labelWidthClass="w-24"
       />
 
@@ -189,7 +189,7 @@ export default function StatsPage() {
           label: row.name,
           count: row.count,
         }))}
-        colorClass="bg-accent-400"
+        colorClass="text-accent-400"
       />
 
       {TAG_CATEGORY_ORDER.map((category) => (
@@ -205,7 +205,7 @@ export default function StatsPage() {
               label: tagName(row, locale),
               count: row.count,
             }))}
-          colorClass="bg-accent-400"
+          colorClass="text-accent-400"
         />
       ))}
 
@@ -216,7 +216,7 @@ export default function StatsPage() {
           label: monthLabel(row.month, locale),
           count: row.count,
         }))}
-        colorClass="bg-accent-400"
+        colorClass="text-accent-400"
         labelWidthClass="w-20"
       />
     </Page>

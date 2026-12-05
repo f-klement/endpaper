@@ -1,12 +1,17 @@
 /**
  * The published catalogue's public surface.
  *
- * Two screens, and they are the **only** two routes in this application that
- * render without a session. `app/App.tsx` mounts them above the session gate
- * and `app/routes.tsx` mounts them again inside it, so a member following a
- * link to a public record gets the record rather than a 404. Both tables read
- * this barrel.
+ * Three screens, and the **only** ones in this application that show data
+ * without a session: the listing, a record, and a legal page (ticket 872).
+ * `app/App.tsx` mounts them above the session gate (the listing, on a
+ * published library, also at every path the signed out table names no other
+ * screen for) and `app/routes.tsx` mounts them again inside it, so a
+ * member following a link to a public record gets the record rather than a
+ * 404. Both tables read this barrel, and the signed out one wraps them in
+ * `SignedOutCatalogue`.
  */
 
 export { default } from "./PublicCataloguePage";
 export { default as PublicBookPage } from "./PublicBookPage";
+export { default as LegalPage } from "./LegalPage";
+export { SignedOutCatalogue } from "./components/PublicShell";

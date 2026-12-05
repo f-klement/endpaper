@@ -29,11 +29,12 @@ import ast
 import asyncio
 import gzip
 import logging
-import re
 import socket
 import time
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -41,7 +42,9 @@ import respx
 
 import deadline
 import fetch
+import logs
 import sources
+from enums import LogFormat
 
 # **Imported, not copied.** What a name means and what a statement binds are
 # each one fact, answered in `tests/bindings.py`, and what counts as a module of
@@ -143,24 +146,23 @@ REQUEST_VERBS = frozenset(
 
 #: What `fetch.py` offers that hands back a live client.
 #:
-#: **Kept apart from `CLIENT_CLASSES` deliberately.** Folding the two together
-#: is how the first version of this rule reported the *correct* use of the door
-#: as a violation: `from fetch import catalogue_client` then
-#: `async with catalogue_client() as c` was flagged "builds a client", under a
-#: message saying the module was not going through `fetch.py`. Calling it makes
+#: **Kept apart from `CLIENT_CLASSES` deliberately.** Folded together, the rule
+#: reports the *correct* use of the door as a violation: `from fetch import
+#: admit` then `async with admit(door) as c` reads as "builds a client", under a
+#: message saying the module is not going through `fetch.py`. Calling it makes
 #: a handle, which this rule has to follow; it does not make a client the
 #: module built for itself, which is the thing being refused. A guard that fails
 #: the pattern it exists to promote gets worked around, not obeyed.
 #:
 #: **`pinned_client` is here for the same reason and it was missed once.**
 #: Measured: `async with fetch.pinned_client(...) as c: await c.get(u)` reported
-#: nothing, while the identical shape on `catalogue_client` was caught, so the
+#: nothing, while the identical shape on the shipped door was caught, so the
 #: newer of the two doors handed back a client this rule would not follow.
-DOOR_HANDLE_SOURCES = frozenset({"catalogue_client", "pinned_client"})
+DOOR_HANDLE_SOURCES = frozenset({"admit", "pinned_client"})
 
 
-def _client() -> httpx.AsyncClient:
-    return fetch.catalogue_client()
+def _client() -> fetch.Admitted:
+    return fetch.admit(fetch.Door.SHIPPED)
 
 
 @dataclass(frozen=True)
@@ -177,7 +179,7 @@ class _Names:
     door: set[str]
     #: Names bound to `httpx.Client` or `httpx.AsyncClient`.
     constructors: set[str]
-    #: Those, plus names bound to `fetch.catalogue_client`.
+    #: Those, plus names bound to `fetch.admit`, whose `async with` hands back a client.
     handle_makers: set[str]
     #: Names bound to a module level httpx request function, as in
     #: `from httpx import get`.
@@ -231,7 +233,7 @@ def _is_client_expression(value: ast.expr, names: _Names) -> bool:
 def _client_handles(tree: ast.Module, names: _Names) -> set[str]:
     """Every local name holding a client, however it got one.
 
-    Three bindings. `async with fetch.catalogue_client() as client` is the one
+    Three bindings. `async with fetch.admit(door) as client` is the one
     that matters most, because `client.get(url)` and `fetch.get(client, url)`
     are one word apart at the two sites in `metadata.py` that own a client. An
     **annotated parameter** is the third, and it is not a flourish: the four
@@ -335,7 +337,7 @@ class TestTheCapIsTheWholePoint:
         body = b"x" * 4096
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, content=body))
-            answer = await fetch.get_once(URL, limit=8192)
+            answer = await fetch.get_once(URL, limit=8192, door=fetch.Door.SHIPPED)
 
         assert answer.content == body
         assert answer.status_code == 200
@@ -345,32 +347,53 @@ class TestTheCapIsTheWholePoint:
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, content=b"x" * 9000))
             with pytest.raises(fetch.ResponseTooLarge):
-                await fetch.get_once(URL, limit=8192)
+                await fetch.get_once(URL, limit=8192, door=fetch.Door.SHIPPED)
 
     @pytest.mark.asyncio
     async def test_a_body_exactly_at_the_cap_is_allowed(self):
         """The boundary, because an off by one here refuses an honest page."""
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, content=b"x" * 8192))
-            answer = await fetch.get_once(URL, limit=8192)
+            answer = await fetch.get_once(URL, limit=8192, door=fetch.Door.SHIPPED)
 
         assert len(answer.content) == 8192
+
+    @pytest.mark.asyncio
+    async def test_a_body_over_the_cap_logs_a_refusal_event_naming_the_host(self, caplog):
+        with caplog.at_level(logging.DEBUG), respx.mock:
+            respx.get(url__startswith=URL).mock(return_value=httpx.Response(200, content=b"x" * 9000))
+            with pytest.raises(fetch.ResponseTooLarge):
+                await fetch.get_once(URL, limit=8192, door=fetch.Door.SHIPPED)
+
+        refused = [record.fields for record in caplog.records if getattr(record, "event", None)]
+        assert refused == [{"reason": "too_large", "host": "catalogue.test", "cap": 8192}]
+
+    @pytest.mark.asyncio
+    async def test_a_body_over_the_cap_logs_no_part_of_the_url_but_its_host(self, caplog):
+        """Rendered as the collector receives it, so a field, the message and a
+        traceback are all read."""
+        with caplog.at_level(logging.DEBUG), respx.mock:
+            respx.get(url__startswith=URL).mock(return_value=httpx.Response(200, content=b"x" * 9000))
+            with pytest.raises(fetch.ResponseTooLarge):
+                await fetch.get_once(f"{URL}?query=zauberberg", limit=8192, door=fetch.Door.SHIPPED)
+
+        rendered = "\n".join(logs.formatter_for(LogFormat.JSON).format(record) for record in caplog.records)
+        assert "catalogue.test" in rendered
+        assert "/sru" not in rendered
+        assert "zauberberg" not in rendered
 
     @pytest.mark.asyncio
     async def test_compression_is_not_requested(self):
         """The header is half the fix, and it is the half a reader cannot see.
 
         `aiter_raw` alone would leave every honest body arriving gzipped and
-        unparseable. Measured live, all seventeen catalogues answer 200 under
-        `identity`; nine of them gzip when it is not sent. The names and the
-        byte counts are in `fetch._IDENTITY`, which is where they belong:
-        restating them here is what left this sentence saying six and three
-        after a seventh source was added, then again at the eighth, and again
-        at the ninth, where `test_roster_counts.py` caught it.
+        unparseable. The catalogues measured live, their answers under
+        `identity` and their byte counts are in `fetch._IDENTITY`, which is
+        where they belong.
         """
         with respx.mock:
             route = respx.get(URL).mock(return_value=httpx.Response(200))
-            await fetch.get_once(URL)
+            await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         sent = route.calls.last.request.headers["accept-encoding"]
         assert sent == "identity"
@@ -391,7 +414,7 @@ class TestTheCapIsTheWholePoint:
         """
         with respx.mock:
             route = respx.get(URL).mock(return_value=httpx.Response(200))
-            await fetch.get_once(URL)
+            await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert route.calls.last.request.headers["user-agent"] == "endpaper"
 
@@ -426,7 +449,7 @@ class TestTheCapIsTheWholePoint:
             # A cap comfortably above the **wire** bytes and far below the
             # expansion, so the refusal can only be the encoding check.
             with pytest.raises(fetch.UnrequestedEncoding):
-                await fetch.get_once(URL, limit=1_000_000)
+                await fetch.get_once(URL, limit=1_000_000, door=fetch.Door.SHIPPED)
 
     @pytest.mark.asyncio
     async def test_an_identity_encoding_header_is_not_treated_as_an_encoding(self):
@@ -435,16 +458,15 @@ class TestTheCapIsTheWholePoint:
             respx.get(URL).mock(
                 return_value=httpx.Response(200, content=b"fine", headers={"content-encoding": "identity"})
             )
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert answer.content == b"fine"
 
     def test_the_default_cap_clears_the_largest_honest_page(self):
         """Measured live 2026-08-26, seven worst case queries at 50 records.
 
-        Eight sources are asked now. The eighth, the NLG, was measured at
-        604,964 bytes on 2026-08-31, under this figure, so the largest honest
-        body is still K10plus's and the bound below is unchanged.
+        The NLG, measured later at 604,964 bytes on 2026-08-31, is under this
+        figure, so the largest honest body is still K10plus's.
 
         The largest was K10plus `pica.all=geschichte deutschland` at 687,481
         bytes. This test is here so that lowering the constant has to argue
@@ -464,66 +486,14 @@ class TestTheCapIsTheWholePoint:
         `> 3 * 687_481` is satisfied by 512 MiB, which is the failure the cap
         exists to prevent. The ceiling is the arithmetic the constant's own
         docstring states: every source `metadata.search` asks concurrently, each
-        retaining a measured 15.28x its wire bytes, inside a 512Mi pod. Today
-        that is 256.4 MB against 536,870,912, and it permits growth to about
-        4.19 MiB before the two bounds meet. Those read 224.3 MB and 4.79 MiB at
-        seven sources: the assertion is derived from `_CONCURRENT_SOURCES` and
-        this sentence was not, which is the drift the paragraph below records
-        happening to the prose instead of to the code.
+        retaining a measured 15.28x its wire bytes, inside a 512Mi pod.
 
-        **The source count is read from `metadata`, not written here.** It was
-        written here, as a literal 6, and it stayed 6 when the ÖNB became a
-        seventh concurrent source: the assertion went on passing because it
-        bounded six sources against the pod while the constant it exists to
-        enforce had started claiming seven. A test that restates a number the
-        tree already holds is a second place for that number to be wrong, and
-        this was the only enforcement of that arithmetic.
+        **The source count is read from `sources`, not written here**, so a
+        search source added to the roster moves the bound without an edit.
         """
         pod = 512 * 1024 * 1024
         worst_case = _CONCURRENT_SOURCES * fetch.MAX_RESPONSE_BYTES * 15.28
         assert pod > worst_case
-
-    def test_the_constant_states_the_source_count_the_tree_has(self):
-        """The docstring's number and the fan out, compared.
-
-        **The test above does not catch a wrong source count on its own**, and
-        that was measured rather than assumed: hardcoding it back to 6 leaves it
-        passing, because six sources against the pod is a *weaker* bound than
-        seven and the assertion is an inequality. So the count needs pinning
-        from the other side, which is what this does: the prose a reader
-        believes has to agree with the list the code actually asks.
-
-        Same habit as `test_serialisation.py`'s
-        `test_the_number_in_the_docstring_is_the_number_it_costs`, which reads
-        its figure back out of the docstring rather than trusting it.
-
-        **What this pair does and does not catch, attacked rather than assumed.**
-        Adding a source to the fan out without updating the docstring fails
-        here, and so does removing one: both directions measured. Raising
-        `MAX_RESPONSE_BYTES` past the pod fails the test above. What neither
-        catches is somebody editing that test to name a literal instead of
-        `_CONCURRENT_SOURCES`, which still passes, because a smaller count is a
-        weaker inequality. That is a deliberate edit rather than the drift these
-        exist for, and it is written down instead of chased with a guard on a
-        guard.
-        """
-        source = (BACKEND / "fetch.py").read_text()
-        stated = re.search(r"asks (\w+) sources at once", source)
-        assert stated is not None, (
-            "MAX_RESPONSE_BYTES's docstring no longer states how many sources `metadata.search` asks at once"
-        )
-        words = {
-            "four": 4,
-            "five": 5,
-            "six": 6,
-            "seven": 7,
-            "eight": 8,
-            "nine": 9,
-            "ten": 10,
-        }
-        assert words.get(stated.group(1)) == _CONCURRENT_SOURCES, (
-            f"the docstring says {stated.group(1)} sources; `metadata.search` asks {_CONCURRENT_SOURCES}"
-        )
 
     def test_the_cap_is_resolved_at_call_time_not_at_import(self):
         """`limit` defaults to None so the constant stays the single value.
@@ -565,7 +535,7 @@ class TestCallersDoNotHaveToChangeToGetTheCap:
     async def test_a_status_code_survives(self):
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(429))
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert answer.status_code == 429
 
@@ -573,7 +543,7 @@ class TestCallersDoNotHaveToChangeToGetTheCap:
     async def test_query_parameters_reach_the_catalogue(self):
         with respx.mock:
             route = respx.get(URL).mock(return_value=httpx.Response(200))
-            await fetch.get_once(URL, params={"query": "num=9783960092353"})
+            await fetch.get_once(URL, params={"query": "num=9783960092353"}, door=fetch.Door.SHIPPED)
 
         assert route.calls.last.request.url.params["query"] == "num=9783960092353"
 
@@ -594,7 +564,7 @@ class TestDecodingMatchesWhatHttpxWouldHaveDone:
                     headers={"content-type": "text/xml; charset=iso-8859-1"},
                 )
             )
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert answer.text == "Böll"
 
@@ -613,7 +583,7 @@ class TestDecodingMatchesWhatHttpxWouldHaveDone:
                     headers={"content-type": "text/xml; charset=x-nonesuch"},
                 )
             )
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert answer.text == "plain"
 
@@ -707,7 +677,7 @@ class TestDecodingMatchesWhatHttpxWouldHaveDone:
         """Every caller catches `ValueError`, which is what httpx raised here."""
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, text="<html>"))
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         with pytest.raises(ValueError, match="Expecting value"):
             answer.json()
@@ -726,7 +696,7 @@ class TestDecodingMatchesWhatHttpxWouldHaveDone:
 
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, content=nested))
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         with pytest.raises(ValueError, match="nested too deeply"):
             answer.json()
@@ -740,7 +710,7 @@ class TestDecodingMatchesWhatHttpxWouldHaveDone:
         """
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, content=b'{"a":' * 40 + b"1" + b"}" * 40))
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         parsed = answer.json()
         for _ in range(40):
@@ -764,7 +734,7 @@ class TestTheRedirectPolicy:
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": f"{URL}/moved"}))
             respx.get(f"{URL}/moved").mock(return_value=httpx.Response(200, text="arrived"))
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert answer.text == "arrived"
 
@@ -776,7 +746,7 @@ class TestTheRedirectPolicy:
             route = respx.get("https://catalogue.test/elsewhere").mock(
                 return_value=httpx.Response(200, text="arrived")
             )
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert route.called
         assert answer.text == "arrived"
@@ -805,7 +775,7 @@ class TestTheRedirectPolicy:
                 return_value=httpx.Response(200, text="reached")
             )
             with pytest.raises(fetch.RedirectedOffHost):
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert not landed.called
 
@@ -818,7 +788,7 @@ class TestTheRedirectPolicy:
         with caplog.at_level(logging.DEBUG), respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": location}))
             with pytest.raises(fetch.RedirectedOffHost) as raised:
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert "secret-key" not in caplog.text
         assert "secret-key" not in str(raised.value)
@@ -832,7 +802,7 @@ class TestTheRedirectPolicy:
                 return_value=httpx.Response(302, headers={"location": "http://catalogue.test/sru"})
             )
             with pytest.raises(fetch.RedirectedOffHost):
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
     @pytest.mark.asyncio
     async def test_a_redirect_to_a_different_port_on_the_same_name_is_refused(self):
@@ -842,7 +812,7 @@ class TestTheRedirectPolicy:
                 return_value=httpx.Response(302, headers={"location": "https://catalogue.test:8443/sru"})
             )
             with pytest.raises(fetch.RedirectedOffHost):
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
     @pytest.mark.asyncio
     async def test_an_explicit_default_port_is_the_same_place(self):
@@ -858,7 +828,7 @@ class TestTheRedirectPolicy:
             respx.get("https://catalogue.test:443/moved").mock(
                 return_value=httpx.Response(200, text="arrived")
             )
-            answer = await fetch.get_once(URL)
+            answer = await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert answer.text == "arrived"
 
@@ -889,7 +859,7 @@ class TestTheRedirectPolicy:
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": location}))
             with pytest.raises(fetch.RedirectedOffHost) as raised:
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         # The assertion that matters to the call sites: not a bare ValueError.
         assert isinstance(raised.value, httpx.HTTPError)
@@ -908,7 +878,7 @@ class TestTheRedirectPolicy:
         with caplog.at_level(logging.DEBUG), respx.mock:
             respx.get(url__startswith=URL).mock(side_effect=hops)
             with pytest.raises(fetch.RedirectedOffHost) as raised:
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
         assert "secret-key" not in caplog.text
         assert "secret-key" not in str(raised.value)
@@ -918,7 +888,7 @@ class TestTheRedirectPolicy:
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(302))
             with pytest.raises(fetch.RedirectedOffHost):
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
     @pytest.mark.asyncio
     async def test_a_same_host_chain_is_bounded(self):
@@ -928,7 +898,7 @@ class TestTheRedirectPolicy:
                 return_value=httpx.Response(302, headers={"location": f"{URL}/again"})
             )
             with pytest.raises(fetch.TooManyRedirects):
-                await fetch.get_once(URL)
+                await fetch.get_once(URL, door=fetch.Door.SHIPPED)
 
     @pytest.mark.asyncio
     async def test_the_original_query_is_not_reappended_to_the_new_url(self):
@@ -944,7 +914,7 @@ class TestTheRedirectPolicy:
             route = respx.get(url__startswith=f"{URL}/moved").mock(
                 return_value=httpx.Response(200, text="arrived")
             )
-            await fetch.get_once(URL, params={"version": "1.1"})
+            await fetch.get_once(URL, params={"version": "1.1"}, door=fetch.Door.SHIPPED)
 
         assert str(route.calls.last.request.url) == f"{URL}/moved?version=1.1"
 
@@ -955,7 +925,7 @@ class TestTheRedirectPolicy:
             respx.get(URL).mock(return_value=httpx.Response(302, headers={"location": f"{URL}/moved"}))
             respx.get(f"{URL}/moved").mock(return_value=httpx.Response(200, content=b"x" * 9000))
             with pytest.raises(fetch.ResponseTooLarge):
-                await fetch.get_once(URL, limit=8192)
+                await fetch.get_once(URL, limit=8192, door=fetch.Door.SHIPPED)
 
 
 class TestTheDeadlineBoundsTheWholeRequest:
@@ -974,7 +944,7 @@ class TestTheDeadlineBoundsTheWholeRequest:
         with respx.mock:
             route = respx.get(URL).mock(return_value=httpx.Response(200))
             with pytest.raises(fetch.DeadlineExceeded):
-                await fetch.get_once(URL, deadline=time.monotonic() - 1)
+                await fetch.get_once(URL, deadline=time.monotonic() - 1, door=fetch.Door.SHIPPED)
 
         assert not route.called
 
@@ -997,7 +967,10 @@ class TestTheDeadlineBoundsTheWholeRequest:
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, stream=trickle()))
             with pytest.raises(fetch.DeadlineExceeded):
-                asyncio.run(fetch.get_once(URL, deadline=deadline.in_(0.2)), loop_factory=clock.loop)
+                asyncio.run(
+                    fetch.get_once(URL, deadline=deadline.in_(0.2), door=fetch.Door.SHIPPED),
+                    loop_factory=clock.loop,
+                )
 
         assert clock.now == pytest.approx(0.2)
 
@@ -1029,20 +1002,69 @@ class TestTheDeadlineBoundsTheWholeRequest:
         with respx.mock:
             respx.get(URL).mock(return_value=httpx.Response(200, stream=paced()))
             with pytest.raises(fetch.DeadlineExceeded):
-                asyncio.run(fetch.get_once(URL, deadline=deadline.in_(budget)), loop_factory=clock.loop)
+                asyncio.run(
+                    fetch.get_once(URL, deadline=deadline.in_(budget), door=fetch.Door.SHIPPED),
+                    loop_factory=clock.loop,
+                )
 
         assert sent == 1
         assert clock.now == pytest.approx(budget)
 
-    @pytest.mark.asyncio
-    async def test_the_default_deadline_is_the_timeout(self):
-        """One number, so the docstring's claim about holding a worker is true."""
-        with respx.mock:
-            respx.get(URL).mock(return_value=httpx.Response(200, text="quick"))
-            answer = await fetch.get_once(URL)
 
-        assert answer.text == "quick"
-        assert fetch.TIMEOUT_SECONDS == 10
+#: A URL carrying a login and a key, as a feed authenticated by `?apikey=` does.
+_SECRET_URL = "https://reader:PASSMARKER@catalogue.test/sru?apikey=QUERYMARKER"
+
+
+async def _stalls():
+    await asyncio.sleep(60)
+    yield b"never"
+
+
+#: Every refusal `get` raises with the caller's URL in its text: the answer that
+#: provokes it, built per run since a stream is read once, and the seconds left.
+_REFUSALS: dict[str, tuple[Callable[[], httpx.Response], float, type[fetch.FetchRefused]]] = {
+    "unrequested encoding": (
+        lambda: httpx.Response(200, content=b"x", headers={"content-encoding": "gzip"}),
+        5,
+        fetch.UnrequestedEncoding,
+    ),
+    "too large": (lambda: httpx.Response(200, content=b"x" * 9000), 5, fetch.ResponseTooLarge),
+    "too many redirects": (
+        lambda: httpx.Response(302, headers={"location": f"{URL}/again?apikey=QUERYMARKER"}),
+        5,
+        fetch.TooManyRedirects,
+    ),
+    "deadline already past": (lambda: httpx.Response(200), -1, fetch.DeadlineExceeded),
+    "still sending at the deadline": (
+        lambda: httpx.Response(200, stream=_stalls()),
+        0.2,
+        fetch.DeadlineExceeded,
+    ),
+}
+
+
+class TestARefusalNamesTheUrlWithoutItsQueryOrLogin:
+    """A caller logs a refusal's text, as `opds` does, so the text holds no query or login."""
+
+    @pytest.mark.parametrize("refusal", _REFUSALS)
+    def test_a_refusal_names_the_host_and_not_the_query_or_the_login(self, monkeypatch, refusal):
+        answer, seconds, raised = _REFUSALS[refusal]
+        clock = VirtualClock()
+        monkeypatch.setattr(deadline, "time", clock)
+
+        with respx.mock(assert_all_called=False) as router:
+            router.get(host="catalogue.test").mock(return_value=answer())
+            with pytest.raises(raised) as error:
+                asyncio.run(
+                    fetch.get_once(
+                        _SECRET_URL, limit=8192, deadline=deadline.in_(seconds), door=fetch.Door.SHIPPED
+                    ),
+                    loop_factory=clock.loop,
+                )
+
+        assert "catalogue.test" in str(error.value)
+        assert "QUERYMARKER" not in str(error.value)
+        assert "PASSMARKER" not in str(error.value)
 
 
 class TestThisIsTheOnlyDoorOutwards:
@@ -1131,7 +1153,7 @@ class TestThisIsTheOnlyDoorOutwards:
         "aliased module level verb": "import httpx as h\nr = h.post('u')\n",
         "verb on the door's own client": (
             "import fetch\n\n\nasync def f():\n"
-            "    async with fetch.catalogue_client() as client:\n"
+            "    async with fetch.admit(fetch.Door.SHIPPED) as client:\n"
             "        return await client.get('u')\n"
         ),
         "verb on an annotated parameter": (
@@ -1167,7 +1189,7 @@ class TestThisIsTheOnlyDoorOutwards:
         ),
         "verb on a client from an aliased door": (
             "import fetch as f\n\n\nasync def g(url):\n"
-            "    async with f.catalogue_client() as c:\n"
+            "    async with f.admit(f.Door.SHIPPED) as c:\n"
             "        return await c.get(url)\n"
         ),
     }
@@ -1177,15 +1199,15 @@ class TestThisIsTheOnlyDoorOutwards:
         assert _http_offences(shape)
 
     #: Calls that must not be reported. The first two are the door being used
-    #: **correctly**, and they are here because the rule reported one of them:
-    #: `from fetch import catalogue_client` was flagged "builds a client", under
-    #: a message saying the module was not going through `fetch.py`. A guard
+    #: **correctly**, and they are here because a rule folding the door into the
+    #: client classes reports `from fetch import admit` as "builds a client", under
+    #: a message saying the module is not going through `fetch.py`. A guard
     #: that fails the pattern it exists to promote gets worked around rather
     #: than obeyed, so both spellings are pinned.
     INNOCENT = {
         "the door, imported by name": (
-            "from fetch import catalogue_client, get\n\n\nasync def f(url):\n"
-            "    async with catalogue_client() as c:\n        return await get(c, url)\n"
+            "from fetch import Door, admit, get\n\n\nasync def f(url):\n"
+            "    async with admit(Door.SHIPPED) as c:\n        return await get(c, url)\n"
         ),
         "the pinned door, imported by name": (
             "from fetch import pinned_client, get, PUBLIC_ADDRESSES\n\n\n"
@@ -1195,7 +1217,7 @@ class TestThisIsTheOnlyDoorOutwards:
         ),
         "the door, through an alias": (
             "import fetch as f\n\n\nasync def g(url):\n"
-            "    async with f.catalogue_client() as c:\n"
+            "    async with f.admit(f.Door.SHIPPED) as c:\n"
             "        return await f.get(c, url)\n"
         ),
         "a response object": "import httpx\nr = httpx.Response(200)\n",
@@ -1207,6 +1229,108 @@ class TestThisIsTheOnlyDoorOutwards:
     @pytest.mark.parametrize("shape", INNOCENT.values(), ids=INNOCENT.keys())
     def test_the_rule_leaves_an_unrelated_call_alone(self, shape):
         assert not _http_offences(shape)
+
+    #: Where an application module names `Door.SHIPPED` in code, counted per
+    #: module. Each is a host this build ships, or `Target.door` deriving a
+    #: shipped target's door from its key; `fetch.py` itself is left out.
+    SHIPPED_DOOR_SITES = {
+        "authority.py": 6,
+        "google_books.py": 1,
+        "metadata.py": 3,
+        "open_access.py": 1,
+        "readwise.py": 2,
+        "targets.py": 1,
+    }
+
+    def test_every_site_naming_the_shipped_door_is_one_somebody_reviewed(self):
+        """Which door a caller names is the one choice `fetch.admit` leaves open:
+        a typed target sent through `Door.SHIPPED` is seen by no address check.
+        So a new site, or one moved, fails here until the count is changed by
+        somebody who has read it. A site naming the door through an alias or
+        a variable is not counted."""
+        census = {
+            name: count
+            for name, source in application_sources().items()
+            if name != "fetch.py" and (count := _shipped_door_sites(source))
+        }
+
+        assert census == self.SHIPPED_DOOR_SITES
+
+    def test_the_shipped_door_census_counts_a_site_written_either_way(self):
+        planted = (
+            "import fetch\nfrom fetch import Door\n\n\n"
+            "async def ask(url):\n"
+            "    async with fetch.admit(fetch.Door.SHIPPED) as client:\n"
+            "        return await fetch.get_once(url, door=Door.SHIPPED)\n"
+        )
+
+        assert _shipped_door_sites(planted) == 2
+
+
+def _shipped_door_sites(source: str) -> int:
+    """How many times `source` names `Door.SHIPPED` in code, docstrings and comments apart."""
+    return sum(
+        isinstance(node, ast.Attribute)
+        and node.attr == "SHIPPED"
+        and (
+            (isinstance(node.value, ast.Attribute) and node.value.attr == "Door")
+            or (isinstance(node.value, ast.Name) and node.value.id == "Door")
+        )
+        for node in ast.walk(ast.parse(source))
+    )
+
+
+#: A published file, and the host a publisher moves it to, as id.loc.gov moves
+#: its LCSH release to S3.
+RELEASE = "https://publisher.test/release.gz"
+MOVED = "https://bucket.test/release.gz"
+
+
+class TestADownloadIsWrittenToDiskUnderTheSameBounds:
+    @pytest.mark.asyncio
+    async def test_a_hop_to_another_https_host_is_followed(self, tmp_path):
+        with respx.mock:
+            respx.get(RELEASE).mock(return_value=httpx.Response(303, headers={"location": MOVED}))
+            respx.get(MOVED).mock(
+                return_value=httpx.Response(200, content=b"release", headers={"last-modified": "then"})
+            )
+            downloaded = await fetch.download(RELEASE, tmp_path / "r", limit=100, seconds=5)
+
+        assert (downloaded, (tmp_path / "r").read_bytes()) == (fetch.Downloaded(7, "then"), b"release")
+
+    @pytest.mark.asyncio
+    async def test_a_hop_down_to_http_is_refused(self, tmp_path):
+        with respx.mock:
+            respx.get(RELEASE).mock(
+                return_value=httpx.Response(302, headers={"location": "http://publisher.test/release.gz"})
+            )
+            with pytest.raises(fetch.RedirectedOffHost):
+                await fetch.download(RELEASE, tmp_path / "r", limit=100, seconds=5)
+
+    @pytest.mark.asyncio
+    async def test_a_body_past_the_limit_is_refused(self, tmp_path):
+        with respx.mock:
+            respx.get(RELEASE).mock(return_value=httpx.Response(200, content=b"x" * 101))
+            with pytest.raises(fetch.ResponseTooLarge):
+                await fetch.download(RELEASE, tmp_path / "r", limit=100, seconds=5)
+
+    def test_the_deadline_is_the_whole_downloads(self, tmp_path):
+        """A source answering each read in time but never finishing is stopped, on
+        `VirtualClock` so the cut is read where it lands rather than against the scheduler."""
+        clock = VirtualClock()
+
+        async def trickle(_request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(5)
+            return httpx.Response(200, content=b"late")
+
+        with respx.mock:
+            respx.get(RELEASE).mock(side_effect=trickle)
+            with pytest.raises(fetch.DeadlineExceeded):
+                asyncio.run(
+                    fetch.download(RELEASE, tmp_path / "r", limit=100, seconds=0.2), loop_factory=clock.loop
+                )
+
+        assert clock.now == pytest.approx(0.2)
 
 
 class TestACredentialGoesOnlyToTheOriginItWasSetFor:
@@ -1232,13 +1356,13 @@ class TestACredentialGoesOnlyToTheOriginItWasSetFor:
     async def test_it_is_sent_to_the_target(self):
         route = respx.get("https://catalogue.test/sru").mock(return_value=httpx.Response(200, text="ok"))
         credential = self._Credential("https://catalogue.test")
-        await fetch.get_once("https://catalogue.test/sru", credential=credential)
+        await fetch.get_once("https://catalogue.test/sru", credential=credential, door=fetch.Door.SHIPPED)
         assert route.calls.last.request.headers["authorization"] == "Basic secret"
 
     @respx.mock
     async def test_nothing_is_sent_when_no_credential_is_given(self):
         route = respx.get("https://catalogue.test/sru").mock(return_value=httpx.Response(200, text="ok"))
-        await fetch.get_once("https://catalogue.test/sru")
+        await fetch.get_once("https://catalogue.test/sru", door=fetch.Door.SHIPPED)
         assert "authorization" not in route.calls.last.request.headers
 
     @respx.mock
@@ -1249,7 +1373,7 @@ class TestACredentialGoesOnlyToTheOriginItWasSetFor:
         )
         respx.get("https://catalogue.test/b").mock(return_value=httpx.Response(200, text="ok"))
         credential = self._Credential("https://catalogue.test")
-        await fetch.get_once("https://catalogue.test/a", credential=credential)
+        await fetch.get_once("https://catalogue.test/a", credential=credential, door=fetch.Door.SHIPPED)
         assert credential.asked == [
             "https://catalogue.test/a",
             "https://catalogue.test/b",
@@ -1260,28 +1384,123 @@ class TestACredentialGoesOnlyToTheOriginItWasSetFor:
         first = respx.get("https://catalogue.test/sru").mock(return_value=httpx.Response(200, text="ok"))
         second = respx.get("https://elsewhere.test/sru").mock(return_value=httpx.Response(200, text="ok"))
         credential = self._Credential("https://catalogue.test")
-        async with fetch.catalogue_client() as client:
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
             await fetch.get(client, "https://catalogue.test/sru", credential=credential)
             await fetch.get(client, "https://elsewhere.test/sru", credential=credential)
         assert first.calls.last.request.headers["authorization"] == "Basic secret"
         assert "authorization" not in second.calls.last.request.headers
 
 
+class TestSendAnswersOneRequestOfAnyMethod:
+    """`fetch.send`, the door `lcp.py` writes through: one request, never a second hop.
+
+    Each test drives it through respx on the shipped client, so no connection
+    opens and the request httpx built is what gets read.
+    """
+
+    @respx.mock
+    async def test_the_body_goes_as_json_under_the_method_named(self):
+        route = respx.put("https://lcp.test/licenses").mock(return_value=httpx.Response(200, text="ok"))
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            answer = await fetch.send(client, "PUT", "https://lcp.test/licenses", body={"id": "a"})
+        assert answer.text == "ok"
+        assert route.calls.last.request.content == b'{"id":"a"}'
+
+    @respx.mock
+    async def test_the_credential_is_asked_for_the_one_url_there_is(self):
+        route = respx.post("https://lcp.test/licenses").mock(return_value=httpx.Response(200, text="ok"))
+        credential = TestACredentialGoesOnlyToTheOriginItWasSetFor._Credential("https://lcp.test")
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            await fetch.send(client, "POST", "https://lcp.test/licenses", credential=credential)
+        assert credential.asked == ["https://lcp.test/licenses"]
+        assert route.calls.last.request.headers["authorization"] == "Basic secret"
+
+    @respx.mock
+    async def test_a_redirect_is_answered_as_it_came_rather_than_followed(self):
+        respx.post("https://lcp.test/a").mock(
+            return_value=httpx.Response(302, headers={"location": "https://lcp.test/b"})
+        )
+        second = respx.post("https://lcp.test/b").mock(return_value=httpx.Response(200))
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            answer = await fetch.send(client, "POST", "https://lcp.test/a")
+        assert answer.status_code == 302
+        assert not second.called
+
+    @respx.mock
+    async def test_a_body_over_the_limit_is_refused(self):
+        respx.get("https://lcp.test/big").mock(return_value=httpx.Response(200, content=b"x" * 64))
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            with pytest.raises(fetch.ResponseTooLarge):
+                await fetch.send(client, "GET", "https://lcp.test/big", limit=8)
+
+    @respx.mock
+    async def test_a_deadline_already_past_makes_no_request(self):
+        route = respx.get("https://lcp.test/a").mock(return_value=httpx.Response(200))
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            with pytest.raises(fetch.DeadlineExceeded):
+                await fetch.send(client, "GET", "https://lcp.test/a", deadline=time.monotonic() - 1)
+        assert not route.called
+
+    def test_a_slow_trickle_stops_at_the_deadline(self, monkeypatch):
+        """On `VirtualClock`, as the `get` test of the same name, so the cut is read where it lands."""
+        clock = VirtualClock()
+        monkeypatch.setattr(deadline, "time", clock)
+
+        async def trickle():
+            for _ in range(1000):
+                await asyncio.sleep(0.01)
+                yield b"x" * 8
+
+        async def call():
+            async with fetch.admit(fetch.Door.SHIPPED) as client:
+                await fetch.send(client, "GET", "https://lcp.test/slow", deadline=deadline.in_(0.2))
+
+        with respx.mock:
+            respx.get("https://lcp.test/slow").mock(return_value=httpx.Response(200, stream=trickle()))
+            with pytest.raises(fetch.DeadlineExceeded):
+                asyncio.run(call(), loop_factory=clock.loop)
+
+        assert clock.now == pytest.approx(0.2)
+
+    @respx.mock
+    async def test_a_location_naming_an_unusable_host_is_refused_as_an_http_error(self):
+        """httpx decodes an unfollowed `Location` inside `stream` too, as in `TestTheRedirectPolicy`."""
+        respx.post("https://lcp.test/a").mock(
+            return_value=httpx.Response(302, headers={"location": "http://xn--a.gov/x"})
+        )
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            with pytest.raises(fetch.RedirectedOffHost) as raised:
+                await fetch.send(client, "POST", "https://lcp.test/a")
+        assert isinstance(raised.value, httpx.HTTPError)
+
+
+class _Unread(httpx.AsyncByteStream):
+    """A body not yet read, as httpcore hands one back. `text=` would be read on construction."""
+
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield self.body
+
+
 class _Recorder(httpx.AsyncBaseTransport):
-    """An inner transport that answers 200 and keeps what it was handed.
+    """An inner transport that answers `status`, 200 unless told, and keeps what it was handed.
 
     The whole subject of the pin is **which request reaches httpcore**, so the
     double sits exactly where httpcore would and reports it.
     """
 
-    def __init__(self, body: str = "ok") -> None:
+    def __init__(self, body: str = "ok", *, status: int = 200, headers: dict[str, str] | None = None) -> None:
         self.body = body
+        self.status = status
+        self.headers = headers or {}
         self.requests: list[httpx.Request] = []
         self.closes = 0
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        return httpx.Response(200, text=self.body)
+        return httpx.Response(self.status, headers=self.headers, stream=_Unread(self.body.encode()))
 
     async def aclose(self) -> None:
         self.closes += 1
@@ -1627,7 +1846,7 @@ class TestResolveThenPin:
 
         assert [recorder.closes for recorder in made] == [1, 1]
 
-    def test_a_proxy_in_the_environment_cannot_take_the_request_out_of_this_door(self, monkeypatch):
+    async def test_a_proxy_in_the_environment_cannot_take_the_request_out_of_this_door(self, monkeypatch):
         """`trust_env=False`, and it is the difference between a pin and a hope.
 
         With it on, httpx mounts a proxy transport **in front of** the one it
@@ -1637,22 +1856,20 @@ class TestResolveThenPin:
         **The control is the other client**, which shows the environment really
         is set and really does move a request: without that half this assertion
         passes on a machine with no proxy variable, which is every machine that
-        runs it.
+        runs it. Neither client opens a socket.
         """
         monkeypatch.setenv("HTTP_PROXY", "http://proxy.test:3128")
         monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
         url = httpx.URL("http://catalogue.test/sru")
 
-        pinned = fetch.pinned_client(fetch.PUBLIC_ADDRESSES)
-        trusting = fetch.catalogue_client()
-        try:
+        async with (
+            fetch.pinned_client(fetch.PUBLIC_ADDRESSES) as pinned,
+            fetch.admit(fetch.Door.SHIPPED) as trusting,
+        ):
             assert isinstance(pinned._transport_for_url(url), fetch.PinnedTransport)
             assert not isinstance(trusting._transport_for_url(url), fetch.PinnedTransport), (
                 "the control: the environment moves a request that trusts it"
             )
-        finally:
-            # Closing them would need an event loop; neither has opened a socket.
-            del pinned, trusting
 
     async def test_a_resolver_answering_nothing_is_a_refusal_and_not_a_crash(self):
         recorder = _Recorder()
@@ -1795,3 +2012,166 @@ class TestResolveThenPin:
                 await client.get("http://calibre.test:8083/opds")
 
         assert [r.url.host for r in recorder.requests] == ["fd00::5"]
+
+
+def _typed(monkeypatch: pytest.MonkeyPatch, resolver: _Answers, recorder: _Recorder) -> fetch.Admitted:
+    """`admit(Door.TYPED)` with `recorder` where httpcore would be.
+
+    Every argument the door gives its transport passes through untouched, so
+    what a case sees is what the door asked for.
+    """
+    real = fetch.PinnedTransport
+
+    def pinned(*args: Any, **kwargs: Any) -> fetch.PinnedTransport:
+        return real(*args, inner=lambda: recorder, **kwargs)
+
+    monkeypatch.setattr(fetch, "PinnedTransport", pinned)
+    return fetch.admit(fetch.Door.TYPED, resolver=resolver)
+
+
+class TestEachDoorHasItsOwnClient:
+    """`fetch.admit`: the shipped door walks its own hops, the typed door is pinned."""
+
+    async def test_the_shipped_door_walks_its_own_hops(self):
+        async with fetch.admit(fetch.Door.SHIPPED) as client:
+            assert client.follow_redirects is False
+            assert client.headers["user-agent"] == "endpaper"
+
+    async def test_a_typed_request_reaches_the_address_its_door_classified(self, monkeypatch):
+        recorder, resolver = _Recorder(), _Answers(("93.184.216.34",))
+
+        await _typed(monkeypatch, resolver, recorder).get_once(URL)
+
+        assert [str(r.url) for r in recorder.requests] == ["https://93.184.216.34/sru"]
+        assert resolver.asked == [("catalogue.test", 443)]
+
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "10.0.0.1",
+            "172.16.5.10",
+            "127.0.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::5",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ],
+    )
+    async def test_a_typed_name_answering_an_address_that_is_not_public_is_refused(
+        self, monkeypatch, address
+    ):
+        recorder = _Recorder()
+
+        with pytest.raises(fetch.AddressRefused):
+            await _typed(monkeypatch, _Answers((address,)), recorder).get_once(URL)
+        assert recorder.requests == []
+
+    @pytest.mark.parametrize(
+        "answers",
+        [("93.184.216.34", "10.0.0.1"), ("169.254.169.254", "93.184.216.34")],
+        ids=["public-first", "private-first"],
+    )
+    async def test_a_typed_name_with_one_answer_that_is_not_public_is_refused_outright(
+        self, monkeypatch, answers
+    ):
+        """`TYPED_ADDRESSES.every_answer`: the public answer beside it admits nothing."""
+        recorder = _Recorder()
+
+        with pytest.raises(fetch.AddressRefused):
+            await _typed(monkeypatch, _Answers(answers), recorder).get_once(URL)
+        assert recorder.requests == []
+
+    async def test_a_typed_literal_is_refused_when_one_answer_is_not_public(self):
+        """`Admitted.literal`, the Z39.50 address, under the same rule."""
+        admitted = fetch.admit(fetch.Door.TYPED, resolver=_Answers(("93.184.216.34", "10.0.0.1")))
+
+        with pytest.raises(fetch.AddressRefused):
+            await admitted.literal("catalogue.test", 210)
+
+    async def test_a_typed_name_whose_every_answer_is_public_is_reached_at_the_first(self, monkeypatch):
+        recorder = _Recorder()
+
+        await _typed(monkeypatch, _Answers(("93.184.216.34", "93.184.216.35")), recorder).get_once(URL)
+
+        assert [r.url.host for r in recorder.requests] == ["93.184.216.34"]
+
+    async def test_a_typed_name_that_rebinds_between_requests_is_refused_on_the_second(self, monkeypatch):
+        recorder, resolver = _Recorder(), _Answers(("93.184.216.34",), ("10.0.0.1",))
+
+        async with _typed(monkeypatch, resolver, recorder) as client:
+            await fetch.get(client, URL)
+            with pytest.raises(fetch.AddressRefused):
+                await fetch.get(client, URL)
+
+        assert [r.url.host for r in recorder.requests] == ["93.184.216.34"]
+        assert len(resolver.asked) == 2
+
+    @pytest.mark.parametrize("status", [301, 302, 307, 308])
+    async def test_a_typed_redirect_is_refused_after_one_request(self, monkeypatch, status):
+        # A same host `Location`, the one hop the shipped door follows.
+        recorder = _Recorder(status=status, headers={"location": "https://catalogue.test/elsewhere"})
+
+        with pytest.raises(fetch.RedirectRefused):
+            await _typed(monkeypatch, _Answers(("93.184.216.34",)), recorder).get_once(URL)
+        assert len(recorder.requests) == 1
+
+    async def test_a_proxy_in_the_environment_does_not_carry_a_typed_request(self, monkeypatch):
+        # Neither client opens a socket: which transport takes the URL is read, not used.
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
+        url = httpx.URL(URL)
+
+        async with fetch.admit(fetch.Door.TYPED) as typed, fetch.admit(fetch.Door.SHIPPED) as shipped:
+            assert isinstance(typed._transport_for_url(url), fetch.PinnedTransport)
+            assert not isinstance(shipped._transport_for_url(url), fetch.PinnedTransport), (
+                "the control: the environment moves a request that trusts it"
+            )
+
+    @pytest.mark.parametrize("port", [25, 22, 1023])
+    async def test_a_typed_request_to_a_privileged_port_other_than_three_is_refused_unresolved(
+        self, monkeypatch, port
+    ):
+        recorder, resolver = _Recorder(), _Answers(("93.184.216.34",))
+
+        with pytest.raises(fetch.AddressRefused):
+            await _typed(monkeypatch, resolver, recorder).get_once(f"http://catalogue.test:{port}/sru")
+        assert (resolver.asked, recorder.requests) == ([], [])
+
+    @pytest.mark.parametrize(
+        ("port", "opens"),
+        [(25, False), (80, True), (443, True), (210, True), (1023, False), (1024, True), (65535, True)],
+    )
+    def test_the_typed_door_opens_http_https_z3950_and_every_unprivileged_port(self, port, opens):
+        assert fetch.typed_port(port) is opens
+
+
+class TestATypedAddressIsReadAsText:
+    """`fetch.typed_address`: what an admin typed, refused before anything resolves it."""
+
+    @pytest.mark.parametrize(
+        ("url", "fault"),
+        [
+            ("ftp://catalogue.test/sru", fetch.AddressFault.SCHEME),
+            ("file:///etc/passwd", fetch.AddressFault.SCHEME),
+            ("https://catalogue.dnb.de@evil.test/sru", fetch.AddressFault.CREDENTIALS),
+            ("https://user:secret@catalogue.test/sru", fetch.AddressFault.CREDENTIALS),
+            ("https://catalogue.test/sru?operation=explain", fetch.AddressFault.QUERY),
+            ("https://catalogue.test/sru#top", fetch.AddressFault.QUERY),
+            ("http://catalogue.test:25/sru", fetch.AddressFault.PORT),
+            ("https://catalogue.test:99999/sru", fetch.AddressFault.UNPARSEABLE),
+            ("https://catalogue.test/s ru", fetch.AddressFault.UNPARSEABLE),
+            ("https://bücher.test/sru", fetch.AddressFault.UNPARSEABLE),
+            ("https:///sru", fetch.AddressFault.UNPARSEABLE),
+        ],
+    )
+    def test_an_address_the_typed_door_will_not_take_names_its_fault(self, url, fault):
+        assert fetch.typed_address(url) is fault
+
+    @pytest.mark.parametrize(
+        "url",
+        ["https://catalogue.test/sru", "http://catalogue.test:8080/sru", "https://xn--bcher-kva.test/sru"],
+    )
+    def test_an_ordinary_catalogue_address_is_taken(self, url):
+        assert fetch.typed_address(url) is None

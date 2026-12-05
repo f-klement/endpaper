@@ -50,7 +50,9 @@ one that is:
   else does not**: no `loans` row, no `user_books` row, no `reading_progress`
   row, and no integer, date or boolean on the private Book. A route serving one of those
   for a private Book passes this sweep, and the fixture marking five related
-  tables is what would otherwise read as covering all of them.
+  tables is what would otherwise read as covering all of them. Whether a
+  private Book's open loan changes any public answer is asked separately, by
+  `TestAPrivateLoanChangesNoPublicAnswer`.
 
 **The public Book is swept too, for what its public record withholds.** Each
 free text column `tests/schemas/test_public.py::WITHHELD` names carries
@@ -65,6 +67,10 @@ columns that carry neither, and why. What this cannot see:
   too short to hold a marker.
 * **A value derived rather than copied**: a public `year` computed from
   `purchased_at`, or a price rounded, is not the string swept for.
+* **A column `PUBLISHED_IN_LIBRARY_MODE` names, on its call**: the sweep runs in
+  library mode, where that call sends it by design, so its value is struck
+  before the sweep reads. A household's record leaving it out is asserted by
+  `tests/routers/test_public.py`.
 """
 
 import re
@@ -74,6 +80,7 @@ from typing import cast, get_args, get_type_hints
 import pytest
 from sqlalchemy import CheckConstraint, String, Table, Text
 
+import ratelimit
 import settings_store
 from auth import get_current_user, get_current_user_for_cover
 from enums import (
@@ -84,11 +91,15 @@ from enums import (
 )
 from main import app, iter_api_routes
 from models import (
+    BOOK_COLUMNS,
     Book,
     Classification,
     CustomField,
     CustomFieldValue,
+    Instance,
+    Loan,
     Note,
+    Patron,
     Quote,
     Tag,
 )
@@ -97,13 +108,14 @@ from tests.schemas.test_public import WITHHELD
 
 #: A string that occurs in no fixture, no seeded tag and no real library.
 #:
-#: **Ten characters, and the length is load bearing.** At eleven it did not fit
-#: `books.language`, which is `String(10)`, so that column was silently dropped
+#: **Nine characters, and the length is load bearing.** At eleven it did not fit
+#: `books.language`, which is `String(10)`, and at ten it did not fit
+#: `books.accession`, `String(9)`; each time that column was silently dropped
 #: from the marked set while this file claimed to mark every free text column.
 #: `test_the_only_column_too_short_for_the_marker_is_the_currency` is what says
-#: so now, derived from the table rather than from this comment. No substring of
-#: it is a word, so a match is this marker rather than a collision.
-MARKER = "ZQPRIVATEQ"
+#: so now, derived from the table rather than from this comment. The `ZQ` it
+#: opens with starts no word, so a match is this marker rather than a collision.
+MARKER = "ZQPRIVATQ"
 
 #: The same, for the Book a reader with no account is entitled to see.
 #:
@@ -121,8 +133,8 @@ PUBLIC_MARKER = "ZQPUBLICQZ"
 SHARED_TERM = "catalogued"
 
 #: The same again, for the columns the public Book carries and its public record
-#: withholds. Ten characters for `MARKER`'s reason.
-WITHHELD_MARKER = "ZQXWTHLDQZ"
+#: withholds. Nine characters for `MARKER`'s reason.
+WITHHELD_MARKER = "ZQXWTHLDQ"
 
 #: A value no fixture and no real library holds, for each withheld column of
 #: the public Book that is a number or a date, where the marker cannot go.
@@ -131,6 +143,7 @@ WITHHELD_SENTINELS: dict[str, tuple[object, str]] = {
     "purchase_price_minor": (987654321, "987654321"),
     "purchased_at": (date(1903, 7, 19), "1903-07-19"),
     "added_at": (datetime(1904, 8, 21, 10, 11, 12), "1904-08-21"),
+    "withdrawn_at": (datetime(1905, 9, 23, 11, 12, 13), "1905-09-23"),
 }
 
 #: The withheld columns on `books` that carry neither the marker nor a
@@ -140,11 +153,23 @@ UNMARKED_WITHHELD: dict[str, str] = {
     "lending": "an enum, whose values are common words a sweep cannot tell from text",
     "condition": "an enum, for the same reason",
     "ownership": "an enum, for the same reason",
+    "withdrawal_reason": "an enum, for the same reason",
+    "acquisition": "an enum, for the same reason",
     "purchase_currency": "three characters, too short for the marker",
     "is_private": "true would take the Book off the public shelf the sweep reads",
     "deleted_at": "a value would put the Book in the trash, off the public shelf",
     "collection_id": "a key, whose value is an identity rather than content",
     "record_modified_here": "a boolean, and true and false are words any page carries",
+}
+
+#: The calls that publish a withheld column, because the sweep runs in library
+#: mode, and the columns each publishes: `location`, by `LibraryBookOut` (owner,
+#: Q32 of the onboarding design). Each column's marked value is struck from that
+#: call's response before the withheld sweep reads it, so every other withheld
+#: column, and the location on every other call, is still swept.
+PUBLISHED_IN_LIBRARY_MODE: dict[str, tuple[str, ...]] = {
+    "GET /api/public/books": ("location",),
+    "GET /api/public/books/{book_id}": ("location",),
 }
 
 #: Query strings applied to every call, rather than one per route.
@@ -157,7 +182,8 @@ UNMARKED_WITHHELD: dict[str, str] = {
 #:
 #: The SRU probe is here because the bare route answers `explain`, which carries
 #: no records at all: without it `/sru` is a 200 that proves nothing, which is
-#: what the first measurement of this sweep showed.
+#: what the first measurement of this sweep showed. The OAI-PMH probe is here for
+#: the same reason: the bare `/oai` is a `badVerb` carrying no record.
 #:
 #: **No probe carries either marker**, deliberately. A server that echoed the
 #: request back, which SRU diagnostics come close to doing, would put the string
@@ -167,6 +193,7 @@ PROBES: tuple[str, ...] = (
     "",
     f"q={SHARED_TERM}",
     f"operation=searchRetrieve&query={SHARED_TERM}",
+    "verb=ListRecords&metadataPrefix=oai_dc",
 )
 
 #: Every call this application answers with no member resolved, and why.
@@ -178,8 +205,16 @@ UNAUTHENTICATED: dict[str, str] = {
     "GET /api/healthz": "liveness, and it reads no table",
     "GET /api/public/books": "the published catalogue, gated by the publish switch",
     "GET /api/public/books/{book_id}": "one published record, 404 for every other reason",
+    "GET /api/public/books/{book_id}/availability": (
+        "on the shelf or on loan for one published record, gated by its own switch as well"
+    ),
     "GET /api/settings/features": "which features the sign in page may offer",
     "GET /api/settings/login-image": "the sign in background, chosen by an admin",
+    "GET /api/library/public": "the library's name and opening hours, in library mode alone",
+    "GET /api/library/legal/public": (
+        "the library's imprint, privacy notice, accessibility statement and address, in library mode alone"
+    ),
+    "GET /api/welcome": "the welcome screen's images and crops, in library mode alone",
     "GET /auth/config": "which auth mode this deployment runs, before a session exists",
     "POST /auth/login": "the route that creates a session",
     "POST /auth/logout": "discards a token, and a caller with none has nothing to prove",
@@ -190,10 +225,111 @@ UNAUTHENTICATED: dict[str, str] = {
     "POST /auth/reset/request": ("a member with no session asking an admin to approve a reset"),
     "POST /auth/reset/redeem": ("spending an approved code on a new password, which issues no session"),
     "POST /auth/verify/request": "sending a confirmation code to an address again",
+    "POST /api/stations/redeem": (
+        "a device spending the one time code an admin showed it, which is its only credential; "
+        "every refused code is one 403 and it answers no Book data"
+    ),
+    "POST /api/devices/ask": (
+        "a device asking an admin to join it, which has no credential yet; it answers a code and "
+        "a polling secret and no Book data"
+    ),
+    "POST /api/devices/poll": (
+        "a waiting device asking whether an admin joined it, by its polling secret; it answers a "
+        "kind or a 403 and never a token"
+    ),
+    "POST /api/visitor-devices/redeem": (
+        "a public computer spending the one time code an admin showed it, its only credential; "
+        "every refused code is one 403, and the token it answers names no account"
+    ),
+    # The catalogue in the building. No member is resolved because a joined
+    # Lectern names none; with no token each answers 401, and with one in a
+    # household 404. The rows are `Shelf.seen_by_the_public`, so a private Book is absent
+    # whoever asks, which `tests/routers/test_visit.py` asserts with a token.
+    "GET /api/visit/books": "the catalogue in the building, for a Lectern, a station or a member",
+    "GET /api/visit/books/{book_id}": "one record of it, 404 for every reason the public record gives one",
+    "GET /api/visit/pass": "a Lectern's own name and the end of its pass, 401 to every other caller",
+    "POST /api/patron/join": (
+        "a patron spending the invite the desk gave them, which is their only credential; every "
+        "refused code is one 403, it issues no session and answers no Book data"
+    ),
+    # A patron is not a member, so no member is resolved. Sign in is the one
+    # door without a token; the others resolve a live `patron_sessions` row
+    # through `signed_in_patron` and answer 401 without one. `PatronSession` is
+    # no `User`, so no `Shelf.seen_by` call can take one. The three card routes
+    # read Books only through `Loans.lent_to_patron`, rooted at
+    # `Shelf.lent_to_patron` and narrowed to the session's own patron, and
+    # answer a title, an author and loan dates: no shelf, no category, no
+    # other patron's loan. The Waiting list reads Books only through
+    # `lending.awaited_by`, rooted at `Shelf.held_for_patron` and narrowed the
+    # same way, and answers a title, an author, dates and the patron's own
+    # place as a number.
+    "POST /api/patron/sign-in": (
+        "a patron trading a username and password for a session token; every refusal is one "
+        "401 body or a 429, and it answers no Book data"
+    ),
+    "POST /api/patron/reset/request": (
+        "a patron with no session asking for a reset code by name or address; one 202 with no "
+        "body whatever matched, the lookup after the response, and no Book data"
+    ),
+    "POST /api/patron/reset": (
+        "spending a reset code on a new password, which issues no session; every refused code "
+        "is one 403 and it answers no Book data"
+    ),
+    "GET /api/patron/me": (
+        "the signed in patron's first name, password date and, where cards print it, their "
+        "registration's end, 401 without a session"
+    ),
+    "POST /api/patron/sign-out": "ending the caller's own patron session, 401 without one",
+    "POST /api/patron/password": (
+        "changing the signed in patron's own password, given the old one, 401 without a session"
+    ),
+    "GET /api/patron/loans": (
+        "the signed in patron's own loans, out and kept history, by title and dates alone, "
+        "401 without a session"
+    ),
+    "POST /api/patron/loans/{loan_id}/renew": (
+        "renewing one of the signed in patron's own open loans, 404 for any other loan, 401 without a session"
+    ),
+    "POST /api/patron/requests": (
+        "the signed in patron asking for a copy the public catalogue shows, 404 for any other "
+        "copy, answering the time it was filed, whether it queued and their own place, and "
+        "nothing of the copy, 401 without a session"
+    ),
+    "POST /api/patron/requests/withdraw": (
+        "withdrawing the signed in patron's own live request, with no body, 401 without a session"
+    ),
+    "GET /api/patron/fees": (
+        "the signed in patron's own fees, late loan estimates, receipts and refunds, titled through "
+        "`Shelf.charged_to_patron` narrowed to the session's patron, with no category, rule key "
+        "or person who charged, took or waived, 401 without a session"
+    ),
+    "GET /api/patron/holds": (
+        "the signed in patron's own waiting holds, by title, dates and their own place as a "
+        "number, 401 without a session"
+    ),
+    "DELETE /api/patron/holds/{hold_id}": (
+        "leaving one of the signed in patron's own queues, with no body, 404 for any other "
+        "hold, 401 without a session"
+    ),
+    "PUT /api/patron/holds/{hold_id}": (
+        "the signed in patron setting the two dates on one of their own waiting holds, 404 for "
+        "any other hold, answering their own Waiting list, 401 without a session"
+    ),
+    "PUT /api/patron/forgetting": (
+        "the signed in patron's own switch to forget their returned loans, 401 without a session"
+    ),
+    "POST /api/patron-validation/check": (
+        "a proxy asking whether a patron's card and password are valid, by its own secret; it "
+        "answers +VALID, +INVALID or a 401 and no Book data"
+    ),
     "POST /auth/verify": ("returning the confirmation code, which settles the account and issues no session"),
     "GET /covers/login_bg.{extension}": "the sign in background's bytes",
+    "GET /covers/welcome_{token}.webp": (
+        "one welcome image's bytes, while library mode is on and the screen lists it"
+    ),
     "GET /robots.txt": "what a crawler is told, which must answer either way",
-    "GET /sru": "the SRU base URL, gated by the same publish switch",
+    "GET /sru": "the SRU base URL, gated by the same publish switch and its own",
+    "GET /oai": "the OAI-PMH base URL, gated by the same publish switch and its own",
     # KOReader's progress sync. A device cannot hold a session, so it signs in
     # on every call with a sync password; every route but these two answers 401
     # to a caller without one. See `routers/kosync.py`.
@@ -203,12 +339,32 @@ UNAUTHENTICATED: dict[str, str] = {
         "a device pulling its member's own position, 401 without a password"
     ),
     "POST /kosync/users/create": "registration, which answers 402 to everybody",
+    "POST /api/lcp/copies/{book_id}/notify": (
+        "`lcpencrypt -notify`, which sends the LCP credential as basic auth and no session; "
+        "401 without it, it reaches public Books alone and answers the content id it linked"
+    ),
     "GET /kosync/healthcheck": "the protocol's liveness answer, reading no table",
     "DELETE /kosync/{rest:path}": "the protocol's own 404, so an unknown path is not the SPA",
     "GET /kosync/{rest:path}": "the same",
     "PATCH /kosync/{rest:path}": "the same",
     "POST /kosync/{rest:path}": "the same",
     "PUT /kosync/{rest:path}": "the same",
+    # The reader apps' OPDS feed. An app cannot hold a session, so it signs in with
+    # Basic and the member's sync password on every call; every route but the
+    # authentication document answers 401 without one, and 404 in a household.
+    # Every Book is `Shelf.seen_by` the member. See `routers/reader_apps.py`.
+    "GET /opds/auth": "the Authentication for OPDS document, naming the library and the scheme",
+    "GET /opds": "the feed's start, 401 without a sync password",
+    "GET /opds/": "the same, with the slash a member may type",
+    "GET /opds/loans": "the member's own loans, 401 without a sync password",
+    "GET /opds/lendable": "the files the member may borrow, 401 without a sync password",
+    "GET /opds/books/{book_id}/borrow": (
+        "a borrow by the member, as a reader app follows the link, 401 without a sync password"
+    ),
+    "POST /opds/books/{book_id}/borrow": "a borrow by the member, 401 without a sync password",
+    "GET /opds/download/{token}": "the member's own loan's file, 401 without a sync password",
+    "GET /opds/{rest:path}": "the feed's own 404, so an unknown path is not the SPA",
+    "POST /opds/{rest:path}": "the same",
     "DELETE /api/{rest:path}": "the API's own 404, so an unknown path is not the SPA",
     "GET /api/{rest:path}": "the same",
     "PATCH /api/{rest:path}": "the same",
@@ -234,6 +390,7 @@ CARRIES_BOOKS: frozenset[str] = frozenset(
         "GET /api/public/books",
         "GET /api/public/books/{book_id}",
         "GET /sru",
+        "GET /oai",
     }
 )
 
@@ -261,17 +418,19 @@ def _free_text_columns() -> list[str]:
       alone, asserted below rather than stated here;
     * a key, whose value is an identity rather than content.
     """
-    table = cast(Table, Book.__table__)
+    # A Book's columns span two tables since the description moved to its
+    # instance, so the constraints and the hints are read off both.
     constrained = {
         column.name
+        for table in (cast(Table, Book.__table__), cast(Table, Instance.__table__))
         for constraint in table.constraints
         if isinstance(constraint, CheckConstraint)
         for column in table.columns
         if re.search(rf"\b{re.escape(column.name)}\b", str(constraint.sqltext))
     }
-    hints = get_type_hints(Book)
+    hints = {**get_type_hints(Instance), **get_type_hints(Book)}
     names = []
-    for column in table.columns:
+    for column in BOOK_COLUMNS.values():
         if not isinstance(column.type, String | Text):
             continue
         if column.primary_key or column.foreign_keys or column.name in constrained:
@@ -303,8 +462,15 @@ def _withheld_strings() -> list[str]:
     return [WITHHELD_MARKER, *(sent for _, sent in WITHHELD_SENTINELS.values())]
 
 
+def _withheld_value(name: str) -> str:
+    """The marked value a withheld free text column of the public Book holds."""
+    limit = getattr(BOOK_COLUMNS[name].type, "length", None) or 200
+    return f"{WITHHELD_MARKER} {name}"[:limit]
+
+
 def _publish(db) -> None:
-    """Both switches on, so the catalogue answers rather than 404ing.
+    """Every publishing switch on, both protocols' and availability's included, so the
+    catalogue answers rather than 404ing.
 
     The sweep is worth nothing against a deployment publishing nothing: every
     catalogue route would answer 404 and the marker would be absent for a reason
@@ -313,6 +479,10 @@ def _publish(db) -> None:
     settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
     settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_ENABLED, "true")
     settings_store.set_value(db, SettingKey.PUBLIC_CATALOGUE_INDEXING_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.SRU_SERVER_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.OAI_PROVIDER_ENABLED, "true")
+    settings_store.set_value(db, SettingKey.OAI_ADMIN_EMAIL, "catalogue@library.example")
+    settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
 
 
 @pytest.fixture
@@ -331,7 +501,7 @@ def marked(db, admin, member):
     marked is on the module docstring, because that is the part a reader would
     otherwise assume.
     """
-    columns = cast(Table, Book.__table__).columns
+    columns = BOOK_COLUMNS
     private = Book(added_by_user_id=member["user"]["id"], is_private=True)
     for name in _free_text_columns():
         limit = getattr(columns[name].type, "length", None) or 200
@@ -353,8 +523,7 @@ def marked(db, admin, member):
         added_by_user_id=admin["user"]["id"],
     )
     for name in _withheld_columns():
-        limit = getattr(columns[name].type, "length", None) or 200
-        setattr(public, name, f"{WITHHELD_MARKER} {name}"[:limit])
+        setattr(public, name, _withheld_value(name))
     for name, (value, _) in WITHHELD_SENTINELS.items():
         setattr(public, name, value)
     db.add_all([private, public])
@@ -410,17 +579,20 @@ def _drive(client, call: str, probe: str, book_id: int):
     return client.request(method, url)
 
 
-def _seen(client, call: str, marked: dict, *markers: str) -> bool:
+def _seen(client, call: str, marked: dict, *markers: str, published: tuple[str, ...] = ()) -> bool:
     """Whether any of these markers came back from any probe of one call, for either Book id.
 
     Headers as well as the body: a marker reaching a `Location`, an `ETag` or a
-    filename is as sent as one in the payload.
+    filename is as sent as one in the payload. Each `published` string is struck
+    from both first, as a value the call may send.
     """
     for probe in PROBES:
         for book_id in (marked["private"], marked["public"]):
             response = _drive(client, call, probe, book_id)
-            headers = " ".join(f"{k}: {v}" for k, v in response.headers.items())
-            if any(marker in response.text or marker in headers for marker in markers):
+            sent = response.text + " " + " ".join(f"{k}: {v}" for k, v in response.headers.items())
+            for value in published:
+                sent = sent.replace(value, "")
+            if any(marker in sent for marker in markers):
                 return True
     return False
 
@@ -432,16 +604,18 @@ class TestNothingPrivateLeavesByARoute:
     def test_no_probe_returns_a_private_book(self, client, marked, call):
         assert not _seen(client, call, marked, MARKER), (
             f"{call} returned a private Book's data to a caller with no "
-            "session. A private Book never leaves this instance: it is absent "
-            "from the payload rather than redacted in it, because a stripped "
-            "row still says the Book is there and lets a stranger count them. "
-            "Rows for a reader this instance cannot name come from "
+            "session. A private Book never leaves this deployment: it is "
+            "absent from the payload rather than redacted in it, because a "
+            "stripped row still says the Book is there and lets a stranger "
+            "count them. "
+            "Rows for a reader this deployment cannot name come from "
             "`Shelf.seen_by_the_public(db).outbound_page(...)`."
         )
 
     @pytest.mark.parametrize("call", _calls())
     def test_no_probe_returns_what_the_public_record_withholds(self, client, marked, call):
-        assert not _seen(client, call, marked, *_withheld_strings()), (
+        published = tuple(_withheld_value(name) for name in PUBLISHED_IN_LIBRARY_MODE.get(call, ()))
+        assert not _seen(client, call, marked, *_withheld_strings(), published=published), (
             f"{call} returned a column of a public Book that its public record "
             "withholds, to a caller with no session. `WITHHELD` in "
             "`tests/schemas/test_public.py` says why each one stays in the "
@@ -471,6 +645,147 @@ class TestNothingPrivateLeavesByARoute:
             "surface a stranger reaches, so each needs a line here saying why "
             "it needs no session."
         )
+
+
+#: OAI-PMH stamps every response with the second it was written, so two
+#: snapshots differ by the clock alone. Removed before they are compared.
+_RESPONSE_DATE = re.compile(r"<responseDate>[^<]*</responseDate>")
+
+
+def _every_answer(client, marked: dict) -> dict[tuple[str, str, int], tuple[int, str]]:
+    """Status and body of every call, probe and Book id the sweep drives.
+
+    The limiters are cleared first, so a later snapshot is not a 429 where an
+    earlier one answered.
+    """
+    for limiter in list(vars(ratelimit).values()):
+        if isinstance(limiter, ratelimit.SlidingWindowLimiter):
+            limiter.reset()
+    answers = {}
+    for call in _calls():
+        for probe in PROBES:
+            for book_id in (marked["private"], marked["public"]):
+                response = _drive(client, call, probe, book_id)
+                answers[call, probe, book_id] = (response.status_code, _RESPONSE_DATE.sub("", response.text))
+    return answers
+
+
+def _lend(db, book_id: int, lender_id: int) -> None:
+    """An open loan on this Book, with a borrower and a due date to leak."""
+    due = datetime(2031, 5, 6)
+    db.add(Loan(book_id=book_id, loaned_to_name=MARKER, loaned_by_user_id=lender_id, due_at=due))
+    db.commit()
+
+
+class TestAPrivateLoanChangesNoPublicAnswer:
+    """A loan is not a row the marker sweep marks (see the module docstring), so
+    availability gets a sweep of its own: an open loan on a private Book must
+    change no answer any public call gives.
+
+    **The private Book is a copy of the public one** for the length of the
+    test, because that is the shape where a loan could leak: a title read as
+    available or out by counting a copy the public cannot see.
+    """
+
+    @pytest.mark.parametrize("public_copy_lent", [True, False], ids=["public copy out", "public copy in"])
+    def test_lending_the_private_copy_changes_nothing(
+        self, client, db, marked, admin, member, public_copy_lent
+    ):
+        """Both states of the public copy, because each hides one direction: with
+        it out the title already reads `on_loan`, so a private loan wrongly
+        counted cannot move it, and only the state with it in can show that."""
+        shared = db.get(Book, marked["public"]).instance
+        for book_id in marked.values():
+            db.get(Book, book_id).instance = shared
+        if public_copy_lent:
+            _lend(db, marked["public"], admin["user"]["id"])
+        db.commit()
+        before = _every_answer(client, marked)
+
+        _lend(db, marked["private"], member["user"]["id"])
+
+        after = _every_answer(client, marked)
+        changed = sorted(key for key, answer in after.items() if before[key] != answer)
+        assert changed == [], (
+            f"A private Book's loan changed these public answers: {changed}. A "
+            "stranger reading the difference learns the private copy exists and "
+            "is out. Ask only copies `Shelf.seen_by_the_public` returns."
+        )
+
+    def test_lending_the_public_copy_does_change_an_answer(self, client, db, marked, admin):
+        """The control: without it the test above passes on a driver that never
+        reaches the availability route at all."""
+        before = _every_answer(client, marked)
+        _lend(db, marked["public"], admin["user"]["id"])
+
+        changed = {key[0] for key, answer in _every_answer(client, marked).items() if before[key] != answer}
+        assert changed == {"GET /api/public/books/{book_id}/availability"}
+
+
+#: What a patron's every text column carries, so a body holding any of them is caught.
+PATRON_MARKER = "ZQPATRONQ"
+
+
+def _register_patron(db, card: str) -> Patron:
+    """A patron whose every text column carries `PATRON_MARKER`."""
+    patron = Patron(
+        card_number=f"{PATRON_MARKER}{card}",
+        surname=PATRON_MARKER,
+        given_names=PATRON_MARKER,
+        email=f"{PATRON_MARKER.lower()}@example.org",
+        phone=PATRON_MARKER,
+        street=PATRON_MARKER,
+        house_number=PATRON_MARKER,
+        postcode=PATRON_MARKER,
+        city=PATRON_MARKER,
+    )
+    db.add(patron)
+    db.commit()
+    return patron
+
+
+class TestAPatronIsNeverPublic:
+    """No patron field and no count in any answer given without a member.
+
+    Driven through every unauthenticated call `_every_answer` sweeps, with
+    the public Book on loan, because a loan is the one way a patron touches a
+    Book a stranger may read about.
+    """
+
+    def test_a_loan_to_a_patron_reads_exactly_as_a_loan_to_a_typed_name(self, client, db, marked, admin):
+        """Equal answers, so not the name, not the kind and not "on loan to" leaves."""
+        _lend(db, marked["public"], admin["user"]["id"])
+        typed = _every_answer(client, marked)
+
+        patron = _register_patron(db, "1")
+        loan = db.query(Loan).filter(Loan.book_id == marked["public"]).one()
+        loan.loaned_to_name = None
+        loan.loaned_to_patron_id = patron.id
+        db.commit()
+
+        assert _every_answer(client, marked) == typed
+
+    def test_no_answer_carries_a_patrons_details(self, client, db, marked, admin):
+        patron = _register_patron(db, "1")
+        db.add(
+            Loan(
+                book_id=marked["public"], loaned_to_patron_id=patron.id, loaned_by_user_id=admin["user"]["id"]
+            )
+        )
+        db.commit()
+
+        carrying = sorted(
+            key for key, (_, body) in _every_answer(client, marked).items() if PATRON_MARKER in body.upper()
+        )
+        assert carrying == []
+
+    def test_how_many_patrons_there_are_changes_no_answer(self, client, db, marked):
+        """The absence of a count, asserted as no answer moving when three arrive."""
+        before = _every_answer(client, marked)
+        for card in ("1", "2", "3"):
+            _register_patron(db, card)
+
+        assert _every_answer(client, marked) == before
 
 
 class TestTheSweepWouldNotice:
@@ -533,7 +848,7 @@ class TestTheMarkedColumns:
     def test_every_withheld_column_is_marked_or_says_why_not(self):
         """The marked, the sentinelled and the unmarked withheld columns are
         each column of `books` that `WITHHELD` names, once."""
-        on_books = {column.name for column in cast(Table, Book.__table__).columns if column.name in WITHHELD}
+        on_books = {name for name in BOOK_COLUMNS if name in WITHHELD}
         parts = [set(_withheld_columns()), set(WITHHELD_SENTINELS), set(UNMARKED_WITHHELD)]
         assert sorted(name for part in parts for name in part) == sorted(on_books)
 
@@ -543,17 +858,19 @@ class TestTheMarkedColumns:
         assert "location" in _withheld_columns()
 
     def test_the_closed_vocabularies_are_excluded_and_stay_excluded(self):
-        """The four enum backed columns.
+        """The six enum backed columns.
 
-        **Only one of the four has a CHECK constraint**, so a rule reading the
-        database alone lets three through, and a marker in `format` is stored
+        **Only one of the six has a CHECK constraint**, so a rule reading the
+        database alone lets five through, and a marker in `format` is stored
         without complaint and then fails `BookOut` validation on the owner's own
         read: the control below turns into a 500 rather than a finding.
         Measured, and it is why the mapped Python type is read as well as the
         table.
         """
         marked = set(_free_text_columns())
-        assert marked.isdisjoint({"format", "lending", "condition", "ownership"})
+        assert marked.isdisjoint(
+            {"format", "lending", "condition", "ownership", "withdrawal_reason", "acquisition"}
+        )
 
     def test_the_only_column_too_short_for_the_marker_is_the_currency(self):
         """**The complement, derived, rather than one membership.**
@@ -565,17 +882,20 @@ class TestTheMarkedColumns:
         free text column. Asserting one name would not have caught it; asserting
         the whole short set does.
         """
-        table = cast(Table, Book.__table__)
+        # Both markers a column holds, the private Book's and the public one's
+        # withheld: measured by one alone, the other could outgrow a column and
+        # leave the sweep with only the control still passing.
+        longest = max(len(MARKER), len(WITHHELD_MARKER))
         too_short = {
             column.name
-            for column in table.columns
+            for column in BOOK_COLUMNS.values()
             if isinstance(column.type, String | Text)
             and not column.primary_key
             and not column.foreign_keys
-            and (getattr(column.type, "length", None) or 10**6) < len(MARKER)
+            and (getattr(column.type, "length", None) or 10**6) < longest
         }
         assert too_short == {"purchase_currency"}, (
             f"{sorted(too_short)} are too short to hold the marker, so the "
-            "sweep cannot see a leak through them. Shorten MARKER, or say here "
+            "sweep cannot see a leak through them. Shorten the marker, or say here "
             "which column is being given up and why."
         )

@@ -180,37 +180,26 @@ const TREES = treesTheScriptLints();
  * `outputOfFailedRun` and `parseReport` already refuse by name, so this adds a
  * bound and no new failure path.
  *
- * 30s is two orders above one invocation. Measured on `builder`, four CPUs and
- * four workers, 2026-11-16: the slowest call kind is the run over both trees,
- * with or without denied rules, at 186 to 311ms alone and up to 404ms inside
- * the full suite; `--print-config` takes 34 to 103ms and the three runs
- * with flags 76 to 144ms. **The bound is a stated multiple of the worst of
- * them**, about 74 times 404ms. That node is looser than the CI job's pod, which has the
- * runner's two CPUs, so the figure is a floor for CI and the multiple is where
- * the margin is.
+ * **Vitest's own timeout cannot stand in for it.** The call is synchronous, so
+ * it holds the worker's event loop and the timer vitest would fail the arm on
+ * never runs: without this bound a hung oxlint is still a hung suite.
  *
- * **The loaded node is the case that decided it.** Pipeline 3071330051 failed
- * this arm at a 10s bound with "ETIMEDOUT" on a node whose after_script showed
- * 130s of CPU stall: the arm took 10.9s, so one call took most of that, about
- * 27 times the worst measured here, a stall rather than a wedge. 30s is nearly three times that
- * call and still reports a call that never returns. It is a bound and not a
- * retry: a retry would hide a real wedge, and a loaded node needs room, not a
- * second attempt. "Well under a second" is what stood here once and was not
- * true of one run in five, so no tighter figure is written beside this one.
+ * **A hang detector, never a speed check.** How fast oxlint runs is no property
+ * of this ratchet, so the bound sits far above any stall a starved node shows
+ * and far below the CI job's 25 minutes. Bounds of 10s and then 30s both went
+ * red on starved nodes with nothing hung; a call that takes 0.4s took past
+ * 10s on a pipeline whose node stalled the CPU for 130s, which sizes the bound
+ * at about twice that stall. Tightening it towards one call's cost buys only
+ * false reds.
  *
- * **The arm's budget is that plus 30s**, so that one wedged invocation is
- * reported by this bound rather than killed by vitest's default of 5s, and 30s
- * covers the rest of them (about 3s in all, measured) at many times their cost. Before this
- * the arm ran on that default with **no margin written down anywhere**, which
- * passed and was not something anybody chose. A second invocation wedging in
- * the same run is reported by the budget instead, which is a poorer message for
- * a state one wedge already explains.
+ * **The arm's budget is that plus 30s**, so that once a hung call is cut, the
+ * refusal it raises is reported rather than overtaken by the arm's timeout.
  */
-const LINTED = 30_000;
+const LINTED = 300_000;
 
 /**
- * The budget of the one arm that invokes oxlint, kept above `LINTED` so that the
- * bound reports a wedge rather than vitest killing the arm mid refusal. Derived
+ * The budget of each arm that invokes oxlint, kept above `LINTED` so that the
+ * bound reports a hang rather than vitest failing the arm mid refusal. Derived
  * there; no second figure lives here.
  */
 const BUDGET = LINTED + 30_000;
@@ -2027,7 +2016,7 @@ describe("a suppression the ratchet could not see", () => {
 const DIRECTIVES: Record<string, string> = {
   "src/pages/components/SearchBar.tsx":
     "exhaustive-deps. The debounce effect omits onSearch on purpose, because Home passes an inline callback and including it would restart the debounce on every render. LIVE since the react plugin was named. It also stands down every React compiler based rule in this component, enforced ones included: the backlog counts include what it hides, and WAIVED holds the rest.",
-  "src/pages/ScanPage/components/BarcodeScanner.tsx":
+  "src/pages/components/BarcodeScanner.tsx":
     "exhaustive-deps. The teardown effect omits the deps the rule wants, which would restart the camera. LIVE since the react plugin was named. It also stands down every React compiler based rule in this component, enforced ones included: the backlog counts include what it hides, and WAIVED holds the rest.",
   "src/lib/pdf.ts":
     "no-control-regex, and it is the SECOND site of a refusal the config documents. Stripping the control characters a PDF producer pads metadata with is the point of that function. Inert while the rule is off at top level.",
@@ -2053,7 +2042,7 @@ const DIRECTIVES: Record<string, string> = {
 const WAIVED: [string, string, string][] = [
   [
     "react-hooks(exhaustive-deps)",
-    "src/pages/ScanPage/components/BarcodeScanner.tsx",
+    "src/pages/components/BarcodeScanner.tsx",
     "React Hook useEffect has a missing dependency: 't'",
   ],
   [

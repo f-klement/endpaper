@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 
 import { getExportBooksUrl } from "../api/generated/endpoints/books/books";
+import { useCountPickups } from "../api/generated/endpoints/pickups/pickups";
 import { useGetFeatureFlags } from "../api/generated/endpoints/settings/settings";
 import {
   useGetMyAppearance,
@@ -135,6 +136,57 @@ export function usePublishedCatalogue(): boolean {
  */
 export function useLibraryMode(): boolean {
   return useFeatureFlagsState().flags?.library_mode ?? false;
+}
+
+/** How often the fetch inbox's counts are asked again, so a request filed elsewhere arrives. */
+export const PICKUP_POLL_MS = 60_000;
+
+/**
+ * How many copies wait on the desk: to fetch, to put back (pickup design,
+ * section 2) and the titles to fill (ticket 843), for the Desk entry's
+ * number. Null outside library mode, where there is no inbox and the route
+ * answers 404, and before the first answer.
+ * Polled, since nothing else tells this tab that a patron asked for a copy.
+ */
+export function useWaitingAtTheDesk(): number | null {
+  const libraryMode = useLibraryMode();
+  const counts = useCountPickups({
+    query: {
+      enabled: libraryMode,
+      retry: false,
+      refetchInterval: PICKUP_POLL_MS,
+    },
+  });
+  if (!libraryMode || counts.data === undefined) return null;
+  const { to_fetch, to_put_back, to_fill } = counts.data;
+  return to_fetch + to_put_back + to_fill;
+}
+
+/**
+ * Whether a signed out browser lands on the device doors rather than the bare
+ * login form: a library whose catalogue is not published.
+ *
+ * A household keeps the login form, and so does any install whose flags have
+ * not arrived or failed: both fall back to what every existing library had.
+ * A published library draws its catalogue in their place, and the login form
+ * at `/login` (`Landing` and `SignInHere` in `App.tsx`).
+ */
+export function useDeviceLandingOffered(): boolean {
+  // Composed from the two readers, so each flag keeps its fallback in one home.
+  // Both hooks run on every render: `&&` here would skip the second when the
+  // first is false and break the rules of hooks.
+  const libraryMode = useLibraryMode();
+  const published = usePublishedCatalogue();
+  return libraryMode && !published;
+}
+
+/**
+ * Whether a patron may hold an account here: the server's own predicate, the
+ * one every patron route gates on, so the desk offers no invite it would answer
+ * 404 to. Off under proxy auth (Q50), over plain HTTP and outside library mode.
+ */
+export function usePatronAccountsOffered(): boolean {
+  return useFeatureFlagsState().flags?.patron_accounts_offered ?? false;
 }
 
 /**

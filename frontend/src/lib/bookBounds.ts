@@ -18,9 +18,10 @@
  *
  * The kept-whole sides differ, because the two tables answer for different
  * fields: `google_books_id` is not something `BookCreate` takes, and
- * `location` and `purchase_source` are not catalogue scalars at all. Both are
- * kept whole for the reason the others are, that a cut value is a different
- * value: a shelf or a shop name cut short names one nobody has.
+ * `location`, `purchase_source` and `record_typed_catalogue` are not catalogue
+ * scalars at all. Each is kept whole for the reason the others are, that a cut
+ * value is a different value: a shelf, a shop or a catalogue key cut short
+ * names one nobody has.
  *
  * **The numbers are not column widths.** They are the bounds the request bodies
  * already carry, and a value outside them is a row a member cannot afterwards
@@ -41,6 +42,7 @@ export const TEXT_CEILINGS = {
   location: 120,
   publisher: 255,
   purchase_source: 120,
+  record_typed_catalogue: 32,
   series_name: 255,
   subtitle: 500,
   title: 500,
@@ -80,6 +82,7 @@ export const KEPT_WHOLE: ReadonlySet<BoundedText> = new Set<BoundedText>([
   "language",
   "location",
   "purchase_source",
+  "record_typed_catalogue",
 ]);
 
 /**

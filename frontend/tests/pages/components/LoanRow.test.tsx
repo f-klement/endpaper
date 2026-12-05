@@ -3,8 +3,16 @@
 import { screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { Locale } from "../../../src/api/generated/model";
+import { hourMinute } from "../../../src/lib/date";
 import LoanRow from "../../../src/pages/components/LoanRow";
-import { endOfDay, makeBook, makeLoan, resetIds } from "../../factories";
+import {
+  endOfDay,
+  makeBook,
+  makeLoan,
+  makeUser,
+  resetIds,
+} from "../../factories";
 import { renderLocalised } from "../../utils";
 
 function row(overrides = {}) {
@@ -52,6 +60,27 @@ describe("LoanRow", () => {
     row();
     expect(screen.getByText("Piranesi")).toBeInTheDocument();
     expect(screen.getByText(/borrower/)).toBeInTheDocument();
+  });
+
+  it("says a registered patron has the book, and never which one", () => {
+    row({ loaned_to: null, loaned_to_user_id: null, to_patron: true });
+
+    expect(
+      screen.getByText("Loaned to a registered patron by lender"),
+    ).toBeInTheDocument();
+  });
+
+  it("names the patron and the card where the server sent them", () => {
+    row({
+      loaned_to: null,
+      loaned_to_user_id: null,
+      to_patron: true,
+      patron: { surname: "Ode", given_names: "Kim", card_number: "K-41" },
+    });
+
+    expect(
+      screen.getByText("Loaned to Kim Ode, card K-41, by lender"),
+    ).toBeInTheDocument();
   });
 
   it("names the author under the title", () => {
@@ -271,5 +300,56 @@ describe("how far past its deadline a loan is", () => {
     row({ is_overdue: true, days_overdue: 0, due_at: null });
 
     expect(screen.getByText("Overdue")).toBeInTheDocument();
+  });
+});
+
+describe("LoanRow's loan limit trace", () => {
+  it("names the trace's own admin, not the lender", () => {
+    row({ past_limit_by: makeUser({ username: "approver" }) });
+
+    expect(
+      screen.getByText("Lent past the loan limit by approver"),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing where the server sent no trace", () => {
+    row();
+
+    expect(screen.queryByText(/loan limit/)).toBeNull();
+  });
+});
+
+describe("a reading room loan", () => {
+  const CLOSING = "2026-08-19T16:00:00Z";
+
+  it("wears the Reading room pill", () => {
+    row({ in_building: true, due_at: CLOSING });
+
+    expect(screen.getByText("Reading room")).toBeInTheDocument();
+  });
+
+  it("keeps the pill once the copy is back", () => {
+    row({
+      in_building: true,
+      due_at: CLOSING,
+      returned_at: "2026-08-19T15:00:00Z",
+    });
+
+    expect(screen.getByText("Reading room")).toBeInTheDocument();
+  });
+
+  it("puts no pill on any other loan", () => {
+    row({ in_building: false, due_at: CLOSING });
+
+    expect(screen.queryByText("Reading room")).not.toBeInTheDocument();
+  });
+
+  it("gives the hour it is back by, not the date", () => {
+    row({ in_building: true, is_overdue: false, due_at: CLOSING });
+
+    expect(
+      screen.getByText(`Back by ${hourMinute(CLOSING, Locale.en)}`),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^Due /)).not.toBeInTheDocument();
   });
 });

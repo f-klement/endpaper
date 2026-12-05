@@ -1,0 +1,224 @@
+/**
+ * Data for the circulation desk: the three scan actions, the read of a held
+ * card, and the payment panel that read opens.
+ *
+ * The answer is held here rather than read from a query, because a desk action
+ * is a write that answers with the copies it touched, and the screen shows the
+ * last answer until the next scan.
+ */
+
+import { useRef, useState } from "react";
+
+import { useQueryClient } from "@tanstack/react-query";
+
+import {
+  getGetPatronFeesQueryKey,
+  useGetPatronFees,
+  useTakePayment,
+} from "../../api/generated/endpoints/fees/fees";
+import { getReadCashUpQueryKey } from "../../api/generated/endpoints/statistics/statistics";
+import {
+  useDeskCard,
+  useDeskCheckout,
+  useDeskRenew,
+  useDeskReturn,
+} from "../../api/generated/endpoints/loans/loans";
+import type {
+  DeskCardOut,
+  DeskCheckoutIn,
+  DeskResultOut,
+  PatronFeesOut,
+  PaymentMethod,
+} from "../../api/generated/model";
+import { useInvalidate } from "../../api/invalidate";
+import type { DeskMode } from "./types";
+
+/** A scanned or typed code, or the copy picked from a list a scan returned. */
+export type DeskTarget = { scanned: string } | { book_id: number };
+
+export interface DeskRequest {
+  mode: DeskMode;
+  target: DeskTarget;
+  /** The patron's card, read for a check out alone. */
+  cardNumber: string;
+  acknowledgeNotLendable?: boolean;
+  /** Sent after a 409 `fees_due`: its own flag, as the server keeps it. */
+  acknowledgeFeesDue?: boolean;
+  /** An admin's acknowledgement of the patron's loan limit; a member's is refused. */
+  acknowledgeLimit?: boolean;
+}
+
+export interface UseDeskResult {
+  act: (request: DeskRequest) => void;
+  /** The last answer, until the next action. */
+  result: DeskResultOut | null;
+  /** The last request, kept so a refusal can be sent again acknowledged. */
+  last: DeskRequest | null;
+  error: unknown;
+  isPending: boolean;
+}
+
+export function useDesk(): UseDeskResult {
+  const invalidate = useInvalidate();
+  const [result, setResult] = useState<DeskResultOut | null>(null);
+  const [last, setLast] = useState<DeskRequest | null>(null);
+  const handlers = {
+    mutation: {
+      onSuccess: (answer: DeskResultOut) => {
+        setResult(answer);
+        // A request files no loan but joins the approval queue, which
+        // `loans()` covers.
+        if (answer.outcome !== "choose") invalidate.loans();
+      },
+    },
+  };
+  const returning = useDeskReturn(handlers);
+  const renewing = useDeskRenew(handlers);
+  const lending = useDeskCheckout(handlers);
+  const mutations = [returning, renewing, lending];
+
+  function act(request: DeskRequest) {
+    setLast(request);
+    setResult(null);
+    for (const mutation of mutations) mutation.reset();
+    if (request.mode === "return") returning.mutate({ data: request.target });
+    else if (request.mode === "renew")
+      renewing.mutate({ data: request.target });
+    else lending.mutate({ data: checkoutBody(request) });
+  }
+
+  return {
+    act,
+    result,
+    last,
+    error: mutations.find((mutation) => mutation.error)?.error ?? null,
+    isPending: mutations.some((mutation) => mutation.isPending),
+  };
+}
+
+/** A check out's body: the copy, the card, and each acknowledgement, off unless given. */
+function checkoutBody(request: DeskRequest): DeskCheckoutIn {
+  return {
+    ...request.target,
+    card_number: request.cardNumber,
+    acknowledge_not_lendable: request.acknowledgeNotLendable ?? false,
+    acknowledge_fees_due: request.acknowledgeFeesDue ?? false,
+    acknowledge_limit: request.acknowledgeLimit ?? false,
+  };
+}
+
+export interface UseCardReadResult {
+  /** Ask the server about this card: whose it is, as an id, and whether fees are due. */
+  read: (card: string) => void;
+  /** The answer for this card, or null where the last answer was another card's. */
+  answerFor: (card: string) => DeskCardOut | null;
+}
+
+/**
+ * The fees due mark's read of a held card. **The answer is kept with the card
+ * it answered**, so a card dropped by the idle timer, typed over or replaced
+ * shows no mark from the previous patron, without every path that lets go of
+ * a card having to clear it. A refusal (an unknown or replaced card) shows
+ * nothing here: the checkout that follows words it.
+ */
+export function useCardRead(): UseCardReadResult {
+  const reading = useDeskCard();
+  const [answer, setAnswer] = useState<{
+    card: string;
+    out: DeskCardOut;
+  } | null>(null);
+  return {
+    read: (card) =>
+      reading.mutate(
+        { data: { card_number: card } },
+        { onSuccess: (out) => setAnswer({ card, out }) },
+      ),
+    answerFor: (card) =>
+      answer !== null && answer.card === card ? answer.out : null,
+  };
+}
+
+/** One patron's bill, for the desk's payment panel. */
+export function useDeskBill(patronId: number): {
+  bill: PatronFeesOut | undefined;
+  isLoading: boolean;
+  error: unknown;
+} {
+  const query = useGetPatronFees(patronId);
+  return { bill: query.data, isLoading: query.isLoading, error: query.error };
+}
+
+export interface UseDeskPaymentResult {
+  /** Send the payment; a second call while one is in flight sends nothing. */
+  pay: (totalMinor: number, method: PaymentMethod) => void;
+  isPaying: boolean;
+  error: unknown;
+}
+
+/**
+ * One payment from the desk's panel. **The `request_key` is made once, when
+ * the panel mounts**, and every send reuses it, so a double click or a retry
+ * after a lost answer is one receipt: the server answers a key it has seen
+ * with that receipt. The in flight guard is a ref, since a mutation's pending
+ * state reaches React a tick late. `onPaid` sits on the hook rather than on
+ * `mutate`, so it runs even when the panel was closed while the money was in
+ * flight.
+ */
+export function useDeskPayment(
+  patronId: number,
+  onPaid: () => void,
+): UseDeskPaymentResult {
+  const [requestKey] = useState(newRequestKey);
+  const sending = useRef(false);
+  const queryClient = useQueryClient();
+  const payment = useTakePayment({
+    mutation: {
+      onSuccess: () => {
+        void queryClient.invalidateQueries({
+          queryKey: getGetPatronFeesQueryKey(patronId),
+        });
+        // A receipt moves the cash up.
+        void queryClient.invalidateQueries({
+          queryKey: getReadCashUpQueryKey(),
+        });
+        onPaid();
+      },
+      onError: () => {
+        sending.current = false;
+      },
+    },
+  });
+  return {
+    pay: (totalMinor, method) => {
+      if (sending.current) return;
+      sending.current = true;
+      payment.mutate({
+        patronId,
+        data: { total_minor: totalMinor, method, request_key: requestKey },
+      });
+    },
+    isPaying: payment.isPending,
+    error: payment.error,
+  };
+}
+
+/**
+ * A fresh UUID, version 4. From `getRandomValues` rather than `randomUUID`,
+ * which a browser offers on HTTPS alone, and a desk may be plain HTTP on the
+ * library's own network.
+ */
+function newRequestKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0"));
+  return [
+    [0, 4],
+    [4, 6],
+    [6, 8],
+    [8, 10],
+    [10, 16],
+  ]
+    .map(([from, to]) => hex.slice(from, to).join(""))
+    .join("-");
+}

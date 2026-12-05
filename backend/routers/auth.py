@@ -15,6 +15,8 @@ from fastapi import (
 from sqlalchemy.orm import Session
 
 import accounts
+import logs
+import mail_text
 import mailer
 import settings_store
 from auth import (
@@ -22,8 +24,10 @@ from auth import (
     create_access_token,
     create_cover_token,
     hash_password,
+    request_is_https,
     require_admin,
     set_cover_cookie,
+    station_route,
     verify_password,
 )
 from auth_backends import authenticate, local_signup_allowed
@@ -127,14 +131,16 @@ def register(
 
     if must_confirm:
         code = accounts.start_verification(db, user)
-        _post_the_code(background, accounts.verification_mail(db, user, code))
+        post_mail(background, accounts.verification_mail(db, user, code))
         # **No token, and no cover cookie either.** An account that may do
         # nothing gets nothing that could act as it, and a cookie is a second
         # copy of a session living outside localStorage.
         return RegistrationOut(verification_required=True)
 
     token = create_access_token(db, user.id, user.username)
-    set_cover_cookie(response, create_cover_token(db, user.id, user.username), secure=_is_https(request))
+    set_cover_cookie(
+        response, create_cover_token(db, user.id, user.username), secure=request_is_https(request)
+    )
     return RegistrationOut(
         verification_required=False,
         token=Token(access_token=token, user=UserOut.model_validate(user)),
@@ -169,9 +175,9 @@ def _admission(db: Session, payload: UserCreate) -> tuple[bool, bool]:
     return is_first, must_confirm
 
 
-def _post_the_code(
+def post_mail(
     background: BackgroundTasks,
-    parts: tuple[mailer.MailConfig, str, str] | None,
+    parts: tuple[mailer.MailConfig, mail_text.Said, mail_text.Said] | None,
 ) -> None:
     """Hand a confirmation mail to the background, if there is one to send.
 
@@ -191,7 +197,7 @@ def _post_the_code(
     background.add_task(_send_quietly, config, subject, body)
 
 
-def _send_quietly(config: mailer.MailConfig, subject: str, body: str) -> None:
+def _send_quietly(config: mailer.MailConfig, subject: mail_text.Said, body: mail_text.Said) -> None:
     """Send, and let a failure be a log line rather than an unhandled task."""
     try:
         mailer.send(config, subject, body)
@@ -229,7 +235,10 @@ def login(payload: LoginRequest, request: Request, response: Response, db: DbSes
     user = authenticate(db, payload.username, payload.password)
     if user is None:
         # One message for both cases, deliberately: distinguishing "no such
-        # user" from "wrong password" lets an attacker enumerate accounts.
+        # user" from "wrong password" lets an attacker enumerate accounts. The log
+        # says neither, and never the name tried, which is often a password typed
+        # into the wrong box.
+        logger.info("Sign in refused", extra=logs.event("sign_in.refused", reason="credentials"))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -244,15 +253,22 @@ def login(payload: LoginRequest, request: Request, response: Response, db: DbSes
     # `_user_from_token` asks, so a token cannot outlive the refusal.
     refusal = accounts.sign_in_refusal(db, user)
     if refusal is not None:
+        logger.info(
+            "Sign in refused", extra=logs.event("sign_in.refused", reason="account", member_id=user.id)
+        )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
 
     login_limiter.reset(key)
+    logs.bind_member(user.id)
+    logger.info("Signed in", extra=logs.event("sign_in.succeeded", member_id=user.id, mode=auth_mode().value))
     token = create_access_token(db, user.id, user.username)
     # Also as a cookie, scoped to /covers alone, because an <img> tag cannot
     # send the Authorization header this token normally travels in. See
     # auth.COVER_COOKIE_NAME for why that is safe on that route and nowhere
     # else.
-    set_cover_cookie(response, create_cover_token(db, user.id, user.username), secure=_is_https(request))
+    set_cover_cookie(
+        response, create_cover_token(db, user.id, user.username), secure=request_is_https(request)
+    )
     return Token(
         access_token=token,
         user=UserOut.model_validate(user),
@@ -379,7 +395,7 @@ def request_verification(
     user = db.query(User).filter(User.username == payload.username).first()
     if user is not None and accounts.verification_blocks(db, user):
         code = accounts.start_verification(db, user)
-        _post_the_code(background, accounts.verification_mail(db, user, code))
+        post_mail(background, accounts.verification_mail(db, user, code))
     else:
         accounts.spend_a_comparison(payload.username)
     return Response(status_code=status.HTTP_202_ACCEPTED)
@@ -472,7 +488,7 @@ def switch_account(
     set_cover_cookie(
         response,
         create_cover_token(db, target.id, target.username),
-        secure=_is_https(request),
+        secure=request_is_https(request),
     )
     return Token(access_token=token, user=UserOut.model_validate(target))
 
@@ -495,16 +511,7 @@ def logout(response: Response) -> Response:
     return response
 
 
-def _is_https(request: Request) -> bool:
-    """Whether the browser's connection was secure, not ours to the proxy.
-
-    A Secure cookie is silently dropped over plain HTTP, so a LAN deployment
-    without a certificate would lose its covers with nothing to explain why.
-    The forwarded header is what carries the browser's side of it.
-    """
-    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "") == "https"
-
-
 @router.get("/me", response_model=UserOut)
+@station_route
 def me(current_user: CurrentUser) -> User:
     return current_user

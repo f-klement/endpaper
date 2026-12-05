@@ -1,8 +1,23 @@
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { createContext, useContext, type ReactNode } from "react";
+import { Link, useLocation } from "react-router-dom";
 
+import { useLibraryMode } from "../../../app/hooks";
 import { Icon } from "../../../components";
 import { useTranslation } from "../../../i18n";
+import { DEVICE_PATH, signInFrom } from "../../../lib/signInDoor";
+import { LegalFooter } from "../../components";
+
+/**
+ * Whether the pages beneath are drawn for a browser with no session. Set by the
+ * shell's signed out routes alone: the same pages are mounted for a member, who
+ * has no device to set up and no `/device` route to reach.
+ */
+const SignedOutReader = createContext(false);
+
+/** Marks the public pages beneath it as read by a browser with no session. */
+export function SignedOutCatalogue({ children }: { children: ReactNode }) {
+  return <SignedOutReader value>{children}</SignedOutReader>;
+}
 
 interface PublicShellProps {
   children: ReactNode;
@@ -17,8 +32,12 @@ interface PublicShellProps {
  * an account.
  *
  * Three things and no more. A `<header>` carrying the catalogue's name as a
- * link home, a `<main>` for the content, and a way to sign in. Anything else
- * would be a second application drawn beside the first.
+ * link home, a `<main>` for the content, and a way to sign in, which carries
+ * the page the reader was on so a sign in returns to it. Anything else would be
+ * a second application drawn beside the first. The exception is a footer
+ * drawn only for a browser with no session on a library: the library's
+ * address and legal pages (ticket 872), and an offer to set this device up,
+ * since `/device` opens the doors.
  *
  * The skip link is the one piece of chrome a public catalogue needs more than
  * the signed in app does: a reader arriving from a search result lands on a
@@ -28,6 +47,8 @@ interface PublicShellProps {
  */
 export default function PublicShell({ children }: PublicShellProps) {
   const { t } = useTranslation();
+  const { pathname, search } = useLocation();
+  const signedOut = useContext(SignedOutReader);
 
   return (
     <>
@@ -55,6 +76,7 @@ export default function PublicShell({ children }: PublicShellProps) {
           </Link>
           <Link
             to="/login"
+            state={signInFrom(pathname + search)}
             className="ml-auto text-sm font-medium text-accent-700 dark:text-accent-300"
           >
             {t("public.signIn")}
@@ -67,6 +89,27 @@ export default function PublicShell({ children }: PublicShellProps) {
       <main id="public-catalogue-main" tabIndex={-1}>
         {children}
       </main>
+      {signedOut && <SignedOutFooter />}
     </>
+  );
+}
+
+/**
+ * The library's address and legal pages, and "Set up this device". A
+ * household has neither: it publishes no legal pages and has no doors to open.
+ */
+function SignedOutFooter() {
+  const { t } = useTranslation();
+  if (!useLibraryMode()) return null;
+  return (
+    <footer className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-3 text-sm">
+      <LegalFooter />
+      <Link
+        to={DEVICE_PATH}
+        className="block font-medium text-accent-700 dark:text-accent-300"
+      >
+        {t("public.setUpDevice")}
+      </Link>
+    </footer>
   );
 }

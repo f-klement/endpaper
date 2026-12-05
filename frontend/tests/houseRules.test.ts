@@ -390,44 +390,123 @@ const FILE_READERS = [
   "lib/sqlite.ts",
   "lib/stores.ts",
   "lib/takeout.ts",
+  "lib/textRecognition.ts",
+  "lib/textRecognition.worker.ts",
+  "lib/welcomeImage.ts",
   "lib/zip.ts",
 ];
 
 /**
- * The one network call a reader may make, written as the expression rather than
- * as a file on an exemption list.
+ * The network requests a reader may make, each written as the expression rather
+ * than as a file on an exemption list.
  *
- * `sqlite.ts` fetches the WebAssembly asset Vite emitted, by the URL Vite
- * emitted, with no body: it carries nothing out and there is nowhere for a
- * member's database to go. Exempting the file would have exempted a second
- * `fetch` in it as well, which is the one this rule would need to catch.
+ * Each is of an asset Vite emitted, by the URL Vite emitted, with no body:
+ * `sqlite.ts` fetches its WebAssembly, and the text recogniser's worker loads
+ * its engine's script with `importScripts`, fetches its model, and hands the
+ * engine the URL of its WebAssembly through `locateFile`, which the engine
+ * fetches itself. None carries anything out. Exempting a file would have
+ * exempted a second `fetch` in it as well, which is the one this rule would
+ * need to catch.
+ *
+ * `urlImport` is where the binding has to come from, asserted beside the
+ * exemption. The exemption strips an expression, and an expression names a
+ * binding rather than a value: a local `const wasmUrl = "https://…" +
+ * btoa(theDatabase)` would make an exfiltrating GET exempt by name. This pins
+ * the binding to the build asset Vite emitted, which is the fact that makes the
+ * request carry nothing.
  */
-const ENGINE_FETCH = /fetch\(wasmUrl\)/g;
-const ENGINE_READER = "lib/sqlite.ts";
+const ENGINE_ASSETS: readonly {
+  reader: string;
+  binding: string;
+  urlImport: string;
+  /** The one expression that uses the binding, stripped by the exemption. */
+  use: string;
+}[] = [
+  {
+    reader: "lib/sqlite.ts",
+    binding: "wasmUrl",
+    urlImport: 'import wasmUrl from "sql.js/dist/sql-wasm-browser.wasm?url"',
+    use: "fetch(wasmUrl)",
+  },
+  {
+    reader: "lib/textRecognition.worker.ts",
+    binding: "coreUrl",
+    urlImport:
+      'import coreUrl from "tesseract.js-core/tesseract-core-simd-lstm.js?url"',
+    use: "scope.importScripts(coreUrl)",
+  },
+  {
+    reader: "lib/textRecognition.worker.ts",
+    binding: "wasmUrl",
+    urlImport:
+      'import wasmUrl from "tesseract.js-core/tesseract-core-simd-lstm.wasm?url"',
+    use: "locateFile: () => wasmUrl }",
+  },
+  {
+    reader: "lib/textRecognition.worker.ts",
+    binding: "modelUrl",
+    urlImport:
+      'import modelUrl from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url"',
+    use: "fetch(modelUrl)",
+  },
+];
 
 /**
- * Where `wasmUrl` has to come from, asserted beside the exemption.
+ * What one engine's source does with an exempt binding: how often it makes the
+ * exempt use, whether the binding comes from the pinned import, and how often
+ * the binding is named. An exemption for an expression that no longer exists
+ * is an exemption waiting to cover something else; this is the half that
+ * notices.
  *
- * The exemption strips an expression, and an expression names a binding rather
- * than a value: a local `const wasmUrl = "https://…" + btoa(theDatabase)` would
- * make an exfiltrating GET exempt by name. This pins the binding to the build
- * asset Vite emitted, which is the fact that makes the call carry nothing.
+ * **The count of names, not a list of the ways a name can be rebound.** The
+ * import existing is not the same as the name at the use being it, and the
+ * first attempt at this refused `const`, `let` and `var`, which is three arms
+ * of an open set: a destructured `const { wasmUrl } = …` and a parameter named
+ * `wasmUrl` both slip past and both shadow the import. There are two
+ * occurrences of each binding, the import and the use, so a third of any
+ * spelling is what this reports.
  */
-const ENGINE_URL_IMPORT =
-  'import wasmUrl from "sql.js/dist/sql-wasm-browser.wasm?url"';
+function exemptUseOf({
+  reader,
+  binding,
+  urlImport,
+  use,
+}: (typeof ENGINE_ASSETS)[number]) {
+  const engine = entries().find(([path]) => path.endsWith(reader));
+  if (engine === undefined) return null;
+  const code = withoutProse(engine[1], langOf(engine[0]));
+  return {
+    uses: code.split(use).length - 1,
+    importsTheAsset: code.includes(urlImport),
+    names: code.match(new RegExp(`\\b${binding}\\b`, "g"))?.length ?? 0,
+  };
+}
+
+/** One exempt use, from the pinned import, and the name used nowhere else. */
+const MADE_ONCE = { uses: 1, importsTheAsset: true, names: 2 };
+
+/** `code` with the exempt uses of the engine at `path`, if it is one, taken out. */
+function withoutEngineRequests(path: string, code: string): string {
+  return ENGINE_ASSETS.filter((one) => path.endsWith(one.reader)).reduce(
+    (left, one) => left.split(one.use).join(""),
+    code,
+  );
+}
 
 /**
  * The ways out this can see, which are fewer than the ways out there are.
  *
- * Six names and one import shape: a reader that calls `fetch`, builds an
- * `XMLHttpRequest`, opens a `WebSocket`, beacons, packs a `FormData`, or imports
- * the generated client. That is every way anything under `lib/` sends **data
- * out** today, so the rule holds. It is not why the published claim holds.
+ * Eight names and one import shape: a reader that calls `fetch`, builds an
+ * `XMLHttpRequest`, opens a `WebSocket`, beacons, packs a `FormData`, opens an
+ * `RTCPeerConnection` (WebRTC is not bound by `connect-src`), loads a script
+ * into a worker with `importScripts`, or imports the generated client.
+ * That is every way anything under `lib/` sends **data out** today, so the rule
+ * holds. It is not why the published claim holds.
  *
  * Both halves of that sentence are load bearing. Requests that carry nothing out
  * are made here and match no arm: `lib/fileReaders.ts` loads five modules with
- * `import()`, at eight sites, and `lib/sqlite.ts` fetches the wasm engine, which
- * is exempted below by its expression. And the scope is `lib/` rather than the
+ * `import()`, at eight sites; and the engine requests in `ENGINE_ASSETS` match
+ * one, and are exempted by their expressions. And the scope is `lib/` rather than the
  * tree, because `api/mutator.ts` navigates on a lost session.
  *
  * **The exclusion is a request that spells none of them, and that set is open.**
@@ -454,6 +533,10 @@ const ENGINE_URL_IMPORT =
  * the second line, and what it is good for is the accident: a reader that grows
  * a request, in the one directory where a member's own bytes are the only bytes
  * there are.
+ *
+ * **A camera frame is held by this rule only together with `ENCODES_PIXELS`.**
+ * The frame is reachable outside `lib/` and no server route refuses a picture,
+ * so this rule covers the frame only because that one keeps its encoding here.
  */
 // **The import arm excludes the generated model, and that is a widening this
 // rule pays for on purpose.** It used to refuse any import from `api/`, which
@@ -470,7 +553,7 @@ const ENGINE_URL_IMPORT =
 // the client is guarded twice and the types are guarded by neither, which is
 // the right way round.
 const REACHES_THE_NETWORK =
-  /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon|FormData|navigator\.send)\b|from "[^"]*\/api\/(?!generated\/model")/;
+  /\b(fetch|XMLHttpRequest|WebSocket|sendBeacon|FormData|navigator\.send|RTCPeerConnection|importScripts)\b|from "[^"]*\/api\/(?!generated\/model")/;
 
 /** What a cell of such a table may be. See `asRow`, which is why it is named. */
 type Cell = string | number | boolean | readonly string[];
@@ -2123,9 +2206,7 @@ describe("a member's book file cannot leave the browser", () => {
       .filter(([path]) => path.startsWith("lib/") && !path.endsWith(".d.ts"))
       .filter(([path, source]) => {
         const code = withoutProse(source, langOf(path));
-        return REACHES_THE_NETWORK.test(
-          path.endsWith(ENGINE_READER) ? code.replace(ENGINE_FETCH, "") : code,
-        );
+        return REACHES_THE_NETWORK.test(withoutEngineRequests(path, code));
       })
       .map(([path]) => path);
 
@@ -2140,22 +2221,18 @@ describe("a member's book file cannot leave the browser", () => {
     expect(fileReaders()).toEqual(FILE_READERS);
   });
 
-  it("makes the one exempt call, so the exemption is not silently unused", () => {
-    // An exemption for an expression that no longer exists is an exemption
-    // waiting to cover something else. This is the half that notices.
-    const engine = entries().find(([path]) => path.endsWith(ENGINE_READER));
-    expect(engine).toBeDefined();
-    const code = withoutProse(engine![1], langOf(engine![0]));
-    expect(code.match(ENGINE_FETCH)).toHaveLength(1);
-    expect(code).toContain(ENGINE_URL_IMPORT);
-    // **The count, not a list of the ways a name can be rebound.** The import
-    // existing is not the same as the name at the fetch site being it, and the
-    // first attempt at this refused `const`, `let` and `var`, which is three
-    // arms of an open set: a destructured `const { wasmUrl } = …` and a
-    // parameter named `wasmUrl` both slip past and both shadow the import.
-    // There are two occurrences today, the import and the fetch, so a third of
-    // any spelling is what this refuses.
-    expect(code.match(/\bwasmUrl\b/g)).toHaveLength(2);
+  it("makes each exempt request once, so no exemption is silently unused", () => {
+    const made = Object.fromEntries(
+      ENGINE_ASSETS.map((one) => [
+        `${one.reader} ${one.use}`,
+        exemptUseOf(one),
+      ]),
+    );
+    expect(made).toEqual(
+      Object.fromEntries(
+        ENGINE_ASSETS.map((one) => [`${one.reader} ${one.use}`, MADE_ONCE]),
+      ),
+    );
   });
 
   it("keeps the picked file out of the value a request is built from", () => {
@@ -2414,6 +2491,11 @@ describe("a member's book file cannot leave the browser", () => {
     expect(sorted.filter((name) => !CARRIES_A_BOOK.test(name))).toEqual([
       // What a decoder reports about a file, and how it is named. No bytes.
       "FileFailure",
+      // The stocktake's "file these here", a verb: the slot that moves copies
+      // to a shelf, its props and its type. Copy ids and a location, no bytes.
+      "FileHere",
+      "FileHereProps",
+      "FileHereSlot",
       "FileIdentifier",
       "FileMetadata",
       "FileNaming",
@@ -2458,6 +2540,113 @@ describe("a member's book file cannot leave the browser", () => {
     );
 
     expect(dead).toEqual([]);
+  });
+});
+
+/**
+ * The ways a picture becomes bytes a request could carry: a canvas encoded or
+ * read back, a frame grabbed, decoded or recorded.
+ *
+ * **It is an enumeration, and that is its bound.** WebGL's `readPixels` and a
+ * `WebCodecs` encoder are in it; a pixel read some other way is not, and a new
+ * one is a new arm. What it is for is the ordinary case: a page that draws the
+ * camera onto a canvas and encodes it spells one of these.
+ *
+ * **`RTCPeerConnection` is here though it encodes nothing by name**: handed the
+ * camera's `MediaStream` it sends frames from page code with no other name in
+ * this list, and `connect-src` does not govern it. Keeping it to the one module
+ * under the network rule, which refuses it too, means no spelling of it passes.
+ */
+const ENCODES_PIXELS =
+  /\b(convertToBlob|toBlob|toDataURL|getImageData|readPixels|captureStream|ImageCapture|createImageBitmap|transferToImageBitmap|VideoFrame|VideoEncoder|MediaRecorder|RTCPeerConnection)\b/;
+
+/**
+ * The one module allowed to turn a camera frame into bytes, which sits in
+ * `lib/` and so under the network rule above, with the worker it posts the
+ * bytes to.
+ */
+const FRAME_ENCODER = "lib/textRecognition.ts";
+
+/**
+ * The one other encoder: a welcome image an admin picked, shrunk before it is
+ * uploaded on purpose. Its bytes do leave the device, so it is allowed only
+ * while it cannot receive a camera frame: it takes a `Blob` and names no
+ * camera.
+ */
+const PICKED_FILE_ENCODER = "lib/welcomeImage.ts";
+
+/**
+ * What a module able to receive a camera frame spells, the image source types
+ * a `<video>` satisfies among them.
+ */
+const NAMES_A_CAMERA =
+  /\b(MediaStream|getUserMedia|HTMLVideoElement|ImageCapture|VideoFrame|captureStream|ImageBitmap|ImageBitmapSource|CanvasImageSource)\b|<video|"video"/;
+
+describe("a picture becomes bytes in two modules: the camera's, which cannot reach the network, and a picked file's", () => {
+  it("encodes a picture nowhere else under src", () => {
+    // **`docs/featurelist.md` says no picture leaves the device, and the
+    // server cannot back that the way it backs the book file claim**: the
+    // cover route accepts any image. The frame itself is reachable outside
+    // `lib/` (the scan page's reader owns the `<video>` and its hook imports
+    // the cover upload), so the network rule over `lib/` alone does not hold
+    // it. What does is that a frame carries nothing until something encodes
+    // it, and this keeps the one module that does inside that rule. A second
+    // encoding site fails here, which is the prompt to ask where its bytes go.
+    const encoders = entries()
+      .filter(([path]) => !path.endsWith(".d.ts"))
+      .filter(([path, source]) =>
+        ENCODES_PIXELS.test(withoutProse(source, langOf(path))),
+      )
+      .map(([path]) => path);
+
+    expect(encoders.toSorted()).toEqual(
+      [FRAME_ENCODER, PICKED_FILE_ENCODER].toSorted(),
+    );
+    expect(FRAME_ENCODER.startsWith("lib/")).toBe(true);
+    expect(PICKED_FILE_ENCODER.startsWith("lib/")).toBe(true);
+  });
+
+  it("gives the picked file encoder a Blob and no camera", () => {
+    // **The second encoder's bytes are uploaded**, so what keeps the camera
+    // claim is that a frame cannot reach it: a parameter typed `Blob` refuses
+    // a `<video>` or a bitmap at compile time, and a module naming the camera
+    // could grab a frame itself. Loosen either and this fails.
+    const source = withoutProse(
+      sourceText(PICKED_FILE_ENCODER),
+      langOf(PICKED_FILE_ENCODER),
+    );
+
+    expect(source).toMatch(/export async function shrinkImage\(\w+: Blob\)/);
+    expect(source).not.toMatch(NAMES_A_CAMERA);
+  });
+});
+
+/**
+ * The modules allowed to make a blob URL, each with the reason the CSP does not
+ * govern it. `img-src` refuses `blob:`, so an `<img>` drawn from one breaks;
+ * a download link is not an image.
+ */
+const MAKES_A_BLOB_URL: Record<string, string> = {
+  "api/mutator.ts": "a download link's href, which img-src does not govern",
+};
+
+describe("no image is drawn from a blob URL", () => {
+  it("makes a blob URL only where it is no image", () => {
+    // **The CSP allows `data:` in an `<img>` and refuses `blob:`**, so a
+    // picture drawn from `URL.createObjectURL` is a broken image in production
+    // and a working one under happy-dom, which enforces no CSP. That holds for
+    // every module under src, so the whole tree is read: a helper anywhere,
+    // imported by the welcome page or the Lectern, is inside it.
+    const making = entries()
+      .filter(([path, source]) =>
+        /\bcreateObjectURL\b|["'`]blob:/.test(
+          withoutProse(source, langOf(path)),
+        ),
+      )
+      .map(([path]) => path)
+      .toSorted();
+
+    expect(making).toEqual(Object.keys(MAKES_A_BLOB_URL).toSorted());
   });
 });
 
@@ -5510,10 +5699,21 @@ describe("browser storage is reached through one door", () => {
 
   const NOT_A_PREFERENCE: Record<string, { keys: string[]; because: string }> =
     {
-      "api/mutator.ts": {
-        keys: ["endpaper.edge-reload", "token", "user"],
+      "app/chunkLoads.ts": {
+        keys: ["endpaper.chunk-reload"],
         because:
-          "the token and the identity, which are not a choice anybody made, plus a per tab reload marker whose lifetime is the document",
+          "a per tab marker that counts the automatic reload for a screen that would not load, whose lifetime is the document",
+      },
+      "api/mutator.ts": {
+        keys: [
+          "endpaper.edge-reload",
+          "endpaper.lectern-token",
+          "endpaper.patron-token",
+          "token",
+          "user",
+        ],
+        because:
+          "the session's token and identity, a Lectern's token and a patron's token, which are not a choice anybody made (the patron's lives in the tab's sessionStorage, so a reload keeps it and closing the tab ends it), plus a per tab reload marker whose lifetime is the document",
       },
       "pages/hooks.ts": {
         keys: ["user"],
@@ -5528,6 +5728,11 @@ describe("browser storage is reached through one door", () => {
         keys: ["appearance", "theme"],
         because:
           "a cache of a value the account owns: one key holds a record over accounts and a pointer to the last one, and the server is the authority",
+      },
+      "pages/StocktakePage/hooks.ts": {
+        keys: ["endpaper.stocktake-unsent"],
+        because:
+          "a stocktake's scans not yet sent, kept across a reload so none is lost: work in flight rather than a choice, read once as the walk is drawn",
       },
     };
 
@@ -7541,13 +7746,36 @@ function datesRenderedIn(path: string, source: string): RenderedDate[] {
 
 /** The ones handed to nothing, as sentences, which is the refusal. */
 function datesRenderedRawIn(path: string, source: string): string[] {
+  return unformatted(path, datesRenderedIn(path, source));
+}
+
+function unformatted(path: string, rows: readonly RenderedDate[]): string[] {
   return [
     ...new Set(
-      datesRenderedIn(path, source)
+      rows
         .filter((row) => !row.handed)
         .map((row) => `${path} renders ${row.field} unformatted`),
     ),
   ].sort();
+}
+
+/**
+ * `datesRenderedIn` over one module of the tree, read once per run.
+ *
+ * **Both tree arms below read the same rows**, and parsing the whole tree is
+ * what put the second past vitest's five seconds on a starved node. Keyed on
+ * the path alone because the tree's entries are fixed for a run; a probe with
+ * a source of its own calls `datesRenderedIn` directly.
+ */
+const TREE_DATES = new Map<string, readonly RenderedDate[]>();
+
+function treeDatesIn(path: string, source: string): readonly RenderedDate[] {
+  let rows = TREE_DATES.get(path);
+  if (rows === undefined) {
+    rows = datesRenderedIn(path, source);
+    TREE_DATES.set(path, rows);
+  }
+  return rows;
 }
 
 /**
@@ -7629,13 +7857,15 @@ describe("a dated field named in a JSX child is handed to a door call", () => {
     const walked: string[] = [];
     const reported = entries().flatMap(([path, source]) => {
       walked.push(path);
-      return datesRenderedRawIn(path, source);
+      return unformatted(path, treeDatesIn(path, source));
     });
 
     expect(walked).toEqual(entries().map(([path]) => path));
     expect(reported).toEqual([]);
   }, 60_000);
 
+  // The arm above's sixty seconds, for a run of this arm alone, which walks
+  // the tree itself; after the arm above it reads the rows that arm cached.
   it("finds dated fields in child positions that the door is handed", () => {
     // **The anti vacuity line, and it is a difference rather than a floor.**
     // The arm above is an empty list, which is also what a pass that finds no
@@ -7649,11 +7879,11 @@ describe("a dated field named in a JSX child is handed to a door call", () => {
     // were two rows are one. Any count of these rows taken before that change
     // is larger for that reason and not because a site was lost.
     const handed = entries()
-      .flatMap(([path, source]) => datesRenderedIn(path, source))
+      .flatMap(([path, source]) => treeDatesIn(path, source))
       .filter((row) => row.handed);
 
     expect(handed.length).toBeGreaterThan(0);
-  });
+  }, 60_000);
 
   it("classifies every kind at the top of a child, exactly once", () => {
     // **The partition, which is what makes the closure argument an arm.**
@@ -8086,7 +8316,7 @@ describe("a dated field named in a JSX child is handed to a door call", () => {
     expect(
       datesRenderedRawIn(
         "x.tsx",
-        "const C = () => { const on = book.purchased_at; return <p>{on}</p>; };",
+        "const C = () => { const bought = book.purchased_at; return <p>{bought}</p>; };",
       ),
     ).toEqual([]);
     expect(
@@ -10489,6 +10719,10 @@ describe("one file of either tree is read by name from that tree's corpus", () =
       .map(([path]) => path)
       .sort();
 
+  // **Thirty seconds, because this arm and the setup file arm below parse
+  // the whole test tree**: in a whole suite on a loaded node this one ran
+  // 5,902 ms against vitest's five second default, red with no assertion
+  // failed, and the other 4,181 ms.
   it("reads the committed schema in one module", () => {
     // Outside both trees, so the rule above lets it through; one reader is
     // `committedSchema.ts`'s rule, and its header says why. Seen as a glob
@@ -10514,7 +10748,7 @@ describe("one file of either tree is read by name from that tree's corpus", () =
       .map(([path]) => path);
 
     expect(schemaReaders).toEqual(["./committedSchema.ts"]);
-  });
+  }, 30_000);
 
   it("resolves a one file pattern the way the corpus rule resolves a glob", () => {
     // **Each row is a read this tree had when the rule was written, or its
@@ -10592,7 +10826,7 @@ describe("one file of either tree is read by name from that tree's corpus", () =
       readers(),
       "the reader found nothing at all, so it has stopped reading",
     ).toContain("./setup.ts");
-  });
+  }, 30_000);
 
   it("takes the exemption from the config rather than from a list here", () => {
     // **The derivation, driven, and what it is worth is narrower than it

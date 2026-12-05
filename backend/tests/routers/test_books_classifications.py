@@ -8,6 +8,7 @@ a heading into a tag by itself.
 
 import httpx
 import respx
+from sqlalchemy import select
 
 from enums import ClassificationScheme
 from models import Book, Classification, Tag
@@ -16,6 +17,7 @@ from tests.helpers import (
     DNB,
     GOOGLE_BOOKS,
     K10PLUS,
+    a_private_copy_of,
     enable_google_books,
     silence_catalogues,
     sru_response,
@@ -75,7 +77,10 @@ def headings(book_id, db):
     """
     db.expire_all()
     return (
-        db.query(Classification).filter(Classification.book_id == book_id).order_by(Classification.id).all()
+        db.query(Classification)
+        .filter(Classification.instance_id.in_(select(Book.instance_id).where(Book.id == book_id)))
+        .order_by(Classification.id)
+        .all()
     )
 
 
@@ -120,8 +125,41 @@ class TestAddingABookWithHeadings:
         assert res.status_code == 201
         assert len(headings(res.json()["id"], db)) == 1
 
-    def test_a_scheme_nobody_recognises_is_refused(self, client, admin):
-        """A number with no scheme has no reading, so the enum is closed."""
+    def test_a_scheme_with_no_row_is_refused_naming_the_heading(self, client, admin, db):
+        """A member named it, so a typo is told rather than dropped:
+        `routers.books._refuse_unknown_schemes`."""
+        res = client.post(
+            "/api/books",
+            json={
+                "title": "Docker",
+                "classifications": [
+                    {"scheme": "ddc", "number": "004"},
+                    {"scheme": "rvk", "number": "ST 250"},
+                ],
+            },
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 422
+        assert [error["loc"] for error in res.json()["detail"]] == [["body", "classifications", 1, "scheme"]]
+        assert db.query(Book).count() == 0
+
+    def test_a_built_in_scheme_in_capitals_is_refused(self, client, admin):
+        """A code is matched exactly, as the closed enum matched it."""
+        res = client.post(
+            "/api/books",
+            json={"title": "Docker", "classifications": [{"scheme": "DDC", "number": "004"}]},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 422
+
+    def test_a_heading_under_a_library_s_own_scheme_is_kept(self, client, admin, db):
+        client.post(
+            "/api/settings/classification-schemes",
+            json={"scheme": "rvk", "name": "Regensburger Verbundklassifikation"},
+            headers=admin["headers"],
+        )
         res = client.post(
             "/api/books",
             json={
@@ -131,7 +169,7 @@ class TestAddingABookWithHeadings:
             headers=admin["headers"],
         )
 
-        assert res.status_code == 422
+        assert [(row.scheme, row.number) for row in headings(res.json()["id"], db)] == [("rvk", "ST 250")]
 
     def test_a_number_carrying_a_control_character_is_refused(self, client, admin):
         """NUL specifically, and the reason is `filing`.
@@ -158,7 +196,7 @@ class TestAddingABookWithHeadings:
 
         No filing key disagrees on it. It is invisible, so `QA76.5` written
         with one inside is a second spelling of one call number and earns its
-        own row past `uq_classifications_book_scheme_number`, which is the case
+        own row past `uq_classifications_instance_scheme_number`, which is the case
         the whitespace collapse exists to close. The first version of this
         refusal tested `character < " "` and admitted the C1 controls, SOFT
         HYPHEN, ZERO WIDTH SPACE and BOM while its message said otherwise.
@@ -455,6 +493,19 @@ class TestEnrichment:
             "004",
             "4026894-9",
         ]
+
+    def test_a_selected_record_under_a_scheme_with_no_row_is_refused(self, client, admin, db):
+        """The client posts the record back, so this is a member's write too."""
+        created = client.post("/api/books", json={"title": "Docker"}, headers=admin["headers"]).json()
+
+        res = client.post(
+            f"/api/books/{created['id']}/enrich/apply",
+            json={"classifications": [{"scheme": "rvk", "number": "ST 250"}]},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 422
+        assert headings(created["id"], db) == []
 
     def test_a_caption_is_the_only_change_and_still_commits(self, client, admin, db):
         """The isolated case, which the test above cannot reach.
@@ -845,3 +896,21 @@ def test_google_is_not_a_source_of_classifications(client, admin, db):
 
     assert res.status_code == 200
     assert res.json()["classifications"] == []
+
+
+class TestASelectedRecordOnAPrivateCopy:
+    """The headings are the instance's, so a record's headings selected on a
+    private copy reach every copy of the title (owner, Q207 and Q208)."""
+
+    def test_its_headings_alone_are_refused_while_a_public_copy_shares_the_title(self, client, member, db):
+        book = client.post("/api/books", json={"title": "Docker"}, headers=member["headers"]).json()["id"]
+        copy = a_private_copy_of(client, member["headers"], db, book)
+
+        res = client.post(
+            f"/api/books/{copy}/enrich/apply",
+            json={"classifications": [{"scheme": "ddc", "number": "004"}]},
+            headers=member["headers"],
+        )
+
+        assert res.status_code == 409, res.text
+        assert headings(book, db) == []

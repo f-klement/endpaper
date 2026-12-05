@@ -1,28 +1,49 @@
 import { useNavigate } from "react-router-dom";
 
+import type { SettingsOut, SettingsUpdate } from "../../../api/generated/model";
+
 import { useLibraryMode } from "../../../app/hooks";
 import { useTranslation } from "../../../i18n";
 import { FolderSweepNotice, SettingsSection } from "../../components";
 import { useFolderSweep } from "../../hooks";
 import SettingsSubPage from "../components/SettingsSubPage";
-import { useSettings } from "../hooks";
+import ToggleField from "../components/ToggleField";
+import { useSettings, type UseSettingsResult } from "../hooks";
 import CalibreImport from "./components/CalibreImport";
+import ClassificationSchemesSection from "./components/ClassificationSchemesSection";
 import CoversSection from "./components/CoversSection";
 import CustomFieldsSection from "./components/CustomFieldsSection";
+import FeesSection from "./components/FeesSection";
+import HarvestImport from "./components/HarvestImport";
+import HarvestSection from "./components/HarvestSection";
 import KoreaderHighlightImport from "./components/KoreaderHighlightImport";
+import LabelSetupSection from "./components/LabelSetupSection";
+import LegalPagesSection from "./components/LegalPagesSection";
+import LibraryAddressSection from "./components/LibraryAddressSection";
+import LibraryCardSection from "./components/LibraryCardSection";
+import LibraryProfileSection from "./components/LibraryProfileSection";
 import LibraryImport from "./components/LibraryImport";
 import MarcImport from "./components/MarcImport";
+import PatronValidationSection from "./components/PatronValidation";
 import StoreIdentifiersSection from "./components/StoreIdentifiersSection";
 import StoreImport from "./components/StoreImport";
+import VocabulariesSection from "./components/VocabulariesSection";
 import {
   useCalibreImport,
+  useClassificationSchemes,
   useCoverBackfill,
   useCustomFields,
+  useFees,
+  useHarvestImport,
   useKoreaderHighlightImport,
+  useLabelSetup,
+  useLegalPages,
+  useLibraryProfile,
   useLibraryImport,
   useMarcImport,
   useStoreIdentifierBackfill,
   useStoreImport,
+  useVocabularies,
 } from "./hooks";
 
 /**
@@ -35,9 +56,11 @@ import {
  * member's own shelf they are repairing; and defining a custom field is
  * additive and changes no book, exactly as inventing a tag is.
  *
- * Only the field **delete** is admin only, which is why the settings record is
- * asked for at all here: `isAdmin` decides whether that one control is drawn,
- * so it appears where it would work rather than answering 403 when pressed.
+ * Only the field **delete**, the classification schemes card, the subject
+ * vocabularies card, the label sheets card and the fees card are admin only,
+ * which is why the settings record is asked for at all here: it decides
+ * whether those are drawn, so they appear where they would work rather than
+ * answering 403 when pressed.
  *
  * The covers card reads next to the import because it is what an import leaves
  * undone: a CSV carries no cover, so a library that arrived that way has none.
@@ -81,10 +104,27 @@ export default function LibrarySettingsPage() {
   // endpoint is admin only and a 403 is reported as `isForbidden`. Nothing on
   // this page is refused to a member, so the record is read for that one fact
   // and the page renders the same either way.
-  const { settings } = useSettings();
+  const settingsState = useSettings();
+  const { settings } = settingsState;
+  const schemes = useClassificationSchemes(settings !== undefined);
+  const vocabularies = useVocabularies(settings !== undefined);
+  const labelSetup = useLabelSetup(settings !== undefined);
+  const harvestImport = useHarvestImport(
+    harvestRepositoryOf(libraryMode, settings),
+  );
 
   return (
     <SettingsSubPage icon="book" title={t("settings.library.title")}>
+      {/* First, as what the library says about itself. */}
+      <LibraryProfileSetting
+        libraryMode={libraryMode}
+        isAdmin={settings !== undefined}
+      />
+      <LegalPagesSetting
+        libraryMode={libraryMode}
+        isAdmin={settings !== undefined}
+      />
+
       <SettingsSection title={t("import.title")} icon="book">
         <LibraryImport
           isPreviewing={libraryImport.isPreviewing}
@@ -168,6 +208,33 @@ export default function LibrarySettingsPage() {
         </SettingsSection>
       )}
 
+      <LibraryModeAdminSections
+        libraryMode={libraryMode}
+        settingsState={settingsState}
+      />
+
+      <FeesSetting libraryMode={libraryMode} isAdmin={settings !== undefined} />
+
+      {/* Only once the switch is on: the routes answer 404 until then, so a
+          card offered before it could do nothing but be refused. */}
+      {harvestIsOn(libraryMode, settings) && (
+        <SettingsSection title={t("harvestRun.title")} icon="library">
+          <HarvestImport
+            isPreviewing={harvestImport.isPreviewing}
+            isImporting={harvestImport.isImporting}
+            preview={harvestImport.preview}
+            result={harvestImport.result}
+            resumable={harvestImport.resumable}
+            readError={harvestImport.readError}
+            harvestError={harvestImport.harvestError}
+            onRead={harvestImport.read}
+            onCarryOn={harvestImport.carryOn}
+            onConfirm={harvestImport.confirm}
+            onCancel={harvestImport.reset}
+          />
+        </SettingsSection>
+      )}
+
       <StoreIdentifiersSection
         result={storeIdentifiers.result}
         isRunning={storeIdentifiers.isRunning}
@@ -191,6 +258,200 @@ export default function LibrarySettingsPage() {
         onRename={customFields.rename}
         onRemove={customFields.remove}
       />
+
+      {/* Admin only, unlike the fields above: every write to a scheme is, and
+          a scheme's rule orders the whole library's shelves. */}
+      {settings !== undefined && (
+        <ClassificationSchemesSection
+          schemes={schemes.schemes}
+          isBusy={schemes.isBusy}
+          error={schemes.error}
+          onDefine={schemes.define}
+          onRename={schemes.rename}
+          onRemove={schemes.remove}
+        />
+      )}
+
+      {/* Admin only too: a download replaces the copy every member's subject
+          lookup reads. Beside the schemes, as the other half of what a
+          heading may quote. */}
+      {settings !== undefined && (
+        <VocabulariesSection
+          vocabularies={vocabularies.vocabularies}
+          isStarting={vocabularies.isStarting}
+          error={vocabularies.error}
+          onDownload={vocabularies.download}
+        />
+      )}
+
+      {/* Admin only: a sheet or a profile is library wide, and every member
+          who prints is offered it. Beside the schemes a spine label prints. */}
+      {settings !== undefined && <LabelSetupSection setup={labelSetup} />}
+
+      {/* Under the copies it reads from. */}
+      <HeadingFieldSetting
+        libraryMode={libraryMode}
+        settings={settings}
+        isSaving={settingsState.isSaving}
+        onSave={settingsState.save}
+      />
     </SettingsSubPage>
   );
+}
+
+/**
+ * The switch for the book page's heading field. Library mode and admin only:
+ * the server offers a household no heading field whatever this says, and the
+ * switch is a settings write.
+ */
+function HeadingFieldSetting({
+  libraryMode,
+  settings,
+  isSaving,
+  onSave,
+}: {
+  libraryMode: boolean;
+  settings: SettingsOut | undefined;
+  isSaving: boolean;
+  onSave: (update: SettingsUpdate) => void;
+}) {
+  const { t } = useTranslation();
+  if (!libraryMode || settings === undefined) return null;
+  return (
+    <SettingsSection title={t("headingField.settingTitle")} icon="book">
+      <ToggleField
+        label={t("headingField.setting")}
+        hint={t("headingField.settingHint")}
+        checked={settings.headings_from_vocabulary ?? true}
+        disabled={isSaving}
+        onChange={(checked) => onSave({ headings_from_vocabulary: checked })}
+      />
+    </SettingsSection>
+  );
+}
+
+/** Whether a harvest can run: library mode, and the switch an admin reads on. */
+function harvestIsOn(
+  libraryMode: boolean,
+  settings: SettingsOut | undefined,
+): boolean {
+  return libraryMode && settings?.oai_harvest_enabled === true;
+}
+
+/**
+ * The repository a harvest would read, or null while none can be: what the
+ * hook keys its preview on, so a corrected address discards it.
+ */
+function harvestRepositoryOf(
+  libraryMode: boolean,
+  settings: SettingsOut | undefined,
+): string | null {
+  if (!harvestIsOn(libraryMode, settings)) return null;
+  return settings?.oai_harvest_base_url ?? null;
+}
+
+/**
+ * The library's name and hours. Library mode and admin only: anybody may read
+ * both while library mode is on, and a household has no Lectern to show them.
+ * Keyed on the name and hours loaded, so a save's answer resets the draft to
+ * what the server kept. **Not on `closed_days_due`**: the read after a move
+ * changes only that, and a remount would drop the count of loans moved.
+ */
+function LibraryProfileSetting({
+  libraryMode,
+  isAdmin,
+}: {
+  libraryMode: boolean;
+  isAdmin: boolean;
+}) {
+  const setup = useLibraryProfile(libraryMode && isAdmin);
+  if (!libraryMode || setup.profile === undefined) return null;
+  return (
+    <LibraryProfileSection
+      key={JSON.stringify([setup.profile.name, setup.profile.opening_hours])}
+      profile={setup.profile}
+      setup={setup}
+    />
+  );
+}
+
+/**
+ * The library's legal pages and address (ticket 872). Library mode and admin
+ * only, as the name and hours are: a household publishes none. Keyed on what
+ * was loaded, so a save's answer resets the draft to what the server kept.
+ */
+function LegalPagesSetting({
+  libraryMode,
+  isAdmin,
+}: {
+  libraryMode: boolean;
+  isAdmin: boolean;
+}) {
+  const setup = useLegalPages(libraryMode && isAdmin);
+  if (!libraryMode || setup.pages === undefined) return null;
+  return (
+    <LegalPagesSection
+      key={JSON.stringify(setup.pages)}
+      pages={setup.pages}
+      setup={setup}
+    />
+  );
+}
+
+/**
+ * The library mode cards that are settings writes, so admin only too: the
+ * harvester's switch, like the MARC card above them, runs only in library
+ * mode, and so do patron accounts, whose mailed links the address is for,
+ * and library cards, which carry the library's name set only in library mode.
+ * The patron validation door sits under the card, as what else a card opens.
+ */
+function LibraryModeAdminSections({
+  libraryMode,
+  settingsState,
+}: {
+  libraryMode: boolean;
+  settingsState: UseSettingsResult;
+}) {
+  const { settings, isSaving, saveError, save } = settingsState;
+  if (!libraryMode || settings === undefined) return null;
+  return (
+    <>
+      <HarvestSection
+        settings={settings}
+        isSaving={isSaving}
+        saveError={saveError}
+        onSave={save}
+      />
+      <LibraryAddressSection
+        settings={settings}
+        isSaving={isSaving}
+        saveError={saveError}
+        onSave={save}
+      />
+      <LibraryCardSection
+        settings={settings}
+        isSaving={isSaving}
+        saveError={saveError}
+        onSave={save}
+      />
+      <PatronValidationSection webAddress={settings.library_web_address} />
+    </>
+  );
+}
+
+/**
+ * The library's overdue fees. Library mode and admin only: every fee route is
+ * admin only and answers a household 404, so a household and a member are
+ * never shown that fees exist, and nothing is asked for either.
+ */
+function FeesSetting({
+  libraryMode,
+  isAdmin,
+}: {
+  libraryMode: boolean;
+  isAdmin: boolean;
+}) {
+  const fees = useFees(libraryMode && isAdmin);
+  if (!libraryMode || !isAdmin) return null;
+  return <FeesSection fees={fees} />;
 }

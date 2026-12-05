@@ -138,6 +138,51 @@ describe("the schema deriver", () => {
     ).toThrow("Here/count: no reader of the schema models exclusiveMinimum");
   });
 
+  it("draws any JSON object where additionalProperties is true and nothing is named", async () => {
+    await witness(
+      arbitraryOf({ type: "object", additionalProperties: true }, "Here"),
+      {
+        "holds a key": (value) => Object.keys(value as object).length > 0,
+      },
+    );
+  });
+
+  it(
+    "draws only the named fields where additionalProperties is false",
+    PROPERTY,
+    async () => {
+      expect(
+        await holds(
+          arbitraryOf(
+            {
+              type: "object",
+              properties: { id: { type: "integer" } },
+              required: ["id"],
+              additionalProperties: false,
+            },
+            "Here",
+          ),
+          async (value) => {
+            expect(Object.keys(value as object)).toEqual(["id"]);
+          },
+        ),
+      ).toBe(PROFILE.runs);
+    },
+  );
+
+  it("refuses additionalProperties true beside a named field", () => {
+    expect(() =>
+      arbitraryOf(
+        {
+          type: "object",
+          properties: { id: { type: "integer" } },
+          additionalProperties: true,
+        },
+        "Here",
+      ),
+    ).toThrow("Here: additionalProperties that is not a schema");
+  });
+
   it("refuses a format beside a length, which it would otherwise drop", () => {
     expect(() =>
       arbitraryOf({ type: "string", format: "date", minLength: 1 }, "Here"),

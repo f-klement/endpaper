@@ -9,7 +9,7 @@
 /**
  * Who is naming a Book, where that name is not an ISBN.
  *
- * **Not `books.isbn`, and this enum is what keeps them apart.** That column is
+ * **Not `instances.isbn`, and this enum is what keeps them apart.** That column is
  * the importer's match key and the lookup key, and every path into it check
  * digits its input. Most ASINs are ten characters beginning `B` and pass no
  * such test, so a row carrying one in that column matches nothing and takes
@@ -19,25 +19,25 @@
  * printed edition Amazon reuses the ISBN-10 as the ASIN, and that does check
  * digit: measured on the scan path, 4 of 8 `ASIN`/`AMAZON` values are one.
  * Such a value is two facts, the number the book carries and the name Amazon
- * files it under, so `books.isbn` takes the canonical ISBN-13 and the row here
+ * files it under, so `instances.isbn` takes the canonical ISBN-13 and the row here
  * keeps the token as issued. An earlier version of this paragraph said an ASIN
  * passes no check digit test at all, which was the weaker claim read as the
  * stronger one. See `docs/decisions.md`.
  *
  * **A member here has to be a value some reader can produce**, which is
  * `AuthorityScheme`'s rule and its reason: a scheme nothing reads an
- * identifier out of is a row that lies. All three below are produced today,
+ * identifier out of is a row that lies. The first three below are produced
  * in the browser: the first two by the two store readers that measured an
  * identifier and no ISBN, which a Calibre library's own `identifiers` table
  * also reaches through `frontend/src/lib/calibre.identifiersWithScheme`, and
- * the third by the Calibre reader alone.
+ * the third by the Calibre reader alone. The fourth, `doi`, is produced on
+ * the server, by `open_access.doi_for_isbn` reading Crossref.
  *
  * **`goodreads` is the member that rule has refused**, and a Calibre library
  * carries the type: nothing here produces the value. `csv_import.py` reads a
  * Goodreads export and names no `Book Id` column, and `lib/goodreads.ts` is a
- * search link built from a title and an author. `doi`, `issn`, `oclc` and
- * `arxiv` are refused for the same reason and would have a second one, being
- * a record in a bibliographic file rather than what a store calls an edition.
+ * search link built from a title and an author. `issn`, `oclc` and `arxiv`
+ * are refused for the same reason.
  *
  * **Not `books.google_books_id`, though `GOOGLE_BOOKS` names the same
  * catalogue.** That column records which Google volume this row's *metadata*
@@ -60,4 +60,5 @@ export const BookIdentifierScheme = {
   asin: "asin",
   google_books: "google_books",
   calibre_uuid: "calibre_uuid",
+  doi: "doi",
 } as const;

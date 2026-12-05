@@ -2,10 +2,11 @@ import { Link } from "react-router-dom";
 
 import type { LoanOut } from "../../api/generated/model";
 import { useTranslation, type Translate } from "../../i18n";
-import { numericDate } from "../../lib/date";
+import { hourMinute, numericDate } from "../../lib/date";
 import { loanState, overdueText } from "../../lib/loanState";
 import { Button } from "../../components";
 import CoverImage from "./CoverImage";
+import { patronFullName } from "../types";
 
 interface LoanRowProps {
   loan: LoanOut;
@@ -45,6 +46,11 @@ interface LoanRowProps {
  * in the browser would put a second definition of a whole day in a second
  * timezone.
  *
+ * **A reading room loan wears a "Reading room" pill on every row, open,
+ * overdue or back** (ticket 848), read off the loan's own `in_building` so a
+ * shelf marked otherwise later never relabels it. Its deadline line gives the
+ * hour, not the date: it is lent for the day and due at that day's closing.
+ *
  * `danger-500` rather than the `danger-300` / `danger-700` pair this card
  * carried before, and the reason is measured: on the default palette that pair
  * is **1.89:1** on the light card and **2.18:1** on the dark one, against the
@@ -83,6 +89,8 @@ export default function LoanRow({
           <p className="text-xs text-paper-600 mt-1 dark:text-paper-400">
             {borrowerLine(loan, t)}
           </p>
+          <PastTheLimit loan={loan} />
+          <ReadingRoomMark loan={loan} />
           <Deadline loan={loan} isOpen={isOpen} />
           <TimeOut loan={loan} isOpen={isOpen} />
           <p className="text-xs text-paper-600 dark:text-paper-400">
@@ -144,7 +152,7 @@ function BookHeading({ loan }: { loan: LoanOut }) {
 }
 
 /**
- * Two whole phrases, not one with the borrower swapped in: German does not
+ * Whole phrases, not one with the borrower swapped in: German does not
  * keep the English word order, and a borrower with no account here is worth
  * saying rather than leaving to look like a member nobody recognises.
  *
@@ -154,9 +162,34 @@ function BookHeading({ loan }: { loan: LoanOut }) {
  */
 function borrowerLine(loan: LoanOut, t: Translate): string {
   const by = loan.loaned_by?.username ?? "";
+  // A patron's name only where the server sent it, which it does for an admin
+  // alone: this row is read by every member who sees the book.
+  if (loan.patron) {
+    return t("loans.loanedToNamedPatronBy", {
+      name: patronFullName(loan.patron),
+      card: loan.patron.card_number,
+      by,
+    });
+  }
+  if (loan.to_patron) return t("loans.loanedToPatronBy", { by });
   return loan.loaned_to_name
     ? t("loans.loanedToExternalBy", { name: loan.loaned_to_name, by })
     : t("loans.loanedToBy", { to: loan.loaned_to?.username ?? "", by });
+}
+
+/**
+ * Who lent this loan past the borrower's loan limit, where the server sent it,
+ * which it does for an admin alone. The name is the trace's own user, not the
+ * lender's, so it stays right whoever lent the loan.
+ */
+function PastTheLimit({ loan }: { loan: LoanOut }) {
+  const { t } = useTranslation();
+  if (loan.past_limit_by === null) return null;
+  return (
+    <p className="text-xs text-paper-600 mt-1 dark:text-paper-400">
+      {t("loans.lentPastLimit", { by: loan.past_limit_by.username })}
+    </p>
+  );
 }
 
 /** The overdue badge, or the deadline still ahead of an open loan. */
@@ -175,8 +208,21 @@ function Deadline({ loan, isOpen }: { loan: LoanOut; isOpen: boolean }) {
   if (!loan.due_at || !isOpen) return null;
   return (
     <p className="text-xs text-paper-600 mt-1 dark:text-paper-400">
-      {t("loans.dueOn", { date: numericDate(loan.due_at, locale) })}
+      {loan.in_building
+        ? t("loans.backBy", { time: hourMinute(loan.due_at, locale) })
+        : t("loans.dueOn", { date: numericDate(loan.due_at, locale) })}
     </p>
+  );
+}
+
+/** The pill marking a loan lent for the day in the reading room, and nothing on any other. */
+function ReadingRoomMark({ loan }: { loan: LoanOut }) {
+  const { t } = useTranslation();
+  if (!loan.in_building) return null;
+  return (
+    <span className="inline-block mt-1 mr-1 text-xs font-medium text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full dark:bg-amber-900/60 dark:text-amber-200">
+      {t("loans.readingRoom")}
+    </span>
   );
 }
 
@@ -193,17 +239,7 @@ function Deadline({ loan, isOpen }: { loan: LoanOut; isOpen: boolean }) {
  */
 function TimeOut({ loan, isOpen }: { loan: LoanOut; isOpen: boolean }) {
   const { t } = useTranslation();
-  // Defaulted because the field is optional in the generated type: it carries
-  // a server side default, so orval emits it as `number | undefined` and
-  // TypeScript will not let it be compared without this. `overdueText` does
-  // the same for `days_overdue`.
-  //
-  // **Not because of `serialisation.loan_summary`**, which was the reason
-  // written here first and is a real omission on a payload this component
-  // never sees: `active_loan` is rendered by the book detail page, and every
-  // loan reaching `LoanRow` comes from the loans list or the overdue page,
-  // where both fields are filled. Zero renders nothing either way.
-  const daysOut = loan.days_out ?? 0;
+  const daysOut = loan.days_out;
   if (!isOpen || daysOut <= 0) return null;
   return (
     <p className="text-xs text-paper-600 mt-1 dark:text-paper-400">

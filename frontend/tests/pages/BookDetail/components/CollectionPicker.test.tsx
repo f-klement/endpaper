@@ -19,6 +19,8 @@ function renderPicker(overrides = {}) {
       makeCollection({ id: 3, name: "Ebooks" }),
       makeCollection({ id: 4, name: "Sold" }),
     ],
+    isReserved: false,
+    needsApproval: false,
     isSaving: false,
     onChange: vi.fn<Props["onChange"]>(),
     onCreate: vi.fn<Props["onCreate"]>(),
@@ -80,5 +82,26 @@ describe("CollectionPicker", () => {
     renderPicker();
 
     expect(screen.getByText(/never hides them/i)).toBeInTheDocument();
+  });
+});
+
+describe("CollectionPicker on a reserved shelf", () => {
+  it("says the book is not for loan", () => {
+    renderPicker({ isReserved: true });
+    expect(screen.getByText("Not for loan")).toBeInTheDocument();
+  });
+
+  it("says nothing of the kind on an open shelf", () => {
+    renderPicker();
+    expect(screen.queryByText("Not for loan")).not.toBeInTheDocument();
+  });
+});
+
+describe("CollectionPicker on an approval shelf", () => {
+  it("says the book is lent only with an admin's approval", () => {
+    renderPicker({ needsApproval: true });
+    expect(
+      screen.getByText("Lent with an admin's approval"),
+    ).toBeInTheDocument();
   });
 });

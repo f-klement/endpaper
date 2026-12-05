@@ -48,6 +48,11 @@ beforeEach(() => {
     },
   });
   api.on(/\/api\/settings$/, { body: SETTINGS });
+  api.on("/api/settings/catalogue-registry", {
+    body: { listed_by: [], taken_on: "2026-11-22", aged: false, entries: [] },
+  });
+  // As a deployment without typed catalogues answers: the section draws nothing.
+  api.on("/api/settings/added-catalogues", { status: 404, body: {} });
 });
 
 describe("CatalogueSettingsPage", () => {
@@ -233,6 +238,15 @@ describe("CatalogueSettingsPage", () => {
       .click(await screen.findByLabelText("Enable extra book details"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Nope");
+  });
+
+  it("shows the catalogues added by address where the server offers them", async () => {
+    api.on("/api/settings/added-catalogues", { body: [] });
+    render();
+
+    expect(
+      await screen.findByText("Catalogues added by address"),
+    ).toBeInTheDocument();
   });
 });
 

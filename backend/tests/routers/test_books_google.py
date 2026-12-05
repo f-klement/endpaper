@@ -18,9 +18,10 @@ from contextlib import contextmanager
 import httpx
 import pytest
 import respx
+from sqlalchemy import select
 
 from enums import SettingKey
-from models import DESCRIPTION_MAX, TITLE_MAX, Classification
+from models import DESCRIPTION_MAX, TITLE_MAX, Book, Classification
 from schemas import MAX_CLASSIFICATIONS_PER_BOOK
 from tests.helpers import GOOGLE_BOOKS, K10PLUS, PNG_BYTES, silence_catalogues, sru_response
 
@@ -67,7 +68,7 @@ def google_enabled(client, admin, encryption_key):
 def google_search():
     """Google answers with one volume; every other catalogue holds nothing.
 
-    Enrichment reaches all twenty sources now, so the rest have to be silenced
+    Enrichment reaches every source, so the rest have to be silenced
     for a test to prove that Google's answer is the one that landed.
     """
     with respx.mock(assert_all_called=False) as mock:
@@ -255,7 +256,12 @@ class TestEnrichmentCandidates:
         assert res.json()[0]["classifications"] == [
             {"scheme": "ddc", "number": "004", "label": None, "kind": None}
         ]
-        assert db.query(Classification).filter(Classification.book_id == book["id"]).count() == 0
+        assert (
+            db.query(Classification)
+            .filter(Classification.instance_id.in_(select(Book.instance_id).where(Book.id == book["id"])))
+            .count()
+            == 0
+        )
 
     def test_a_heading_the_column_could_not_hold_costs_the_heading(
         self, client, admin, make_book, google_enabled
@@ -506,8 +512,7 @@ class TestACatalogueCannotWriteWhatTheColumnsRefuse:
     The threat model is not a hostile member, it is a hostile, compromised or
     merely broken upstream: every catalogue that answers here is somebody
     else's. Deliberately no count of them, because a roster sized number beside
-    a roster noun is a number that rots, and `tests/test_roster_counts.py` took
-    this docstring's first draft apart for carrying one.
+    a roster noun is a number that rots.
 
     Until 2026-09-03 the ceilings on `BookMatch` applied to
     `POST /{id}/enrich/apply` and to neither half of this route, so the

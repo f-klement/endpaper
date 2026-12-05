@@ -6,10 +6,13 @@ decisions to keep in step. This module reuses it, through the door rather than
 past it: what is left here is the upload's own policy, which refuses a record
 with no title and nothing else.
 
-**What the writer emits is deliberately narrow.** It carries the bibliographic
-fields this app stores and nothing about the copy: no shelf mark, no price, no
-acquisition source. That is what lets the SRU server reuse it for a public record,
-and `tests/test_sru.py` pins the property so adding one fails there.
+**What the writer reads off a Book is deliberately narrow.** It carries the
+bibliographic fields this app stores and nothing about the copy: no shelf mark,
+no price, no acquisition source. That is what lets the SRU server reuse it for a
+public record, and `tests/test_sru.py` pins the property so reading one fails
+there. **The export's holdings are not read off a Book here**: the export route
+hands each record its items as `Holding` values it built from the rows its
+Shelf returned, and `record_element`, the SRU door, takes none.
 
 **Round tripping is the test and it is the strongest available**: export a book,
 import it into an empty catalogue, compare. A field the writer forgets and the
@@ -24,19 +27,20 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 from xml.etree import ElementTree
 
 import bibliographic
+import logs
 import marc_fields
 import metadata
 import xml_parse
 from authors import NAME_SEPARATOR
 from catalogue import Heading, Link, Record
 from enums import ClassificationScheme, HeadingKind, LinkRelationship, RecordOrigin
-from marc_fields import Fields, Subfields
+from marc_fields import CopyQuestion, Fields, Subfields
 
 if TYPE_CHECKING:  # pragma: no cover
     from models import Book
@@ -95,7 +99,7 @@ ALLOCATION_FACTOR: Final = 32
 #: volume a stranger chose and the cataloguer can split the file. A shelf is
 #: the member's own and there is nothing for them to split, so refusing past a
 #: count would take the export away from exactly the deployment library mode
-#: exists for: the library in library mode is the instance with the most
+#: exists for: the library in library mode is the deployment with the most
 #: books.
 #:
 #: **100 is a query page, and what it costs at the worst is measured rather
@@ -235,7 +239,7 @@ _GND_PREFIX: Final = marc_fields.GND_PREFIX
 #: **This names the vocabulary and only the vocabulary.** What the citing record
 #: was asserting with the heading is `_HEADING_KIND_FIELD` below, because a
 #: vocabulary has a code for that only where its own publisher issued one.
-_SUBJECT_SOURCE: Final[dict[ClassificationScheme, str]] = {
+_SUBJECT_SOURCE: Final[dict[str, str]] = {
     ClassificationScheme.GND: "gnd",
     ClassificationScheme.LCSH: "lcsh",
 }
@@ -264,7 +268,7 @@ _SUBJECT_SOURCE: Final[dict[ClassificationScheme, str]] = {
 #: a kind exports without it and `tests/test_marc.py` pins that loss. The key
 #: admits a null kind so one lookup answers for every row; no entry carries one,
 #: because a record that declared nothing has nothing to spell.
-_HEADING_KIND_FIELD: Final[dict[tuple[ClassificationScheme, HeadingKind | None], tuple[str, str]]] = {
+_HEADING_KIND_FIELD: Final[dict[tuple[str, HeadingKind | None], tuple[str, str]]] = {
     (ClassificationScheme.GND, HeadingKind.CONTENT): ("655", "gnd-content"),
     (ClassificationScheme.GND, HeadingKind.CARRIER): ("655", "gnd-carrier"),
 }
@@ -342,8 +346,9 @@ def _cataloguing_agency(origin: RecordOrigin | None) -> str | None:
 _ILLEGAL_XML: Final = re.compile("[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
-def _text(value: object) -> str:
-    """One subfield's value, as MARCXML may carry it.
+def xml_text(value: object) -> str:
+    """One subfield's value, as MARCXML may carry it. Public because `oai.py`
+    writes Dublin Core text under the same rule.
 
     Normalised to NFC, because `marc_fields` normalises what it reads:
     a round trip through two different normal forms compares unequal while
@@ -364,7 +369,7 @@ def _datafield(
     conditionals, and it means a Book with no publisher writes no `264` rather
     than one whose publisher is the empty string.
     """
-    written = [(code, _text(value)) for code, value in subfields if _text(value)]
+    written = [(code, xml_text(value)) for code, value in subfields if xml_text(value)]
     if not written:
         return None
     field = ElementTree.Element(
@@ -405,8 +410,81 @@ def _credited_names(author: str | None) -> list[str]:
     return [name.strip() for name in (author or "").split(NAME_SEPARATOR) if name.strip()]
 
 
-def _record_element(book: Book) -> ElementTree.Element:
-    """One Book as a `<record>`.
+@dataclass(frozen=True, slots=True)
+class Holding:
+    """One item an exported record names, as the export route read it.
+
+    **Values rather than the Book**, so this module never reads a copy column:
+    `tests/test_sru.py::TestTheRecordCarriesNoColumnThePublicPayloadWithholds`
+    walks this file for any attribute named like a column the public payload
+    withholds, and the SRU server serves `record_element` with no session.
+    **That walk matches names, so it does not cover the holdings**: a field
+    called `location` would fail it and `shelving_location` passes. What keeps
+    them off the public record is `record_element`'s signature, which takes
+    none. The field names are MARC's because they are what each value becomes.
+    """
+
+    #: `876 $a`, the internal item number: the item's id.
+    item_id: int | None
+    #: `852 $c`, the shelving location: where the item stands.
+    shelving_location: str | None = None
+    #: `876 $p`, the piece designation: the accession number on its label.
+    piece_designation: str | None = None
+    #: `876 $x`, a nonpublic note: the number the item carried before this app
+    #: (`models.Book.existing_number`). Not a second `$p`, which MARC 21 does not
+    #: repeat, and not `$r`, which says a number is cancelled where this one
+    #: still names the item.
+    nonpublic_note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class InstanceRecord:
+    """One exported record: an instance's description and the items behind it.
+
+    `book` is any one of the items, since every item of an instance reads the
+    same description through it. `control_number` is the lowest id of the
+    items the requester sees, which `001` carries. `holdings` are those items,
+    and nothing here filters them, for `stream`'s reason.
+    """
+
+    book: Book
+    control_number: int | None
+    holdings: tuple[Holding, ...] = ()
+
+
+def _holdings(holdings: Sequence[Holding]) -> Iterator[ElementTree.Element | None]:
+    """Each item as MARC 21's embedded holdings: `852` and `876`, linked by `$8`.
+
+    `$8` is the field link: the item's place in the record, `n` on its `852`
+    and `n.1` on its `876`, so a receiving system tells which location goes
+    with which item. **An `852` only where the item has a location**: one
+    carrying `$8` alone says nothing. The `876` is always written, so every
+    item the requester sees is named by its id, and **it carries `$8` only
+    beside an `852`**, since a link to a field that is not there is an orphan
+    to a system that follows it. No call number, `852 $h`, until the library
+    assigns one.
+    """
+    for position, holding in enumerate(holdings, start=1):
+        link = str(position) if holding.shelving_location else None
+        if link:
+            yield _datafield("852", " ", " ", [("8", link), ("c", holding.shelving_location)])
+        yield _datafield(
+            "876",
+            " ",
+            " ",
+            [
+                ("8", link and f"{link}.1"),
+                ("a", holding.item_id),
+                ("p", holding.piece_designation),
+                ("x", holding.nonpublic_note),
+            ],
+        )
+
+
+def _record_element(
+    book: Book, control_number: int | None, holdings: Sequence[Holding] = ()
+) -> ElementTree.Element:
+    """One Book's description as a `<record>`, with `holdings` after it.
 
     The mapping, in the order MARC prints it. Every row names the reader that
     takes it back, because a field written with no reader is a field the round
@@ -414,7 +492,7 @@ def _record_element(book: Book) -> ElementTree.Element:
 
     | Field | From | Read back by |
     |---|---|---|
-    | `001` | `books.id` | nothing: it identifies the record in this system |
+    | `001` | `control_number`, an item's id | nothing: it names the record here |
     | `020 $a` | `isbn` | `Fields.isbn` |
     | `040 ## $a` | `record_origin`, through `_CATALOGUING_AGENCY` | nothing: an import is its own origin |
     | `041 0# $a` | `language` | `Fields.language` |
@@ -429,6 +507,7 @@ def _record_element(book: Book) -> ElementTree.Element:
     | `655 #7 $a $0 $2` | a `gnd` content or carrier term | `Fields.controlled_subjects` |
     | `700 0# $a $4` | every credited name after the first | `Fields.authors` |
     | `856 4# $u $y` | an `online_links` row, never a file reference | `Fields.online_links` |
+    | `852`, `876` | `holdings`, by `_holdings` | nothing: an import is one Book a record |
 
     **`100` and `700` carry first indicator `0`, "forename".** That is the
     specification's name for a personal name in direct order, which is what
@@ -459,7 +538,7 @@ def _record_element(book: Book) -> ElementTree.Element:
     """
     record = ElementTree.Element("record")
     ElementTree.SubElement(record, "leader").text = LEADER
-    ElementTree.SubElement(record, "controlfield", {"tag": "001"}).text = str(book.id)
+    ElementTree.SubElement(record, "controlfield", {"tag": "001"}).text = str(control_number)
 
     names = _credited_names(book.author)
     language = bibliographic.BIBLIOGRAPHIC_CODES.get((book.language or "").lower())
@@ -494,6 +573,7 @@ def _record_element(book: Book) -> ElementTree.Element:
         *_subject_fields(book),
         *(_datafield("700", "0", " ", [("a", name), ("4", "aut")]) for name in names[1:]),
         *_online_links(book),
+        *_holdings(holdings),
     ]
     for field in fields:
         if field is not None:
@@ -563,18 +643,17 @@ def _classifications(book: Book) -> Iterator[ElementTree.Element | None]:
     the catalogues' answers rather than a duplicate.
     """
     for entry in book.classifications:
-        # **Coerced, never compared raw.** `classifications.scheme` is a plain
-        # `String(20)` column, so a stored row hands back a `str` and not a
-        # `ClassificationScheme`. `is` against the enum is then False for every
-        # row and the export writes no call number at all, with a 200 and
-        # nothing in the log. `classifications.add_headings` states the same
-        # trap from the writing side; this is the reading side of it.
-        scheme = ClassificationScheme(entry.scheme)
-        if scheme is ClassificationScheme.DDC:
+        # **`==`, never `is`.** A stored row hands back a `str`, and `is`
+        # against the enum is False for every row: the export would write no
+        # call number at all, with a 200 and nothing in the log. A scheme a
+        # library defined matches neither arm and writes no field, since this
+        # app knows no MARC tag for it.
+        scheme = entry.scheme
+        if scheme == ClassificationScheme.DDC:
             # ind1 `0`: full edition. ind2 `4`: assigned by an agency other
             # than the Library of Congress, which is what this app is.
             yield _datafield("082", "0", "4", [("a", entry.number)])
-        elif scheme is ClassificationScheme.LCC:
+        elif scheme == ClassificationScheme.LCC:
             yield _datafield("050", " ", "4", [("a", entry.number)])
 
 
@@ -618,8 +697,9 @@ def _subject_fields(book: Book) -> Iterator[ElementTree.Element | None]:
     an identifier where a receiving catalogue prints a phrase.
     """
     for entry in book.classifications:
-        # Coerced for `_classifications`'s reason: a stored scheme is a `str`.
-        scheme = ClassificationScheme(entry.scheme)
+        # A stored scheme is a `str`, which looks up a `StrEnum` key by its
+        # value; a scheme a library defined has no entry and writes nothing.
+        scheme = entry.scheme
         vocabulary = _SUBJECT_SOURCE.get(scheme)
         if vocabulary is None:
             continue
@@ -637,8 +717,8 @@ def _subject_fields(book: Book) -> Iterator[ElementTree.Element | None]:
         # the record carries no identifier for one. So the caption is the
         # number there and the label everywhere else, which is
         # `ClassificationScheme` saying the same thing from the other side.
-        caption = entry.number if scheme is ClassificationScheme.LCSH else entry.label
-        identifier = f"{_GND_PREFIX}{entry.number}" if scheme is ClassificationScheme.GND else None
+        caption = entry.number if scheme == ClassificationScheme.LCSH else entry.label
+        identifier = f"{_GND_PREFIX}{entry.number}" if scheme == ClassificationScheme.GND else None
         # ind2 `7`: the source of the heading is named in `$2`.
         yield _datafield(tag, " ", "7", [("a", caption), ("0", identifier), ("2", source)])
 
@@ -659,8 +739,11 @@ def record_element(book: Book) -> ElementTree.Element:
 
     Nothing here filters, for the same reason nothing in `write` does. The
     caller resolved the Book through the Shelf.
+
+    **One item, by its own id, and no holdings**: the SRU server publishes
+    items and serves this with no session, so it takes no `Holding` at all.
     """
-    record = _record_element(book)
+    record = _record_element(book, book.id)
     record.set("xmlns", NAMESPACE)
     return record
 
@@ -696,13 +779,13 @@ def _wrapper() -> tuple[str, str]:
 _COLLECTION_OPEN, _COLLECTION_CLOSE = _wrapper()
 
 
-def stream(pages: Iterable[Iterable[Book]]) -> Iterator[str]:
-    """A shelf as one MARCXML `<collection>`, a page of Books at a time.
+def stream(pages: Iterable[Iterable[InstanceRecord]]) -> Iterator[str]:
+    """A shelf as one MARCXML `<collection>`, a page of records at a time.
 
-    Takes Books somebody else resolved, which for the export route means
-    `Shelf.seen_by`. Nothing here filters, and nothing here may: a serialiser
-    that decided visibility would be a second answer to the question
-    `shelf.py` exists to answer once.
+    Takes records somebody else resolved, which for the export route means
+    instances and items through `Shelf.seen_by`. Nothing here filters, and
+    nothing here may: a serialiser that decided visibility would be a second
+    answer to the question `shelf.py` exists to answer once.
 
     **No `<collection>` element is ever built**, so the peak is one page of
     XML rather than a tree over the whole shelf, which was the other half of
@@ -739,7 +822,12 @@ def stream(pages: Iterable[Iterable[Book]]) -> Iterator[str]:
     """
     yield _COLLECTION_OPEN
     for page in pages:
-        yield "".join(ElementTree.tostring(_record_element(book), encoding="unicode") for book in page)
+        yield "".join(
+            ElementTree.tostring(
+                _record_element(entry.book, entry.control_number, entry.holdings), encoding="unicode"
+            )
+            for entry in page
+        )
     yield _COLLECTION_CLOSE
 
 
@@ -760,9 +848,11 @@ def write(books: Iterable[Book]) -> str:
     parses every module outside the tests and fails on a call to this.
 
     One page handed to `stream`, so there is one serialisation of a collection
-    here and not two to keep in step.
+    here and not two to keep in step. **Each Book is its own record, by its own
+    id and with no holdings**, which is all a test of the description needs;
+    a test of the holdings hands `stream` an `InstanceRecord`.
     """
-    return "".join(stream([books]))
+    return "".join(stream([[InstanceRecord(book, book.id) for book in books]]))
 
 
 # ── Reading ───────────────────────────────────────────────────────────────────
@@ -897,11 +987,14 @@ def _extra_headings(fields: Fields) -> list[Heading]:
 
     * `050` is the Library of Congress call number, which is the field a MARC
       export exists to carry: it is what the receiving library shelves by.
-    * `650` with `$2 lcsh` and no `$0` is a Library of Congress subject
-      heading. `Fields.controlled_subjects` puts its `$a` in `subjects` and writes
-      no heading, because it looks for a GND number and there is none. The
+    * `650` declaring `lcsh` (by `$2`, a `$0` prefix, or second indicator 0 as
+      `Subfields.subject_vocabulary` reads it) and carrying no GND number is a
+      Library of Congress subject heading.
+      `Fields.controlled_subjects` puts its `$a` in `subjects` and writes no
+      heading, because it looks for a GND number and there is none. The
       authorised string **is** the identifier for LCSH, which is
-      `ClassificationScheme` saying so, so it goes in `number`.
+      `ClassificationScheme` saying so, so it goes in `number`, in
+      `Subfields.heading_label`'s form: the one a local copy confirmed it in.
 
     **The `$2` reader is `Subfields.subject_vocabulary` since #134**, where this
     module used to hold a second copy called `_uncontrolled_source`. Both lower
@@ -923,7 +1016,7 @@ def _extra_headings(fields: Fields) -> list[Heading]:
         Heading(ClassificationScheme.LCSH, heading)
         for entry in fields.get("650")
         if entry.subject_vocabulary("650") == "lcsh" and entry.gnd_identifier() is None
-        for heading in [bibliographic.strip_isbd_punctuation(entry.get("a", ""))]
+        for heading in [entry.heading_label()]
         if heading
     ]
     return headings
@@ -986,7 +1079,12 @@ def _record(fields: Fields) -> Record | None:
     )
 
 
-def read(content: bytes) -> ParsedMarc:
+#: A local copy's answer to `marc_fields.Fields.copy_questions`: the questions
+#: it confirms, asked once for a whole file.
+type CopyLookup = Callable[[set[CopyQuestion]], frozenset[CopyQuestion]]
+
+
+def read(content: bytes, copies: CopyLookup | None = None) -> ParsedMarc:
     """An uploaded MARCXML file as records, counting what it could not read.
 
     **One unreadable record costs one record.** A file a library hands over is
@@ -1008,14 +1106,24 @@ def read(content: bytes) -> ParsedMarc:
     raised on halfway through a file; `classifications.bounded_headings` is
     where an unusable entry is dropped, one layer later, with the whole record
     in hand.
+
+    **`copies` answers every record's copy questions in one call**, so an
+    upload costs a query per vocabulary rather than one per subject field.
+    Without it no second indicator counts outside a Library of Congress record.
     """
     nodes = _record_nodes(_parsed(content))
+    # Built twice where a lookup is passed: `held` must exist before the
+    # records it confirms. Here rather than in a helper, since a function
+    # building `Fields` outside the carrier door is what
+    # `test_metadata.py::TestTheCarrierTestIsTheOnlyWayIn` refuses.
+    asked = {question for node in nodes for question in Fields(node).copy_questions()} if copies else set()
+    held = _held(copies, asked)
 
     records = []
     links = []
     skipped = 0
     for node in nodes:
-        fields = Fields(node)
+        fields = Fields(node, held)
         record = _record(fields)
         if record is None:
             skipped += 1
@@ -1023,8 +1131,18 @@ def read(content: bytes) -> ParsedMarc:
             records.append(record)
             links.append(tuple(fields.online_links()))
     if skipped:
-        logger.info("Skipped %d MARC records with no title", skipped)
+        logger.info(
+            "Skipped %d MARC records with no title",
+            skipped,
+            extra=logs.event("marc_record.skipped", count=skipped, reason="no_title"),
+        )
     return ParsedMarc(records=tuple(records), skipped=skipped, links=tuple(links))
+
+
+def _held(copies: CopyLookup | None, asked: set[CopyQuestion]) -> frozenset[CopyQuestion]:
+    """What `copies` confirms of `asked`, asking nothing where there is no
+    lookup or no question."""
+    return copies(asked) if copies and asked else frozenset()
 
 
 def _record_nodes(root: ElementTree.Element) -> list[ElementTree.Element]:

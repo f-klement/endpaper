@@ -2,8 +2,10 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { LoanOut } from "../../src/api/generated/model";
-import { loanState } from "../../src/lib/loanState";
+import { Locale, type LoanOut } from "../../src/api/generated/model";
+import { interpolate, type Translate } from "../../src/i18n";
+import { en } from "../../src/i18n/en";
+import { loanState, readingRoomText } from "../../src/lib/loanState";
 import { makeLoan } from "../factories";
 import { langOf, withoutProse } from "../withoutProse";
 // The one enumeration of `src/`, which refuses a corpus that is no longer the
@@ -248,5 +250,24 @@ describe("only the loan state module reads the return column", () => {
         "export const open = !loan.returned_at;\n",
       ),
     ).toBe(true);
+  });
+});
+
+const english: Translate = (key, params) =>
+  interpolate(en[key], params ?? {}, Locale.en);
+
+describe("readingRoomText", () => {
+  it("says a reading room loan is back by the hour it is due", () => {
+    // 14:05 UTC is 4:35 AM where `tests/setup.ts` pins the suite.
+    expect(
+      readingRoomText("2026-08-19T14:05:07Z", Locale.en, english).replace(
+        /\s/g,
+        " ",
+      ),
+    ).toBe("Reading room, back by 4:35 AM");
+  });
+
+  it("says the bare mark where no due time came", () => {
+    expect(readingRoomText(null, Locale.en, english)).toBe("Reading room");
   });
 });

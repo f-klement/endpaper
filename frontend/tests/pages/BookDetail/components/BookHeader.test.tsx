@@ -30,6 +30,7 @@ function renderHeader(
       isRefreshing={false}
       refreshError={null}
       showGoodreadsLink={false}
+      libraryLink={null}
       onBack={vi.fn<() => void>()}
       onUploadCover={vi.fn<(file: File) => void>()}
       onRefreshMetadata={vi.fn<() => void>()}
@@ -382,5 +383,45 @@ describe("the record's provenance", () => {
         "Herkunft der Aufnahme: Von Hand erfasst. Hier geändert: Nein.",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe("the library link", () => {
+  const LINK =
+    "https://resolver.library.invalid/openurl?url_ver=Z39.88-2004&rft.btitle=Dune";
+
+  it("links to the library's resolver in a new tab, telling it nothing of this page", () => {
+    renderHeader(makeBook(), Locale.en, { libraryLink: LINK });
+
+    const link = screen.getByRole("link", { name: "Find it at my library" });
+    expect(link).toHaveAttribute("href", LINK);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("is named in German", () => {
+    renderHeader(makeBook(), Locale.de, { libraryLink: LINK });
+
+    expect(
+      screen.getByRole("link", { name: "In meiner Bibliothek finden" }),
+    ).toHaveAttribute("href", LINK);
+  });
+
+  it("is absent while no resolver is set", () => {
+    renderHeader(makeBook(), Locale.en, { libraryLink: null });
+
+    expect(
+      screen.queryByRole("link", { name: "Find it at my library" }),
+    ).toBeNull();
+  });
+
+  it("is never drawn for a link that is not http or https", () => {
+    renderHeader(makeBook(), Locale.en, {
+      libraryLink: "javascript:alert(document.cookie)",
+    });
+
+    expect(
+      screen.queryByRole("link", { name: "Find it at my library" }),
+    ).toBeNull();
   });
 });

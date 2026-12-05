@@ -26,10 +26,17 @@ import {
   OwnershipStatus,
   ReadStatus,
   RecordOrigin,
+  RegisteredCatalogue,
   TagCategory,
 } from "../api/generated/model";
-import type { Locale, TagOut } from "../api/generated/model";
-import { tagName, type MessageKey } from "../i18n";
+import type {
+  HeldForOut,
+  Locale,
+  PatronCreate,
+  PatronOut,
+  TagOut,
+} from "../api/generated/model";
+import { tagName, type MessageKey, type Translate } from "../i18n";
 import { catalogueName } from "../lib/catalogueName";
 import { sortByName } from "../lib/nameOrder";
 import type { ThemePreference } from "../theme";
@@ -207,25 +214,42 @@ export const OWNERSHIP_LABELS: Record<OwnershipStatus, MessageKey> = {
   [OwnershipStatus.owned]: "ownership.owned",
   [OwnershipStatus.not_owned]: "ownership.not_owned",
   [OwnershipStatus.unknown]: "ownership.unknown",
+  [OwnershipStatus.withdrawn]: "ownership.withdrawn",
+  [OwnershipStatus.lost]: "ownership.lost",
 };
+
+/**
+ * The order the ownerships are offered in on a book's own picker, for
+ * `STATUS_ORDER`'s reason. Withdrawn and lost last: the answers a copy leaves the
+ * shelf by. Lost is set and cleared only by its own verbs (ticket 844), so no
+ * picker offers it.
+ */
+export const OWNERSHIP_ORDER = everyOneOf<OwnershipStatus>()([
+  OwnershipStatus.owned,
+  OwnershipStatus.not_owned,
+  OwnershipStatus.unknown,
+  OwnershipStatus.withdrawn,
+  OwnershipStatus.lost,
+]);
 
 /**
  * What each record origin is called, for the table, the book page and the
  * public page alike.
  *
  * **A catalogue is named by `catalogueName`, never by a second key**: every
- * `CatalogueSource` is a `RecordOrigin` under the same value, and the settings
- * list already names each, so a copy here would be the one that drifts. The
+ * `CatalogueSource` and every `RegisteredCatalogue` is a `RecordOrigin` under
+ * the same value, and the settings list already names each, so a copy here
+ * would be the one that drifts. The
  * origins that are not a catalogue have keys of their own. `Record<...>` for
  * `FORMAT_LABELS`' reason: an origin added to the backend is a compile error.
  */
 export const ORIGIN_LABELS: Record<RecordOrigin, MessageKey> = {
   ...(Object.fromEntries(
-    Object.values(CatalogueSource).map((source) => [
-      source,
-      catalogueName(source),
-    ]),
-  ) as Record<CatalogueSource, MessageKey>),
+    [
+      ...Object.values(CatalogueSource),
+      ...Object.values(RegisteredCatalogue),
+    ].map((source) => [source, catalogueName(source)]),
+  ) as Record<CatalogueSource | RegisteredCatalogue, MessageKey>),
   [RecordOrigin.manual]: "origin.manual",
   [RecordOrigin.file]: "origin.file",
   [RecordOrigin.csv_import]: "origin.csv_import",
@@ -233,6 +257,8 @@ export const ORIGIN_LABELS: Record<RecordOrigin, MessageKey> = {
   [RecordOrigin.opds_import]: "origin.opds_import",
   [RecordOrigin.calibre_import]: "origin.calibre_import",
   [RecordOrigin.store_import]: "origin.store_import",
+  [RecordOrigin.oai_harvest]: "origin.oai_harvest",
+  [RecordOrigin.typed_catalogue]: "origin.typed_catalogue",
 };
 
 /**
@@ -244,6 +270,20 @@ export function originLabel(
   origin: RecordOrigin | null | undefined,
 ): MessageKey {
   return origin ? ORIGIN_LABELS[origin] : "origin.unknown";
+}
+
+/**
+ * The origin as a member reads it: a typed catalogue by its own label (owner,
+ * Q219), one removed since as such, and every other origin as `originLabel`
+ * names it. The public page carries no label and reads `originLabel` alone.
+ */
+export function memberOriginText(
+  origin: RecordOrigin | null | undefined,
+  catalogueLabel: string | null | undefined,
+  t: Translate,
+): string {
+  if (origin !== RecordOrigin.typed_catalogue) return t(originLabel(origin));
+  return catalogueLabel ?? t("origin.typed_catalogue_removed");
 }
 
 /**
@@ -292,11 +332,13 @@ export const CONDITION_LABELS: Record<BookCondition, MessageKey> = {
   [BookCondition.fair]: "copy.condition.fair",
   [BookCondition.poor]: "copy.condition.poor",
   [BookCondition.ex_library]: "copy.condition.ex_library",
+  [BookCondition.damaged]: "copy.condition.damaged",
 };
 
 /**
- * Best to worst, with the provenance category last: it is not a point on the
- * scale, so sorting it into the middle would imply it is one.
+ * Best to worst, then the two that are not points on the scale: provenance,
+ * and damaged, which says the copy needs repair rather than how worn it is.
+ * Sorting either into the middle would imply it is one.
  *
  * Wrapped alongside `STATUS_ORDER` rather than left as it was, because it was
  * the one list here with no guard of any kind: the copy editor's condition
@@ -310,6 +352,7 @@ export const CONDITION_ORDER = everyOneOf<BookCondition>()([
   BookCondition.fair,
   BookCondition.poor,
   BookCondition.ex_library,
+  BookCondition.damaged,
 ]);
 
 /**
@@ -460,3 +503,215 @@ export const MODE_ORDER = everyOneOf<ThemePreference>()([
   "dark",
   "system",
 ]);
+
+// The patron record, as two pages hold it: the register and the loan form.
+
+/**
+ * A patron as the form holds it: every box a string, an empty one meaning
+ * nothing recorded, and the no fees mark a tick.
+ *
+ * A form input cannot hold `null`, so the draft does not either, and
+ * `patronBody` is the one place an empty box becomes one.
+ */
+export interface PatronDraft {
+  surname: string;
+  given_names: string;
+  card_number: string;
+  email: string;
+  phone: string;
+  street: string;
+  house_number: string;
+  postcode: string;
+  city: string;
+  /** `YYYY-MM-DD`, what `<input type="date">` reads and writes. */
+  expires_on: string;
+  /**
+   * The patron category's id as the picker's value, empty for none, which
+   * reads the uncategorised rules.
+   */
+  category_id: string;
+  /** The no fees mark: no overdue fee is charged to this patron. */
+  fee_exempt: boolean;
+}
+
+/** The form for a patron nobody has registered yet. */
+export const BLANK_DRAFT: PatronDraft = {
+  surname: "",
+  given_names: "",
+  card_number: "",
+  email: "",
+  phone: "",
+  street: "",
+  house_number: "",
+  postcode: "",
+  city: "",
+  expires_on: "",
+  category_id: "",
+  fee_exempt: false,
+};
+
+/** A recorded value as its box holds it, empty where nothing is recorded. */
+function box(value: string | null | undefined): string {
+  return value ?? "";
+}
+
+/** The form opened on a patron already registered. */
+export function draftOf(patron: PatronOut): PatronDraft {
+  return {
+    surname: patron.surname,
+    given_names: patron.given_names ?? "",
+    card_number: patron.card_number,
+    email: box(patron.email),
+    phone: box(patron.phone),
+    street: box(patron.street),
+    house_number: box(patron.house_number),
+    postcode: box(patron.postcode),
+    city: box(patron.city),
+    expires_on: box(patron.expires_on),
+    category_id: patron.category_id == null ? "" : String(patron.category_id),
+    fee_exempt: patron.fee_exempt ?? false,
+  };
+}
+
+/**
+ * Whether the draft can be sent: a surname with more than spaces in it, and a
+ * card number too unless the server issues one, which it does on registering
+ * a patron with none (`patrons.issue_card_number`). Given names are optional.
+ * An edit may change the number and never clear it.
+ *
+ * The server refuses a whitespace only value with a 422. Refusing it here
+ * first keeps that refusal for the writer this form is not.
+ */
+export function isSendable(draft: PatronDraft, issuesCard: boolean): boolean {
+  return (
+    draft.surname.trim() !== "" &&
+    (issuesCard || draft.card_number.trim() !== "")
+  );
+}
+
+/** A box's value trimmed, or `null` for a box holding nothing but spaces. */
+function optional(value: string): string | null {
+  return value.trim() === "" ? null : value.trim();
+}
+
+/**
+ * The body for both the create and the edit.
+ *
+ * **Every optional field is sent, an empty one as `null`**, because the edit
+ * is a PATCH where `null` clears a field and an absent key leaves it: a field
+ * left out when emptied would keep the old phone number on a record whose
+ * form shows none. Every value is trimmed, so a box holding only spaces
+ * clears its field rather than meeting the server's 422.
+ *
+ * **The fee terms are sent whether or not the form drew them.** The draft
+ * holds what the record carried, so a form that drew no picker, because the
+ * list was refused or has not arrived, sends the patron's own back rather
+ * than clearing it, and a household's server drops both.
+ */
+export function patronBody(draft: PatronDraft): PatronCreate {
+  return {
+    surname: draft.surname.trim(),
+    given_names: optional(draft.given_names),
+    // Empty only where the form let it be, on registering: null asks the
+    // server to issue a number.
+    card_number: optional(draft.card_number),
+    email: optional(draft.email),
+    phone: optional(draft.phone),
+    street: optional(draft.street),
+    house_number: optional(draft.house_number),
+    postcode: optional(draft.postcode),
+    city: optional(draft.city),
+    expires_on: optional(draft.expires_on),
+    category_id: draft.category_id === "" ? null : Number(draft.category_id),
+    fee_exempt: draft.fee_exempt,
+  };
+}
+
+/** A patron's two names, as every wire type naming a patron carries them. */
+export interface PatronNames {
+  surname: string;
+  given_names?: string | null;
+}
+
+/**
+ * A patron as the loan form holds them once found or registered: who, the
+ * card as this reader may see it, and until when. An admin's search and a
+ * registration carry the whole card number; a member's desk search carries
+ * its last four alone (Q138), so exactly one of the two arrives.
+ */
+export interface DeskPatron extends PatronNames {
+  id: number;
+  card_number?: string;
+  card_last_four?: string;
+  expires_on?: string | null;
+}
+
+/** The name as said and printed in a sentence: "Anna Müller". */
+export function patronFullName(patron: PatronNames): string {
+  return patron.given_names
+    ? `${patron.given_names} ${patron.surname}`
+    : patron.surname;
+}
+
+/**
+ * The name as a list sorted by surname shows it: "Müller, Anna". The server
+ * orders every patron list by surname, so the row leads with what it is
+ * sorted by.
+ */
+export function patronListName(patron: PatronNames): string {
+  return patron.given_names
+    ? `${patron.surname}, ${patron.given_names}`
+    : patron.surname;
+}
+
+/** A month or a day as the two digits an ISO date writes. */
+function pad(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/**
+ * Today's date where the reader is, as `YYYY-MM-DD`.
+ *
+ * Built from the local calendar fields, never from `toISOString`, which is
+ * UTC: east of Greenwich that names yesterday for the first hours of a day,
+ * and a registration expiring today would read as current or lapsed by the
+ * hour the page was opened.
+ */
+export function calendarToday(now: Date): string {
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/**
+ * Whether a registration has lapsed: its expiry date is before today.
+ *
+ * The expiry date is the last day the registration holds, as Koha reads its
+ * `dateexpiry`, so a card expiring today still lends today and the page
+ * says "Registered until" that date.
+ * Compared as strings, which for two `YYYY-MM-DD` dates is the calendar
+ * order. A patron with no expiry date never lapses.
+ */
+export function hasExpired(
+  patron: Pick<PatronOut, "expires_on">,
+  today: string,
+): boolean {
+  return patron.expires_on != null && patron.expires_on < today;
+}
+
+/**
+ * "Held for SURNAME, I.", or the surname alone for a patron known by one name:
+ * a copy put aside for the next in its queue, as the desk return and the put
+ * back both say it. **The slip's form alone, never a card digit**, since the
+ * screen may face the counter (Q113). Two whole phrases: the slip form ends on
+ * the initial's full stop, so one phrase ending on the name would print it
+ * twice. Uppercased in the app's language, not the browser's: a Turkish
+ * runtime would dot a capital I in a German name.
+ */
+export function heldForText(
+  held: HeldForOut,
+  t: Translate,
+  locale: Locale,
+): string {
+  const surname = held.surname.toLocaleUpperCase(locale);
+  if (held.initial === null) return t("desk.heldOneName", { surname });
+  return t("desk.held", { surname, initial: held.initial });
+}

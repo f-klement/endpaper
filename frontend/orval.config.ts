@@ -56,7 +56,7 @@ export default defineConfig({
         // `useDeleteBook(id)` would delete the book as soon as a component
         // rendered. Scope query options to the specific operation instead.
         operations: {
-          // The two listings that page through a long list. Everything else
+          // The three listings that page through a long list. Everything else
           // fetches one page and stops.
           //
           // Keyed by the raw operationId from the schema (snake_case, set by
@@ -80,6 +80,52 @@ export default defineConfig({
             query: {
               useInfinite: true,
               useInfiniteQueryParam: "page",
+            },
+          },
+          // The catalogue in the building, the public one's rows behind a
+          // station's token, so the same button and the same reason.
+          list_visit_books: {
+            query: {
+              useInfinite: true,
+              useInfiniteQueryParam: "page",
+            },
+          },
+          // A search sent as a POST, so the term (a patron's name, email or
+          // card number) travels in the body, where no proxy or server
+          // request log records it. It reads and writes nothing, so it is a
+          // query: cached by its body, refetched on mount, invalidated by the
+          // patron writes. Without this orval makes it a mutation, which a
+          // search box would have to drive by hand.
+          search_patrons: {
+            query: {
+              useQuery: true,
+              useMutation: false,
+            },
+          },
+          // A member's search at the desk, a POST for the same reason.
+          find_patrons: {
+            query: {
+              useQuery: true,
+              useMutation: false,
+            },
+          },
+          // A label plan, a POST because a selection of up to 500 ids is a
+          // body rather than a query string. It writes nothing and the print
+          // dialog asks it again whenever an option changes, so it is a query,
+          // cached by its body and dropped by the catalogue writes (an
+          // accession number assigned moves it).
+          plan_labels: {
+            query: {
+              useQuery: true,
+              useMutation: false,
+            },
+          },
+          // A card plan, a query for the label plan's reasons. Under
+          // `/api/patrons`, so no catalogue write drops it.
+          plan_cards: {
+            query: {
+              useQuery: true,
+              useMutation: false,
             },
           },
         },

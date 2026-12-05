@@ -188,6 +188,26 @@ export function mockApi(): MockApi {
 }
 
 /**
+ * Answer the two reads `LegalFooter` makes as a library with a written imprint:
+ * the feature flags, saying library mode, and the public legal pages. A page's
+ * test then finds the "Imprint" link where the footer is drawn.
+ */
+export function onALibraryWithAnImprint(api: MockApi): MockApi {
+  return api
+    .on("/api/settings/features", {
+      body: {
+        default_locale: "en",
+        goodreads_lookup_enabled: false,
+        library_mode: true,
+        public_catalogue_published: false,
+      },
+    })
+    .on("/api/library/legal/public", {
+      body: { address: "", imprint: { text: "The town", link: "" } },
+    });
+}
+
+/**
  * A reply the test sends when it chooses, so the page can be looked at while
  * the request is still out. Hand `respond` to `api.on`.
  */
@@ -375,14 +395,16 @@ export function renderLocalised(
  *
  * A query client and a router: several page hooks read the URL (Home seeds its
  * ownership filter from `?ownership=`), so a bare QueryClientProvider is no
- * longer enough to render one.
+ * longer enough to render one. English unless `locale` says otherwise, as
+ * `renderLocalised` is.
  */
 export function renderHookWithProviders<TResult>(
   hook: () => TResult,
   {
     route = "/",
     queryClient,
-  }: { route?: string; queryClient?: QueryClient } = {},
+    locale = Locale.en,
+  }: { route?: string; queryClient?: QueryClient; locale?: Locale } = {},
 ): RenderHookResult<TResult, unknown> & { queryClient: QueryClient } {
   const client = queryClient ?? createTestQueryClient();
 
@@ -393,7 +415,7 @@ export function renderHookWithProviders<TResult>(
           initialAppearance={LIGHT_APPEARANCE}
           initialPattern={PATTERNS[0]}
         >
-          <LocaleProvider initialLocale={Locale.en}>
+          <LocaleProvider initialLocale={locale}>
             <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
           </LocaleProvider>
         </ThemeProvider>

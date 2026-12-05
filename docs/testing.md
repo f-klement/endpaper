@@ -466,10 +466,12 @@ for screen readers as a side effect.
 
 ### Fake timers
 
-Only `SearchBar` needs them, for its 300 ms debounce. Those tests drive the input with
-`fireEvent` rather than `user-event`: `user-event` schedules its own async work and
-deadlocks against fake timers unless the two are carefully bridged. A `change` event is
-exactly what a keystroke produces there, so nothing is lost.
+A test that waits on time moves vitest's fake timers on by hand rather than waiting out a
+real interval, so it passes on a node whose CPU stalls: `SearchBar`'s debounce, the scan
+page's paced runs and the stations register's polls are written that way. Input under
+fake timers goes through `fireEvent` rather than `user-event`: `user-event` schedules its
+own async work and deadlocks against fake timers unless the two are carefully bridged. A
+`change` event is exactly what a keystroke produces there, so nothing is lost.
 
 Everywhere else use `user-event`, which models real interaction far better.
 

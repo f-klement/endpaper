@@ -3,9 +3,13 @@
 import logging
 import re
 import secrets
-from datetime import date, datetime
+import unicodedata
+from collections.abc import Iterable, Mapping
+from datetime import UTC, date, datetime
 from enum import StrEnum
-from typing import Final, TypeGuard
+from functools import partial
+from types import MappingProxyType
+from typing import Any, Final, TypeGuard, cast
 
 from sqlalchemy import (
     BigInteger,
@@ -19,45 +23,96 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    Select,
     String,
     Table,
     Text,
+    UniqueConstraint,
     and_,
+    delete,
+    event,
+    exists,
     func,
+    inspect,
     or_,
+    select,
     text,
+    update,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.hybrid import hybrid_property
+from sqlalchemy.orm import (
+    InstanceState,
+    Mapped,
+    Mapper,
+    ORMExecuteState,
+    Session,
+    SessionTransaction,
+    mapped_column,
+    object_session,
+    relationship,
+    validates,
+)
+from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm.util import AliasedClass, identity_key
+from sqlalchemy.sql.dml import Update
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.types import TypeDecorator
 
+import cover_store
 import covers
 import filing
+from accession import ACCESSION_LENGTH, EXISTING_NUMBER_MAX, MAX_SERIAL, mint
 from authors import AUTHOR_NAME_MAX
-from database import Base
+from database import Base, on_commit
 from dialect import DialectSQL
 from enums import (
+    LIVE_PICKUP_STATES,
     AccessStatus,
+    Acquisition,
     AuthMode,
     AuthorityProvenance,
     AuthorityScheme,
+    AuthoritySupplier,
     BookCondition,
     BookFormat,
     BookIdentifierScheme,
-    ClassificationScheme,
+    CodeDelivery,
+    CollectionAccess,
     CustomFieldKind,
+    FeeKind,
+    FeePer,
+    FilingRuleName,
+    HarvestFormat,
     HeadingKind,
     HighlightSource,
+    HoldSource,
+    HoldState,
+    ImageExtension,
+    LabelKind,
     LendingWillingness,
     LinkRelationship,
+    LoanRequestStatus,
     MemberLoginService,
     OwnershipStatus,
+    PaperSize,
+    PasswordSetVia,
+    PatronCodePurpose,
+    PaymentMethod,
+    PickupSource,
+    PickupState,
     ReadStatus,
     ReadwiseOutcome,
     RecordCharset,
     RecordOrigin,
+    ReplacementSource,
+    RightsBasis,
+    RosterAction,
+    SettlementKind,
+    StationKind,
     TagCategory,
     Transport,
+    WithdrawalReason,
     member_or,
 )
 
@@ -107,10 +162,11 @@ class DegradingEnum(TypeDecorator[str]):
         A `StrEnum` member **is** a string, so nothing needs coercing, and
         coercing anyway is a loosening rather than a convenience: measured, a
         `String` column refuses a dict and a list through Core with a
-        `ProgrammingError`, and `str(value)` stores their repr instead. Both are
-        shapes an archive carries and `backup._parse_row` passes through
-        untouched, so it would turn a restore that failed loudly into a forged
+        `ProgrammingError`, and `str(value)` stores their repr instead: a forged
         string in the column, which the read end would then log on every page.
+        An archive carries both shapes; `backup._refuse_a_structure` refuses them
+        before its insert, and this is the column's own refusal for any other
+        Core write.
 
         **That refusal is sqlite3's and not every driver's**, so it is made
         here: pg8000 binds a dict or a list as JSON text, and the column stored
@@ -202,7 +258,7 @@ def fold_collection_name(name: str) -> str:
 #: **Bounding the writers was not enough, and this is the half that covers the
 #: rows already written.** Every API path now refuses a larger value, but
 #: `backup.restore` inserts through Core, where neither pydantic nor a
-#: `@validates` fires, and an instance upgraded from a release before
+#: `@validates` fires, and a deployment upgraded from a release before
 #: 2026-09-03 carries whatever its enrichment route stored. Measured on one row
 #: at 2,000,000, which is 2,000x this number: `GET /api/books/series` answered
 #: **14,888,944 bytes** carrying 1,999,999 missing indexes. So the handler
@@ -224,6 +280,117 @@ MAX_SERIES_INDEX = 1000
 #: schema would turn a 422 into a 500 for exactly the values in between.
 MAX_PAGE_NUMBER_IN_A_BOOK = 100_000
 
+#: The years `books.year` takes. Loose bounds, meant to catch a typo or a scanner
+#: misread rather than to adjudicate publishing history.
+#:
+#: Here rather than in `schemas/book.py`, which bounds its bodies by them, to
+#: break an import cycle: `bibliographic.earliest_year` filters by the range, and
+#: `schemas.book` imports `bibliographic`, so `bibliographic` cannot import the
+#: schema module.
+MIN_YEAR = 1
+MAX_YEAR = 2200
+
+
+#: What an enum value may be spelled with, to be interpolated into DDL.
+#:
+#: **Where the rule is, rather than what it excludes**: `_enum_check` says why
+#: this is an allowlist and what breaks without it.
+_ENUM_VALUE: Final = re.compile(r"[a-z0-9_-]+")
+
+
+def _enum_check(
+    column: str,
+    members: type[StrEnum],
+    *,
+    nullable: bool = False,
+    excluding: tuple[StrEnum, ...] = (),
+    only_where: str = "",
+    coupled_to: str = "",
+) -> str:
+    """One column's CHECK expression, as an `IN` list derived from its enum.
+
+    **The one home for how an enum list is spelled in this schema.**
+    `tests/test_models.py::TestNoConstraintSpellsAnEnumListOutByHand` is what
+    keeps the claim true, by refusing the shape rather than by counting the
+    instances. Written out by hand a list says nothing about the enum it came
+    from: both copies, the model's and the revision's, agree with each
+    other while the enum has moved past them, and that is the state every guard
+    here reads as clean. Derived, a member added to the enum moves this text,
+    the installed DDL does not move with it, and
+    `tests/test_schema.py::TestTheMigrationsAndTheModelsAgree::
+    test_every_check_constraint_agrees_on_its_expression` names the revision
+    that is missing. A derivation from the **wrong** enum is refused by the same
+    comparison, where a hand written list agreeing with a wrong migration is
+    refused by nothing.
+
+    **Declaration order, and the order is compared.** That used to be a
+    readability property and this docstring said so one guard later: the
+    comparison above is an equality over the text, so reordering an enum is a
+    schema change from where that test stands and needs a revision beside it,
+    which on SQLite is a batch rebuild of the table. Sorting instead would make
+    a reorder free and costs a revision **today**, `ck_classifications_kind`
+    rendering `('carrier', 'content')` against the `('content', 'carrier')` its
+    revision installed. A forgotten member is the live risk and a reorder is
+    not, so the free unification wins: declaration order renders every one of
+    them exactly as the revision that installed it already spells it.
+
+    **`nullable` writes the `IS NULL` arm** for a column whose null means the
+    record never said, and **`excluding` leaves out a member the column must
+    never hold**. Both are arms of the constraint rather than of the caller, so
+    that "which members may be stored" has one answer per column and the enum
+    keeps naming every member the application reads.
+
+    **`only_where` couples the column to a condition on its row**: a member is
+    required where the condition holds and NULL is required everywhere else.
+    `IS NOT NULL` is written into the required arm because a CHECK passes on
+    NULL, and `NULL IN (...)` is NULL.
+
+    **`coupled_to` ties membership to a condition both ways**: the row is a
+    member exactly when the condition holds, rendered as an equality of the
+    two truths, as `ck_pickups_closed` ties a live state to a null
+    `closed_at`.
+
+    **A value outside `[a-z0-9_-]` is refused rather than rendered.** These
+    values are source literals and no request reaches them, so this is not an
+    injection so much as an edit nobody would see: measured by the security
+    seat, a member spelled `a') OR ('1'='1` renders DDL that applies cleanly and
+    permits **every** value, constraint gone, with nothing red.
+
+    **The charset rather than the quote, and that pair was argued.** Refusing
+    the one character is the enumeration here, because it names one of at least
+    two that break the invariant: a value carrying a **space** is the other, and
+    it is worse than a wrong constraint. The comparison this derivation rests on
+    normalises whitespace on both sides, and `_declared_constraint` states that
+    as a precondition of doing so, that no constraint in this schema holds a
+    string literal with internal whitespace. This function is the only thing
+    that can break that precondition, and it would break it at every site at
+    once. A backslash is the third, on Postgres with
+    `standard_conforming_strings` off. The set being named is SQL's and that
+    guard's rather than one this repository grows, which is what makes it an
+    allowlist worth keeping: every value in every enum this renders is inside
+    it today, counted rather than assumed.
+
+    The older guard,
+    `tests/test_schema.py::TestTheAuthorityIdentifierConstraintsOnAMigratedDatabase
+    ::test_every_scheme_the_enum_offers_is_storable`, asks the migrated database
+    whether each member is **storable**, which is indifferent to the order and
+    is why nothing noticed.
+    """
+    # `is`, not `in`: two StrEnums with the same value compare equal, so a
+    # membership test would drop a member of **this** enum because a member of
+    # another one spells its value the same way. Not reachable from the one
+    # caller that excludes anything; raised by the security seat, and identity
+    # is what the caller means.
+    values = [member.value for member in members if not any(member is excluded for excluded in excluding)]
+    if unsafe := [value for value in values if not _ENUM_VALUE.fullmatch(value)]:
+        raise ValueError(f"an enum value cannot be spelled into DDL: {unsafe}")
+    listed = f"{column} IN (" + ", ".join(f"'{value}'" for value in values) + ")"
+    if only_where:
+        return f"CASE WHEN {only_where} THEN {column} IS NOT NULL AND {listed} ELSE {column} IS NULL END"
+    if coupled_to:
+        return f"({listed}) = ({coupled_to})"
+    return f"{column} IS NULL OR {listed}" if nullable else listed
+
 
 class Collection(Base):
     """A named part of the library's shelf.
@@ -233,13 +400,15 @@ class Collection(Base):
     **partitions**, which is why a book carries one collection rather than a
     list of them: see `Book.collection_id`.
 
-    **Never a privacy boundary.** Any member may make one and rename it, and
-    filing a book into one changes nothing about who can see it. `visible_to()`
-    decides that on its own and is not given a collection to consult, and this
-    is deliberately not a second scoping axis beside privacy: a label that
-    sometimes hides rows is a label somebody will eventually mistake for
-    permission, and the mistake is silent. `docs/decisions.md` records the
-    argument.
+    **A privacy boundary only when marked restricted** (ticket 824, owner
+    Q13 and Q14). Any member may make one and rename it, and filing a book into
+    an open or reserved one changes nothing about who can see it. The fear the
+    old rule answered, a label any member can rename or refile silently
+    widening or narrowing who sees a book, is met for `restricted` by who may
+    touch it: only an admin marks one, and only an admin can be told it exists
+    (`shelving.Shelving`), so only an admin files a copy in or out, renames it
+    or deletes it. `visible_to()` reads it as one arm beside `is_private`,
+    never instead of it. `docs/decisions.md` records the argument.
 
     **The label is not library wide, and that half used to be stated here as
     though it followed.** A collection whose every book is hidden from a member
@@ -264,13 +433,11 @@ class Collection(Base):
     # is a typo rather than an intention, and a library that acquires both has
     # no way to tell them apart in a picker.
     #
-    # **On a stored fold, not on `lower(name)`, and that reversal is the whole
-    # of issue #77.** This index used to be functional, `lower(name)`, on the
-    # argument that a stored column is the same name twice and can fall out of
-    # step. What that bought was a rule that held for ASCII and for nothing
+    # **On a stored fold, not on `lower(name)`** (issue #77). A functional
+    # index avoids storing the name twice, but holds for ASCII and nothing
     # else: SQLite's `lower()` folds the 26 ASCII letters and leaves every
-    # other letter alone, so `Ästhetik` and `ästhetik` were two shelves while
-    # `Fiction` and `fiction` were one. `COLLATE NOCASE` is the same 26 letters
+    # other letter alone, so `Ästhetik` and `ästhetik` would be two shelves
+    # while `Fiction` and `fiction` are one. `COLLATE NOCASE` is the same 26 letters
     # in different words and fixes nothing: measured,
     # `'Ästhetik' = 'ästhetik' COLLATE NOCASE` is 0. A Unicode aware `lower()`
     # in SQLite needs the ICU extension, which this image does not build.
@@ -281,7 +448,15 @@ class Collection(Base):
     # cannot (`routers/collections._named`, which folds an incoming name to
     # compare, and `backup._parse_row`, whose Core insert fires no validator)
     # call it directly.
-    __table_args__ = (Index("uq_collections_name_folded", "name_folded", unique=True),)
+    __table_args__ = (
+        Index("uq_collections_name_folded", "name_folded", unique=True),
+        CheckConstraint(_enum_check("access", CollectionAccess), name="ck_collections_access"),
+        # A deleted collection's id is never given to a new one: superseded
+        # `fee_rules` keep it with no foreign key, and a reused id would hand
+        # the old shelf's rule history to the new shelf. Postgres never
+        # reissues a sequence value.
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(COLLECTION_NAME_MAX), nullable=False)
@@ -311,6 +486,16 @@ class Collection(Base):
         info={"provenance": "models.Collection, docs/decisions.md, docs/data-model.md"},
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    # How the library handles every copy filed here: `CollectionAccess`. The
+    # lend doors read it through `lending.is_reserved`, `lending.is_restricted`
+    # and `lending.needs_approval`; `visible_to()`, `in_trash_for()` and the public
+    # shelf read its restricted value through `outside_restricted`.
+    access: Mapped[CollectionAccess] = mapped_column(
+        String(20),
+        nullable=False,
+        default=CollectionAccess.OPEN,
+        server_default=CollectionAccess.OPEN.value,
+    )
 
     books: Mapped[list[Book]] = relationship("Book", back_populates="collection")
 
@@ -430,107 +615,13 @@ class AuthorAlias(Base):
 #: A GND number is at most 11 characters (`118181505`, `4203576-4`). The longest
 #: identifier any authority file in scope issues is a **Biblioteca Nacional de
 #: Chile control number, 23 digits**: `10000000000000000011923`, measured
-#: 2026-08-28 in the VIAF cluster for Clarice Lispector. That sentence used to
-#: name a VIAF cluster id at 9 digits, and the six national schemes retired it.
+#: 2026-08-28 in the VIAF cluster for Clarice Lispector.
 #: 60 is far past both and is not a guess about a
 #: format: it is a **stored denial of service bound**, the same job
 #: `CUSTOM_FIELD_VALUE_MAX` does. A catalogue response has no size cap anywhere
 #: in `metadata.py`, so without a bound here a hostile `$0` writes as many bytes
 #: into this column as the record holds.
 AUTHORITY_IDENTIFIER_MAX = 60
-
-
-#: What an enum value may be spelled with, to be interpolated into DDL.
-#:
-#: **Where the rule is, rather than what it excludes**: `_enum_check` says why
-#: this is an allowlist and what breaks without it.
-_ENUM_VALUE: Final = re.compile(r"[a-z0-9_-]+")
-
-
-def _enum_check(
-    column: str,
-    members: type[StrEnum],
-    *,
-    nullable: bool = False,
-    excluding: tuple[StrEnum, ...] = (),
-    only_where: str = "",
-) -> str:
-    """One column's CHECK expression, as an `IN` list derived from its enum.
-
-    **The one home for how an enum list is spelled in this schema.**
-    `tests/test_models.py::TestNoConstraintSpellsAnEnumListOutByHand` is what
-    keeps the claim true, by refusing the shape rather than by counting the
-    instances. Written out by hand a list says nothing about the enum it came
-    from: both copies, the model's and the revision's, agree with each
-    other while the enum has moved past them, and that is the state every guard
-    here reads as clean. Derived, a member added to the enum moves this text,
-    the installed DDL does not move with it, and
-    `tests/test_schema.py::TestTheMigrationsAndTheModelsAgree::
-    test_every_check_constraint_agrees_on_its_expression` names the revision
-    that is missing. A derivation from the **wrong** enum is refused by the same
-    comparison, where a hand written list agreeing with a wrong migration is
-    refused by nothing.
-
-    **Declaration order, and the order is compared.** That used to be a
-    readability property and this docstring said so one guard later: the
-    comparison above is an equality over the text, so reordering an enum is a
-    schema change from where that test stands and needs a revision beside it,
-    which on SQLite is a batch rebuild of the table. Sorting instead would make
-    a reorder free and costs a revision **today**, `ck_classifications_kind`
-    rendering `('carrier', 'content')` against the `('content', 'carrier')` its
-    revision installed. A forgotten member is the live risk and a reorder is
-    not, so the free unification wins: declaration order renders every one of
-    them exactly as the revision that installed it already spells it.
-
-    **`nullable` writes the `IS NULL` arm** for a column whose null means the
-    record never said, and **`excluding` leaves out a member the column must
-    never hold**. Both are arms of the constraint rather than of the caller, so
-    that "which members may be stored" has one answer per column and the enum
-    keeps naming every member the application reads.
-
-    **`only_where` couples the column to a condition on its row**: a member is
-    required where the condition holds and NULL is required everywhere else.
-    `IS NOT NULL` is written into the required arm because a CHECK passes on
-    NULL, and `NULL IN (...)` is NULL.
-
-    **A value outside `[a-z0-9_-]` is refused rather than rendered.** These
-    values are source literals and no request reaches them, so this is not an
-    injection so much as an edit nobody would see: measured by the security
-    seat, a member spelled `a') OR ('1'='1` renders DDL that applies cleanly and
-    permits **every** value, constraint gone, with nothing red.
-
-    **The charset rather than the quote, and that pair was argued.** Refusing
-    the one character is the enumeration here, because it names one of at least
-    two that break the invariant: a value carrying a **space** is the other, and
-    it is worse than a wrong constraint. The comparison this derivation rests on
-    normalises whitespace on both sides, and `_declared_constraint` states that
-    as a precondition of doing so, that no constraint in this schema holds a
-    string literal with internal whitespace. This function is the only thing
-    that can break that precondition, and it would break it at every site at
-    once. A backslash is the third, on Postgres with
-    `standard_conforming_strings` off. The set being named is SQL's and that
-    guard's rather than one this repository grows, which is what makes it an
-    allowlist worth keeping: every value in every enum this renders is inside
-    it today, counted rather than assumed.
-
-    The older guard,
-    `tests/test_schema.py::TestTheAuthorityIdentifierConstraintsOnAMigratedDatabase
-    ::test_every_scheme_the_enum_offers_is_storable`, asks the migrated database
-    whether each member is **storable**, which is indifferent to the order and
-    is why nothing noticed.
-    """
-    # `is`, not `in`: two StrEnums with the same value compare equal, so a
-    # membership test would drop a member of **this** enum because a member of
-    # another one spells its value the same way. Not reachable from the one
-    # caller that excludes anything; raised by the security seat, and identity
-    # is what the caller means.
-    values = [member.value for member in members if not any(member is excluded for excluded in excluding)]
-    if unsafe := [value for value in values if not _ENUM_VALUE.fullmatch(value)]:
-        raise ValueError(f"an enum value cannot be spelled into DDL: {unsafe}")
-    listed = f"{column} IN (" + ", ".join(f"'{value}'" for value in values) + ")"
-    if only_where:
-        return f"CASE WHEN {only_where} THEN {column} IS NOT NULL AND {listed} ELSE {column} IS NULL END"
-    return f"{column} IS NULL OR {listed}" if nullable else listed
 
 
 def _scheme_check(members: type[StrEnum]) -> str:
@@ -602,13 +693,12 @@ class AuthorIdentifier(Base):
             "scheme",
             unique=True,
         ),
-        # **Built from the enum rather than written out, and that is a fix for a
-        # drift that had nowhere to be caught.** The list used to be the literal
-        # `('gnd')`, so adding a member to `AuthorityScheme` left a value the
-        # application accepts and the database rejects, with the failure landing
-        # as an `IntegrityError` at the first write rather than at import. The
-        # migration still spells the list out, because a revision has to say
-        # what it did on the day it ran, and
+        # **Built from the enum rather than written out.** A literal list such
+        # as `('gnd')` would let a member added to `AuthorityScheme` be a value
+        # the application accepts and the database rejects, with the failure
+        # landing as an `IntegrityError` at the first write rather than at
+        # import. The migration still spells the list out, because a revision
+        # has to say what it did on the day it ran, and
         # `tests/test_schema.py::TestTheAuthorityIdentifierConstraintsOnAMigrated
         # Database::test_every_scheme_the_enum_offers_is_storable` is what keeps
         # the two from separating again: it asks the **migrated** database
@@ -634,6 +724,37 @@ class AuthorIdentifier(Base):
         CheckConstraint(
             "provenance <> 'catalogue' OR created_by_user_id IS NULL",
             name="ck_author_identifiers_asserter",
+        ),
+        CheckConstraint(
+            _enum_check("asserted_by", AuthoritySupplier),
+            name="ck_author_identifiers_asserted_by",
+        ),
+        # A check is a second file naming the same value. A member is not a
+        # file, and `unrecorded` is a gap in the record rather than a checker.
+        CheckConstraint(
+            _enum_check(
+                "checked_by",
+                AuthoritySupplier,
+                nullable=True,
+                excluding=(AuthoritySupplier.MEMBER, AuthoritySupplier.UNRECORDED),
+            ),
+            name="ck_author_identifiers_checked_by",
+        ),
+        # A file agreeing with itself is not a check. Without this a writer
+        # could stamp one file as both and the row would read as corroborated.
+        CheckConstraint(
+            "checked_by IS NULL OR checked_by <> asserted_by",
+            name="ck_author_identifiers_second_file",
+        ),
+        # Where provenance and supplier overlap they must agree: a `catalogue`
+        # row is supplied by the catalogue, and nothing else is. `unrecorded`
+        # is exempt because rows stored before this column were backfilled
+        # with it whatever their provenance, which is the owner's call.
+        CheckConstraint(
+            "asserted_by = 'unrecorded'"
+            " OR (provenance = 'catalogue' AND asserted_by = 'catalogue')"
+            " OR (provenance <> 'catalogue' AND asserted_by <> 'catalogue')",
+            name="ck_author_identifiers_supplier",
         ),
         # The byte arm is what makes the ceiling bind on a Core insert; the
         # floor needs none, because a NUL shortens the count and so makes a
@@ -676,6 +797,16 @@ class AuthorIdentifier(Base):
     identifier: Mapped[str] = mapped_column(String(AUTHORITY_IDENTIFIER_MAX), nullable=False)
 
     provenance: Mapped[AuthorityProvenance] = mapped_column(String(20), nullable=False)
+
+    # No default, in the model or the database: every writer names the file
+    # the value came from, so a new writer that forgets fails at the insert
+    # rather than storing `unrecorded` for a row that could have said. The
+    # revision that added the column used a server default only to backfill.
+    asserted_by: Mapped[AuthoritySupplier] = mapped_column(String(20), nullable=False)
+
+    # Null where no second file named the value. Set at the write or later by
+    # a recheck, never changed once set and never touching `identifier`.
+    checked_by: Mapped[AuthoritySupplier | None] = mapped_column(String(20), nullable=True)
 
     # Set only on a `MEMBER` row, and null on a `CATALOGUE` one by check
     # constraint. Deliberately not indexed, like `author_aliases`: no query
@@ -867,7 +998,7 @@ class User(Base):
     # directory account gets them for free.
     #
     # NULL means "this member has not chosen", not a value. The frontend then
-    # follows the system for the mode, uses the house palette, and picks a
+    # follows the system for the mode, uses the default palette, and picks a
     # different wallpaper every visit, which is the behaviour this app had
     # before anything was stored at all.
     #
@@ -975,7 +1106,7 @@ class User(Base):
 #: asserted against the column that will store it, and a ceiling it derived from
 #: a literal it could not see would be a fact stored twice.
 #: `tests/test_catalogue.py::TestARecordAgreesWithTheColumnsItFeeds` recomputes
-#: each one from `Book.__table__` rather than restating it.
+#: each one from `BOOK_COLUMNS` rather than restating it.
 #:
 #: **`AUTHOR_LINE_MAX` is not `authors.AUTHOR_NAME_MAX`.** That one bounds a
 #: single person's name (300); this bounds the whole credit line, which is every
@@ -1010,6 +1141,61 @@ CURRENCY_LENGTH = 3
 #: lived in `schemas/loan.py` documented as matching the ORM, which is 304's
 #: direction reversed and is how a schema and a column come to disagree.
 BORROWER_NAME_MAX = 120
+#: The widths of a patron's columns, each its own fact for the reason
+#: `LOCATION_MAX` gives. The surname and the given names are each a borrower's
+#: name, so they share that width by naming it rather than by repeating the
+#: number, and a single name split in two always fits.
+PATRON_NAME_MAX = BORROWER_NAME_MAX
+#: Room for `Patron.surname_folded` and `Patron.given_names_folded`, which
+#: `fold_patron_name` can lengthen. Over every code point but the surrogates,
+#: one grows to at most 18 (U+FDFA, a ligature NFKD spells out as a phrase),
+#: which `test_models.py` sweeps for. Postgres enforces a VARCHAR length, so
+#: a wider fold would be a 500 there.
+PATRON_NAME_KEY_MAX = PATRON_NAME_MAX * 18
+#: What a scanner reads off a card, or a person types from one. Koha's
+#: `cardnumber` is 32 wide, and nothing a library prints is longer.
+PATRON_CARD_NUMBER_MAX = 32
+PATRON_PHONE_MAX = 40
+PATRON_STREET_MAX = 120
+PATRON_HOUSE_NUMBER_MAX = 20
+PATRON_POSTCODE_MAX = 20
+PATRON_CITY_MAX = 80
+#: A patron category's name: "Child", "Reduced, benefit". A label in a picker.
+PATRON_CATEGORY_NAME_MAX = 40
+#: Room for `PatronCategory.name_folded`: full case folding turns one code
+#: point into at most three, so three times the name is the worst case.
+PATRON_CATEGORY_KEY_MAX = PATRON_CATEGORY_NAME_MAX * 3
+#: The bounds on an overdue rule, each wide enough for any library and narrow
+#: enough to refuse a typo: an amount per period of a thousand euros, a cap of
+#: a hundred thousand, a month of grace. Read by `ck_fee_rules_*` and by the
+#: schemas, so the route and the column refuse past the same number.
+FEE_AMOUNT_MAX_MINOR: Final = 100_000
+FEE_CAP_MAX_MINOR: Final = 10_000_000
+FEE_GRACE_DAYS_MAX: Final = 30
+#: The balance at which the desk is asked first, read from a setting.
+FEE_BLOCK_MAX_MINOR: Final = 10_000_000
+#: The widths of a harvest run's own columns. The repository address shares
+#: `BASE_URL_MAX`'s number, the width every typed address here has, and is its
+#: own constant because the settings field that names it is a different door.
+HARVEST_BASE_URL_MAX = 255
+#: An OAI-PMH `setSpec` is a colon separated path of short labels; no
+#: repository the ticket names serves one near this wide.
+HARVEST_SET_SPEC_MAX = 255
+#: `marcxml` and `oai_dc` are what a harvest asks for. Free text rather than an
+#: enum, because a repository names its own formats.
+HARVEST_METADATA_PREFIX_MAX = 32
+#: An OAI-PMH record identifier is a URI, usually `oai:<host>:<local id>`. One
+#: wider is not kept, and its record is then matched as a file's record is.
+HARVESTED_IDENTIFIER_MAX = 255
+#: A catalogue's key, `catalogue_targets.source`: a `CatalogueSource` value or
+#: `added_` plus eight lower hex. Named once because a record's
+#: `record_typed_catalogue` names that row and so is that width, and the request
+#: that files it is bounded by the same fact.
+CATALOGUE_SOURCE_MAX = 32
+#: The widest resumption token a run keeps, which `harvester.MAX_TOKEN_LENGTH`
+#: names: a wider one is refused while the run reads it, so every token a row
+#: stores fits. A real token is an offset or a cursor, a few dozen characters.
+HARVEST_RESUMPTION_TOKEN_MAX = 2_000
 
 
 #: The free text columns of `books` where a blank string and a null would
@@ -1049,43 +1235,352 @@ def blank_as_none[T](value: T) -> T | None:
     return value
 
 
+#: **A harvested Book is nobody's, and public.** A row naming a harvest has no
+#: adder and is never private (owner's decision on issue #177, 2026-11-20).
+#:
+#: An ownerless private row is seen by nobody, admins included, because
+#: `visible_to`'s ownership arm compares a null; so a harvest that wrote one
+#: would lose the record without an error. The CHECK is what makes that
+#: unstorable by every writer, a restore and the next import included.
+#: **At most one, not exactly one**: a Book with neither an adder nor a harvest
+#: already exists by design ("A Book with no adder goes to an admin" in
+#: `docs/decisions.md`), so a rule refusing both null would refuse those rows.
+#:
+#: One spelling for both engines: `NOT` over a boolean is a boolean on
+#: Postgres and `NOT 0` is `1` on SQLite, where `= 0` would be a type error on
+#: the first. `is_private` is `NOT NULL`, so no third value reaches the `NOT`.
+HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL = "harvest_id IS NULL OR (added_by_user_id IS NULL AND NOT is_private)"
+
+
+def harvested_is_nobodys_and_public(
+    harvest_id: int | None, added_by_user_id: int | None, is_private: bool
+) -> bool:
+    """Whether these three columns are a row the constraint above stores.
+
+    The Python reading of `HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL`, clause for
+    clause, asserted against it row by row in `tests/test_models.py` rather than
+    read beside it, for `names_exactly_one_borrower`'s reason.
+    """
+    return harvest_id is None or (added_by_user_id is None and not is_private)
+
+
+def datestamp_now() -> datetime:
+    """Now, as naive UTC to the second. Stored to the second so a write's order
+    is kept; `oai.py` serves only the day (owner's decision on ticket 176)."""
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+
+class Harvest(Base):
+    """One run of the OAI-PMH harvester: which repository, which set, when.
+
+    **What a harvested Book points at instead of an owner.** The run is the
+    actor, so the Book says what happened to it: it came from this repository
+    on this day. Not a `users` row, because every sign in resolves a `users`
+    row by username, so a proxy or LDAP identity of the same name would adopt
+    it with every Book it held.
+    Nothing here has a username, a hash or a session, so nothing can sign in
+    as it.
+
+    `run_by_user_id` is who pressed the button, an audit fact and never an
+    owner: no rule reads it to decide who may see or change a Book.
+    """
+
+    __tablename__ = "harvests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    base_url: Mapped[str] = mapped_column(String(HARVEST_BASE_URL_MAX), nullable=False)
+    set_spec: Mapped[str | None] = mapped_column(String(HARVEST_SET_SPEC_MAX), nullable=True)
+    metadata_prefix: Mapped[str] = mapped_column(String(HARVEST_METADATA_PREFIX_MAX), nullable=False)
+    # Deliberately not indexed, like `loans.loaned_by_user_id`: nothing queries
+    # by it, and there is no delete account path whose child check it would
+    # speed up.
+    run_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    records_seen: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    records_added: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # Null on a run recorded before the column, which no resume reads: such a
+    # run kept no resumption point either.
+    metadata_format: Mapped[HarvestFormat | None] = mapped_column(
+        DegradingEnum(HarvestFormat, 20), nullable=True
+    )
+    # **Where the run stopped, kept so the next run can carry on from there.**
+    # `resume_skip` is null on a run that read the repository to its end, and
+    # set on one a cap, the deadline or a busy repository cut short: the
+    # records of the page `resume_token` asks for that this run already read.
+    # A null token with a skip is the run's first request, cut inside its first
+    # page. `harvester.Resume` is the pair, and `docs/decisions.md`, *A
+    # truncated harvest carries on as a new run*, says why a new row.
+    resume_token: Mapped[str | None] = mapped_column(String(HARVEST_RESUMPTION_TOKEN_MAX), nullable=True)
+    resume_skip: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The run this one carried on from, or null for a run from the start.
+    # **No foreign key, deliberately**: `backup.restore` inserts a table's rows
+    # in the order the archive holds them, which nothing orders, so a key into
+    # this same table could refuse a restore whenever a later run came first.
+    # Nothing reads it to decide anything; it is the audit fact that this run's
+    # counts start part way through the repository.
+    continues_harvest_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class Instance(Base):
+    """What a Book is a copy of: the description every item of it shares.
+
+    **An item is a `Book` row and this is its instance**: two paperbacks of one
+    title are two items of one instance (`docs/data-model.md`, *Instances and
+    items*). The columns are the ones `book_columns.DESCRIBED_BY_THE_INSTANCE`
+    names, and each stays reachable as `Book.<name>` through `_described`, so a
+    writer sets `book.author` and reaches every sibling.
+
+    **No privacy of its own, and no adder.** An instance is visible to whoever
+    sees one of its items, which is why every read joins it through `Shelf` and
+    the privacy guard in `tests/test_shelf.py` covers this table: a query over
+    it alone publishes every private item's description.
+
+    **Never empty.** `_sweep_described_by_nothing` deletes it in the flush that
+    takes its last item away; trashing the last item leaves it, so a restore
+    from the trash needs nothing.
+    """
+
+    __tablename__ = "instances"
+    # An instance's id names its cover file on disk and nothing else: every URL
+    # names a copy (owner, Q225), so this counter and the Books counter overlap
+    # freely and nothing raises one past the other.
+    __table_args__ = ({"sqlite_autoincrement": True},)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # **Not unique**, and nullable: a hand added book carries none. An all
+    # private copy group of several adders split into one instance each at the
+    # upgrade, sharing the group's ISBN (owner, Q209), so the rule is the add
+    # door's, which refuses an ISBN a Book already holds
+    # (`routers/books._free_the_isbn`), and a race past it is accepted (owner,
+    # Q212). Indexed because that door looks it up on every add.
+    isbn: Mapped[str | None] = mapped_column(String(ISBN_MAX), nullable=True, index=True)
+    # Indexed because it is the default sort for every listing and export.
+    title: Mapped[str] = mapped_column(String(TITLE_MAX), nullable=False, index=True)
+    subtitle: Mapped[str | None] = mapped_column(String(SUBTITLE_MAX), nullable=True)
+    author: Mapped[str | None] = mapped_column(String(AUTHOR_LINE_MAX), nullable=True)
+    publisher: Mapped[str | None] = mapped_column(String(PUBLISHER_MAX), nullable=True)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    # Enrichment fields, filled on demand from Google Books, which carries them
+    # far more often than Open Library does. `categories` is the one the
+    # ordinary add writes, since `POST /api/books` accepts a subject list. It is
+    # deliberately NOT the Tag system, whoever supplied it: tags are a small
+    # curated vocabulary the library chooses from, these are whatever a
+    # publisher or a member asserted, and nothing is minted from them.
+    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    language: Mapped[str | None] = mapped_column(String(LANGUAGE_MAX), nullable=True)
+    categories: Mapped[str | None] = mapped_column(Text, nullable=True)
+    google_books_id: Mapped[str | None] = mapped_column(String(GOOGLE_BOOKS_ID_MAX), nullable=True)
+
+    # Series membership. Two columns rather than a `series` table: a series has
+    # no attributes of its own here beyond a name, and the questions asked of it
+    # ("what else is in this one", "which numbers are missing") are answered by
+    # grouping on the name. Indexed because "everything in this series" is a
+    # browse action. `series_index` is a float: omnibus editions and novellas
+    # really are numbered 2.5.
+    series_name: Mapped[str | None] = mapped_column(String(SERIES_NAME_MAX), nullable=True, index=True)
+    series_index: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    # ── Provenance of the record ─────────────────────────────────────────
+    #
+    # **Two facts, two columns, and they must not be collapsed into one.**
+    # `record_origin` answers where the record came from; `record_modified_here`
+    # answers whether anything here has touched it since. MARC21's `040`
+    # separates the original cataloguing agency (`$a`) from the modifying one
+    # (`$d`) for the same reason: a record pulled from the DNB and then hand
+    # corrected here is neither purely the DNB's nor purely this library's.
+    #
+    # **Who writes which**, and `docs/decisions.md` holds the table per site:
+    # every create path sets the origin and clears the flag; every write to a
+    # column of `book_columns.WORK_FACTS` afterwards sets the flag and keeps the
+    # origin (`evidence.touched`). **A refresh is the one exception**: it
+    # replaces the record from the catalogue the Book's own ISBN found, so the
+    # origin becomes that catalogue and the flag clears. **A merge keeps the
+    # survivor's origin**, and sets its flag when the absorb filled a work fact
+    # from a losing row. **A copy shares both**: it is the same record about a
+    # second object. Both nullable: every surface renders null as unknown.
+
+    #: Where the record came from. A closed set, `enums.RecordOrigin`, behind
+    #: `DegradingEnum` so a stored value nobody can name reads as unknown.
+    record_origin: Mapped[RecordOrigin | None] = mapped_column(DegradingEnum(RecordOrigin, 20), nullable=True)
+    #: Whether anything here changed the record's description since it arrived.
+    #: False at every create, true after the first change, null where unknown.
+    record_modified_here: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    #: Which typed catalogue the record came from, where `record_origin` is
+    #: `TYPED_CATALOGUE` (owner, Q219), and null for every other origin. A key
+    #: rather than a copy of the label, so a renamed catalogue is named as it is
+    #: now. **Removing that catalogue nulls this and keeps the record**: its
+    #: origin still says a typed catalogue, which a member reads as one since
+    #: removed, rather than the record going with the row or a dead key standing
+    #: here for a key `added._fresh_key` could draw again.
+    record_typed_catalogue: Mapped[str | None] = mapped_column(
+        String(CATALOGUE_SOURCE_MAX),
+        ForeignKey(
+            "catalogue_targets.source", ondelete="SET NULL", name="fk_instances_record_typed_catalogue"
+        ),
+        nullable=True,
+    )
+    #: The row it names, read for its label alone, never its address. `select`,
+    #: so a null key costs no statement and a page pays one per typed catalogue
+    #: the session has not loaded, as `Book.added_by` does.
+    typed_catalogue: Mapped[CatalogueTarget | None] = relationship("CatalogueTarget", lazy="select")
+
+    #: The shelf cover every item of this instance shows. A cover this app
+    #: holds is the file `<instance id>.<ext>`, stored here as `/covers/<instance
+    #: id>.<ext>` and never sent so: each item shows it as `/covers/<book
+    #: id>.<ext>` (`covers.for_item`), and the route serves it to a caller who
+    #: sees that item (`dependencies.book_for_cover`; owner, Q225). The file goes
+    #: when the instance does (`_sweep_described_by_nothing`).
+    cover_url: Mapped[str | None] = mapped_column(String(COVER_URL_MAX), nullable=True)
+
+    # ── What describes the work beside the columns ───────────────────────
+    #
+    # Headings, suggested headings, identifiers and links describe the
+    # edition, so every copy reads the same set, and `Book.<name>` reads it
+    # through the item (`_through_the_instance`). Cascaded: the sweep that
+    # deletes an emptied instance takes them with it. Ordered by id, which is
+    # insertion order, so a record read twice lists them the same way twice.
+    classifications: Mapped[list[Classification]] = relationship(
+        "Classification",
+        back_populates="instance",
+        cascade="all, delete-orphan",
+        order_by="Classification.id",
+    )
+    # No `back_populates`: `PendingHeading` says why it has no `instance`.
+    pending_headings: Mapped[list[PendingHeading]] = relationship(
+        "PendingHeading",
+        cascade="all, delete-orphan",
+        order_by="PendingHeading.id",
+    )
+    identifiers: Mapped[list[BookIdentifier]] = relationship(
+        "BookIdentifier",
+        back_populates="instance",
+        cascade="all, delete-orphan",
+        order_by="BookIdentifier.id",
+    )
+    online_links: Mapped[list[OnlineLink]] = relationship(
+        "OnlineLink",
+        back_populates="instance",
+        cascade="all, delete-orphan",
+        order_by="OnlineLink.id",
+    )
+
+    @validates(*BLANK_IS_NULL)
+    def _a_blank_is_null(self, _key: str, value: str | None) -> str | None:
+        """A blank string is stored as null: see `blank_as_none`.
+
+        Here because the MARC, OPDS and CSV importers build a `Book` from a
+        record and pass no request body, and each `Book.<name>` they set lands
+        on this row. A Core insert does not fire this, so `backup._parse_row`
+        calls `blank_as_none` itself.
+        """
+        return blank_as_none(value)
+
+    @validates("cover_url")
+    def _store_covers_over_https(self, _key: str, url: str | None) -> str | None:
+        """Every write of this column passes through here, which is the point.
+
+        Google Books serves `imageLinks.thumbnail` over plain http, and an http
+        image on an https page is mixed content: blocked by the browser
+        whatever the CSP says, so the book gets a cover that is correct in the
+        database and invisible in the app. Five paths write this column
+        (adding a book, uploading a cover, refreshing metadata, Google
+        enrichment, and a merge absorbing the loser's), and fixing it at one of
+        them fixes it at one of them.
+
+        **The sixth does not reach here.** `backup.restore` inserts through
+        Core rather than the ORM, and `@validates` does not fire on a Core
+        insert, so it calls `covers.storable` itself. Anything else that learns
+        to bulk-insert books has to do the same.
+
+        Both rules live in `covers.storable`, in the order they have to run.
+        See `covers.https_url` for why the upgrade is safe and
+        `covers.is_renderable` for what is refused.
+
+        A value that is neither https nor one of our own uploads is dropped
+        rather than stored. Silently, and that is the right trade here: there
+        is no caller to tell (`BookCreate` already answers one with a 422), and
+        the alternative is a column that reaches an `<img src>` holding
+        whatever an archive put in it. Logged at WARNING so it is not
+        invisible.
+        """
+        stored = covers.storable(url)
+        if url and stored is None:
+            logger.warning("Discarded a cover URL that is not renderable: %r", url[:120])
+        return stored
+
+
+def _described(name: str) -> hybrid_property[Any]:
+    """`Book.<name>` for a column of `Instance`, read and written through the item.
+
+    **Why every moved column stays on `Book`**: some hundred and ten class level
+    references and every `book.title` keep compiling, and the `setattr` by name
+    loops in `evidence`, `folding` and `importing` keep working. The SQL side
+    is `Instance.<name>`, so a query naming it must join the instance, which
+    `Shelf` does by construction; without the join it is a cartesian product,
+    which the pytest configuration turns into an error.
+
+    The setter creates the instance on demand, so `Book(title=...)` builds one;
+    a second item of an existing instance passes `instance=` instead, or the
+    constructor makes it a second description.
+    """
+
+    def read(item: Book) -> Any:
+        held: Instance | None = item.instance
+        return None if held is None else getattr(held, name)
+
+    def write(item: Book, value: Any) -> None:
+        setattr(_instance_of(item), name, value)
+
+    def column(_cls: Any) -> Any:
+        return getattr(Instance, name)
+
+    # The attribute's key is the getter's name, which `Book.title.key` reads.
+    read.__name__ = name
+    return hybrid_property(read, write, expr=column)
+
+
+def _instance_of(item: Book) -> Instance:
+    """The item's instance, created on demand for a Book being built."""
+    if item.instance is None:
+        item.instance = Instance()
+    return item.instance
+
+
 class Book(Base):
     __tablename__ = "books"
 
-    # The ISBN is unique **only among rows that are not copies of each other**.
-    #
-    # A library that holds two paperbacks of one title has two objects, and
-    # every per-object fact in this table (location, condition, what was paid,
-    # who has it) is already written per row. So a second copy is a second row,
-    # and a plain UNIQUE on `isbn` is what made that impossible.
-    #
-    # Partial rather than dropped, because the constraint was doing real work:
-    # it is what turns a re-scan of a book already on the shelf into a 409
-    # instead of a silent second row, and that is the commonest mistake in this
-    # app. Rows carrying a `copy_group` have been declared deliberate copies by
-    # a member pressing a button that says so; rows without one have not, and
-    # stay exclusive. `deleted_at` is deliberately NOT in the predicate: a
-    # trashed row keeps its claim on the ISBN, which is the trap
-    # `_create_book` frees the holders to resolve, and excluding trashed rows would
-    # move that trap rather than remove it.
     __table_args__ = (
-        Index(
-            "uq_books_isbn_single_copy",
-            "isbn",
-            unique=True,
-            sqlite_where=text("copy_group IS NULL"),
-            postgresql_where=text("copy_group IS NULL"),
-        ),
+        # **Unique over every row, trashed ones included**, so a restore can
+        # never be refused for a code the button says nothing about. Minted
+        # codes cannot collide, since each is its row's id; the index is what makes a future writer that
+        # could (a typed code, an item table renumbered from 1) fail loudly.
+        Index("uq_books_accession", "accession", unique=True),
+        # Unique over every row for the same reason: two copies sharing an old
+        # number would make a scan of it name both (owner, ticket 830).
+        Index("uq_books_existing_number", "existing_number", unique=True),
+        # **The live shelf in instance order, so a page of it is read rather
+        # than sorted.** SQLite runs with no statistics and answers the live
+        # shelf's `deleted_at IS NULL` through `ix_books_deleted_at`, whose
+        # equal keys sit in id order: a page ordered by id stops early, and
+        # one ordered by instance sorted the whole shelf, once per page of the
+        # MARCXML export. Beside it rather than instead of it, because each
+        # serves one order. `ANALYZE` and a partial `ix_books_deleted_at` were
+        # measured and each left pages slower: ticket 835.
+        Index("ix_books_deleted_at_instance_id", "deleted_at", "instance_id"),
         # `backup.restore` inserts through Core, where no Pydantic model and no
         # `@validates` fires, so an archive decides this value. A value outside
         # the enum then raises in `OwnershipStatus(...)` at every read.
         #
-        # Constrained rather than degraded because this enum is **closed**: owned,
-        # not owned, unknown is the whole of the question. SQLite cannot ALTER a
-        # CHECK, so a constraint costs a table rebuild every time the enum grows,
-        # and this one will not. **That last clause is a claim about the future
-        # and `_enum_check` is what makes it checkable**: the day it stops being
-        # true this text moves and the installed DDL does not.
+        # Constrained rather than degraded because this enum is **closed**: it
+        # answers one question, whether the copy is on the shelf, and grows only
+        # when that question gains an answer, as withdrawn did. SQLite cannot
+        # ALTER a CHECK, so each such member costs a revision rebuilding the
+        # table. `_enum_check` is what makes forgetting it fail: this text moves
+        # with the enum and the installed DDL does not, and
+        # `test_schema.py::TestTheMigrationsAndTheModelsAgree` compares the two.
         #
         # The other half of the bargain is `DegradingEnum`, which is what
         # `format`, `condition` and `lending` take instead: a stray value reads
@@ -1096,6 +1591,8 @@ class Book(Base):
             _enum_check("ownership", OwnershipStatus),
             name="ck_books_ownership",
         ),
+        # `HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL` says why.
+        CheckConstraint(HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL, name="ck_books_harvested_is_nobodys_and_public"),
         # **A deleted Book's id is never given to another Book.** Without it
         # SQLite gives an insert `max(rowid) + 1`, so a merge deleting the
         # highest id Book handed its id to the next Book created, and an import
@@ -1106,39 +1603,53 @@ class Book(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    isbn: Mapped[str | None] = mapped_column(String(ISBN_MAX), index=True, nullable=True)
-    # Indexed because it is the default sort for every listing and export.
-    title: Mapped[str] = mapped_column(String(TITLE_MAX), nullable=False, index=True)
-    subtitle: Mapped[str | None] = mapped_column(String(SUBTITLE_MAX), nullable=True)
-    author: Mapped[str | None] = mapped_column(String(AUTHOR_LINE_MAX), nullable=True)
-    publisher: Mapped[str | None] = mapped_column(String(PUBLISHER_MAX), nullable=True)
-    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    cover_url: Mapped[str | None] = mapped_column(String(COVER_URL_MAX), nullable=True)
+    # The description lives on the item's instance: `Instance` and `_described`
+    # say why each of these is still a name on `Book`.
+    isbn: hybrid_property[str | None] = _described("isbn")
+    title: hybrid_property[str] = _described("title")
+    subtitle: hybrid_property[str | None] = _described("subtitle")
+    author: hybrid_property[str | None] = _described("author")
+    publisher: hybrid_property[str | None] = _described("publisher")
+    year: hybrid_property[int | None] = _described("year")
+    description: hybrid_property[str | None] = _described("description")
+    page_count: hybrid_property[int | None] = _described("page_count")
+    language: hybrid_property[str | None] = _described("language")
+    categories: hybrid_property[str | None] = _described("categories")
+    google_books_id: hybrid_property[str | None] = _described("google_books_id")
+    series_name: hybrid_property[str | None] = _described("series_name")
+    series_index: hybrid_property[float | None] = _described("series_index")
+    record_origin: hybrid_property[RecordOrigin | None] = _described("record_origin")
+    record_modified_here: hybrid_property[bool | None] = _described("record_modified_here")
+    record_typed_catalogue: hybrid_property[str | None] = _described("record_typed_catalogue")
 
-    # Enrichment fields, filled on demand from Google Books, which carries them
-    # far more often than Open Library does. Three of the four are left empty by
-    # the ordinary scan flow; `categories` is the exception, since
-    # `POST /api/books` accepts a subject list and writes this column directly.
-    # It is deliberately NOT the Tag system, whoever supplied it: tags are a
-    # small curated vocabulary the library chooses from, these are whatever a
-    # publisher or a member asserted, and nothing is minted from them.
-    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    language: Mapped[str | None] = mapped_column(String(LANGUAGE_MAX), nullable=True)
-    categories: Mapped[str | None] = mapped_column(Text, nullable=True)
-    google_books_id: Mapped[str | None] = mapped_column(String(GOOGLE_BOOKS_ID_MAX), nullable=True)
+    @property
+    def record_catalogue_label(self) -> str | None:
+        """The label of the typed catalogue the record came from, null once it is removed.
 
-    # Series membership. Two columns rather than a `series` table: a series has
-    # no attributes of its own here beyond a name, and the questions asked of it
-    # ("what else is in this one", "which numbers are missing") are answered by
-    # grouping on the name. A table would add a join and an orphan-cleanup
-    # problem to buy nothing.
-    #
-    # Indexed because "everything in this series" is a browse action, not a
-    # search. `series_index` is a float: omnibus editions and novellas really are
-    # numbered 2.5.
-    series_name: Mapped[str | None] = mapped_column(String(SERIES_NAME_MAX), nullable=True, index=True)
-    series_index: Mapped[float | None] = mapped_column(Float, nullable=True)
+        The label alone: what `BookOut` shows a member, and never the row's address.
+        """
+        typed = self.instance.typed_catalogue
+        return None if typed is None else typed.label
+
+    # Which instance this item is a copy of. Never null: an item with no
+    # description would be a row no listing could title. Indexed because "the
+    # other items of this one" is asked by the orphan sweep and by the refusal
+    # of a private item's description edit. `lazy="joined"` so a Book loaded
+    # anywhere brings its description in the same statement; `Shelf` joins it
+    # itself and fills this from its own join. `active_history` so a repoint
+    # of an expired item still knows the instance it left: without it the old
+    # value is never loaded, `_instances_left_by` answers nothing and the spine
+    # stamp outlives the move.
+    instance_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("instances.id", name="fk_books_instance_id"),
+        nullable=False,
+        index=True,
+        active_history=True,
+    )
+    instance: Mapped[Instance] = relationship(lazy="joined", innerjoin=True)
+
+    cover_url: hybrid_property[str | None] = _described("cover_url")
 
     # Where the copy physically is: "living room shelf 3", "loft box 2".
     # Deliberately free text rather than an enum or a table. Nobody knows their
@@ -1159,7 +1670,7 @@ class Book(Base):
     # Tags are already the many-to-many axis, and they are where an overlapping
     # label belongs.
     #
-    # Per row rather than per copy group, for the same reason `location` is:
+    # Per item rather than per instance, for the same reason `location` is:
     # two copies of one title are two objects, and which shelf each lives on is
     # exactly the kind of fact that differs between them. A library with an
     # Ebooks collection and a physical copy of the same title wants them apart,
@@ -1238,24 +1749,39 @@ class Book(Base):
     # it.
     purchase_source: Mapped[str | None] = mapped_column(String(PURCHASE_SOURCE_MAX), nullable=True)
 
-    # Which set of deliberate copies this row belongs to, or null while the
-    # library holds one of it.
-    #
-    # An opaque shared token rather than a self-referencing foreign key, and
-    # that is the whole design. "Is a copy of" is **symmetric**: two paperbacks
-    # of one title are peers and neither is the original. A self-FK would
-    # invent a distinguished row, and every distinguished row needs a rule for
-    # what happens when it is purged, which is a promote-a-sibling step that
-    # five delete paths would each have to remember. A shared label has no such
-    # row and therefore needs no such rule: purging any member leaves the rest
-    # exactly as they were.
-    #
-    # Not a foreign key for the same reason, so nothing dangles when a member
-    # of the group is destroyed. `copy_group_token()` makes them.
-    #
-    # Indexed because "the other copies of this one" is the only question ever
-    # asked of it, and it is asked on every book detail page.
-    copy_group: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    # How the copy came here, which says what its price means: a donated copy
+    # has none, a deposit is not the library's. Null where nobody said. The
+    # statistics read it as an added copy's origin (`tallies._origin_of`).
+    acquisition: Mapped[Acquisition | None] = mapped_column(DegradingEnum(Acquisition, 20), nullable=True)
+
+    # The accession number: the code on this object's label, which names the
+    # copy rather than the book. `accession.py` holds its shape and is its one
+    # minting rule; `take_accession` is its one minter, run when a copy comes to
+    # be owned, so null means a row that is not owned, or one added before
+    # numbering on adding, until the bulk action numbers it. Withheld from every
+    # public surface, since it is how the library handles an object rather than
+    # a fact about the work. A copy never inherits it, and a merge fills it but
+    # never overwrites it: `book_columns.COPY_IDENTITY`.
+    accession: Mapped[str | None] = mapped_column(String(ACCESSION_LENGTH), nullable=True)
+
+    # The number the copy already carried, stamped or written in before this
+    # app, read by every scan as a second label (`accession.typed_code` is its
+    # spelling). A member types it; a merge fills it with a dropped copy's
+    # accession number. Withheld from every public surface, as `accession` is.
+    existing_number: Mapped[str | None] = mapped_column(String(EXISTING_NUMBER_MAX), nullable=True)
+
+    # When a member last confirmed that this copy's spine label, and its item
+    # label, came out of the printer: `POST /api/labels/printed` is the one
+    # door that sets either, and null means nobody has said so. Stamped on the
+    # member's word rather than when the PDF is made, since a jammed or half
+    # used sheet is a PDF that never became a label (owner, Q7, 2026-11-26).
+    # Two, because a spine is reprinted on reclassification while the item
+    # label, which carries the code, stays: `_forget_the_spines` clears the
+    # spine stamp when the class number moves (owner, Q48), and nothing clears
+    # the item stamp. `book_columns.LABELS_PRINTED` says what a merge does
+    # with each.
+    spine_label_printed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    item_label_printed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     added_by_user_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("users.id"), nullable=True, index=True
@@ -1263,6 +1789,22 @@ class Book(Base):
     # Indexed for the "Recently Added" sort and the per-month statistic.
     added_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     is_private: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # The harvest run this row came from, or null for every row a person or a
+    # file import created. Set only on a row the harvest created, never on a
+    # matched one, and then the row has no adder and is public: the CHECK in
+    # `__table_args__`. Indexed for "what did this run add".
+    harvest_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("harvests.id", name="fk_books_harvest_id"), nullable=True, index=True
+    )
+    # The OAI identifier of the record a harvest created this row from, and
+    # null on every other row. **What a re-run matches first**
+    # (`importing.HarvestKeys`): a record with no ISBN otherwise matches only
+    # on title and author, which a cataloguer may have corrected since.
+    # Unique only within its repository, which `harvest_id` names, so it is
+    # matched together with the run's address. Indexed for that match.
+    harvested_identifier: Mapped[str | None] = mapped_column(
+        String(HARVESTED_IDENTIFIER_MAX), nullable=True, index=True
+    )
 
     # When this book was moved to the trash, or null while it is on the shelf.
     #
@@ -1275,6 +1817,22 @@ class Book(Base):
     # Indexed because the trash listing filters on it and the ordinary case
     # (`IS NULL`) is every other query in the app.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+
+    #: When what a harvester reads of this record last changed: the OAI-PMH
+    #: datestamp, which selective harvesting filters on.
+    #:
+    #: **Written by `harvest.py` and by no route**: its flush listener moves it on
+    #: every write that changes the published record, a child row's included,
+    #: so a write path added later cannot forget it. A write to a withheld
+    #: column leaves it alone, since a moving datestamp would tell a harvester
+    #: that something it cannot see changed. Indexed for the `from` and `until`
+    #: range a harvest asks for.
+    oai_datestamp: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        server_default=func.now(),
+        index=True,
+    )
 
     # Whether a copy is physically here. Defaults to OWNED because the ordinary
     # way a book arrives is somebody scanning the barcode on its back cover,
@@ -1289,40 +1847,14 @@ class Book(Base):
         server_default=OwnershipStatus.OWNED.value,
         index=True,
     )
-
-    # ── Provenance of the record ─────────────────────────────────────────
-    #
-    # **Two facts, two columns, and they must not be collapsed into one.**
-    # `record_origin` answers where the record came from; `record_modified_here`
-    # answers whether anything here has touched it since. MARC21's `040`
-    # separates the original cataloguing agency (`$a`) from the modifying one
-    # (`$d`) for the same reason: a record pulled from the DNB and then hand
-    # corrected here is neither purely the DNB's nor purely this library's, and
-    # one value could say only one of the two: folding them would lose the
-    # catalogue on the first correction.
-    #
-    # **Who writes which**, and `docs/decisions.md` holds the table per site:
-    # every create path sets the origin and clears the flag; every write to a
-    # column of `book_columns.WORK_FACTS` afterwards sets the flag and keeps the
-    # origin (`evidence.touched`), whether a member typed it, an import filled a
-    # gap or a catalogue enriched it. **A refresh is the one exception**: it
-    # replaces the record from the catalogue the Book's own ISBN found, so the
-    # origin becomes that catalogue and the flag clears.
-    #
-    # **A merge keeps the survivor's origin**, since the survivor's record is
-    # the one that stays, and sets its flag when the absorb filled a work fact
-    # from a losing row. **A copy takes both from the book it copies**: it is
-    # the same record about a second object.
-    #
-    # Both nullable: every row written before the columns existed has neither,
-    # and every surface renders null as unknown rather than guessing.
-
-    #: Where the record came from. A closed set, `enums.RecordOrigin`, behind
-    #: `DegradingEnum` so a stored value nobody can name reads as unknown.
-    record_origin: Mapped[RecordOrigin | None] = mapped_column(DegradingEnum(RecordOrigin, 20), nullable=True)
-    #: Whether anything here changed the record's description since it arrived.
-    #: False at every create, true after the first change, null where unknown.
-    record_modified_here: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # When and why this copy left stock, set while `ownership` is WITHDRAWN and
+    # cleared when it is anything else (`Book.change_ownership`), so a withdrawal
+    # undone leaves no stale reason behind. The reason is optional: a desk
+    # weeding a shelf need not argue each copy.
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    withdrawal_reason: Mapped[WithdrawalReason | None] = mapped_column(
+        DegradingEnum(WithdrawalReason, 20), nullable=True
+    )
 
     added_by: Mapped[User | None] = relationship("User", back_populates="books_added")
     collection: Mapped[Collection | None] = relationship("Collection", back_populates="books")
@@ -1339,6 +1871,13 @@ class Book(Base):
     access_requests: Mapped[list[AccessRequest]] = relationship(
         "AccessRequest", back_populates="book", cascade="all, delete-orphan"
     )
+    loan_requests: Mapped[list[LoanRequest]] = relationship(
+        "LoanRequest", back_populates="book", cascade="all, delete-orphan"
+    )
+    # Cascaded like the loans: a purged copy is put aside for nobody.
+    pickups: Mapped[list[Pickup]] = relationship(
+        "Pickup", back_populates="book", cascade="all, delete-orphan"
+    )
     tags: Mapped[list[Tag]] = relationship("Tag", secondary=book_tags)
     notes: Mapped[list[Note]] = relationship("Note", back_populates="book", cascade="all, delete-orphan")
     # Cascaded like the notes beside them: purging a book from the trash takes
@@ -1348,15 +1887,104 @@ class Book(Base):
     highlights: Mapped[list[Highlight]] = relationship(
         "Highlight", back_populates="book", cascade="all, delete-orphan"
     )
-    # Ordered by id, which is insertion order, so a book classified by two
-    # catalogues reads the same way twice. Cascaded like the notes and the
-    # quotes: a purged book's headings describe nothing.
-    classifications: Mapped[list[Classification]] = relationship(
-        "Classification",
-        back_populates="book",
-        cascade="all, delete-orphan",
-        order_by="Classification.id",
-    )
+    # ── What the instance holds beside the columns ──────────────────────
+    #
+    # The headings, suggested headings, identifiers and links: the instance's
+    # own lists (`Instance.classifications`), read and written through the
+    # item. **Plain properties, not relationships**, so `append` and `remove`
+    # write the one list every sibling reads, and no second relationship
+    # claims the same foreign key. **A query names `Instance.<name>`** for a
+    # `.any` or a loader option, joined through `Book.instance`: at class
+    # level these are properties and have no SQL. Created on demand like a
+    # described column, so a Book being built may take its headings first.
+
+    @property
+    def classifications(self) -> list[Classification]:
+        return _instance_of(self).classifications
+
+    @classifications.setter
+    def classifications(self, rows: list[Classification]) -> None:
+        _instance_of(self).classifications = rows
+
+    @property
+    def pending_headings(self) -> list[PendingHeading]:
+        return _instance_of(self).pending_headings
+
+    @pending_headings.setter
+    def pending_headings(self, rows: list[PendingHeading]) -> None:
+        _instance_of(self).pending_headings = rows
+
+    @property
+    def identifiers(self) -> list[BookIdentifier]:
+        return _instance_of(self).identifiers
+
+    @identifiers.setter
+    def identifiers(self, rows: list[BookIdentifier]) -> None:
+        _instance_of(self).identifiers = rows
+
+    @property
+    def online_links(self) -> list[OnlineLink]:
+        return _instance_of(self).online_links
+
+    @online_links.setter
+    def online_links(self, rows: list[OnlineLink]) -> None:
+        _instance_of(self).online_links = rows
+
+    def take_accession(self) -> bool:
+        """Number this copy when it is owned and has no number yet; whether it was numbered.
+
+        Called wherever a copy comes to be held: when it is added owned, when
+        an unconfirmed or wanted row is set to owned, and by the bulk action
+        over older copies (owner, Q43 and Q46: in both modes). The row is
+        flushed first, since the number is minted from its id, and an unflushed
+        row raises naming that. **Owned rows only**: a label names an object
+        the library holds, so a wanted or harvested record gets none. A merge
+        that hands an owned copy's number to such a row makes it owned too
+        (`folding._take_the_losers_label`), so the rule holds. A number once
+        given is never replaced, so a peeled label is reprinted rather than
+        renumbered, and a row past `accession.MAX_SERIAL` stays unnumbered
+        rather than raising.
+        """
+        if self.id is None:
+            raise RuntimeError("flush the row before numbering it")
+        if self.accession is not None or self.ownership != OwnershipStatus.OWNED:
+            return False
+        if self.id > MAX_SERIAL:
+            return False
+        self.accession = mint(self.id)
+        return True
+
+    def change_ownership(
+        self,
+        ownership: OwnershipStatus,
+        reason: WithdrawalReason | None,
+        at: datetime,
+        *,
+        was: OwnershipStatus,
+    ) -> None:
+        """Follow an ownership moved from `was` to `ownership` with its withdrawal and accession.
+
+        **Writes no ownership**: `lending._move` already has, conditionally
+        (`lending.edit_ownership`). An ORM write here would overwrite a move
+        that committed after the caller read, which is what
+        `TestLostMovesOnlyThroughItsVerbs` refuses.
+
+        **Coming to be withdrawn stamps `at` and the reason; any other
+        ownership clears both**, so a withdrawal undone carries no stale reason.
+        A copy already withdrawn keeps its date, and takes a reason given now.
+        Numbers a copy that came to be held (`take_accession`). Counts nothing:
+        the caller passes `was` to `tallies.count_holding`.
+        """
+        if ownership != OwnershipStatus.WITHDRAWN:
+            self.withdrawn_at = None
+            self.withdrawal_reason = None
+        elif was != OwnershipStatus.WITHDRAWN:
+            self.withdrawn_at = at
+            self.withdrawal_reason = reason
+        elif reason is not None:
+            self.withdrawal_reason = reason
+        self.take_accession()
+
     # Cascaded like the notes and the quotes, and ordered by the definition
     # rather than by this row: a Book reads its fields in the order the Library
     # defined them, so two Books list the same fields the same way.
@@ -1365,15 +1993,6 @@ class Book(Base):
         back_populates="book",
         cascade="all, delete-orphan",
         order_by="CustomFieldValue.field_id",
-    )
-    # Cascaded like the notes and the quotes: a purged book's identifiers name
-    # a book nobody holds. Ordered by id, which is insertion order, so a book
-    # imported from two stores reads the same way twice.
-    identifiers: Mapped[list[BookIdentifier]] = relationship(
-        "BookIdentifier",
-        back_populates="book",
-        cascade="all, delete-orphan",
-        order_by="BookIdentifier.id",
     )
     # Cascaded like the notes and the quotes: a purged book's file references
     # point at a book nobody holds. Ordered by id, which is insertion order, so
@@ -1384,57 +2003,39 @@ class Book(Base):
         cascade="all, delete-orphan",
         order_by="DigitalReference.id",
     )
-    # Cascaded like the identifiers: a purged book's links describe a book
-    # nobody holds. Ordered by id, which is the order the record listed them.
-    online_links: Mapped[list[OnlineLink]] = relationship(
-        "OnlineLink",
+    # Cascaded, and the files go with the row through `_purge`. Ordered by id,
+    # which is the order they were added.
+    cover_images: Mapped[list[CoverImage]] = relationship(
+        "CoverImage",
         back_populates="book",
         cascade="all, delete-orphan",
-        order_by="OnlineLink.id",
+        order_by="CoverImage.id",
+    )
+    digital_copy: Mapped[DigitalCopy | None] = relationship(
+        "DigitalCopy", back_populates="book", cascade="all, delete-orphan", uselist=False
+    )
+    # Cascaded like the file: a purged book lends nothing, and its loans with it.
+    digital_loans: Mapped[list[DigitalLoan]] = relationship(
+        "DigitalLoan", back_populates="book", cascade="all, delete-orphan"
     )
 
-    @validates(*BLANK_IS_NULL)
-    def _a_blank_is_null(self, _key: str, value: str | None) -> str | None:
-        """A blank string is stored as null: see `blank_as_none`.
 
-        Here because the MARC, OPDS and CSV importers build a `Book` from a
-        record and pass no request body. A Core insert does not fire this, so
-        `backup._parse_row` calls `blank_as_none` itself.
-        """
-        return blank_as_none(value)
+#: Every column a Book has, by name: the item's own, and its instance's, which
+#: `_described` keeps reachable as `Book.<name>`. **What a reader of "the
+#: columns of `books`" means since the split**, so a width, a nullability or the
+#: partition in `book_columns` is read off the column that stores the value.
+#: `instances.id` is the instance's, never the Book's: the item names it as
+#: `instance_id`, and `books.id` is the Book's own.
+BOOK_COLUMNS: Final[dict[str, Column[Any]]] = {
+    **{name: column for name, column in cast(Table, Instance.__table__).c.items() if name != "id"},
+    **dict(cast(Table, Book.__table__).c.items()),
+}
 
-    @validates("cover_url")
-    def _store_covers_over_https(self, _key: str, url: str | None) -> str | None:
-        """Every write of this column passes through here, which is the point.
-
-        Google Books serves `imageLinks.thumbnail` over plain http, and an http
-        image on an https page is mixed content: blocked by the browser
-        whatever the CSP says, so the book gets a cover that is correct in the
-        database and invisible in the app. Five paths write this column
-        (adding a book, uploading a cover, refreshing metadata, Google
-        enrichment, and a merge absorbing the loser's), and fixing it at one of
-        them fixes it at one of them.
-
-        **The sixth does not reach here.** `backup.restore` inserts through
-        Core rather than the ORM, and `@validates` does not fire on a Core
-        insert, so it calls `covers.storable` itself. Anything else that learns
-        to bulk-insert books has to do the same.
-
-        Both rules live in `covers.storable`, in the order they have to run.
-        See `covers.https_url` for why the upgrade is safe and
-        `covers.is_renderable` for what is refused.
-
-        A value that is neither https nor one of our own uploads is dropped
-        rather than stored. Silently, and that is the right trade here: there
-        is no caller to tell (`BookCreate` already answers one with a 422), and
-        the alternative is a column that reaches an `<img src>` holding
-        whatever an archive put in it. Logged at WARNING so it is not
-        invisible.
-        """
-        stored = covers.storable(url)
-        if url and stored is None:
-            logger.warning("Discarded a cover URL that is not renderable: %r", url[:120])
-        return stored
+#: The column remembering when a label of each kind was confirmed printed: what
+#: `POST /api/labels/printed` stamps and what `Shelf` reads for "no label yet".
+LABEL_PRINTED_AT: Final[Mapping[LabelKind, str]] = MappingProxyType(
+    {LabelKind.SPINE: "spine_label_printed_at", LabelKind.ITEM: "item_label_printed_at"}
+)
 
 
 def children_of_books(metadata: MetaData) -> set[Table]:
@@ -1457,13 +2058,29 @@ def children_of_books(metadata: MetaData) -> set[Table]:
     Comparing the object is both narrower and stronger: a second table that
     happened to be called "books" in another `MetaData` would not match.
     """
-    books = metadata.tables.get("books")
-    if books is None:
+    return _children_of(metadata, "books")
+
+
+def children_of_instances(metadata: MetaData) -> set[Table]:
+    """Every table with a foreign key to `instances`: `books`, and the headings,
+    suggested headings, identifiers and links that describe the edition.
+
+    Asked by the privacy pin in `tests/test_shelf.py` for the reason
+    `children_of_books` is: an instance is visible only through an item, so a
+    child of one carries a description no viewer was asked about.
+    """
+    return _children_of(metadata, "instances")
+
+
+def _children_of(metadata: MetaData, name: str) -> set[Table]:
+    """Every table other than `name` with a foreign key into it, by identity."""
+    parent = metadata.tables.get(name)
+    if parent is None:
         return set()
     return {
         table
         for table in metadata.tables.values()
-        if table is not books and any(fk.column.table is books for fk in table.foreign_keys)
+        if table is not parent and any(fk.column.table is parent for fk in table.foreign_keys)
     }
 
 
@@ -1490,8 +2107,7 @@ class UserBook(Base):
 
     # 1 to 5, or absent. Per person for the same reason status is: a shared
     # shelf does not mean a shared opinion of what is on it. Goodreads exports
-    # carry this and the importer used to parse it and throw it away, because
-    # there was nowhere to put it.
+    # carry it, and `importing.py` stores it here.
     rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # When this person started and finished. Set from status transitions rather
@@ -1738,21 +2354,48 @@ class KosyncDocument(Base):
 #: close a category. `LoanCreate` strips on Python's rule before storing, so no
 #: route reaches it, and `tests/test_models.py` pins the gap by name rather than
 #: leaving it to be rediscovered.
+#:
+#: **Three kinds of borrower, and an erased one.** A member, a patron or a
+#: typed name: exactly one while `borrower_anonymised_at` is null, and none
+#: once it is set. The second half is `patrons.erase`, which takes a patron's
+#: name off a loan and keeps the dates, so a right to erasure is not something
+#: a loan history can veto. The count is a sum of `CASE` arms rather than a
+#: chain of `<>`, because `<>` between three booleans is parity, which admits
+#: all three at once.
 ONE_BORROWER_SQL = (
-    "(loaned_to_user_id IS NULL) <> (loaned_to_name IS NULL) "
+    "(CASE WHEN loaned_to_user_id IS NULL THEN 0 ELSE 1 END "
+    "+ CASE WHEN loaned_to_patron_id IS NULL THEN 0 ELSE 1 END "
+    "+ CASE WHEN loaned_to_name IS NULL THEN 0 ELSE 1 END) "
+    "= (CASE WHEN borrower_anonymised_at IS NULL THEN 1 ELSE 0 END) "
     "AND (loaned_to_name IS NULL OR length(trim(loaned_to_name)) > 0)"
 )
 
+#: A lost loan is a closed one (ticket 844): `lending.close_as_lost` stamps
+#: both at one instant, and a lost loan read as open would strand its copy
+#: under `uq_loans_one_open_per_book` while the copy reads lost.
+LOST_IS_CLOSED_SQL = "lost_at IS NULL OR returned_at IS NOT NULL"
 
-def names_exactly_one_borrower(user_id: int | None, name: str | None) -> bool:
-    r"""Whether this pair identifies somebody a book can be asked back from.
+#: A claim is its date and who recorded it, both or neither (ticket 844), so a
+#: half claim never stops the chase with nobody named for it.
+WHOLE_CLAIM_SQL = "(claimed_returned_at IS NULL) = (claimed_by_user_id IS NULL)"
+
+
+def names_exactly_one_borrower(
+    user_id: int | None,
+    name: str | None,
+    *,
+    patron_id: int | None = None,
+    anonymised: bool = False,
+) -> bool:
+    r"""Whether this loan's borrower columns are a row the constraint stores.
 
     The Python reading of `ONE_BORROWER_SQL` above, clause for clause, and the
     two are asserted against each other row by row rather than read side by
     side, because two careful readings are one instrument twice.
 
-    A member **or** a free-text name, never both and never neither, and a name
-    of nothing but spaces is not a name.
+    A member, a patron **or** a free-text name, exactly one of the three, and
+    a name of nothing but spaces is not a name. An `anonymised` loan names none
+    of them, which is what `patrons.erase` leaves behind.
 
     **It answers what the constraint will accept, not what a person would call
     a name**, and the two questions part on two SQLite behaviours that no
@@ -1784,9 +2427,361 @@ def names_exactly_one_borrower(user_id: int | None, name: str | None) -> bool:
     `tests/test_models.py::TestTheBorrowerRuleHasOneSpelling` drives every pair
     through both, including the whitespace a corpus of spaces cannot show.
     """
-    return (user_id is None) != (name is None) and (
-        name is None or bool(name.strip(" ").partition("\x00")[0])
+    named = sum(value is not None for value in (user_id, patron_id, name))
+    return named == (0 if anonymised else 1) and (name is None or bool(name.strip(" ").partition("\x00")[0]))
+
+
+class Patron(Base):
+    """A registered borrower who is not a member: somebody the library can contact.
+
+    **The most sensitive row this application stores.** A real person's name
+    and contact details, held by an operator in the EU, so three rules bind on
+    it and none is optional:
+
+    * **Only an admin reads the record or writes it.** `routers/patrons.py`
+      takes `require_admin` on every route of `router`. Other readers see
+      a narrow slice: a loan's `patron`, the names and card alone, which
+      `patrons.named_on_loans` fills for an admin and for nobody else; and
+      the desk search, `desk` in the same module, where any member in
+      library mode reads the names, the card's last four and the expiry.
+      A third, the staff record (`records` in the same module, Q132), gives
+      such a member the desk's fields, loans, loan history, fees and notes,
+      and never contact or the full card.
+    * **It never reaches the public catalogue**, not as a field and not as a
+      count. Nothing under `routers/public.py`, OAI, OPDS or SRU joins it.
+    * **Deletion works whatever the loan history.** `patrons.erase` takes the
+      patron off every loan, keeping the dates, then deletes the row.
+
+    `card_number` is what a scanner reads and a person reads off a card, so it
+    is human facing, unique and separate from the primary key, which is never
+    shown and never reassigned. `expires_on` is when the registration lapses,
+    which is what a scheduled erasure would key on. **No guarantor**: it would
+    store a second person's data for a case nobody has asked for.
+    """
+
+    __tablename__ = "patrons"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    card_number: Mapped[str] = mapped_column(
+        String(PATRON_CARD_NUMBER_MAX), nullable=False, unique=True, index=True
     )
+    surname: Mapped[str] = mapped_column(String(PATRON_NAME_MAX), nullable=False)
+    #: Null for a patron known by one name alone.
+    given_names: Mapped[str | None] = mapped_column(String(PATRON_NAME_MAX), nullable=True)
+    # **Stored, not folded in the query**, for `Collection.name_folded`'s
+    # reason: SQLite's `lower()` and `ilike` fold the 26 ASCII letters and
+    # nothing else, so "muller" would never find "Müller". The validators below
+    # keep both in step on every ORM write; `backup` derives them on a Core
+    # insert; `patrons` folds the search term with the same `fold_patron_name`.
+    surname_folded: Mapped[str] = mapped_column(String(PATRON_NAME_KEY_MAX), nullable=False)
+    given_names_folded: Mapped[str | None] = mapped_column(String(PATRON_NAME_KEY_MAX), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(PATRON_PHONE_MAX), nullable=True)
+    street: Mapped[str | None] = mapped_column(String(PATRON_STREET_MAX), nullable=True)
+    house_number: Mapped[str | None] = mapped_column(String(PATRON_HOUSE_NUMBER_MAX), nullable=True)
+    postcode: Mapped[str | None] = mapped_column(String(PATRON_POSTCODE_MAX), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(PATRON_CITY_MAX), nullable=True)
+    expires_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    enrolled_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    # The patron's fee terms, which only an admin reads like the rest of the
+    # record (`fees.terms_for`). The mark exempts the patron from every
+    # automatic charge; null category reads the uncategorised rules. No
+    # `ondelete`: a category is retired, never deleted, and one in use is not.
+    fee_exempt: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    category_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patron_categories.id", name="fk_patrons_category_id"), nullable=True, index=True
+    )
+    # On the patron rather than the account, so the desk can set it for a
+    # patron who never signs in. While true a loan loses this patron at its
+    # return (`lending.close`), and turning it on takes them off every loan
+    # already back (`lending.set_forgetting`): the counts keep the loan.
+    forgets_returned_loans: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+
+    @validates("surname")
+    def _fold_the_surname(self, _key: str, surname: str) -> str:
+        """Keep `surname_folded` in step with every ORM write of `surname`."""
+        self.surname_folded = fold_patron_name(surname)
+        return surname
+
+    @validates("given_names")
+    def _fold_the_given_names(self, _key: str, given_names: str | None) -> str | None:
+        """Keep `given_names_folded` in step with every ORM write of `given_names`."""
+        self.given_names_folded = None if given_names is None else fold_patron_name(given_names)
+        return given_names
+
+    @property
+    def full_name(self) -> str:
+        """The name as it is said and printed: the given names, then the surname."""
+        return f"{self.given_names} {self.surname}" if self.given_names else self.surname
+
+
+def fold_patron_name(name: str) -> str:
+    """What a patron's name and a search term are both compared as.
+
+    Case and accents folded, so "muller" finds "Müller" and "strasse" finds
+    "Straße": casefold, decompose (NFKD), drop the combining marks, casefold
+    again. **Not `fold_collection_name`**, which keeps accents because it
+    decides identity, where `Müller` and `Muller` are two shelves; this decides
+    only whether a typed term matches, so losing the accent is the point. A
+    letter with no decomposition keeps its own shape: `ø` and `ł` are not `o`
+    and `l` to this fold. Every code point folds to a fixed point of this
+    function, and the fold works one code point at a time, so a term
+    contained in a name stays contained once both are folded.
+    `test_models.py` sweeps every code point for the fixed point and the
+    growth `PATRON_NAME_KEY_MAX` allows.
+    """
+    decomposed = unicodedata.normalize("NFKD", name.casefold())
+    return "".join(character for character in decomposed if not unicodedata.combining(character)).casefold()
+
+
+class PatronCategory(Base):
+    """A label an admin gives a group of patrons, whose effects are which fee
+    rules and which loan terms apply: "Child", "Staff".
+
+    **Admin only, and about a person**: a library may name one after a
+    concession ("Reduced, benefit"), so it is read where the patron record is
+    and nowhere a patron or the public looks. Nothing is seeded, since a name
+    in English would be wrong in a German library, and no row is special: the
+    default is a patron with no category.
+
+    **Retired, never deleted**, so a rule's foreign key and the name a past
+    fee was charged under survive. `name_folded` is `fold_category_name` of the
+    name, unique among the rows not retired, so a retired name may be reused.
+    `created_at` and `retired_at` are naive UTC.
+    """
+
+    __tablename__ = "patron_categories"
+    __table_args__ = (
+        Index(
+            "uq_patron_categories_current_name",
+            "name_folded",
+            unique=True,
+            sqlite_where=text("retired_at IS NULL"),
+            postgresql_where=text("retired_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(PATRON_CATEGORY_NAME_MAX), nullable=False)
+    name_folded: Mapped[str] = mapped_column(String(PATRON_CATEGORY_KEY_MAX), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    @validates("name")
+    def _fold_the_name(self, _key: str, name: str) -> str:
+        """Keep `name_folded` in step with every ORM write of `name`."""
+        self.name_folded = fold_category_name(name)
+        return name
+
+
+def fold_category_name(name: str) -> str:
+    """What two category names are compared by: full case folding, so
+    `Straße` and `STRASSE` are one name, which `lower()` would keep apart."""
+    return name.casefold()
+
+
+class WithdrawnCardNumber(Base):
+    """A card number given up when its card was replaced or edited away, refused for good.
+
+    **No patron column**: once nothing links it, a bare number is about nobody,
+    so `patrons.erase` has nothing to delete here. The desk answers a withdrawn
+    number `card_withdrawn` rather than 404, so the counter keeps a lost card;
+    the minter and a typed number both refuse one, so a card in somebody's
+    wallet never lends to another patron. `withdrawn_at` is naive UTC.
+    """
+
+    __tablename__ = "withdrawn_card_numbers"
+
+    number: Mapped[str] = mapped_column(String(PATRON_CARD_NUMBER_MAX), primary_key=True)
+    withdrawn_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+#: The longest staff note about a patron: a few sentences at the counter, not a file.
+PATRON_NOTE_MAX: Final = 2000
+
+
+class PatronNote(Base):
+    """A note staff wrote about a patron (Q133): read and added by any member at
+    the desk, edited and deleted by an admin.
+
+    **Never on the patron's screen, and never secret from them**: a note about
+    a person is personal data the right of access reaches, so the admin's
+    export of a patron carries every note (`routers/patrons.py::export_patron`).
+    The field says so where it is typed. Only the staff record and that export
+    read this table; `patrons.erase` deletes a patron's notes with the row.
+    `written_at` and `edited_at` are naive UTC; `edited_at` is null until an
+    admin changes the text.
+    """
+
+    __tablename__ = "patron_notes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("patrons.id", name="fk_patron_notes_patron_id"), nullable=False, index=True
+    )
+    body: Mapped[str] = mapped_column(String(PATRON_NOTE_MAX), nullable=False)
+    written_by_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", name="fk_patron_notes_written_by_user_id"), nullable=False
+    )
+    written_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: The shortest and longest username a patron may choose. Short enough to type
+#: on a Lectern's screen keyboard; three so a single letter is not a name.
+PATRON_USERNAME_MIN: Final = 3
+PATRON_USERNAME_MAX: Final = 32
+
+
+class PatronAccount(Base):
+    """A patron's own sign in: a username and a password, never a member account.
+
+    **Its own table, not columns on `patrons`** (owner, Q27): `PatronOut` reads
+    the patron row for an admin's every search, so a hash beside that row is
+    one schema field from every search result. A missing row is what "no
+    account yet" means. `patron_access.py` is the only writer.
+
+    **The username namespace is not `users.username`'s**, and nothing checks
+    across the two: a cross check would refuse a patron `anna` because a member
+    holds it, which tells a stranger with an invite who the staff are.
+
+    `id` is what a patron's token will name, never a `users.id` or a
+    `patrons.id`, so a confusion of tables names nobody. AUTOINCREMENT on
+    SQLite for the reason `Station` gives: an id a token names is never handed
+    out twice.
+    """
+
+    __tablename__ = "patron_accounts"
+    __table_args__ = (
+        CheckConstraint(_enum_check("password_set_via", PasswordSetVia), name="ck_patron_accounts_set_via"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: One account per patron. No cascade: `patrons.erase` deletes it through
+    #: `patrons.forget_accounts`, so a path that forgets fails on the foreign key.
+    patron_id: Mapped[int] = mapped_column(Integer, ForeignKey("patrons.id"), nullable=False, unique=True)
+    #: Stored lower case, so `Anna` and `anna` are one name to the unique index.
+    username: Mapped[str] = mapped_column(String(PATRON_USERNAME_MAX), nullable=False, unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    password_set_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    #: A `PasswordSetVia`.
+    password_set_via: Mapped[str] = mapped_column(String(8), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class PatronCode(Base):
+    """A one time code for a patron: the desk's invite or reset, or a reset the patron asked for.
+
+    **Only an HMAC of the normalised code is stored**, keyed with `SECRET_KEY`
+    (`patron_access.code_digest` says why keyed). Not bcrypt, unlike a member's
+    reset code: this one is found without a username, so it needs an indexed
+    digest, as a station secret does. Sixty bits against the join route's
+    limiter and a seven day life is the bound.
+
+    **One live code from the desk per patron**: `patron_access.issue_code`
+    deletes the desk's previous unused one before writing a new one. A reset
+    the patron asked for ends nothing, and redeeming a reset ends the rest.
+    Redeemed by compare and set on `used_at`, so two tabs racing with one code
+    open one account.
+    """
+
+    __tablename__ = "patron_codes"
+    __table_args__ = (
+        CheckConstraint(_enum_check("purpose", PatronCodePurpose), name="ck_patron_codes_purpose"),
+        CheckConstraint(_enum_check("delivery", CodeDelivery), name="ck_patron_codes_delivery"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: No cascade, for `PatronAccount.patron_id`'s reason.
+    patron_id: Mapped[int] = mapped_column(Integer, ForeignKey("patrons.id"), nullable=False, index=True)
+    #: A `PatronCodePurpose`.
+    purpose: Mapped[str] = mapped_column(String(8), nullable=False)
+    code_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    #: A `CodeDelivery`.
+    delivery: Mapped[str] = mapped_column(String(8), nullable=False)
+    #: The admin who issued it, kept as a record so it outlives them.
+    issued_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class PatronSession(Base):
+    """One signed in patron, read on every request as a station's row is.
+
+    **What makes sign out real**: a token names its row, and a row ended or
+    gone ends the token at once, so one copied off a screen is dead once Sign
+    out is pressed. `patron_access.live_session` holds the idle and the cap;
+    `patrons.forget_accounts` deletes the rows with the account.
+
+    AUTOINCREMENT on SQLite for `Station`'s reason: an id a token names is
+    never handed out twice.
+    """
+
+    __tablename__ = "patron_sessions"
+    __table_args__ = ({"sqlite_autoincrement": True},)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: No cascade, for `PatronAccount.patron_id`'s reason.
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("patron_accounts.id"), nullable=False, index=True
+    )
+    #: The Lectern it was opened at, or None from home. No foreign key: a
+    #: device revoked or deleted ends the session by `patron_access`'s check,
+    #: and a dangling id names nothing live.
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: Longest `patron_sign_in_failures.key`: `name:` or `door:` and a SHA 256 hex
+#: digest of the name (`patron_access._name_key` says why a digest).
+PATRON_FAILURE_KEY_MAX: Final = 69
+
+
+class PatronSignInFailure(Base):
+    """A count of failed patron sign ins under one key, **in the database**.
+
+    The in process limiter forgets on a restart, and a restart is a reset an
+    attacker can ask for, so every count that decides a rest or a hold lives
+    here (826 design, section 5). Three kinds of key, written only by
+    `patron_access`:
+
+    * `name:<digest>`, a digest of the normalised username, **whether or not
+      an account holds it**, so an unknown name rests and is held exactly as a
+      known one does and the refusal is no roster. Reads the two running
+      counts, which take each guess before its password is compared.
+    * `door:<digest>`, the same for the validation door's checks, apart from
+      the sign in's row so a stranger at a proxy holds nobody's sign in. It
+      never holds; each rest doubles the last, up to a day
+      (`patron_access.validate`).
+    * `deployment`, one row: the failures in the current hour across sign in,
+      join and the door, which pages the admins at a ceiling. Reads the window.
+    """
+
+    __tablename__ = "patron_sign_in_failures"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(PATRON_FAILURE_KEY_MAX), nullable=False, unique=True)
+    #: Wrong since the last rest began or the last success; a rest zeroes it.
+    in_a_row: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    #: Wrong since the last success; reaching the hold ceiling stamps `held_at`.
+    since_success: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    resting_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    held_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    window_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    in_window: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    #: Whether this window has paged the admins already, so it pages once.
+    window_paged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    last_failed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class Loan(Base):
@@ -1818,6 +2813,8 @@ class Loan(Base):
             postgresql_where=text("returned_at IS NULL"),
         ),
         CheckConstraint(ONE_BORROWER_SQL, name="ck_loans_one_borrower"),
+        CheckConstraint(LOST_IS_CLOSED_SQL, name="ck_loans_lost_is_closed"),
+        CheckConstraint(WHOLE_CLAIM_SQL, name="ck_loans_whole_claim"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -1831,9 +2828,49 @@ class Loan(Base):
     # the people most likely to keep one are exactly those who will never have
     # an account here. Free text, capped, and never joined on.
     loaned_to_name: Mapped[str | None] = mapped_column(String(BORROWER_NAME_MAX), nullable=True)
+    # A registered borrower with no account: `Patron`. No `ondelete`, on
+    # purpose: a patron leaves through `patrons.erase`, which clears this and
+    # stamps `borrower_anonymised_at` first, and the foreign key refuses any
+    # other path that would leave a loan pointing at nobody.
+    loaned_to_patron_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id"), nullable=True, index=True
+    )
+    # When this loan's borrower was erased, or null. The marker that lets a
+    # loan name nobody without being a loan nobody recorded a borrower for:
+    # `ck_loans_one_borrower` admits no borrower only beside it.
+    borrower_anonymised_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     loaned_by_user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
-    loaned_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    # Indexed for the library's statistics, which count the loans issued in a
+    # period (`analytics._issued_on`): four range reads per overview, each a
+    # scan of every loan kept without it.
+    loaned_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
     returned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # When this loan was declared lost, or null for a loan that came back or is
+    # still out. Stamped with `returned_at` at one instant by
+    # `lending.close_as_lost` alone (ticket 844), so a lost loan is closed by
+    # the column every open reader already reads, and this is what tells a
+    # lost close from a return wherever the loan is shown.
+    lost_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Who declared it lost, or null where `lost_at` is. Never served beyond the
+    # admin who may read the loan's history; users are never deleted, so the
+    # key needs no `ondelete`.
+    lost_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", name="fk_loans_lost_by_user_id"), nullable=True
+    )
+
+    # When the borrower said they brought this loan back and the copy was not
+    # found, or null. **A claim keeps the loan open** (owner, Q189): it stops
+    # the chase and the overdue count at this instant, and ends by a return,
+    # which counts the late days to it, by a declare lost, or by withdrawing
+    # it, which clears both columns. A returned loan keeps it, so the record
+    # still says the patron claimed. Written by `lending.claim` and
+    # `lending.withdraw_claim` alone; `ck_loans_whole_claim` holds the pair.
+    claimed_returned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The admin who recorded the claim, or null where `claimed_returned_at` is.
+    claimed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", name="fk_loans_claimed_by_user_id"), nullable=True
+    )
 
     # Optional. A loan with no due date is still a loan, and most library lending
     # has no deadline. It exists so an open loan can be called overdue by
@@ -1841,8 +2878,48 @@ class Loan(Base):
     # record a loan in the first place.
     due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    # When an overdue reminder last went out for this loan, or null if none
-    # ever has. The whole state the digest keeps, and it is what makes the
+    # How many times the desk has renewed this loan, which `LoanRule` caps.
+    # Written by `lending.renew` alone.
+    renewals: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+    # When the desk last renewed this loan, or null if it never has. Written by
+    # `lending.renew` alone, which refuses another renewal within
+    # `lending.RENEWAL_REPEAT_WINDOW` of it, so two desks scanning the same
+    # copy spend one renewal rather than two.
+    renewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # The overdue rule this loan is charged under, or null for nothing charged:
+    # `fees.terms_for` taken at issue and again at each renewal, by
+    # `fees.stamp` alone (owner, Q70). So a rule, a category or a no fees mark
+    # changed while the loan is out moves nothing until it is renewed. A loan
+    # to a member or a typed name is never stamped. A rule is superseded and
+    # never deleted, so the key never dangles.
+    fee_rule_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("fee_rules.id", name="fk_loans_fee_rule_id"), nullable=True, index=True
+    )
+
+    # The admin who lent this loan past the borrower's loan limit, or null for
+    # a loan within it (ticket 841, design section 5). Written once, at issue,
+    # by `routers/loans.py::_lend` alone, and only when an admin sent
+    # `acknowledge_limit`. It names the lender and not the borrower, so
+    # `patrons.erase` leaves it. Not indexed, like `loaned_by_user_id`:
+    # nothing queries by it.
+    lent_past_limit_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", name="fk_loans_lent_past_limit_by_user_id"), nullable=True
+    )
+
+    # Whether this is a reading room loan: lent for the day inside the building
+    # from a shelf marked `CollectionAccess.READING_ROOM` (ticket 848, owner
+    # Q195). Written once, at issue, by `routers/loans.py::_lend` alone. **Kept
+    # on the loan rather than read off the shelf**, so marking the shelf open
+    # later never turns a day loan into one `lending.renew` extends, and every
+    # rendering says "Reading room" without reading the collection again. Such
+    # a loan is never renewed, stamped with a fee rule, mailed to its patron or
+    # moved off a closed day (owner, Q197).
+    in_building: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+
+    # When the overdue digest last went out on a channel for this loan, or null
+    # if it never has. The whole state the digest keeps, and it is what makes the
     # difference between the two ways this feature goes wrong: without it the
     # digest either sends once and forgets a loan that is still out, or repeats
     # the same list into the library's channel every single run.
@@ -1852,6 +2929,16 @@ class Loan(Base):
     # than a "sent" flag set before the request.
     notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+    # The same, for the patron's own notice (#24): when a mail about this loan
+    # last reached the patron holding it. Its own column rather than
+    # `notified_at`, so a failure on one audience never silences the other: one
+    # stamp for both would let a digest that delivered hold back a patron whose
+    # mail failed, for the whole reminder interval (owner, 2026-11-22).
+    patron_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # When the due soon notice reached the patron (`notifications.due_soon_for_patrons`).
+    # Null until then; a renewal after it makes the loan due soon again, once.
+    due_soon_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     book: Mapped[Book] = relationship("Book", back_populates="loans")
     loaned_to: Mapped[User | None] = relationship(
         "User", foreign_keys=[loaned_to_user_id], back_populates="loans_received"
@@ -1859,6 +2946,916 @@ class Loan(Base):
     loaned_by: Mapped[User] = relationship(
         "User", foreign_keys=[loaned_by_user_id], back_populates="loans_given"
     )
+    loaned_to_patron: Mapped[Patron | None] = relationship("Patron")
+
+
+#: The most days a loan period may run, and the most renewals a rule may allow:
+#: bounds that refuse a typo rather than express a policy.
+LOAN_PERIOD_MAX_DAYS: Final = 3650
+RENEWALS_MAX: Final = 99
+#: The longest an admin may keep a returned loan, in days, before "for ever" is
+#: the honest setting. Read by `circulation.retention`.
+RETENTION_MAX_DAYS: Final = LOAN_PERIOD_MAX_DAYS * 10
+#: How many days a copy made ready waits on the counter where a rule names
+#: no other (owner, Q103 of ticket 825).
+PICKUP_HOLD_DEFAULT_DAYS: Final = 7
+
+
+class LoanRule(Base):
+    """What the circulation desk applies to a loan it issues or renews.
+
+    **A row rather than a constant or a setting** (ticket 25, read against
+    Koha): a household has one rule, an institution one per patron category
+    that opted in to terms of its own (owner, Q139 and Q140), one per
+    collection and one per cell of the two (ticket 848, Q192 to Q194). At most
+    one row per key, `uq_loan_rules_one_per_key`; `circulation.terms_for` is
+    which row each half of a loan's terms follows.
+
+    **Mutable, unlike a fee rule**: a loan copies its due date at issue and
+    reads its terms again at each renewal, so no history is needed to explain
+    a past loan.
+
+    * `category_id`: null is the default terms, every borrower whose category
+      has no row of its own. A retired category's rows are deleted with the
+      retirement, since nothing references them.
+    * `collection_id`: null is every copy. **No `ondelete`**: the collection
+      delete deletes its rows in its own transaction
+      (`circulation.collection_gone`), so a statement run past it fails rather
+      than leaving a row binding nothing. Collections never reissue an id.
+    * `loan_period_days`: the desk's due date, from the day of issue. Null
+      issues a loan with no due date, which is how a household lends.
+    * `renewals_allowed`: how many times the desk renews one loan.
+    * `max_concurrent_loans`: how many open loans one patron may hold. Null is
+      no limit. **Null on every row naming a collection**
+      (`ck_loan_rules_shelf_sets_no_limits`): a limit is about the borrower,
+      so the category's row carries it (Q194).
+    * `max_open_requests`: how many live requests one patron may hold. Null is
+      no limit. Enforced at every request door, the patron's and the desk's,
+      through `circulation.request_limit`.
+    * `pickup_hold_days`: how many days a copy made ready for this borrower
+      waits on the counter (owner, Q103), counted by `circulation.ready_until`.
+      **The borrower half**, like the limits: a row naming a collection
+      carries one that nothing reads.
+    """
+
+    __tablename__ = "loan_rules"
+    __table_args__ = (
+        # An expression index, which SQLite reflection does not see: a
+        # `batch_alter_table("loan_rules")` rebuilds the table without it,
+        # silently. A migration rebuilding the table drops and creates it
+        # outside the batch, as `f848a2c7d1e3` does, and checks it survives.
+        Index(
+            "uq_loan_rules_one_per_key",
+            text("coalesce(category_id, 0)"),
+            text("coalesce(collection_id, 0)"),
+            unique=True,
+        ),
+        CheckConstraint(
+            "loan_period_days IS NULL OR "
+            f"(loan_period_days >= 1 AND loan_period_days <= {LOAN_PERIOD_MAX_DAYS})",
+            name="ck_loan_rules_period",
+        ),
+        CheckConstraint(
+            f"renewals_allowed >= 0 AND renewals_allowed <= {RENEWALS_MAX}", name="ck_loan_rules_renewals"
+        ),
+        CheckConstraint(
+            "max_concurrent_loans IS NULL OR max_concurrent_loans >= 1", name="ck_loan_rules_concurrent"
+        ),
+        CheckConstraint("max_open_requests IS NULL OR max_open_requests >= 1", name="ck_loan_rules_requests"),
+        CheckConstraint(
+            f"pickup_hold_days >= 1 AND pickup_hold_days <= {LOAN_PERIOD_MAX_DAYS}",
+            name="ck_loan_rules_pickup_hold",
+        ),
+        CheckConstraint(
+            "collection_id IS NULL OR (max_concurrent_loans IS NULL AND max_open_requests IS NULL)",
+            name="ck_loan_rules_shelf_sets_no_limits",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patron_categories.id"), nullable=True
+    )
+    collection_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("collections.id"), nullable=True)
+    loan_period_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    renewals_allowed: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_concurrent_loans: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_open_requests: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    pickup_hold_days: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=PICKUP_HOLD_DEFAULT_DAYS,
+        server_default=str(PICKUP_HOLD_DEFAULT_DAYS),
+    )
+
+
+#: A free rule carries nothing but its key; a charging rule carries an amount,
+#: a period, a grace and the closed days switch, and may carry a cap.
+FEE_RULE_SHAPE_SQL: Final = (
+    "(amount_minor IS NULL AND grace_days IS NULL AND cap_minor IS NULL AND skip_closed_days IS NULL) "
+    "OR (amount_minor IS NOT NULL AND grace_days IS NOT NULL AND skip_closed_days IS NOT NULL)"
+)
+
+
+class FeeRule(Base):
+    """What a late loan is charged, for one key of patron category and collection.
+
+    **Append only** (owner, Q70): a change inserts a row and stamps
+    `superseded_at` on the one it replaces, in one transaction, and removing a
+    key stamps it with no successor. No route updates a rule's fields or
+    deletes a row, so which rule charged a fee is a join, never a
+    reconstruction. `uq_fee_rules_one_current_per_key` holds one current rule
+    per key on both engines; `fees.terms_for` is which key a loan follows.
+
+    * `category_id` null is every patron with no category; `collection_id` null
+      is every copy. **`collection_id` carries no foreign key**, like
+      `circulation_months` keys a book: deleting a collection supersedes its
+      rules (`fees.collection_gone`) and the history keeps the id.
+    * `amount_minor` null is a **free rule**, which charges nothing and stops
+      the lookup, so "children pay nothing" never reaches a collection's
+      charge. It carries no period, grace or cap (`FEE_RULE_SHAPE_SQL`).
+    * `per`, `grace_days`, `cap_minor`, `skip_closed_days`: `fees.charge`.
+
+    Timestamps are naive UTC.
+    """
+
+    __tablename__ = "fee_rules"
+    __table_args__ = (
+        Index(
+            "uq_fee_rules_one_current_per_key",
+            text("coalesce(category_id, 0)"),
+            text("coalesce(collection_id, 0)"),
+            unique=True,
+            sqlite_where=text("superseded_at IS NULL"),
+            postgresql_where=text("superseded_at IS NULL"),
+        ),
+        CheckConstraint(FEE_RULE_SHAPE_SQL, name="ck_fee_rules_shape"),
+        CheckConstraint(
+            _enum_check("per", FeePer, only_where="amount_minor IS NOT NULL"), name="ck_fee_rules_per"
+        ),
+        CheckConstraint(
+            f"amount_minor IS NULL OR (amount_minor >= 1 AND amount_minor <= {FEE_AMOUNT_MAX_MINOR})",
+            name="ck_fee_rules_amount",
+        ),
+        CheckConstraint(
+            f"grace_days IS NULL OR (grace_days >= 0 AND grace_days <= {FEE_GRACE_DAYS_MAX})",
+            name="ck_fee_rules_grace",
+        ),
+        CheckConstraint(
+            f"cap_minor IS NULL OR (cap_minor >= 1 AND cap_minor <= {FEE_CAP_MAX_MINOR})",
+            name="ck_fee_rules_cap",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patron_categories.id"), nullable=True, index=True
+    )
+    collection_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    amount_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    per: Mapped[FeePer | None] = mapped_column(String(10), nullable=True)
+    grace_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cap_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    skip_closed_days: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=True,
+        info={"provenance": "models.FeeRule, docs/data-model.md"},
+    )
+    # `active_history` loads the stored value before a write, so a second
+    # stamp on a superseded rule is seen as one rather than as a first.
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, active_history=True)
+
+
+class CardFeeRule(Base):
+    """What the yearly card fee is, for one patron category or the default.
+
+    **Append only, as `FeeRule` is**, with one current row per category
+    (`uq_card_fee_rules_one_current_per_key`), the default being null. Keyed
+    by category alone, since the fee is for the card and no copy is involved.
+    `amount_minor` null is a free rule, which charges nothing and stops the
+    lookup, so "children pay no card fee" never reaches the default's charge.
+    `fees.card_fee_rule_for` is which rule a patron follows. A card fee copies
+    the amount when it is charged (`Fee.card_fee_rule_id`), so a later change
+    moves no fee already written. Timestamps are naive UTC.
+    """
+
+    __tablename__ = "card_fee_rules"
+    __table_args__ = (
+        Index(
+            "uq_card_fee_rules_one_current_per_key",
+            text("coalesce(category_id, 0)"),
+            unique=True,
+            sqlite_where=text("superseded_at IS NULL"),
+            postgresql_where=text("superseded_at IS NULL"),
+        ),
+        CheckConstraint(
+            f"amount_minor IS NULL OR (amount_minor >= 1 AND amount_minor <= {FEE_AMOUNT_MAX_MINOR})",
+            name="ck_card_fee_rules_amount",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    category_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patron_categories.id"), nullable=True, index=True
+    )
+    amount_minor: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=True,
+        info={"provenance": "models.CardFeeRule, docs/data-model.md"},
+    )
+    # `active_history` for the reason `FeeRule.superseded_at` gives.
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, active_history=True)
+
+
+class AppendOnlyRefused(ValueError):
+    """An ORM write to a stored fee rule other than its one stamp."""
+
+
+def _a_rule_is_only_superseded(
+    _mapper: Mapper[FeeRule | CardFeeRule], _connection: Connection, rule: FeeRule | CardFeeRule
+) -> None:
+    """Refuse a flush that changes a stored rule's key or terms, or restamps
+    it: without this an edit to `amount_minor` flushes cleanly, and every loan
+    stamped with the rule (Q70) names terms that changed under it. The one
+    change allowed is `superseded_at` going from null to a time. `fees._supersede`
+    writes in bulk, which fires no mapper event, and its criteria keep it to
+    current rows."""
+    changed = {attribute.key: attribute.history for attribute in inspect(cast(Base, rule)).attrs}
+    stamp = changed.pop("superseded_at")
+    first_stamp = list(stamp.deleted) == [None] and None not in stamp.added
+    restamped = stamp.has_changes() and not first_stamp
+    if restamped or any(history.has_changes() for history in changed.values()):
+        raise AppendOnlyRefused(f"fee rule {rule.id} is append only: supersede it and insert another")
+
+
+event.listen(FeeRule, "before_update", _a_rule_is_only_superseded)
+event.listen(CardFeeRule, "before_update", _a_rule_is_only_superseded)
+
+
+#: The most a single fee may be, under the bound of a 32 bit integer column.
+#: An uncapped rule at its largest amount passes it only after decades out, so
+#: `fees.freeze` writes no more than this rather than failing the return.
+FEE_MAX_MINOR: Final = 1_000_000_000
+#: How long a hand charge's reason may run, a line on a receipt.
+FEE_REASON_MAX: Final = 200
+
+#: Which columns each kind of fee carries. An overdue fee names the rule it
+#: was frozen under and the days a receipt states, "6 days late, 2 free"; a hand
+#: charge names none of that and requires a reason in their place; a card fee
+#: names its card fee rule, and the registration dates once settling moved
+#: them, the prior one null where the registration had no end. A lost loan's
+#: replacement fee names where its amount came from and, once its copy is
+#: found, when; a processing fee names none of it. Only a replacement carries
+#: either column (ticket 844).
+FEE_KIND_COLUMNS_SQL: Final = (
+    f"(kind = '{FeeKind.OVERDUE}' AND fee_rule_id IS NOT NULL AND late_days IS NOT NULL "
+    "AND charged_days IS NOT NULL AND reason IS NULL AND card_fee_rule_id IS NULL "
+    "AND extends_from IS NULL AND extended_to IS NULL "
+    "AND replacement_source IS NULL AND found_at IS NULL) "
+    f"OR (kind = '{FeeKind.MANUAL}' AND fee_rule_id IS NULL AND late_days IS NULL "
+    "AND charged_days IS NULL AND reason IS NOT NULL AND length(trim(reason)) > 0 "
+    "AND card_fee_rule_id IS NULL AND extends_from IS NULL AND extended_to IS NULL "
+    "AND replacement_source IS NULL AND found_at IS NULL) "
+    f"OR (kind = '{FeeKind.CARD_FEE}' AND fee_rule_id IS NULL AND late_days IS NULL "
+    "AND charged_days IS NULL AND reason IS NULL AND card_fee_rule_id IS NOT NULL AND loan_id IS NULL "
+    "AND (extends_from IS NULL OR extended_to IS NOT NULL) "
+    "AND replacement_source IS NULL AND found_at IS NULL) "
+    f"OR (kind = '{FeeKind.REPLACEMENT}' AND fee_rule_id IS NULL AND late_days IS NULL "
+    "AND charged_days IS NULL AND reason IS NULL AND card_fee_rule_id IS NULL "
+    "AND extends_from IS NULL AND extended_to IS NULL AND replacement_source IS NOT NULL) "
+    f"OR (kind = '{FeeKind.PROCESSING}' AND fee_rule_id IS NULL AND late_days IS NULL "
+    "AND charged_days IS NULL AND reason IS NULL AND card_fee_rule_id IS NULL "
+    "AND extends_from IS NULL AND extended_to IS NULL "
+    "AND replacement_source IS NULL AND found_at IS NULL)"
+)
+#: How long a fee's kind may run: `replacement`, the longest.
+FEE_KIND_MAX: Final = 12
+#: A fee names its patron until it is anonymised, and then names nobody beside
+#: the stamp, as `ck_loans_one_borrower` treats a loan.
+FEE_ONE_PATRON_SQL: Final = (
+    "(patron_id IS NOT NULL AND anonymised_at IS NULL) OR (patron_id IS NULL AND anonymised_at IS NOT NULL)"
+)
+
+
+class Fee(Base):
+    """One charge to one patron: a late loan's fee, a charge by hand, or the
+    yearly card fee.
+
+    **Money owed to the library, so a row is never edited away.** An overdue
+    fee is written by `fees.freeze` at a return or before a late loan is
+    renewed, and nowhere else; its amount, days and rule are what the loan owed
+    then and never move. The amount is in minor units of `currency`, the
+    library's when it was charged, so a later change of currency never turns
+    cents into yen.
+
+    * `patron_id` is cleared, beside `anonymised_at`, when the patron is erased
+      (`patrons.erase`) or once the fee is settled and older than the loan
+      retention period (`fees.anonymise_settled_before`): the amounts and
+      dates stay for the library's accounts and the person goes.
+    * `loan_id` is cleared when the loan goes: a purge of the book
+      (`lending.count_out`), the retention prune, erasure or that
+      anonymising. The prune keeps a loan a fee is still owed on
+      (`lending._came_back_before`).
+
+    What is still owed is the amount less its `FeeSettlement` rows, a voided
+    receipt's left out (`fees.balance`); nothing stores it.
+    * `charged_by_user_id` is the admin who wrote a hand charge or a card fee,
+      null for a fee the desk froze.
+    * A card fee settled in full moves the patron's `expires_on` on a year and
+      keeps both dates (`extends_from`, `extended_to`); a void reopening it
+      moves the date back where nobody has edited it since (`fees.void`).
+    * A replacement fee is charged at a declare lost with its processing fee
+      beside it (`fees.charge_loss`), `charged_by_user_id` null for the
+      ticker. `found_at` is stamped once, when its copy is found
+      (`fees.found`), and is the one column of a replacement written after
+      insert: what was left of it is cancelled then, and what was paid is due
+      back (`fees.refund_due`).
+
+    Timestamps are naive UTC.
+    """
+
+    __tablename__ = "fees"
+    __table_args__ = (
+        CheckConstraint(_enum_check("kind", FeeKind), name="ck_fees_kind"),
+        CheckConstraint(FEE_KIND_COLUMNS_SQL, name="ck_fees_kind_columns"),
+        CheckConstraint(
+            _enum_check("replacement_source", ReplacementSource, nullable=True),
+            name="ck_fees_replacement_source",
+        ),
+        CheckConstraint(FEE_ONE_PATRON_SQL, name="ck_fees_one_patron"),
+        CheckConstraint(f"amount_minor >= 1 AND amount_minor <= {FEE_MAX_MINOR}", name="ck_fees_amount"),
+        CheckConstraint(
+            "(late_days IS NULL OR late_days >= 0) AND (charged_days IS NULL OR charged_days >= 0)",
+            name="ck_fees_days",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id"), nullable=True, index=True
+    )
+    anonymised_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    loan_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("loans.id"), nullable=True, index=True)
+    kind: Mapped[FeeKind] = mapped_column(String(FEE_KIND_MAX), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    late_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    charged_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fee_rule_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("fee_rules.id"), nullable=True, index=True
+    )
+    reason: Mapped[str | None] = mapped_column(String(FEE_REASON_MAX), nullable=True)
+    card_fee_rule_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("card_fee_rules.id", name="fk_fees_card_fee_rule_id"), nullable=True, index=True
+    )
+    # Set by `fees` when a card fee is settled in full, and cleared when a void
+    # reopens it: what `patrons.expires_on` was, and what it became.
+    extends_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    extended_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    charged_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    charged_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    replacement_source: Mapped[ReplacementSource | None] = mapped_column(String(10), nullable=True)
+    found_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: How long a waiver's or a void's reason may run, as a hand charge's.
+SETTLEMENT_REASON_MAX: Final = FEE_REASON_MAX
+#: How long a payment's `request_key` may run: a UUID in its text form.
+REQUEST_KEY_MAX: Final = 36
+#: A void names who voided it and why, or none of the three.
+RECEIPT_VOID_SQL: Final = (
+    "(voided_at IS NULL AND voided_by_user_id IS NULL AND void_reason IS NULL) "
+    "OR (voided_at IS NOT NULL AND voided_by_user_id IS NOT NULL AND void_reason IS NOT NULL "
+    "AND length(trim(void_reason)) > 0)"
+)
+#: Which columns each kind of settlement carries: a payment names its receipt
+#: and who took it, a waiver who waived it and why, a write off at erasure
+#: neither a receipt nor a reason, and a found copy's cancellation who recorded
+#: the find and no reason, since finding the copy is the reason.
+SETTLEMENT_KIND_COLUMNS_SQL: Final = (
+    f"(kind = '{SettlementKind.PAYMENT}' AND receipt_id IS NOT NULL AND reason IS NULL "
+    "AND by_user_id IS NOT NULL) "
+    f"OR (kind = '{SettlementKind.WAIVER}' AND receipt_id IS NULL AND by_user_id IS NOT NULL "
+    "AND reason IS NOT NULL AND length(trim(reason)) > 0) "
+    f"OR (kind = '{SettlementKind.WRITE_OFF}' AND receipt_id IS NULL AND reason IS NULL) "
+    f"OR (kind = '{SettlementKind.FOUND}' AND receipt_id IS NULL AND reason IS NULL "
+    "AND by_user_id IS NOT NULL)"
+)
+
+
+class Receipt(Base):
+    """One payment a patron made at the desk; the receipt number is the id.
+
+    **Never edited, and voided rather than deleted.** A void stamps who, when
+    and why, once, and its payments then stop counting against the fees they
+    settled (`fees.balance`). `request_key` is the key the payment form made
+    when it opened, unique, so a double submit is one receipt (`fees.pay`).
+    `at_station` says it was taken on a joined station rather than a session.
+
+    `patron_id` is cleared beside `anonymised_at` as a fee's is, when the
+    patron is erased or every fee it paid has been anonymised
+    (`fees.anonymise_settled_before`). Timestamps are naive UTC.
+    """
+
+    __tablename__ = "receipts"
+    __table_args__ = (
+        CheckConstraint(_enum_check("method", PaymentMethod), name="ck_receipts_method"),
+        CheckConstraint(FEE_ONE_PATRON_SQL, name="ck_receipts_one_patron"),
+        CheckConstraint(f"total_minor >= 1 AND total_minor <= {FEE_MAX_MINOR}", name="ck_receipts_total"),
+        CheckConstraint(RECEIPT_VOID_SQL, name="ck_receipts_void"),
+        UniqueConstraint("request_key", name="uq_receipts_request_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id"), nullable=True, index=True
+    )
+    anonymised_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    total_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    method: Mapped[PaymentMethod] = mapped_column(String(10), nullable=False)
+    taken_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    taken_by_user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
+    at_station: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    request_key: Mapped[str] = mapped_column(String(REQUEST_KEY_MAX), nullable=False)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    voided_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(String(SETTLEMENT_REASON_MAX), nullable=True)
+
+
+class FeeSettlement(Base):
+    """One part of one fee settled: paid on a receipt, waived, or written off.
+
+    **Append only**: the audit trail is these rows, each with who and when,
+    and nothing updates or deletes one. A payment's row stops counting when
+    its receipt is voided; the row itself stays. A write off is what
+    `patrons.erase` leaves for the remainder, with nobody named as having
+    chosen it. Timestamps are naive UTC.
+    """
+
+    __tablename__ = "fee_settlements"
+    __table_args__ = (
+        CheckConstraint(_enum_check("kind", SettlementKind), name="ck_fee_settlements_kind"),
+        CheckConstraint(SETTLEMENT_KIND_COLUMNS_SQL, name="ck_fee_settlements_kind_columns"),
+        CheckConstraint(
+            f"amount_minor >= 1 AND amount_minor <= {FEE_MAX_MINOR}", name="ck_fee_settlements_amount"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    fee_id: Mapped[int] = mapped_column(Integer, ForeignKey("fees.id"), nullable=False, index=True)
+    kind: Mapped[SettlementKind] = mapped_column(String(10), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    receipt_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("receipts.id"), nullable=True, index=True
+    )
+    reason: Mapped[str | None] = mapped_column(String(SETTLEMENT_REASON_MAX), nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+
+
+class Refund(Base):
+    """Money given back to a patron on one fee: a found copy's paid replacement
+    (ticket 844, owner Q186).
+
+    **Changes no balance**: the fee is settled already, so this records money
+    leaving the till and lowers what is due back (`fees.refund_due`), never
+    what is owed. **Never edited, and voided rather than deleted**, as a
+    receipt is: a void stamps who, when and why, once, and the refund stops
+    counting. `request_key` is unique, so a double submit is one refund
+    (`fees.give_refund`). `at_station` says a joined station gave it.
+
+    `patron_id` is cleared beside `anonymised_at` as a receipt's is, at
+    erasure or once its fee is anonymised (`fees.anonymise_settled_before`).
+    Timestamps are naive UTC.
+    """
+
+    __tablename__ = "refunds"
+    __table_args__ = (
+        CheckConstraint(_enum_check("method", PaymentMethod), name="ck_refunds_method"),
+        CheckConstraint(FEE_ONE_PATRON_SQL, name="ck_refunds_one_patron"),
+        CheckConstraint(f"amount_minor >= 1 AND amount_minor <= {FEE_MAX_MINOR}", name="ck_refunds_amount"),
+        CheckConstraint(RECEIPT_VOID_SQL, name="ck_refunds_void"),
+        UniqueConstraint("request_key", name="uq_refunds_request_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id"), nullable=True, index=True
+    )
+    anonymised_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    fee_id: Mapped[int] = mapped_column(Integer, ForeignKey("fees.id"), nullable=False, index=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
+    method: Mapped[PaymentMethod] = mapped_column(String(10), nullable=False)
+    given_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    given_by_user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
+    at_station: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    request_key: Mapped[str] = mapped_column(String(REQUEST_KEY_MAX), nullable=False)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    voided_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(String(SETTLEMENT_REASON_MAX), nullable=True)
+
+
+#: The one change an ORM flush may make to a stored receipt or refund: its void, once.
+_RECEIPT_VOID_COLUMNS: Final = frozenset({"voided_at", "voided_by_user_id", "void_reason"})
+
+
+def _a_receipt_is_only_voided(
+    _mapper: Mapper[Receipt | Refund], _connection: Connection, receipt: Receipt | Refund
+) -> None:
+    """Refuse a flush that changes a stored receipt or refund other than voiding
+    it once. Without this an edit to `total_minor` flushes cleanly and the
+    patron's balance moves with no row saying why, and an edit to a refund's
+    amount moves what is due back. The anonymiser writes in bulk, which fires
+    no mapper event, and its criteria keep it to settled rows."""
+    state: InstanceState[Receipt | Refund] = inspect(receipt)
+    for attribute in state.attrs:
+        history = attribute.history
+        if not history.has_changes():
+            continue
+        if attribute.key not in _RECEIPT_VOID_COLUMNS or any(old is not None for old in history.deleted):
+            raise AppendOnlyRefused(f"{receipt.__tablename__} row {receipt.id} is only ever voided, once")
+
+
+def _a_settlement_never_changes(
+    _mapper: Mapper[FeeSettlement], _connection: Connection, settlement: FeeSettlement
+) -> None:
+    """Refuse every flush that changes a stored settlement: the audit trail is append only."""
+    raise AppendOnlyRefused(f"fee settlement {settlement.id} is append only")
+
+
+def _a_ledger_row_is_never_deleted(
+    _mapper: Mapper[Receipt | FeeSettlement | Refund],
+    _connection: Connection,
+    row: Receipt | FeeSettlement | Refund,
+) -> None:
+    """Refuse a flush that deletes a stored receipt, settlement or refund: a void and
+    the retention are how either stops counting or naming anybody, and a
+    deleted payment moves a balance with no row saying why. A bulk delete fires
+    no mapper event; `tests/test_fees.py` sweeps the source for one."""
+    raise AppendOnlyRefused(f"{row.__tablename__} row {row.id} is never deleted")
+
+
+def settled_minor(fee: type[Fee] | AliasedClass[Fee]) -> ColumnElement[int]:
+    """How much of `fee` is settled, as a scalar subquery correlated to it.
+
+    **The one spelling of what counts**: every settlement but a voided
+    receipt's payments. `fees.balance`, the ledger retention and the loan
+    prune's "still owed" all read it, so the three never disagree about
+    whether a fee is paid. An outer join, so a waiver or a write off, which
+    names no receipt, reads a null `voided_at` and counts.
+    """
+    return (
+        select(func.coalesce(func.sum(FeeSettlement.amount_minor), 0))
+        .select_from(FeeSettlement)
+        .outerjoin(Receipt, Receipt.id == FeeSettlement.receipt_id)
+        .where(FeeSettlement.fee_id == fee.id, Receipt.voided_at.is_(None))
+        .scalar_subquery()
+    )
+
+
+event.listen(Receipt, "before_update", _a_receipt_is_only_voided)
+event.listen(FeeSettlement, "before_update", _a_settlement_never_changes)
+event.listen(Receipt, "before_delete", _a_ledger_row_is_never_deleted)
+event.listen(FeeSettlement, "before_delete", _a_ledger_row_is_never_deleted)
+event.listen(Refund, "before_update", _a_receipt_is_only_voided)
+event.listen(Refund, "before_delete", _a_ledger_row_is_never_deleted)
+
+
+class CirculationMonth(Base):
+    """What one item's loans came to in one calendar month, once the loans are gone.
+
+    Written by `lending` from the rows the retention prune or a purge deletes,
+    in the transaction that deletes them, and read only by
+    `analytics.loan_history` for an admin (owner, 2026-11-23: statistics ten
+    years back). A private Book's loans are counted nowhere.
+
+    **Not a loan, and it carries nothing about a borrower**: no patron, no
+    member, no patron category and no day. In a small library a day level count
+    re-identifies a visit, so the month is the finest grain. The month is the
+    month the loan was issued; renewals and late returns count against it too.
+
+    **No foreign key on `book_id`**, as on `OaiTombstone` and for its reason:
+    the row outlives the Book, and a key would either take it with the Book or
+    block the purge. The id stays meaningful because a Book id is never issued
+    twice: `AUTOINCREMENT`, a Postgres sequence, and `harvest.wholesale`
+    raising the counter past these rows after a restore. It names the copy,
+    the item a split into works and items keeps.
+
+    **`title` is null while the Book exists.** It is written only when a public
+    Book is purged, or folded into a private one, so it names only an item that
+    is gone; a live item is named at read time through the Shelf.
+    """
+
+    __tablename__ = "circulation_months"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_circulation_months_month"),
+        CheckConstraint(
+            "issued >= 0 AND renewed >= 0 AND returned_late >= 0", name="ck_circulation_months_counts"
+        ),
+    )
+
+    book_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False, index=True)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    title: Mapped[str | None] = mapped_column(String(TITLE_MAX), nullable=True)
+    #: Loans issued that month, renewals made on them, and how many came back
+    #: after their due date. Named apart from `loans.renewals` so a write to
+    #: one is never read as a write to the other.
+    issued: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    renewed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    returned_late: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+#: Widths of the keys a tally row is filed under. Each holds an enum value or a
+#: short code, never free text, so a value past its width is a defect upstream.
+TALLY_MEASURE_MAX = 32
+TALLY_CODE_MAX = 40
+
+
+class TallyMonth(Base):
+    """How often one kind of event happened in one calendar month, under the
+    dimensions in force at the event (owner, Q212 A and Q213 A).
+
+    Written by `tallies` alone, in the transaction of the event, and summed in
+    the database. **No Book, no patron, no member and no day**: a count per copy
+    or per group of patrons finer than the month re-identifies a visit (owner,
+    2026-11-23, and Q214 B), and a patron category is a group.
+
+    **Sparse**: a row exists only for a combination that happened. A key the
+    event had no value for holds `tallies.NONE_ID` or `tallies.NONE_CODE`,
+    never null: the key is a primary key, and `ON CONFLICT` never matches one
+    null with another, so every event without a collection would file a row of
+    its own.
+
+    **No foreign keys**, as on `CirculationMonth`: a collection or a category
+    deleted later keeps its history, and `collection_name`, the name at the
+    latest event, names a collection that is gone. The year and month are the
+    library's zone (`fees.zone`).
+
+    `amount_minor` sums money in `currency` for the measures that carry an
+    amount, and is 0 on every other row.
+    """
+
+    __tablename__ = "tally_months"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_tally_months_month"),
+        CheckConstraint("value >= 0", name="ck_tally_months_value"),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    measure: Mapped[str] = mapped_column(String(TALLY_MEASURE_MAX), primary_key=True)
+    #: The copy was on a restricted shelf at the event (`tallies.count`): a
+    #: member's figure reads the rows where it is false.
+    restricted: Mapped[bool] = mapped_column(Boolean, primary_key=True, autoincrement=False)
+    collection_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    format: Mapped[str] = mapped_column(String(TALLY_CODE_MAX), primary_key=True)
+    patron_category_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    borrower_kind: Mapped[str] = mapped_column(String(TALLY_CODE_MAX), primary_key=True)
+    door: Mapped[str] = mapped_column(String(TALLY_CODE_MAX), primary_key=True)
+    #: What kind of the measure it was: a refused renewal's reason, an
+    #: addition's origin, a notice's channel.
+    detail: Mapped[str] = mapped_column(String(TALLY_CODE_MAX), primary_key=True)
+    currency: Mapped[str] = mapped_column(String(CURRENCY_LENGTH), primary_key=True)
+    collection_name: Mapped[str | None] = mapped_column(String(COLLECTION_NAME_MAX), nullable=True)
+    value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+
+class TallyDay(Base):
+    """How often one kind of event happened on one day, library wide.
+
+    **No dimension but `restricted`** (owner, Q214 B): a day count naming no
+    copy and no group of patrons re-identifies nobody, and the desk and the
+    cash up need the day. `restricted` names neither; it keeps a restricted
+    shelf's events out of a member's figure (`tallies`). Written by
+    `tallies` beside every `TallyMonth` row; the day is the library's zone.
+    """
+
+    __tablename__ = "tally_days"
+    __table_args__ = (CheckConstraint("value >= 0", name="ck_tally_days_value"),)
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    measure: Mapped[str] = mapped_column(String(TALLY_MEASURE_MAX), primary_key=True)
+    #: The copy was on a restricted shelf at the event (`tallies.count`): a
+    #: member's figure reads the rows where it is false.
+    restricted: Mapped[bool] = mapped_column(Boolean, primary_key=True, autoincrement=False)
+    value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class TallyHour(Base):
+    """How often one kind of event happened at one hour of one weekday, summed
+    over a month: the busy times (owner, Q214 B).
+
+    **No date inside the month**, so a cell is a habit rather than a visit.
+    `weekday` is ISO, Monday 1; the hour is the library's zone.
+    """
+
+    __tablename__ = "tally_hours"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_tally_hours_month"),
+        CheckConstraint("weekday >= 1 AND weekday <= 7", name="ck_tally_hours_weekday"),
+        CheckConstraint("hour >= 0 AND hour <= 23", name="ck_tally_hours_hour"),
+        CheckConstraint("value >= 0", name="ck_tally_hours_value"),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    weekday: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    hour: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    measure: Mapped[str] = mapped_column(String(TALLY_MEASURE_MAX), primary_key=True)
+    #: The copy was on a restricted shelf at the event (`tallies.count`): a
+    #: member's figure reads the rows where it is false.
+    restricted: Mapped[bool] = mapped_column(Boolean, primary_key=True, autoincrement=False)
+    value: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class BorrowerYear(Base):
+    """That one patron borrowed at least once in one calendar year (owner, Q215 B).
+
+    The one analytics table keyed by a patron, so it holds the least that
+    answers ISO 2789's active users after the loans themselves are deleted:
+    **no copy, no date, no count**. Written by `tallies` alone, at the issue;
+    a private copy's loan writes nothing. **Erased with the patron**
+    (`tallies.forget_borrowers`, and the foreign key cascades besides), so an
+    erased patron leaves the years they borrowed in short by one. The year is
+    the library's zone.
+    """
+
+    __tablename__ = "borrower_years"
+
+    patron_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("patrons.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+
+
+#: The longest code a snapshot key holds: a format, an ownership, a condition,
+#: each an enum value, or `snapshots.NONE_CODE`.
+SNAPSHOT_CODE_MAX = 20
+
+
+class SnapshotMonth(Base):
+    """That one month end was snapshotted, when, and whether as it stood.
+
+    **The ledger the catch up reads** (`snapshots.catch_up`): a month with a row
+    here is never taken again, so a tick and the endpoint racing write it once,
+    and the stock and register tables may be sparse (an empty library writes no
+    cell) without a missing month reading as an empty one.
+
+    `reconstructed` is true when the month was taken after the day its end
+    fell on, or after a later month was due: the state it records is then the
+    state of a later day, read back through the timestamps the rows carry, and
+    the screen draws it hatched (design principle 6). Kept forever, as every
+    snapshot table is (owner, Q228).
+    """
+
+    __tablename__ = "snapshot_months"
+    __table_args__ = (CheckConstraint("month >= 1 AND month <= 12", name="ck_snapshot_months_month"),)
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    taken_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    reconstructed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class StockMonth(Base):
+    """What the library held at one month end, by the dimensions of a copy.
+
+    Written by `snapshots` alone, from `Shelf.of_the_library`, so a member's
+    private Book counts nowhere. **No Book and no title**: a cell is a count.
+
+    Two kinds of row, told apart by `cut` (`snapshots.Cut`). A **cell** splits
+    every library copy, of any ownership, by restriction, collection, format,
+    folded location, ownership, condition and purchase currency, and sums
+    cleanly over any of them. A **whole** row holds the owned stock's copies and
+    distinct titles, every dimension empty: titles do not sum over cells, since
+    one title held in two collections is one title, so the two totals a reader
+    needs are taken whole, once over every owned copy (`held`, an admin's) and
+    once without the restricted shelves (`open`, a member's).
+
+    **No foreign keys**, as on `CirculationMonth`: a collection deleted later
+    keeps its history, and `collection_name` names it. A key with no value
+    holds `snapshots.NONE_ID` or `NONE_CODE`, never null, so the primary key
+    holds one row per cell.
+    """
+
+    __tablename__ = "stock_months"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_stock_months_month"),
+        CheckConstraint(
+            "copies >= 0 AND titles >= 0 AND priced >= 0 AND priced_minor >= 0", name="ck_stock_months_counts"
+        ),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    cut: Mapped[str] = mapped_column(String(SNAPSHOT_CODE_MAX), primary_key=True)
+    #: The copy was on a restricted shelf at the month end: a member's figure
+    #: reads the cells where it is false.
+    restricted: Mapped[bool] = mapped_column(Boolean, primary_key=True, autoincrement=False)
+    collection_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    format: Mapped[str] = mapped_column(String(SNAPSHOT_CODE_MAX), primary_key=True)
+    #: `Book.location` folded (`snapshots.location_key`), since it is free text.
+    location_key: Mapped[str] = mapped_column(String(LOCATION_MAX), primary_key=True)
+    ownership: Mapped[str] = mapped_column(String(SNAPSHOT_CODE_MAX), primary_key=True)
+    condition: Mapped[str] = mapped_column(String(SNAPSHOT_CODE_MAX), primary_key=True)
+    currency: Mapped[str] = mapped_column(String(CURRENCY_LENGTH), primary_key=True)
+    collection_name: Mapped[str | None] = mapped_column(String(COLLECTION_NAME_MAX), nullable=True)
+    copies: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Distinct titles; on a whole row only, 0 on a cell.
+    titles: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Copies with a purchase price, and what those prices sum to in `currency`.
+    priced: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    priced_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+
+class RegisterMonth(Base):
+    """Who was on the patron register at one month end, per patron category.
+
+    Written by `snapshots` alone. **A count over a group, never a patron**, and
+    a group is patron data: a reader shows it to an admin alone and hides a
+    cell under `analytics.SMALLEST_GROUP` (owner, Q216). `patron_category_id`
+    is `snapshots.NONE_ID` for patrons in no category; no foreign key, so a
+    category deleted later keeps its history.
+    """
+
+    __tablename__ = "register_months"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_register_months_month"),
+        CheckConstraint(
+            "registered >= 0 AND valid >= 0 AND with_account >= 0 AND with_email >= 0 AND fee_exempt >= 0",
+            name="ck_register_months_counts",
+        ),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    patron_category_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    registered: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Cards unset or valid on the month's last day: DBS 9 (PAT1).
+    valid: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    with_account: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    with_email: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fee_exempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class HoursMonth(Base):
+    """The opening hours one month was scheduled for, from the table in force
+    when it was taken (HRS1, HRS2).
+
+    Written by `snapshots` alone, and only where an admin entered hours: no row
+    for a month reads as no hours entered, never as a month closed throughout.
+    The days are `OpeningHours.spans_on`'s, dated exceptions included.
+    """
+
+    __tablename__ = "hours_months"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_hours_months_month"),
+        CheckConstraint(
+            "scheduled_minutes >= 0 AND open_days >= 0 AND closed_days >= 0", name="ck_hours_months_counts"
+        ),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    scheduled_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    open_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    closed_days: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class BalanceMonth(Base):
+    """What patrons owed the library at one month end, per currency and age band (FEE3).
+
+    Written by `snapshots` alone, from `fees.outstanding_at`: one row per band
+    holding anything owed. A month taken before revision f6a1c3e8d052 added this
+    table, or restored from an archive older than it, has no row whatever was
+    owed, so no row reads as nothing owed only for a month taken after it. A
+    reader of an earlier month asks `fees.outstanding_at` at its end, which is
+    exact because the ledger is append only. The bands are `fees.OWED_BANDS`, by
+    days since each fee was charged. Names no patron and no fee.
+    """
+
+    __tablename__ = "balance_months"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_balance_months_month"),
+        CheckConstraint("owed_minor >= 0 AND fees >= 0", name="ck_balance_months_counts"),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    currency: Mapped[str] = mapped_column(String(3), primary_key=True)
+    band: Mapped[str] = mapped_column(String(20), primary_key=True)
+    owed_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fees: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 #: A request is undecided, or carries all three halves of its decision.
@@ -1936,6 +3933,272 @@ class AccessRequest(Base):
         return AccessStatus.GRANTED if self.granted else AccessStatus.DECLINED
 
 
+#: A request names exactly one borrower, as a loan does, and never an erased one:
+#: `patrons.erase` deletes a request naming the patron rather than anonymising it.
+LOAN_REQUEST_ONE_BORROWER_SQL = (
+    "(CASE WHEN loaned_to_user_id IS NULL THEN 0 ELSE 1 END "
+    "+ CASE WHEN loaned_to_patron_id IS NULL THEN 0 ELSE 1 END "
+    "+ CASE WHEN loaned_to_name IS NULL THEN 0 ELSE 1 END) = 1"
+)
+
+#: A pending request is undecided; any other carries who closed it and when.
+LOAN_REQUEST_DECISION_SQL = (
+    "(status = 'pending') = (decided_at IS NULL) AND (status = 'pending') = (decided_by_user_id IS NULL)"
+)
+
+
+class LoanRequest(Base):
+    """A member asking to lend a copy on an approval shelf, and how it was closed.
+
+    **A copy on an approval shelf is lent only with an admin's say** (owner, Q90
+    to Q95 of ticket 824): a member's lend, at the book page or the desk, files
+    this row instead, and an admin approves or declines it. Approving puts the
+    copy aside in a `Pickup` naming this row (owner, Q96), and the loan issues
+    when the borrower collects it, through `routers/loans._lend` with every
+    refusal it holds, so the row records a decision and never a loan of its own.
+
+    **Shaped after `AccessRequest`**: its own table rather than a state on
+    `loans`, because `uq_loans_one_open_per_book` allows one open loan where any
+    number of members may ask, and every loan rule (the overdue digest, the
+    banner, the merge's single open loan) would need a filter it would one day
+    be missing. Read by its requester and by every admin, and the Book through
+    the Shelf first.
+
+    **The borrower and due date are as the member asked**, stored here, since
+    collection may come days later; the period from `requested_at` to `due_at`
+    is counted again from the collection, so a late answer never issues a loan
+    already overdue. A null `due_at` takes the borrower's terms then.
+    """
+
+    __tablename__ = "loan_requests"
+
+    __table_args__ = (
+        CheckConstraint(_enum_check("status", LoanRequestStatus), name="ck_loan_requests_status"),
+        CheckConstraint(LOAN_REQUEST_DECISION_SQL, name="ck_loan_requests_decision"),
+        CheckConstraint(LOAN_REQUEST_ONE_BORROWER_SQL, name="ck_loan_requests_one_borrower"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    book_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    requested_by_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    loaned_to_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    loaned_to_name: Mapped[str | None] = mapped_column(String(BORROWER_NAME_MAX), nullable=True)
+    loaned_to_patron_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id"), nullable=True, index=True
+    )
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    status: Mapped[LoanRequestStatus] = mapped_column(
+        String(20),
+        nullable=False,
+        default=LoanRequestStatus.PENDING,
+        server_default=LoanRequestStatus.PENDING.value,
+    )
+    decided_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    book: Mapped[Book] = relationship("Book", back_populates="loan_requests")
+    requested_by: Mapped[User] = relationship("User", foreign_keys=[requested_by_user_id])
+    loaned_to: Mapped[User | None] = relationship("User", foreign_keys=[loaned_to_user_id])
+    decided_by: Mapped[User | None] = relationship("User", foreign_keys=[decided_by_user_id])
+
+
+#: The states that hold a copy, as SQL: the partial index's condition.
+#: `ck_pickups_closed` renders the same list from `_PICKUP_CLOSED_STATES`.
+_PICKUP_CLOSED_STATES: Final = tuple(state for state in PickupState if state not in LIVE_PICKUP_STATES)
+_PICKUP_LIVE_SQL: Final = _enum_check("state", PickupState, excluding=_PICKUP_CLOSED_STATES)
+
+
+class Pickup(Base):
+    """One copy put aside for one borrower, from the shelf to the counter to the loan.
+
+    **A table of its own rather than a state on `loans`** (owner, Q100 of
+    ticket 825), for `LoanRequest`'s reason: every loan reader (the overdue
+    digest, the banner, fees, retention, the merge) would need a filter telling
+    a hold from a loan, and would one day miss it. Nor a column on `books`:
+    `book_columns.py` partitions what a copy is about, and a hold is
+    circulation.
+
+    **One live row per copy, and the database says so**:
+    `uq_pickups_one_live_per_book` is partial over `LIVE_PICKUP_STATES`, so a
+    second door filing for a held copy fails at the index rather than at a
+    check one door might miss. A `ready` row past `expires_at` still holds the
+    index until a write stores `lapsed`; every reader treats it as lapsed
+    already (`lending.unavailable_on`), and that is the only module that reads
+    this table for whether a copy is in.
+
+    **The copy is chosen when the pickup is filed** (Q102), and the borrower
+    is exactly one of a member, a patron or a name, by the rule a loan request
+    keeps, so collection hands `_lend` the same borrower. `expires_at` is
+    written when the copy is made ready, from the loan rule then, so a later
+    change of the setting moves no hold already on the counter (Q103).
+    """
+
+    __tablename__ = "pickups"
+
+    __table_args__ = (
+        Index(
+            "uq_pickups_one_live_per_book",
+            "book_id",
+            unique=True,
+            sqlite_where=text(_PICKUP_LIVE_SQL),
+            postgresql_where=text(_PICKUP_LIVE_SQL),
+        ),
+        CheckConstraint(_enum_check("state", PickupState), name="ck_pickups_state"),
+        CheckConstraint(_enum_check("source", PickupSource), name="ck_pickups_source"),
+        CheckConstraint(LOAN_REQUEST_ONE_BORROWER_SQL, name="ck_pickups_one_borrower"),
+        # A copy on the counter has a date it goes back.
+        CheckConstraint("state <> 'ready' OR expires_at IS NOT NULL", name="ck_pickups_ready_until"),
+        # A closed pickup says when, and a live one has not closed.
+        CheckConstraint(
+            _enum_check(
+                "state", PickupState, excluding=_PICKUP_CLOSED_STATES, coupled_to="closed_at IS NULL"
+            ),
+            name="ck_pickups_closed",
+        ),
+        # Ids never reused, so a slip or a log naming a closed pickup can never
+        # name a later one.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    book_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    loaned_to_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    loaned_to_name: Mapped[str | None] = mapped_column(String(BORROWER_NAME_MAX), nullable=True)
+    loaned_to_patron_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id"), nullable=True, index=True
+    )
+    source: Mapped[PickupSource] = mapped_column(String(20), nullable=False)
+    # The request an approval filed this from. Set null if the request goes,
+    # which only a purge of the copy does, and that takes this row too.
+    loan_request_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("loan_requests.id", ondelete="SET NULL"), nullable=True
+    )
+    state: Mapped[PickupState] = mapped_column(
+        String(20),
+        nullable=False,
+        default=PickupState.REQUESTED,
+        server_default=PickupState.REQUESTED.value,
+    )
+    requested_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    closed_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    # When a lapsed or cancelled copy that had reached the counter went back to
+    # its shelf. Null on such a row is the put back task (Q104).
+    put_back_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # When the ready notice reached the patron (`notifications.ready_for_patrons`).
+    # Null until then, so a failed mail is tried again on the next run.
+    patron_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # When the lapsing notice reached the patron (`notifications.lapsing_for_patrons`),
+    # or when a ready notice sent inside the lapsing lead stood in for it.
+    lapsing_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The loan collection issued. Set null when retention deletes that loan.
+    loan_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("loans.id", ondelete="SET NULL"), nullable=True
+    )
+    # The admin who put it aside past the patron's `max_open_requests` (Q145),
+    # as `holds.over_limit_by_user_id` records it for a place that waits.
+    over_limit_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", name="fk_pickups_over_limit_by_user_id"), nullable=True
+    )
+
+    book: Mapped[Book] = relationship("Book", back_populates="pickups")
+
+
+#: The closed states of a hold: `ck_holds_closed` ties every other to a null `closed_at`.
+_HOLD_CLOSED_STATES: Final = (HoldState.FILLED, HoldState.CANCELLED, HoldState.EXPIRED)
+_HOLD_WAITING_SQL: Final = _enum_check("state", HoldState, excluding=_HOLD_CLOSED_STATES)
+
+
+class Hold(Base):
+    """One patron waiting for one title whose every copy is out (ticket 843).
+
+    **Not a pickup**: a pickup binds a copy and holds
+    `uq_pickups_one_live_per_book`, and a hold has no copy until one comes in.
+    When one does, the hold is filled and a `Pickup` of source `hold` names
+    the copy; `pickup_id` points at it and the rest is the pickup's. Nor a
+    widened `LoanRequest`, which is an admin's approval of one copy.
+
+    **On the edition, the instance** (owner, Q199), so every copy of it
+    serves the queue. A child of `instances`: a merge repoints it
+    (`folding._repoint_holds`), and a swept instance takes it by the cascade,
+    since nothing is left to lend.
+
+    **Patrons only** (Q198): a member lends to themselves at the desk, and a
+    typed name could never learn the copy is ready.
+
+    **The position is computed, never stored**: one plus the waiting holds on
+    the title placed earlier, by `placed_at` then `id` (`lending.positions`).
+    A suspended hold keeps its place (Q202). Read only through `lending`,
+    whose doors resolve the title from a copy through the Shelf, so a hold
+    never names a title its patron could not see.
+    """
+
+    __tablename__ = "holds"
+
+    __table_args__ = (
+        # One place per patron per title; a closed hold leaves room for another.
+        Index(
+            "uq_holds_one_waiting_per_patron_title",
+            "instance_id",
+            "patron_id",
+            unique=True,
+            sqlite_where=text(_HOLD_WAITING_SQL),
+            postgresql_where=text(_HOLD_WAITING_SQL),
+        ),
+        # The walk down a title's queue, in its order.
+        Index("ix_holds_walk", "instance_id", "state", "placed_at", "id"),
+        CheckConstraint(_enum_check("state", HoldState), name="ck_holds_state"),
+        CheckConstraint(_enum_check("source", HoldSource), name="ck_holds_source"),
+        # A closed hold says when, and a waiting one has not closed.
+        CheckConstraint(
+            _enum_check("state", HoldState, excluding=_HOLD_CLOSED_STATES, coupled_to="closed_at IS NULL"),
+            name="ck_holds_closed",
+        ),
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instance_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("instances.id", name="fk_holds_instance_id", ondelete="CASCADE"), nullable=False
+    )
+    patron_id: Mapped[int] = mapped_column(Integer, ForeignKey("patrons.id"), nullable=False, index=True)
+    source: Mapped[HoldSource] = mapped_column(String(20), nullable=False)
+    state: Mapped[HoldState] = mapped_column(
+        String(20),
+        nullable=False,
+        default=HoldState.WAITING,
+        server_default=HoldState.WAITING.value,
+    )
+    placed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    # The member or admin who placed it at the desk; null for the patron's own.
+    placed_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    # The admin who placed it past the patron's `max_open_requests` (Q145):
+    # the trace an override leaves.
+    over_limit_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    # The last day the patron still wants it (Q204); none by default.
+    not_wanted_after: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Skipped until this day, its place kept (Q202).
+    suspended_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Null where the patron closed it, or nobody did.
+    closed_by_user_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    # The pickup that filled it. Set null if that pickup goes, which only a
+    # purge of its copy or an erasure does.
+    pickup_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("pickups.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class Note(Base):
     """What one Member thought about one Book, shared or kept to themselves.
 
@@ -1956,7 +4219,7 @@ class Note(Base):
     # Whether this note is the author's alone. False is what every note written
     # through the API has always been and stays: visible to whoever can see the
     # Book. True is what an import writes, because the column a Member's old app
-    # called "private notes" must not become an instance-visible note under
+    # called "private notes" must not become a deployment-visible note under
     # their own name.
     #
     # **Not indexed**, and that is a decision rather than an omission: this
@@ -2044,7 +4307,7 @@ class Quote(Base):
     back in reading order. The cost is real and accepted: a passage from a
     roman-numbered preface has no page here, and goes in unpaged.
 
-    **It hangs off the book row, not off `copy_group`.** A page number is a
+    **It hangs off the book row, not off its instance.** A page number is a
     fact about an edition: page 214 of the paperback is not page 214 of the
     hardback. Everything else per copy already lives this way (notes, loans,
     progress), and `folding.fold` moves these across on a merge exactly as it
@@ -2483,8 +4746,8 @@ class DigitalReference(Base):
         # not run.
         #
         # **It caps a NUL carrying value; it does not refuse one**, and the
-        # difference is worth stating because an earlier draft of this comment
-        # claimed the stronger thing. A value carrying a NUL still passes the
+        # difference is worth stating because the stronger claim is the easy
+        # misreading. A value carrying a NUL still passes the
         # character arm on a count it does not have, and what this arm does is
         # bound what it can then store at four times the budget. Measured: a
         # pair of 8,000 bytes behind a NUL is accepted where 16,377 is not. That
@@ -2654,6 +4917,186 @@ class DigitalReference(Base):
     book: Mapped[Book] = relationship("Book", back_populates="digital_references")
 
 
+#: The longest path inside the lending store a digital copy may name.
+STORE_PATH_MAX = 1024
+
+#: The longest licence id an open licence may carry. SPDX ids run to about forty.
+LICENCE_ID_MAX = 64
+
+#: The longest LCP content id a file may be linked to. `lcpencrypt` assigns a
+#: UUID, 36 characters, unless the library imposes its own.
+LCP_CONTENT_ID_MAX = 128
+
+
+def _length_arms(column: str, ceiling: int) -> dict[str, str]:
+    """A text column's ceiling per engine, with the byte arm `ck_digital_references_bounds` explains."""
+    return {
+        "sqlite": f"length({column}) > 0 AND length({column}) <= {ceiling}"
+        f" AND length(CAST({column} AS BLOB)) <= {4 * ceiling}",
+        "postgresql": f"length({column}) > 0 AND length({column}) <= {ceiling}"
+        f" AND octet_length({column}) <= {4 * ceiling}",
+    }
+
+
+def _digital_copy_bounds() -> DialectSQL:
+    """The text ceilings of `digital_copies` as one constraint.
+
+    **The nullable ones sit inside a top level AND.** Alone, `licence_id IS NULL
+    OR (...)` is a disjunction at the top, which
+    `tests/test_house_rules.py::TestEveryTextCeilingBindsOnBytesToo` refuses
+    because nothing in it binds on every row; `ck_quotes_text_bounds` nests
+    `note` the same way.
+    """
+    path = _length_arms("store_path", STORE_PATH_MAX)
+    licence = _length_arms("licence_id", LICENCE_ID_MAX)
+    content = _length_arms("lcp_content_id", LCP_CONTENT_ID_MAX)
+    return DialectSQL(
+        **{
+            engine: f"{path[engine]} AND (licence_id IS NULL OR ({licence[engine]}))"
+            f" AND (lcp_content_id IS NULL OR ({content[engine]}))"
+            for engine in path
+        }
+    )
+
+
+class DigitalCopy(Base):
+    """A file library mode may lend: where the server reads it, and why it may.
+
+    **The server's own file, unlike `DigitalReference`.** `store_path` is
+    relative to the folder the operator mounts (`config.lending_store_dir`),
+    and `digital_copies.resolve` checked it named a file inside that folder
+    when it was written. Endpaper keeps no copy: a delivery reads the store.
+
+    **One per Book**, because a Book row is one copy and a loan is of a copy.
+    An EPUB and a PDF of one edition are two Books of one instance.
+
+    **No basis, not lendable.** A row may record custody before the admin
+    attests a basis; `digital_copies.concurrency` answers 0 for it. Every basis
+    stamps who attested it and when, so the legal call is a recorded person's.
+
+    **`lcp_content_id` links the file to its encryption** on the library's
+    Readium LCP License Server (experimental). `digital_copies.link_lcp` writes
+    it, and a file with no basis carries none.
+
+    **Book owned**: its visibility is the Book's, so it is named in
+    `BOOK_OWNED_TABLES` in `tests/test_shelf.py`. `attested_by_user_id` is
+    provenance no query consults, which is why it does not make this table a
+    member's.
+    """
+
+    __tablename__ = "digital_copies"
+
+    __table_args__ = (
+        # One file per Book, and the lookup every read of this table makes.
+        Index("uq_digital_copies_book_id", "book_id", unique=True),
+        # One file per encrypted publication: a licence for one Book must not
+        # open another Book's file.
+        Index("uq_digital_copies_lcp_content_id", "lcp_content_id", unique=True),
+        CheckConstraint(_digital_copy_bounds(), name="ck_digital_copies_bounds"),
+        CheckConstraint(
+            _enum_check("rights_basis", RightsBasis, nullable=True), name="ck_digital_copies_rights_basis"
+        ),
+        # The basis decides which of the two qualifiers it carries, and a
+        # restore runs no schema, so the pairing is held here as well.
+        # **`COALESCE` is load bearing**: a CHECK passes on NULL, so a bare
+        # `rights_basis = 'licensed'` on a row with no basis makes the whole
+        # clause NULL and admits a copy count on a file nobody attested.
+        CheckConstraint(
+            "(COALESCE(rights_basis, '') = 'open_licence') = (licence_id IS NOT NULL)"
+            " AND (COALESCE(rights_basis, '') = 'licensed') = (copies_held IS NOT NULL)"
+            " AND COALESCE(copies_held, 1) >= 1"
+            " AND (rights_basis IS NULL) = (attested_at IS NULL)"
+            # No basis, no LCP link: a licence is never issued for a file
+            # nobody attested (owner, Q147), and a restore runs no schema.
+            " AND (lcp_content_id IS NULL OR rights_basis IS NOT NULL)",
+            name="ck_digital_copies_basis",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    book_id: Mapped[int] = mapped_column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False)
+    store_path: Mapped[str] = mapped_column(String(STORE_PATH_MAX), nullable=False)
+    rights_basis: Mapped[RightsBasis | None] = mapped_column(String(20), nullable=True)
+    licence_id: Mapped[str | None] = mapped_column(String(LICENCE_ID_MAX), nullable=True)
+    copies_held: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Null after the attesting account is deleted; `attested_at` still says a
+    # person attested, and when.
+    attested_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    attested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    #: The id the library's License Server holds this file's encryption by.
+    lcp_content_id: Mapped[str | None] = mapped_column(String(LCP_CONTENT_ID_MAX), nullable=True)
+
+    book: Mapped[Book] = relationship("Book", back_populates="digital_copy")
+    attested_by: Mapped[User | None] = relationship("User")
+
+
+#: Sixteen hex digits, `secrets.token_hex(8)`: 64 random bits, so no two loans
+#: share a mark and nobody guesses another's.
+DIGITAL_LOAN_MARK_LENGTH: Final = 16
+
+
+class DigitalLoan(Base):
+    """A member's loan of a Book's lendable file: from when, until when, and
+    whether it came back early.
+
+    **A table of its own rather than a kind of `Loan`**, for the reason
+    `AccessRequest` gives: every rule on `loans` is wrong here.
+    `uq_loans_one_open_per_book` allows one open loan where a file lends up to
+    its concurrency, a loan to a name or a patron has no account to deliver
+    to, and the overdue digest, fees and renewals describe a return trip a
+    file never makes.
+
+    **A loan ends by itself at `ends_at`**: active means not returned and not
+    yet ended, read against the clock (`digital_loans.active`), so nothing
+    has to run for a loan to expire. `given_back_at` is an early end only: the
+    borrower's return, or the Book or its file leaving lending (`digital_loans.end_all`).
+
+    **`mark` is what the delivered file carries** (`marking.py`, owner Q149):
+    random, so nothing outside this row ties a leaked copy to a member, and a
+    column rather than a digest of the id, so a mark still finds its loan after
+    `SECRET_KEY` is rotated. `downloads` counts the download link's uses
+    (`digital_loans.take_download`). `sqlite_autoincrement`, so a reused id
+    never names another loan in a log.
+
+    **Book owned and member owned**: the Book through the Shelf first, then
+    the borrower, so a member reads their own loans and an admin all of them.
+    """
+
+    __tablename__ = "digital_loans"
+
+    __table_args__ = (
+        CheckConstraint(
+            "ends_at > started_at AND (given_back_at IS NULL OR given_back_at >= started_at)",
+            name="ck_digital_loans_period",
+        ),
+        CheckConstraint("downloads >= 0", name="ck_digital_loans_downloads"),
+        Index("uq_digital_loans_mark", "mark", unique=True),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    book_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    borrower_user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    ends_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # Not `returned_at`: that name is the lending desk's. The loan house rules find a
+    # write to `loans` by a column only `loans` has, and a second table carrying it
+    # blinds them to the desk's own return (`test_house_rules.TestOneDeploymentIssuesALoan`).
+    given_back_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    mark: Mapped[str] = mapped_column(
+        String(DIGITAL_LOAN_MARK_LENGTH), nullable=False, default=lambda: secrets.token_hex(8)
+    )
+    downloads: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+    book: Mapped[Book] = relationship("Book", back_populates="digital_loans")
+    borrower: Mapped[User] = relationship("User")
+
+
 #: A classification number, as text. `005.133` and `QA76.73.P98 V53 2021` are
 #: both one, so this is a string and not a number.
 #:
@@ -2695,6 +5138,57 @@ CLASSIFICATION_LABEL_MAX = 200
 #: it measures rather than asserts: the longest key the longest admissible
 #: number can produce, against this bound.
 CLASSIFICATION_SORT_KEY_MAX = CLASSIFICATION_NUMBER_MAX + filing.MAX_KEY_GROWTH
+
+
+#: The longest code a classification scheme may have, and the width of
+#: `classifications.scheme`, which holds one.
+CLASSIFICATION_SCHEME_CODE_MAX = 20
+
+#: The longest name a classification scheme may have.
+CLASSIFICATION_SCHEME_NAME_MAX = 80
+
+
+class ClassificationSchemeRow(Base):
+    """One classification scheme a `classifications` row may quote.
+
+    **A row rather than an enum member**, so a library shelving by UDC or SuDoc
+    adds one rather than waiting for a release. The four this
+    code names are seeded and locked: `enums.ClassificationScheme` and
+    `classification_schemes.BUILT_IN` say why.
+
+    **`code` is the primary key and the value `classifications.scheme` holds**,
+    so the foreign key landed on the existing column and the migration
+    rewrote no row. It never changes: a heading's identity is the scheme and
+    the number together, so a code that moved would move every heading.
+
+    **What a row costs that an enum did not**, and where each answer is:
+
+    * A book pointing at a row that is gone. `fk_classifications_scheme`
+      refuses the delete while any heading quotes the row, and
+      `classification_schemes.remove` names how many books that is.
+    * The closed union in the generated client. A response's `scheme` is a
+      string now, and the client names a scheme it has no row for by its code.
+    * The check constraint. `scheme` is a foreign key instead, and
+      `backup.restore` adds a row for any code an archive's headings quote
+      that its schemes do not.
+    """
+
+    __tablename__ = "classification_schemes"
+
+    __table_args__ = (
+        CheckConstraint(_enum_check("filing", FilingRuleName), name="ck_classification_schemes_filing"),
+    )
+
+    code: Mapped[str] = mapped_column(String(CLASSIFICATION_SCHEME_CODE_MAX), primary_key=True)
+    name: Mapped[str] = mapped_column(String(CLASSIFICATION_SCHEME_NAME_MAX), nullable=False)
+    # Which rule in `filing.py` files this scheme's numbers. Fixed when the
+    # scheme is defined, because every stored key was computed under it.
+    filing: Mapped[FilingRuleName] = mapped_column(
+        String(20),
+        nullable=False,
+        default=FilingRuleName.GENERIC,
+        server_default=FilingRuleName.GENERIC.value,
+    )
 
 
 class Classification(Base):
@@ -2740,9 +5234,9 @@ class Classification(Base):
     a **suggestion** offered at add time: no endpoint writes a tag from it. See
     `serialisation.suggested_tag_ids` for what the client does with it.
 
-    Unique per book, scheme and number, so selecting the same record twice
-    fills nothing in twice. Not unique on the number alone: a book carries a
-    DDC and an LCC at once, and often two DDC numbers from two
+    Unique per instance, scheme and number, so selecting the same record twice,
+    from one copy or from two, fills nothing in twice. Not unique on the number
+    alone: a book carries a DDC and an LCC at once, and often two DDC numbers from two
     catalogues that disagree about how precise to be (K10plus returned both
     `005.133` and `004` for one ISBN, measured 2026-08-23).
     """
@@ -2751,20 +5245,18 @@ class Classification(Base):
 
     __table_args__ = (
         Index(
-            "uq_classifications_book_scheme_number",
-            "book_id",
+            "uq_classifications_instance_scheme_number",
+            "instance_id",
             "scheme",
             "number",
             unique=True,
         ),
-        # **Constrained where `scheme` beside it is not**, and the split is the
-        # one `tests/test_house_rules.py` holds: a CHECK costs a batch table
-        # rebuild every time the enum grows, which is a fair price for an enum
-        # that is closed and a recurring tax on one that is not.
-        # `ClassificationScheme` grows whenever a catalogue source is added.
-        # `HeadingKind` does not: it answers whether a record was talking about
-        # the work, its form or the object in your hand, and adding a catalogue
-        # cannot add a fourth answer.
+        # **A CHECK here and a foreign key on `scheme` beside it.** A CHECK
+        # costs a batch table rebuild every time its enum grows, which is a
+        # fair price for an enum that is closed. The schemes are rows a
+        # library adds. `HeadingKind` does not grow: it answers whether a
+        # record was talking about the work, its form or the object in your
+        # hand, and adding a catalogue cannot add a fourth answer.
         #
         # What it buys is the failure `b8e2f4c7a913` was written for.
         # `backup.restore` inserts through Core, where neither a Pydantic model
@@ -2797,11 +5289,26 @@ class Classification(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    # No `index=True`: `uq_classifications_book_scheme_number` leads with this
-    # column, so a second index on it would be a write cost with no read
-    # behind it. The same reasoning as `quotes.book_id`.
-    book_id: Mapped[int] = mapped_column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False)
-    scheme: Mapped[ClassificationScheme] = mapped_column(String(20), nullable=False)
+    # No `index=True`: `uq_classifications_instance_scheme_number` leads with
+    # this column, so a second index on it would be a write cost with no read
+    # behind it. The same reasoning as `quotes.book_id`. **On the instance**: a
+    # heading describes the work, so every copy reads the same headings.
+    # `active_history` for the item's reason: a heading moved off an instance
+    # clears the spines it leaves.
+    instance_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("instances.id", name="fk_classifications_instance_id", ondelete="CASCADE"),
+        nullable=False,
+        active_history=True,
+    )
+    # A string, not `ClassificationScheme`: any row of `classification_schemes`
+    # may be quoted, and the four the enum names are only the seeded ones.
+    # `RESTRICT` is the delete refusal the owner chose; see that model.
+    scheme: Mapped[str] = mapped_column(
+        String(CLASSIFICATION_SCHEME_CODE_MAX),
+        ForeignKey("classification_schemes.code", name="fk_classifications_scheme", ondelete="RESTRICT"),
+        nullable=False,
+    )
     number: Mapped[str] = mapped_column(String(CLASSIFICATION_NUMBER_MAX), nullable=False)
     # Null where the source carries the number alone. MARC 082 is exactly that
     # shape: the field holds the number and the printed schedule holds the
@@ -2818,7 +5325,7 @@ class Classification(Base):
     kind: Mapped[HeadingKind | None] = mapped_column(String(20), nullable=True)
     # Where this number stands on a shelf, under its own scheme's rule. See the
     # class docstring for why it is a column rather than an expression, and
-    # `_file_the_number` for what keeps it in step.
+    # `_file_the_numbers` below for what keeps it in step.
     #
     # **NOT NULL and no default, which is the enforcement.** A writer that
     # reached this table without deriving the key would otherwise store a null,
@@ -2827,39 +5334,390 @@ class Classification(Base):
     # `IntegrityError` at the flush.
     sort_key: Mapped[str] = mapped_column(String(CLASSIFICATION_SORT_KEY_MAX), nullable=False)
 
-    book: Mapped[Book] = relationship("Book", back_populates="classifications")
+    instance: Mapped[Instance] = relationship("Instance", back_populates="classifications")
 
-    @validates("scheme", "number")
-    def _file_the_number(self, key: str, value: str) -> str:
-        """Keep `sort_key` in step with every ORM write of the two it derives from.
 
-        The shape `Collection._fold_the_name` and `Tag._drop_the_key_on_a_rename`
-        already use, for the reason the first of them gives: a derivation a
-        writer could forget is a derivation that will eventually be forgotten.
-        Here there are two columns rather than one, because the rule is chosen
-        by the scheme and applied to the number.
+class PendingHeading(Base):
+    """A heading a harvested record carries that nobody has confirmed yet.
 
-        **Both attributes, and the order they are assigned in does not matter.**
-        SQLAlchemy assigns constructor kwargs in the order given and fires this
-        once per assignment, so whichever of the two is set second recomputes
-        the key with the first already on the instance. `value` is used for the
-        attribute being set, because the assignment has not happened yet.
+    **Not a `Classification`**, because ADR 0006 has a heading reach a Book only
+    through a door a Member's choice opened, and naming a repository once
+    confirms no record. So a harvest raises its record's headings here, and an
+    admin confirms or discards a Book's whole set (`pending_headings.py`).
 
-        **The other one being absent is an insert in progress, not an error.**
-        `Classification(scheme=...)` with no number yet leaves the key alone,
-        and if the number never arrives the NOT NULL on this column and on
-        `number` both refuse the row. Deriving from a `None` number would raise
-        `AttributeError` from inside a constructor instead.
+    **A settled row stays, with `settled_at` set, whether it was confirmed or
+    discarded**, so the next harvest of the same record does not raise it
+    again; a heading the record newly carries is raised. Kept after a confirm
+    too, so a heading a Member later removed, or one the ceiling dropped at
+    the confirm, is not offered again on every run.
 
-        A Core insert never fires this, which is `backup.restore`:
-        `backup._parse_row` derives the key there, through the same
-        `filing.sort_key_for`.
-        """
-        scheme = value if key == "scheme" else self.scheme
-        number = value if key == "number" else self.number
-        if number is not None:
-            self.sort_key = filing.sort_key_for(scheme, number)
-        return value
+    **Raised only on a Book the record is**: one the harvest created, or one
+    it matched by the record's identifier. A Book matched by ISBN or by author
+    and title gets none, as before.
+
+    **`scheme` has no foreign key**, unlike `classifications.scheme`: a
+    suggestion must not block deleting a scheme. `add_headings` drops one whose
+    scheme has gone, at the confirm.
+
+    **No `instance` relationship**: owned by the instance, with no Member of
+    its own, read only off `Instance.pending_headings`, so its visibility is
+    its items' entirely. Named in `INSTANCE_CHILDREN` in `tests/test_shelf.py`.
+    """
+
+    __tablename__ = "pending_headings"
+
+    __table_args__ = (
+        # One suggestion per heading per instance, whatever its state, which is
+        # what lets a discard be remembered. Leads with `instance_id`, so that
+        # column needs no index of its own.
+        Index("uq_pending_headings_instance_scheme_number", "instance_id", "scheme", "number", unique=True),
+        # `ck_classifications_kind`'s rule, for its reason: `backup.restore`
+        # writes through Core, and a confirm hands the value to the schema.
+        CheckConstraint(
+            _enum_check("kind", HeadingKind, nullable=True, excluding=(HeadingKind.SUBJECT,)),
+            name="ck_pending_headings_kind",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    # On the instance, since a suggestion follows the headings it would join.
+    instance_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("instances.id", name="fk_pending_headings_instance_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # The run that raised it: provenance, never read to decide anything.
+    harvest_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("harvests.id", name="fk_pending_headings_harvest_id"), nullable=False
+    )
+    scheme: Mapped[str] = mapped_column(String(CLASSIFICATION_SCHEME_CODE_MAX), nullable=False)
+    number: Mapped[str] = mapped_column(String(CLASSIFICATION_NUMBER_MAX), nullable=False)
+    label: Mapped[str | None] = mapped_column(String(CLASSIFICATION_LABEL_MAX), nullable=True)
+    kind: Mapped[HeadingKind | None] = mapped_column(String(20), nullable=True)
+    # Null while pending. Set by a confirm or a discard and never cleared,
+    # which is what remembers a settled heading: see the class docstring.
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: Where `_file_the_numbers` keeps a session's filing rules, in `Session.info`.
+_FILING_RULES_KEY: Final = "classification_filing_rules"
+
+
+def filing_rules(session: Session, connection: Connection | None = None) -> dict[str, str]:
+    """Every scheme's code and the filing rule it names, read once per session.
+
+    **Once per session rather than once per row**, because a MARC import
+    writes a whole file of headings through one session and a statement per
+    heading would be the N+1 the cost tests exist to catch. A rule cannot go
+    stale inside a session that did not change it: `filing` is fixed when a
+    scheme is defined. The one way to change it is to delete the scheme and
+    define it again, which needs no heading to quote it; a session that does
+    either calls `forget_filing_rules`. **Another session doing so is not
+    seen**: a long session that cached the rules before another deleted and
+    redefined `x`, or defined it, files later headings under `x` by the rule
+    it cached, or the generic one. That needs an admin's redefine racing a
+    long write under a library's own scheme, which no reader produces today.
+
+    `connection` is the flush's own, from inside a mapper event, where issuing
+    a statement through the session is not allowed.
+    """
+    rules = session.info.get(_FILING_RULES_KEY)
+    if rules is None:
+        statement = select(ClassificationSchemeRow.code, ClassificationSchemeRow.filing)
+        executed = connection.execute(statement) if connection is not None else session.execute(statement)
+        rules = {str(code): str(rule) for code, rule in executed}
+        session.info[_FILING_RULES_KEY] = rules
+    return rules
+
+
+def forget_filing_rules(session: Session) -> None:
+    """Make the next `filing_rules` on this session read the table again."""
+    session.info.pop(_FILING_RULES_KEY, None)
+
+
+def _file_the_numbers(_mapper: Mapper[Classification], connection: Connection, row: Classification) -> None:
+    """Keep `sort_key` in step with every ORM write of the two it derives from.
+
+    **At the flush rather than at assignment**, which is where it used to be,
+    as a `@validates` hook. The rule is a column of the scheme's row now, and
+    an attribute hook has no session to read it through. A flush has one.
+
+    An update that changed neither `scheme` nor `number` keeps its key, so
+    filling in a caption reads no rule. A Core insert never fires this, which
+    is `backup.restore`: `backup._parse_row` derives the key there, through the
+    same `filing.sort_key_under`.
+
+    A scheme with no row files under the generic rule here, and the foreign
+    key refuses the row in the same flush, so no wrong key is stored.
+    """
+    state = inspect(row)
+    if state.persistent and not (
+        state.attrs.scheme.history.has_changes() or state.attrs.number.history.has_changes()
+    ):
+        return
+    session = object_session(row)
+    rules = filing_rules(session, connection) if session is not None else {}
+    row.sort_key = filing.sort_key_under(rules.get(row.scheme), row.number)
+
+
+event.listen(Classification, "before_insert", _file_the_numbers)
+event.listen(Classification, "before_update", _file_the_numbers)
+
+
+# ── A spine printed under a class number that has since moved ────────────────
+#
+# **The spine stamp clears when the class number an item reads changes**, so the
+# copy is listed again under "no spine label yet" (owner, Q48, 2026-11-27). The
+# item stamp never clears: the accession number it vouches for never changes.
+#
+# **Here rather than at each door, for `_sweep_described_by_nothing`'s reason**:
+# headings are written by a lookup, an enrichment, a picked heading, a MARC
+# import, a confirmed pending set and a merge, and an item reads another set
+# when it is repointed, by a member or by a merge's bulk UPDATE. A door added
+# later would forget. Every heading of the instance counts, whatever its
+# scheme: a sheet may print any scheme (`labels.SheetScheme`) and the stamp
+# does not say which one it was printed under, so a heading the sheet did not
+# print clears it too. That errs toward listing a copy whose spine is right,
+# never toward hiding one whose spine is stale.
+#
+# What no listener sees is `backup.restore`'s Core insert, which puts back the
+# stamps an archive holds; SQL written as text, which `harvest.py` already
+# keeps out of the application tree; and `Session.bulk_update_mappings` and
+# `bulk_insert_mappings`, which go to the persistence layer with neither a
+# mapper event nor `do_orm_execute`. No application module calls either.
+
+#: Where a flush gathers the instances whose headings it wrote, so their
+#: spines clear in one UPDATE at its end. Cleared per heading row, a MARC
+#: import scanned the session and issued an UPDATE for each of its headings.
+_SPINES_TO_FORGET: Final = "spines_to_forget"
+
+#: Instances inserted in this transaction that no item with a spine stamp
+#: reads: a heading written on one has nothing to clear, so it costs no UPDATE.
+#: An item stored before the transaction reads one only once repointed, which
+#: clears its own stamp (`_an_item_repointed`), and a stamp written on an item
+#: of one, by a flush or a bulk statement, takes the instance out. A MARC import
+#: flushes each record's new instance before its headings, so without this it
+#: issued an UPDATE per record and ran slower than before the stamp existed.
+_FRESH_INSTANCES: Final = "instances_no_spine_stamp_reads"
+
+#: The columns of a heading a spine prints, or that move it to other items.
+_WHAT_A_SPINE_READS: Final = frozenset({"scheme", "number", "instance_id"})
+
+
+def _forget_the_spines(session: Session, instance_ids: Iterable[Any]) -> None:
+    """Clear the spine stamp of every item of `instance_ids`.
+
+    One UPDATE through the session (a `Connection` taken from the session
+    would pass `harvest.py`'s doors, which `tests/test_harvest.py` refuses),
+    and each item the session holds among the rows it cleared is given the
+    cleared value as loaded, so a read later in the transaction does not
+    answer a stamp the row no longer carries. An item with a stamp of its own
+    pending is left out: that write is the member's, and newer, and its own
+    UPDATE may already have run in this flush, which the statement here would
+    otherwise undo. The fold relies on this until its flush
+    (`folding._keep_the_printed_stamps`): a stamp carried from a loser is
+    pending, and the headings it carries over land after that flush, so they
+    clear it.
+    """
+    ids = sorted({instance_id for instance_id in instance_ids if instance_id is not None})
+    if not ids:
+        return
+    books = cast(Table, Book.__table__)
+    statement = (
+        update(books)
+        .where(
+            books.c.instance_id.in_(ids),
+            books.c.spine_label_printed_at.is_not(None),
+            books.c.id.not_in(_stamps_pending(session, ids)),
+        )
+        .values(spine_label_printed_at=None)
+        .returning(books.c.id)
+    )
+    for book_id in session.scalars(statement).all():
+        if (held := session.identity_map.get(identity_key(Book, book_id))) is not None:
+            set_committed_value(held, "spine_label_printed_at", None)
+
+
+def _stamps_pending(session: Session, instance_ids: list[int]) -> list[int]:
+    """The items of `instance_ids` the session is about to give a spine stamp.
+
+    Read off the state's dict, never the attribute: an expired id loaded here
+    would be a query in the middle of a flush. `session.new` too, since an
+    item inserted earlier in this flush joins the identity map only at its
+    end. Only new and modified objects, so the cost is the flush's, not the
+    session's. A None in NOT IN makes the whole predicate NULL and clears
+    nothing, so ids not yet assigned are dropped.
+    """
+    states = [inspect(row) for row in (*session.new, *session.dirty)]
+    return sorted(
+        state.dict["id"]
+        for state in states
+        if state.class_ is Book
+        and state.dict.get("instance_id") in instance_ids
+        and state.dict.get("id") is not None
+        and state.attrs.spine_label_printed_at.history.added
+    )
+
+
+def _instances_left_by(state: InstanceState[Any]) -> set[int]:
+    """The instances a row pointed at before this flush, read off both
+    attributes, since a writer may set either."""
+    old = {i for i in state.attrs.instance_id.history.deleted if i is not None}
+    return old | {i.id for i in state.attrs.instance.history.deleted if i is not None and i.id is not None}
+
+
+def _note_the_spines(row: Classification, instance_ids: Iterable[int | None]) -> None:
+    """Gather what the flush clears at its end (`_a_flush_forgets_the_spines`)."""
+    if (session := object_session(row)) is not None:
+        session.info.setdefault(_SPINES_TO_FORGET, set()).update(instance_ids)
+
+
+def _a_heading_added_or_removed(
+    _mapper: Mapper[Classification], _connection: Connection, row: Classification
+) -> None:
+    _note_the_spines(row, [row.instance_id])
+
+
+def _a_heading_changed(_mapper: Mapper[Classification], _connection: Connection, row: Classification) -> None:
+    """A caption or a kind filled in prints nothing new; a scheme, a number or
+    a move to another instance does, for the items on both sides."""
+    state = inspect(row)
+    if any(
+        state.attrs[name].history.has_changes() for name in ("scheme", "number", "instance_id", "instance")
+    ):
+        _note_the_spines(row, [row.instance_id, *_instances_left_by(state)])
+
+
+def _a_flush_starts(session: Session, _context: Any, _instances: Any) -> None:
+    """Drop what a flush that failed gathered, so the next one clears only its own."""
+    session.info.pop(_SPINES_TO_FORGET, None)
+
+
+def _a_flush_forgets_the_spines(session: Session, _context: Any) -> None:
+    """Clear once for every heading the flush wrote, leaving out the instances
+    of this transaction no stamped item reads (`_FRESH_INSTANCES`). `session.new`
+    and each attribute's history still hold the flush's writes here, ids
+    assigned."""
+    named = session.info.pop(_SPINES_TO_FORGET, set())
+    fresh = session.info.setdefault(_FRESH_INSTANCES, set())
+    fresh |= {inspect(row).dict.get("id") for row in session.new if isinstance(row, Instance)}
+    fresh -= _instances_given_a_stamp(session)
+    _forget_the_spines(session, named - fresh)
+
+
+def _instances_given_a_stamp(session: Session) -> set[Any]:
+    """The instances of the items this flush writes a spine stamp on."""
+    states = [inspect(row) for row in (*session.new, *session.dirty)]
+    return {
+        state.dict.get("instance_id")
+        for state in states
+        if state.class_ is Book and any(state.attrs.spine_label_printed_at.history.added)
+    }
+
+
+def _a_transaction_ends(session: Session, transaction: SessionTransaction) -> None:
+    """Forget the fresh instances when their transaction or savepoint ends: an
+    id rolled back may be given to another instance, which items do read."""
+    if transaction.parent is None or transaction.nested:
+        session.info.pop(_FRESH_INSTANCES, None)
+
+
+def _an_item_repointed(_mapper: Mapper[Book], _connection: Connection, item: Book) -> None:
+    """An item given another instance reads that instance's headings. Set on
+    the row itself, so it goes in the item's own UPDATE."""
+    if _instances_left_by(inspect(item)):
+        item.spine_label_printed_at = None
+
+
+def _bulk_writes_forget_the_spines(state: ORMExecuteState) -> Any:
+    """The same rule for an UPDATE or DELETE given to `Session.execute`, which
+    no mapper event sees: `shelf.items_follow`, the merge's repoint, is one."""
+    table = getattr(getattr(state.statement, "table", None), "name", None)
+    if table == "books":
+        _a_bulk_stamp(state)
+    if table == "books" and state.is_update:
+        return _a_bulk_repoint(state)
+    if table == Classification.__tablename__ and (state.is_update or state.is_delete or state.is_insert):
+        return _a_bulk_heading_write(state)
+    return None
+
+
+def _a_bulk_stamp(state: ORMExecuteState) -> None:
+    """A spine stamp written in bulk may land on an item of a fresh instance,
+    which no statement here can tell, so the transaction keeps none."""
+    if any(row.get("spine_label_printed_at") is not None for row in _parameter_rows(state)):
+        state.session.info.pop(_FRESH_INSTANCES, None)
+
+
+def _a_bulk_repoint(state: ORMExecuteState) -> None:
+    """Clear the stamp in the statement that repoints, which reaches exactly its
+    rows, and under `evaluate` the items the session holds too. A repoint by
+    parameters is refused: those rows are named per row, and the statement
+    cannot be told to clear them. So is one in `.ordered_values()`, which
+    SQLAlchemy lets no `.values()` join."""
+    statement = cast(Update, state.statement)
+    values = getattr(statement, "_values", None) or {}
+    if "instance_id" in {str(getattr(key, "key", key)) for key in values}:
+        if getattr(statement, "_maintain_values_ordering", False):
+            raise RuntimeError("Repoint items in .values(), so their spine stamps clear with them")
+        state.statement = statement.values(spine_label_printed_at=None)
+    elif any("instance_id" in row for row in _parameter_rows(state)):
+        raise RuntimeError("Repoint items in .values(), so their spine stamps clear with them")
+
+
+def _a_bulk_heading_write(state: ORMExecuteState) -> Any:
+    """Every instance a matched heading held before, and every one the statement
+    names after: a row its own WHERE no longer matches once moved is found by
+    the value it was moved to. An UPDATE setting none of the columns a spine
+    reads clears nothing, as the flush's `_a_heading_changed` does not.
+
+    Refused before it runs where the rows it touches cannot be read: a WHERE
+    bound by parameters, or an instance named by anything but a number. Read
+    widely instead, either would clear every spine in the library or none."""
+    rows = _parameter_rows(state)
+    if state.is_update and not _WHAT_A_SPINE_READS & {key for row in rows for key in row}:
+        return state.invoke_statement()
+    named = [row["instance_id"] for row in rows if "instance_id" in row]
+    if not all(isinstance(instance_id, int) for instance_id in named):
+        raise RuntimeError("Name the instance a bulk heading write moves to as a number")
+    before = [] if state.is_insert else list(state.session.scalars(_headings_matched_by(state)))
+    result = state.invoke_statement()
+    _forget_the_spines(state.session, [*before, *named])
+    return result
+
+
+def _headings_matched_by(state: ORMExecuteState) -> Select[int]:
+    """The instances of the headings a bulk UPDATE or DELETE touches: those its
+    own WHERE matches, or those its parameter rows name by `id`, the ORM's bulk
+    update by primary key, which carries no WHERE."""
+    matched = select(Classification.instance_id)
+    where = getattr(state.statement, "whereclause", None)
+    parameters = state.parameters
+    if not parameters:
+        return matched if where is None else matched.where(where)
+    if where is None and not isinstance(parameters, Mapping) and all("id" in row for row in parameters):
+        return matched.where(Classification.id.in_([row["id"] for row in parameters]))
+    raise RuntimeError("Name the headings a bulk write touches in its WHERE, or by id alone")
+
+
+def _parameter_rows(state: ORMExecuteState) -> list[dict[str, Any]]:
+    """What a bulk statement sets, per row: its `.values()` and its parameters."""
+    values = getattr(state.statement, "_values", None) or {}
+    rows = [{str(getattr(key, "key", key)): getattr(value, "value", value) for key, value in values.items()}]
+    parameters = state.parameters
+    if isinstance(parameters, Mapping):
+        return [*rows, dict(parameters)]
+    return rows + [dict(row) for row in parameters or ()]
+
+
+event.listen(Classification, "after_insert", _a_heading_added_or_removed)
+event.listen(Classification, "after_delete", _a_heading_added_or_removed)
+event.listen(Classification, "after_update", _a_heading_changed)
+event.listen(Session, "before_flush", _a_flush_starts)
+event.listen(Session, "after_flush", _a_flush_forgets_the_spines)
+event.listen(Session, "after_transaction_end", _a_transaction_ends)
+event.listen(Book, "before_update", _an_item_repointed)
+event.listen(Session, "do_orm_execute", _bulk_writes_forget_the_spines)
 
 
 #: The longest identifier a store gives one Book.
@@ -2881,7 +5739,7 @@ BOOK_IDENTIFIER_MAX = 60
 
 
 class BookIdentifier(Base):
-    """What a store calls one Book, where that name is not an ISBN.
+    """What a store or a DOI registration agency calls one Book, never its ISBN.
 
     `asin`, `B00J4YQKHY`: a scheme and the store's own number for the edition a
     member has. **Never an ISBN**, which has a column of its own and a check
@@ -2897,20 +5755,20 @@ class BookIdentifier(Base):
     cost nothing today and a migration per store afterwards, and four stores are
     wired.
 
-    **Unique per Book, scheme and value, not per Book and scheme.** The stricter
+    **Unique per instance, scheme and value, not per instance and scheme.** The stricter
     key is what `author_identifiers` carries, because there a second differing
     assertion about one name is a conflict somebody has to look at. Here it is
     the ordinary outcome of a merge, and a unique index that refuses it turns a
     merge into an `IntegrityError` rather than into a question. Two ASINs on one
-    Book say two Kindle entries were declared the same book, which is true and
-    is worth keeping.
+    instance say two Kindle entries were declared the same book, which is true
+    and is worth keeping.
 
-    **Book owned, with no Member of its own**, which is `DigitalReference`'s
-    rule and its reason: an identifier is an ordinary field on a Book and its
-    visibility is the Book's entirely, so a `added_by_user_id` here would be
-    provenance no query consults, and `tests/test_shelf.py` records that a
-    column of exactly that shape has dropped a table out of the privacy guard
-    before. This table is named in `BOOK_OWNED_TABLES` there.
+    **Instance owned, with no Member of its own**: an identifier names the
+    edition every copy shares, and its visibility is its items' entirely, so a
+    `added_by_user_id` here would be provenance no query consults, and
+    `tests/test_shelf.py` records that a column of exactly that shape has
+    dropped a table out of the privacy guard before. This table is named in
+    `INSTANCE_CHILDREN` there.
 
     **Which store said so is deliberately not stored.** It is derivable for
     `asin` and it is not the fact: `google_books` reaches this table from a Play
@@ -2927,17 +5785,19 @@ class BookIdentifier(Base):
     rather than an invariant". So `DELETE /api/books/{book_id}/identifiers/
     {identifier_id}` removes one, and what stays refused is retyping a row to a
     different value, which is the operation that launders a guess into a fact.
-    Whoever may write the Book may remove one, which is the **Book owned**
+    Whoever may write the Book may remove one, which is the **instance owned**
     paragraph above turned into a route: the row carries no Member of its own,
-    so its permission is the Book's entirely.
+    so its permission is the Book's, less the refusal every edit of the shared
+    description from a private copy meets (`routers.books`, owner, Q207).
 
     **Nothing re-asserts one on a Book that already exists, where
     `AuthorIdentifier` is re-asserted constantly**, and the difference is the
     number of writers rather than a second rule. That table is written from
     every catalogue record this app fetches, so a deleted row comes back by
-    itself. Here `identifiers.add_identifiers` is reached only from
-    `_create_book`, which `POST /api/books` and `POST /api/books/scan` share
-    and which always builds a new Book.
+    itself. Here `identifiers.add_identifiers` is reached from `_create_book`,
+    which `POST /api/books` and `POST /api/books/scan` share and which always
+    builds a new Book, and from the open access accept, which writes a DOI only
+    when a member asks for it on that Book (`POST /api/books/{id}/open-access`).
 
     **So the road back is a merge, and this is the one place that says when it
     is open.** Some files must state the road, so the rule is not that nothing
@@ -2987,7 +5847,7 @@ class BookIdentifier(Base):
     __table_args__ = (
         # The identity is the assertion, not a row id, so re-importing a library
         # somebody imported last month finds the row instead of doubling it.
-        # `book_id` therefore carries no `index=True` of its own, the reason
+        # `instance_id` therefore carries no `index=True` of its own, the reason
         # `quotes.book_id` does not: a composite leading with the same column
         # serves every lookup a standalone one would.
         #
@@ -2995,14 +5855,14 @@ class BookIdentifier(Base):
         # See the class docstring: there a second differing assertion is a
         # conflict, here it is what a merge produces.
         Index(
-            "uq_book_identifiers_book_scheme_value",
-            "book_id",
+            "uq_book_identifiers_instance_scheme_value",
+            "instance_id",
             "scheme",
             "value",
             unique=True,
         ),
         # **The lookup by value**, which the unique index above cannot serve
-        # because it leads with `book_id`: an add carrying a Calibre uuid or a
+        # because it leads with `instance_id`: an add carrying a Calibre uuid or a
         # store identifier asks it for each (`recognition.recognise_one`), so
         # an import of nine hundred books asks it up to eighteen hundred times.
         Index("ix_book_identifiers_scheme_value", "scheme", "value"),
@@ -3057,8 +5917,13 @@ class BookIdentifier(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    # No `index=True`: `uq_book_identifiers_book_scheme_value` leads with it.
-    book_id: Mapped[int] = mapped_column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False)
+    # No `index=True`: `uq_book_identifiers_instance_scheme_value` leads with
+    # it. On the instance: an identifier names the edition every copy is of.
+    instance_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("instances.id", name="fk_book_identifiers_instance_id", ondelete="CASCADE"),
+        nullable=False,
+    )
     scheme: Mapped[BookIdentifierScheme] = mapped_column(String(20), nullable=False)
     # Stored as the store wrote it, case included. **Not folded**, unlike
     # `authors.author_key`: a name is a spelling somebody typed and this is an
@@ -3070,7 +5935,7 @@ class BookIdentifier(Base):
     value: Mapped[str] = mapped_column(String(BOOK_IDENTIFIER_MAX), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
-    book: Mapped[Book] = relationship("Book", back_populates="identifiers")
+    instance: Mapped[Instance] = relationship("Instance", back_populates="identifiers")
 
 
 #: The most bytes an online link's URL may take as a record writes it,
@@ -3089,8 +5954,9 @@ _URL_AS_WRITTEN = "replace(replace(replace(url, '&', '&amp;'), '<', '&lt;'), '>'
 #: The longest link text. Cut rather than refused on import: it is a label.
 ONLINE_LINK_LABEL_MAX = 200
 
-#: How many links one Book keeps. MARC repeats `856` freely; past this an
-#: import keeps the first ones the record listed.
+#: How many links one instance keeps, every copy reading the same ones. MARC
+#: repeats `856` freely; past this an import keeps the first ones the record
+#: listed.
 MAX_ONLINE_LINKS_PER_BOOK = 8
 
 
@@ -3102,9 +5968,9 @@ class OnlineLink(Base):
     catalogue said is online, and it is the only thing the MARC export writes
     to `856`. The owner's ruling of 2026-10-15 keeps the two apart.
 
-    **Book owned, with no Member of its own**, for `BookIdentifier`'s reason:
-    its visibility is the Book's entirely. Named in `BOOK_OWNED_TABLES` in
-    `tests/test_shelf.py`.
+    **Instance owned, with no Member of its own**, for `BookIdentifier`'s
+    reason: its visibility is its items' entirely. Named in `INSTANCE_CHILDREN`
+    in `tests/test_shelf.py`.
 
     **The URL is `http` or `https` with a host, held three times**:
     `custom_fields.web_link` on the way in, `ck_online_links_scheme` for a row
@@ -3116,9 +5982,9 @@ class OnlineLink(Base):
 
     __table_args__ = (
         # A record listing one URL twice, or a second import of the same file,
-        # finds the row instead of doubling it. Leads with `book_id`, so that
-        # column needs no index of its own.
-        Index("uq_online_links_book_url", "book_id", "url", unique=True),
+        # finds the row instead of doubling it. Leads with `instance_id`, so
+        # that column needs no index of its own.
+        Index("uq_online_links_instance_url", "instance_id", "url", unique=True),
         CheckConstraint(
             "url LIKE 'http://%' OR url LIKE 'https://%'",
             name="ck_online_links_scheme",
@@ -3145,14 +6011,73 @@ class OnlineLink(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    book_id: Mapped[int] = mapped_column(Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False)
+    # On the instance: MARC 856 is part of the record every copy shares.
+    instance_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("instances.id", name="fk_online_links_instance_id", ondelete="CASCADE"),
+        nullable=False,
+    )
     url: Mapped[str] = mapped_column(String(ONLINE_LINK_URL_MAX_BYTES), nullable=False)
     label: Mapped[str | None] = mapped_column(String(ONLINE_LINK_LABEL_MAX), nullable=True)
     # Not `relationship`, which would shadow SQLAlchemy's in this class body.
     relation: Mapped[LinkRelationship | None] = mapped_column(String(10), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
-    book: Mapped[Book] = relationship("Book", back_populates="online_links")
+    instance: Mapped[Instance] = relationship("Instance", back_populates="online_links")
+
+
+#: How many images a Book keeps beside its shelf cover: a back cover, a spine,
+#: a dust jacket variant and room to spare. With the shelf cover that is eight,
+#: so one Book holds at most eight times `config.MAX_UPLOAD_BYTES` on disk
+#: through the writers that add one. `docs/decisions.md` records why eight.
+MAX_COVER_IMAGES_PER_BOOK = 7
+
+
+class CoverImage(Base):
+    """A further image of a Book, kept beside the cover the shelf shows.
+
+    **The shelf cover stays `instances.cover_url`**, so every listing, the OPDS feed
+    and the public catalogue read exactly what they read before; a row here is
+    only ever shown on the book page. Choosing one as the shelf cover swaps the
+    two: `routers/books.shelve_cover_image` says how.
+
+    **Book owned, with no Member of its own**, like `OnlineLink`: an image of a
+    Book is the household's evidence of which edition it holds, so its
+    visibility is the Book's entirely. Named in `BOOK_OWNED_TABLES` in
+    `tests/test_shelf.py`, and read only through `Book.cover_images`.
+
+    **The file is named by this row's id, not the Book's**: see
+    `cover_store.write_image_slot`. That is what lets a merge carry a row to
+    the survivor without touching the disk.
+
+    **`sqlite_autoincrement`**, because the id is the file's name and a reused
+    id on SQLite would hand a new row a cached URL that once served somebody
+    else's image. Postgres never reissues a sequence value.
+    """
+
+    __tablename__ = "cover_images"
+
+    __table_args__ = (
+        # The extensions `cover_store` writes, which are the ones the cover
+        # route serves. A row naming another could never be served. Derived,
+        # and the migration writes out the set as it stood that day.
+        CheckConstraint(_enum_check("extension", ImageExtension), name="ck_cover_images_extension"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    book_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    extension: Mapped[str] = mapped_column(String(4), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    book: Mapped[Book] = relationship("Book", back_populates="cover_images")
+
+    @property
+    def url(self) -> str:
+        """Where the cover route serves this image, behind the Book's read rule."""
+        return covers.image_slot_url(self.book_id, self.id, self.extension)
 
 
 #: The longest name a Library may give one of its own fields.
@@ -3164,7 +6089,7 @@ CUSTOM_FIELD_NAME_MAX = 60
 
 #: The longest value one may hold.
 #:
-#: The same 500 `books.cover_url` takes, and for the same reason: the value
+#: The same 500 `instances.cover_url` takes, and for the same reason: the value
 #: this feature exists to store is a URL into another system, and a URL is the
 #: longest thing anybody puts in a one-line field. It is a **stored denial of
 #: service bound** as much as a display one, which is why the column is not
@@ -3203,8 +6128,8 @@ class CustomField(Base):
     exactly what user story 5 forbids: the values must survive a rename. Here
     a rename is one UPDATE of one row and no value moves at all.
 
-    **Never a privacy boundary**, the same promise `Collection` makes. A field
-    is a shape, not an access rule: what may be read is decided by
+    **Never a privacy boundary**, unlike a `Collection` marked restricted. A
+    field is a shape, not an access rule: what may be read is decided by
     `visible_to()` on the Book the value hangs off, and nothing here is
     consulted by that decision. `created_by_user_id` does not change that and
     is the one place the distinction has to be read carefully: it decides who
@@ -3380,6 +6305,34 @@ class CustomFieldValue(Base):
     book: Mapped[Book] = relationship("Book", back_populates="custom_field_values")
 
 
+class OaiTombstone(Base):
+    """A record a harvester could have seen and can no longer see.
+
+    `Identify` advertises `deletedRecord` as `persistent` (owner, ticket 176), so
+    a Book that leaves the public shelf, by the trash, by being made private, by
+    a merge or by any other way, keeps answering as a deleted header forever.
+    `harvest.py` writes and removes these rows; nothing else does.
+
+    **Two columns and nothing else about the book**, which is the owner's
+    condition: the row outlives the Book it names, so anything more on it would
+    be a copy of a record that is no longer public. No foreign key either, for
+    the same reason: the Book may be purged, and a key would take the tombstone
+    with it.
+
+    `book_id` is safe as the identity because an id is never issued twice:
+    `AUTOINCREMENT` and a Postgres sequence never step back at head, and
+    `harvest.wholesale` raises the counter past every tombstone after a
+    restore, which carries Books but not the counter. A Book back on the public
+    shelf has its tombstone removed in the same flush, so one id is never both.
+    """
+
+    __tablename__ = "oai_tombstones"
+
+    book_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    #: When the record left the public shelf, stored to the second, served to the day.
+    datestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
 class Setting(Base):
     """One admin-editable setting, stored as text.
 
@@ -3423,9 +6376,8 @@ class PasswordResetRequest(Base):
     __table_args__ = (
         # Approval is three columns and they move together.
         #
-        # **`code_hash` is deliberately not one of them**, and the first version
-        # of this constraint included it and was wrong: redeeming clears the hash
-        # and keeps the approval, so an approved row with no code is the ordinary
+        # **`code_hash` is deliberately not one of them**: redeeming clears the
+        # hash and keeps the approval, so an approved row with no code is the ordinary
         # spent state rather than an error. What the pairing has to say about the
         # code is the other direction, and that is the constraint below.
         CheckConstraint(
@@ -3474,6 +6426,330 @@ class PasswordResetRequest(Base):
     #: Set when the member redeemed the code. Null while the request is live,
     #: which is what the partial unique index above is keyed on.
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: The widest name an admin may give a station. Applied by `schemas.station`;
+#: the column is the same width so the two cannot drift apart unnoticed.
+STATION_LABEL_MAX: Final = 60
+
+#: The longest browser brand and version a device may report of itself.
+REPORTED_BROWSER_MAX: Final = 80
+
+#: Longer than any built in label stock's name (`labels.STOCKS`): the bound on
+#: a stock's name wherever one is stored, a declared printer's included.
+STOCK_NAME_MAX: Final = 80
+
+
+class Station(Base):
+    """A device joined to this deployment as a scanning station, and its enrolment.
+
+    **One row from the moment an admin shows the code to the moment the station
+    is revoked.** Pending, it holds the hash of the one time secret the code
+    carries and when that secret expires; redeemed, the secret is gone and
+    `enrolled_at` is set; revoked, `revoked_at` is. `stations.py` is the only
+    writer apart from the member's delete, which cascades, a restore and
+    `last_seen_at`, which `auth` stamps; and
+    `auth.get_current_user` reads the row on every request a station makes,
+    which is what makes revocation immediate rather than at expiry.
+
+    **It acts as a Member, never as a thing** (ticket 33, *Whether a device is a
+    Member or a thing*). `user_id` is the person the admin enrolled it for, so a
+    Book scanned on it names that person in `added_by_user_id` and provenance
+    survives. A shared device account would make that column name a phone.
+
+    **`epoch` is the token epoch the secret was minted under**, and redemption
+    refuses a row whose epoch is not the current one. An archive taken while a
+    code was showing would otherwise carry a live secret hash through a
+    restore. Enrolled rows keep it, which is how the admin's list tells a
+    station a restore ended from one still working.
+
+    **`kind` says which device it is** (`enums.StationKind`): a station acting
+    as its member, or a Lectern, the catalogue terminal for visitors (ticket
+    825), which acts as nobody. A Lectern's `user_id` is the admin who joined
+    it, because the column is NOT NULL and the cascade on that admin's delete
+    is the sane end for it; its token never acts as that admin.
+
+    **`expires_at` is when an enrolled device's pass ends**, written at
+    redemption and read on every request, so a lapse waits on no token's own
+    expiry. Null exactly while the row is pending.
+    """
+
+    __tablename__ = "stations"
+    __table_args__ = (
+        # A secret and its expiry are set and cleared together.
+        CheckConstraint(
+            "(secret_hash IS NULL AND secret_expires_at IS NULL) "
+            "OR (secret_hash IS NOT NULL AND secret_expires_at IS NOT NULL)",
+            name="ck_stations_secret",
+        ),
+        # A redeemed code keeps no secret, so a second redemption has nothing
+        # to match.
+        CheckConstraint("enrolled_at IS NULL OR secret_hash IS NULL", name="ck_stations_enrolment"),
+        CheckConstraint(_enum_check("kind", StationKind), name="ck_stations_kind"),
+        # An enrolled device has a pass that ends; a pending code has none yet.
+        CheckConstraint(
+            "(enrolled_at IS NULL AND expires_at IS NULL) "
+            "OR (enrolled_at IS NOT NULL AND expires_at IS NOT NULL)",
+            name="ck_stations_pass",
+        ),
+        Index("uq_stations_secret_hash", "secret_hash", unique=True),
+        # A token names a station by id, and `_live_device` accepts any live
+        # row with that id and member. On SQLite a reissued id lets a deleted
+        # volunteer's phone come back as the next station enrolled for a
+        # member whose id was reissued too. Postgres never reissues a sequence.
+        # Measured: the suite's tables are the migration's, so removing the
+        # revision's flag reds `test_a_deleted_stations_id_is_never_handed_out_again`
+        # and removing this one leaves it green. This one carries `create_all`
+        # from nothing, held by `TestAStationBuiltFromTheModel` in `test_models.py`.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: The member the station acts as. Deleted with them.
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    label: Mapped[str] = mapped_column(String(STATION_LABEL_MAX), nullable=False)
+    #: The admin who showed the code. Kept as a record, so it outlives them.
+    enrolled_by_user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    epoch: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: SHA-256 of the secret, hex. Not bcrypt, unlike the reset code: this
+    #: secret is 256 random bits, so a fast hash loses nothing, and the lookup
+    #: by hash is what lets redemption find the row without a username.
+    secret_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    secret_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    enrolled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, server_default=StationKind.STATION.value)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: When the device last made a request its token was accepted on. Written
+    #: by `auth` at most once a minute (`auth.SEEN_EVERY`), so a burst of scans
+    #: is not a write per scan. What the admin's list calls online.
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: What the device last reported of itself (`stations.report`), each
+    #: bounded by `schemas.station.StationReport`. Evidence, never detection:
+    #: the browser's own brand and version, how many cameras it lists, and when
+    #: it last read keyboard wedge input, which a scanner and a fast typist
+    #: both produce. All null until the first report.
+    reported_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reported_browser: Mapped[str | None] = mapped_column(String(REPORTED_BROWSER_MAX), nullable=True)
+    reported_cameras: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    wedge_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: The widest name an admin may give a printer, as a station's own name.
+PRINTER_NAME_MAX: Final = STATION_LABEL_MAX
+
+
+class Printer(Base):
+    """A printer an admin declared on a station, and what it is loaded with.
+
+    **Declared, because no browser can list printers** (ticket 825, Q121): a
+    station's printer is "the default printer of the browser on that station",
+    the only one a browser's own print reaches, and the admin says what it is
+    called and what is in its tray. Roles are held by printers rather than by
+    devices, so one station may carry several.
+
+    **Loaded with exactly one thing**: a plain paper size or a label stock,
+    named as `labels.STOCKS` or the library's own stocks name it, which the
+    declaring route checks. A stock the library later deletes leaves the name
+    standing; the print queue refuses a printer whose stock does not match its
+    role's layout, so a dangling name prints nothing.
+
+    Deleted with its station's row. `stations.py` is the only writer apart
+    from that cascade and a restore.
+    """
+
+    __tablename__ = "printers"
+    __table_args__ = (
+        CheckConstraint(
+            "(paper IS NULL) <> (stock IS NULL)",
+            name="ck_printers_loaded",
+        ),
+        CheckConstraint(_enum_check("paper", PaperSize, nullable=True), name="ck_printers_paper"),
+        UniqueConstraint("station_id", "name", name="uq_printers_station_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    station_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(PRINTER_NAME_MAX), nullable=False)
+    #: A `PaperSize`, or null when the printer holds a label stock.
+    paper: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    #: A label stock's name, or null when the printer holds plain paper.
+    stock: Mapped[str | None] = mapped_column(String(STOCK_NAME_MAX), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+#: The longest source address a device's ask records. An IPv6 address is 45.
+DEVICE_ASK_ADDRESS_MAX: Final = 64
+
+
+class DeviceAsk(Base):
+    """A device asking to be joined, waiting for an admin to type its code.
+
+    **Pending only.** The row lives from the ask to its expiry or its approval:
+    approving writes a pending `stations` row whose secret hash is this row's
+    `poll_hash` and deletes this one, so the device then redeems through the
+    same path a shown code does. `stations.py` is the only writer apart from a
+    restore.
+
+    **Two secrets, never one.** `code_hash` is the short code the device shows
+    and the admin types; it approves and redeems nothing on its own. `poll_hash`
+    is the 256 bit secret the device keeps in memory; it is what becomes a
+    station's secret, so a person reading the code off the screen cannot spend
+    the approval. Both are SHA-256: the code lives ten minutes and only an
+    admin's typing reaches it, behind a limit on wrong tries.
+
+    `kind` is what the device asked to be, a proposal the admin may overrule;
+    `address` is where it asked from, shown to the admin as the one thing an
+    attacker's ask cannot choose freely; behind a reverse proxy it is the
+    proxy's for every ask, and tells the admin nothing. `epoch` is the token
+    epoch it was made under, refused once a restore moves it, for
+    `Station.epoch`'s reason.
+    """
+
+    __tablename__ = "device_asks"
+    __table_args__ = (
+        CheckConstraint(_enum_check("kind", StationKind), name="ck_device_asks_kind"),
+        Index("uq_device_asks_code_hash", "code_hash", unique=True),
+        Index("uq_device_asks_poll_hash", "poll_hash", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    poll_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    label: Mapped[str] = mapped_column(String(STATION_LABEL_MAX), nullable=False)
+    address: Mapped[str] = mapped_column(String(DEVICE_ASK_ADDRESS_MAX), nullable=False)
+    epoch: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+#: The longest name an admin gives a validation caller.
+VALIDATION_CALLER_NAME_MAX: Final = 60
+
+
+class ValidationCaller(Base):
+    """An EZproxy server allowed to ask the patron validation door whether a patron is valid.
+
+    One row per caller an admin named (owner, Q206), so each holds its own
+    secret and one is withdrawn without the others.
+    **The secret is kept as a SHA-256, never sealed**: the door only compares, and
+    the secret is 256 random bits made here, so a digest needs no key and no
+    bcrypt, as `Station.secret_hash` does. The plaintext exists in the answer to
+    the admin who made it and nowhere else. `last_asked_at` is when the caller
+    last reached the door with its secret, so an admin can see one go quiet.
+    `patron_access.py` is the only writer apart from a restore.
+    """
+
+    __tablename__ = "validation_callers"
+    __table_args__ = (
+        Index("uq_validation_callers_name", "name", unique=True),
+        Index("uq_validation_callers_secret_hash", "secret_hash", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(VALIDATION_CALLER_NAME_MAX), nullable=False)
+    secret_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    last_asked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: The longest code a stocktake sighting stores: the desk's `SCAN_MAX`, which is
+#: an ISBN with hyphens and the wedge's noise. Here because models import no schema.
+STOCKTAKE_CODE_MAX: Final = 64
+#: The longest `client_id` a device names a sighting by. A UUID is 36.
+STOCKTAKE_CLIENT_ID_MAX: Final = 64
+
+
+class Stocktake(Base):
+    """One walk of one shelf location, or of one collection, by the member who started it.
+
+    **Its starter's alone**: only they read it or append to it, because what it
+    expected is computed under their Shelf. `at_station` says a joined station
+    started it, and such a stocktake reads the shelf without the member's private
+    copies, as the desk does at a station (owner, Q10 of ticket 26).
+
+    Open, its report is derived on read from the sightings and the catalogue as
+    it stands. **Closing freezes the report into `frozen_result`** (owner, Q4 of
+    ticket 26) and deletes the sightings, so "this shelf was checked on this date
+    and these were missing" stays true however the books move afterwards.
+    `stocktaking.py` holds the rules; `routers/stocktakes.py` is the only writer
+    apart from the member's delete, which cascades, and a restore.
+
+    **A walk names its location or its collection, never both** (ticket 824
+    phase 4, owner Q257). Deleting the collection nulls `collection_id` and
+    keeps the row, so a frozen report outlives the shelf it checked: a row
+    naming neither is a walk of a collection since deleted.
+    """
+
+    __tablename__ = "stocktakes"
+    __table_args__ = (
+        # Closed and frozen are one fact: a closed stocktake with no result
+        # would read as open, and an open one with a result would read stale.
+        CheckConstraint(
+            "(closed_at IS NULL AND frozen_result IS NULL) "
+            "OR (closed_at IS NOT NULL AND frozen_result IS NOT NULL)",
+            name="ck_stocktakes_frozen_when_closed",
+        ),
+        CheckConstraint("location IS NULL OR collection_id IS NULL", name="ck_stocktakes_one_shelf"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_by_user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    #: Compared by equality with `Book.location`, as `BookFilters.location` is.
+    #: Null on a walk of a collection.
+    location: Mapped[str | None] = mapped_column(String(LOCATION_MAX), nullable=True)
+    #: The collection walked, compared with `Book.collection_id`. Whether its
+    #: reader may be told its name is `shelving.Shelving`'s, asked on each read.
+    collection_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("collections.id", ondelete="SET NULL", name="fk_stocktakes_collection_id"),
+        nullable=True,
+    )
+    at_station: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: The report at close, as `schemas.stocktake.StocktakeFrozen` JSON. Rows outlive
+    #: every release, so a field added to that model takes a default.
+    frozen_result: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class StocktakeSighting(Base):
+    """One scan during an open stocktake: the code, never a book id.
+
+    **The code rather than the copy**, so a merge, a purge or a restore needs no
+    policy here and `folding.py` is untouched: the copies a code names are
+    resolved on read. A search tick is stored the same way, as the accession
+    number of the copy chosen, minted at the tick when the copy had none
+    (owner, Q98 of ticket 830), so the copy scans on the next walk. `client_id`
+    is the device's own name for the scan, unique within a stocktake, so a
+    batch pushed twice adds nothing the second time.
+    """
+
+    __tablename__ = "stocktake_sightings"
+    __table_args__ = (Index("uq_stocktake_sightings_client", "stocktake_id", "client_id", unique=True),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    stocktake_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("stocktakes.id", ondelete="CASCADE"), nullable=False
+    )
+    #: As scanned, with the wedge's noise dropped from either end.
+    code: Mapped[str] = mapped_column(String(STOCKTAKE_CODE_MAX), nullable=False)
+    client_id: Mapped[str] = mapped_column(String(STOCKTAKE_CLIENT_ID_MAX), nullable=False)
+    #: When the device read it, which orders a batch pushed late among the rest.
+    seen_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    #: The walker chose the copy from a search rather than scanning its code,
+    #: so the report says "found by search" (`StocktakeMatch.SEARCH`).
+    by_search: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
 
 def app_holds_the_password(user: User | None) -> TypeGuard[User]:
@@ -3580,18 +6856,6 @@ def switch_targets() -> ColumnElement[bool]:
     )
 
 
-def copy_group_token() -> str:
-    """A fresh label joining two book rows as deliberate copies of one title.
-
-    Random rather than derived from a row id, so no member of the group is its
-    owner and purging any of them leaves the label meaningful. Sixteen hex
-    characters: this is a library-local label, never a secret and never
-    guessed at, and it only has to not collide with the handful of others in
-    one database.
-    """
-    return secrets.token_hex(8)
-
-
 def visible_to(user_id: int) -> ColumnElement[bool]:
     """Filter predicate for the books a given account is allowed to see.
 
@@ -3607,6 +6871,11 @@ def visible_to(user_id: int) -> ColumnElement[bool]:
     every query must remember would be the thing that eventually gets
     forgotten. The trash view opts out by using `in_trash_for()` instead.
 
+    **And not filed in a restricted collection, unless this account is an
+    admin** (`_on_a_shelf_it_may_see`). Two arms, both must pass, and neither
+    reads the other: an admin's own private copy on a restricted shelf is still
+    that admin's alone.
+
     Note the `.is_(False)` rather than `not Book.is_private`: the latter would
     evaluate the Column's Python truthiness and collapse to a constant, quietly
     matching every row.
@@ -3614,7 +6883,35 @@ def visible_to(user_id: int) -> ColumnElement[bool]:
     return and_(
         Book.deleted_at.is_(None),
         or_(Book.is_private.is_(False), Book.added_by_user_id == user_id),
+        _on_a_shelf_it_may_see(user_id),
     )
+
+
+def outside_restricted(book: type[Book] | AliasedClass[Book] = Book) -> ColumnElement[bool]:
+    """Whether a Book is filed nowhere, or in a collection that is not restricted.
+
+    **The restricted arm with no admin in it**: the public shelf's
+    (`shelf._public_criteria`), and the digest's partition
+    (`notifications.count_private_overdue`). `NOT IN` over a subquery of a NOT
+    NULL key, so no null in the list turns the test unknown.
+    """
+    restricted = select(Collection.id).where(Collection.access == CollectionAccess.RESTRICTED.value)
+    return or_(book.collection_id.is_(None), book.collection_id.not_in(restricted))
+
+
+def _on_a_shelf_it_may_see(user_id: int) -> ColumnElement[bool]:
+    """`outside_restricted`, or this account is an admin.
+
+    **The admin test is a subquery on `users`, read in the same statement**, so
+    a demotion ends sight on the next query, as `auth._live_user` ends every
+    other admin power, and no caller passes a flag it could get wrong. The
+    interface stays `visible_to(user_id)`, so no caller of `Shelf.seen_by`
+    changes. **The admin test first**: it is read once per statement, so an
+    admin's row skips the shelf test. `outside_restricted` stays a `NOT IN`:
+    a correlated `NOT EXISTS` measured slower for a member on both engines.
+    """
+    is_admin = exists().where(User.id == user_id, User.is_admin.is_(True))
+    return or_(is_admin, outside_restricted())
 
 
 def in_trash_for(user_id: int) -> ColumnElement[bool]:
@@ -3634,10 +6931,13 @@ def in_trash_for(user_id: int) -> ColumnElement[bool]:
     predicate that sometimes means "on the shelf" and sometimes means "in the
     trash" depending on an argument is one a caller can get backwards, and
     getting it backwards here would show every deleted book in the library.
+
+    The restricted arm rides along exactly as in `visible_to`.
     """
     return and_(
         Book.deleted_at.isnot(None),
         or_(Book.is_private.is_(False), Book.added_by_user_id == user_id),
+        _on_a_shelf_it_may_see(user_id),
     )
 
 
@@ -3714,21 +7014,46 @@ TARGET_INDEX_MAX = 64
 #: seeded address is 61 characters.
 TARGET_BASE_URL_MAX = 255
 
+#: The widest name an admin may give a typed catalogue, in characters. Its
+#: bytes are bounded at four times this, the characters being unconfined.
+TARGET_LABEL_MAX = 80
+
+#: The widest SRU version a catalogue target may name, in characters.
+TARGET_SRU_VERSION_MAX = 8
+
+#: The widest record schema a catalogue target may ask for, in characters. The
+#: typed row's CHECK also bounds its bytes at this number, the charset being ASCII.
+TARGET_RECORD_SCHEMA_MAX = 32
+
+#: A typed catalogue's key as a `GLOB`: `added_` and eight lower hex digits.
+#: `enums.ADDED_KEY` holds the same shape as a regular expression.
+_TYPED_KEY_GLOB: Final = "added_" + "[0-9a-f]" * 8
+
 
 class CatalogueTarget(Base):
     """One catalogue source as a row: its address, transport, indexes and bounds.
 
-    **Seeded and read by nothing at runtime.** `targets.SEEDED` is what
-    `metadata` asks, and it is a module constant. That is deliberate: `fetch.py`
-    and `z3950.py` both argue they need no host allowlist **because** a target's
-    address is a module constant, so reading an address off this table is a
-    security decision with its own ticket rather than a refactor.
+    **Two kinds of row, told apart by `is_seeded` and the key, with no kind
+    column.** `ck_catalogue_targets_kind` couples the two, so no column can
+    claim a kind its contents contradict.
 
-    The table exists for the tickets it unblocks, each owning one column that is
-    inert here: making a row editable and reading `rank`, enforcing
-    `timeout_seconds`, and the institution's hard filter. **A column is kept only
-    where a named ticket reads it**, so this is a schema waiting for callers
-    rather than a place to park fields.
+    | Kind | `is_seeded` | Key | Address the runtime asks |
+    |---|---|---|---|
+    | Seeded | 1 | a `CatalogueSource` value | `targets.SEEDED`; this row is a copy |
+    | Typed | 0 | `added_` plus eight lower hex, generated | this row's `base_url` |
+
+    **A seeded row's address is still never read off this table.** `fetch.py`
+    and `z3950.py` argue they need no host allowlist because a seeded or
+    registry address is a module constant, and that argument holds for those
+    rows only. A typed row's address is read here, so it is
+    `fetch.Door.TYPED`, which resolves, classifies and pins it on every
+    request and follows no redirect; the door is derived
+    from the key's type in `targets.Target.door`, never from a column, so no
+    row can claim the shipped door.
+
+    A library's edit of a seeded source is not a row here:
+    `CatalogueTargetFork` is an overlay holding only the edit, so a seed
+    correction in a later release still reaches a forked source.
     """
 
     __tablename__ = "catalogue_targets"
@@ -3868,12 +7193,112 @@ class CatalogueTarget(Base):
             ),
             name="ck_catalogue_targets_use_attribute",
         ),
+        # **The bound `targets.Target._check_timeout` refuses**, so a restore
+        # cannot write a row the dataclass would refuse when one is read back.
+        # The 10.0 is `targets.TIMEOUT_CEILING_SECONDS` as a literal, which
+        # `test_targets.py` holds the two together on. NaN is refused on
+        # Postgres because it compares above every number there; SQLite stores
+        # it as NULL.
+        CheckConstraint(
+            "timeout_seconds IS NULL OR (timeout_seconds > 0 AND timeout_seconds <= 10.0)",
+            name="ck_catalogue_targets_timeout",
+        ),
+        # **The kind, from the key and the flag together.** A restored row
+        # keyed `dnb` with `is_seeded = 0` is refused, which closes the escape
+        # `main.seed_catalogue_targets` names: such a row would otherwise keep
+        # whatever an archive put in it, past every boot. A seeded row carries
+        # no label, no date and is always enabled, its switch being the stored
+        # plan's (Q218 gives a typed row this column instead).
+        #
+        # **The NUL clause is a top level conjunct** because `GLOB` stops at a
+        # NUL, so without it `'added_0123abcd' || char(0) || 'x'` passes the
+        # typed arm. The length and charset clauses beside it bound a seeded
+        # key too, which the seeded arm's `NOT GLOB` alone does not: every
+        # `CatalogueSource` value is lower ASCII, so its characters are its
+        # bytes and the 32 is a byte ceiling, as on `ck_catalogue_credentials
+        # _source`. `ELSE 0` refuses a stored boolean that is neither 0 nor 1,
+        # which SQLite's affinity admits through Core.
+        CheckConstraint(
+            DialectSQL(
+                sqlite=(
+                    "instr(source, char(0)) = 0 AND length(source) BETWEEN 1 AND 32 "
+                    "AND source NOT GLOB '*[^a-z0-9_-]*' AND CASE "
+                    "WHEN is_seeded = 1 THEN source NOT GLOB 'added_*' "
+                    "AND label IS NULL AND added_at IS NULL AND enabled = 1 "
+                    f"WHEN is_seeded = 0 THEN source GLOB '{_TYPED_KEY_GLOB}' "
+                    "AND label IS NOT NULL AND added_at IS NOT NULL "
+                    "ELSE 0 END"
+                ),
+                postgresql=(
+                    "length(source) BETWEEN 1 AND 32 AND (source COLLATE \"C\") !~ '[^a-z0-9_-]' AND CASE "
+                    "WHEN is_seeded THEN (source COLLATE \"C\") !~ '^added_' "
+                    "AND label IS NULL AND added_at IS NULL AND enabled "
+                    "WHEN NOT is_seeded THEN (source COLLATE \"C\") ~ '^added_[0-9a-f]{8}$' "
+                    "AND label IS NOT NULL AND added_at IS NOT NULL "
+                    "ELSE false END"
+                ),
+            ),
+            name="ck_catalogue_targets_kind",
+        ),
+        # **What a typed row may be, which is less than a seeded one**: an ISBN
+        # lookup over SRU or Z39.50, with no waiver, no credential, no meter, no
+        # search and no author identifiers, bounded in time and in records
+        # (`z3950.MAX_RECORDS` is the 5). Everything here is what the add form
+        # forces, held again for `backup.restore`, which writes through Core.
+        #
+        # **`transport <> 'bespoke'` rather than a list of the two**, and the
+        # reader is not here at all: `tests/test_models.py::
+        # TestNoConstraintSpellsAnEnumListOutByHand` refuses a quoted `IN` list
+        # that is not a whole `_enum_check`, and neither column's typed set is
+        # an enum. The reader is held at the write by `added.add` and at the
+        # read by `metadata.resolve`, which refuses a reader no lookup decodes.
+        #
+        # **`record_schema` is confined to the index charset** because it
+        # reaches an SRU query string, and the label carries a byte arm because
+        # nothing confines its characters. Both NUL clauses are top level
+        # conjuncts, for the reason the rule above gives; on a seeded row the
+        # label is NULL, so its clause is NULL there and passes.
+        CheckConstraint(
+            DialectSQL(
+                sqlite=(
+                    "instr(record_schema, char(0)) = 0 AND instr(label, char(0)) = 0 AND CASE "
+                    "WHEN is_seeded = 0 THEN transport <> 'bespoke' "
+                    "AND answers_lookup = 1 AND answers_search = 0 AND metered = 0 "
+                    "AND needs_key = 0 AND requires_isbn_claim = 1 "
+                    "AND reads_author_identifiers = 0 AND timeout_seconds IS NOT NULL "
+                    "AND lookup_records BETWEEN 1 AND 5 AND title_index = '' "
+                    "AND title_query_shape IS NULL AND search_multiplier = 0 AND search_cap = 0 "
+                    "AND record_schema NOT GLOB '*[^A-Za-z0-9._-]*' "
+                    "AND length(CAST(record_schema AS BLOB)) <= 32 "
+                    f"AND length(label) BETWEEN 1 AND {TARGET_LABEL_MAX} "
+                    f"AND length(CAST(label AS BLOB)) <= {4 * TARGET_LABEL_MAX} "
+                    "ELSE 1 END"
+                ),
+                postgresql=(
+                    "CASE "
+                    "WHEN NOT is_seeded THEN transport <> 'bespoke' "
+                    "AND answers_lookup AND NOT answers_search AND NOT metered "
+                    "AND NOT needs_key AND requires_isbn_claim "
+                    "AND NOT reads_author_identifiers AND timeout_seconds IS NOT NULL "
+                    "AND lookup_records BETWEEN 1 AND 5 AND title_index = '' "
+                    "AND title_query_shape IS NULL AND search_multiplier = 0 AND search_cap = 0 "
+                    "AND (record_schema COLLATE \"C\") !~ '[^A-Za-z0-9._-]' "
+                    "AND octet_length(record_schema) <= 32 "
+                    f"AND length(label) BETWEEN 1 AND {TARGET_LABEL_MAX} "
+                    f"AND octet_length(label) <= {4 * TARGET_LABEL_MAX} "
+                    "ELSE true END"
+                ),
+            ),
+            name="ck_catalogue_targets_typed",
+        ),
     )
 
-    #: The `CatalogueSource` this row is, and the primary key. Closed, because
-    #: `sources.Plan.parse` validates a stored settings row against that enum.
-    source: Mapped[str] = mapped_column(String(32), primary_key=True)
-    #: Position in `sources.DEFAULT_ORDER`. #130 reads it.
+    #: The row's identity and primary key: a `CatalogueSource` value on a
+    #: seeded row, `added_` plus eight lower hex on a typed one. A typed key is
+    #: in no `CatalogueSource`, so the seeder never touches a typed row.
+    source: Mapped[str] = mapped_column(String(CATALOGUE_SOURCE_MAX), primary_key=True)
+    #: Position in `sources.DEFAULT_ORDER` on a seeded row; on a typed row, the
+    #: order typed rows are asked in, at the tail after the registry picks.
     rank: Mapped[int] = mapped_column(Integer, nullable=False)
     transport: Mapped[str] = mapped_column(String(16), nullable=False)
     base_url: Mapped[str] = mapped_column(String(TARGET_BASE_URL_MAX), nullable=False)
@@ -3882,10 +7307,10 @@ class CatalogueTarget(Base):
     answers_search: Mapped[bool] = mapped_column(Boolean, nullable=False)
     metered: Mapped[bool] = mapped_column(Boolean, nullable=False)
     needs_key: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    sru_version: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    sru_version: Mapped[str] = mapped_column(String(TARGET_SRU_VERSION_MAX), nullable=False, default="")
     query_parameter: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     query_language: Mapped[str | None] = mapped_column(String(8), nullable=True)
-    record_schema: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    record_schema: Mapped[str] = mapped_column(String(TARGET_RECORD_SCHEMA_MAX), nullable=False, default="")
     #: A Z39.50 row's `enums.RecordCharset`, NULL on every other transport.
     record_charset: Mapped[str | None] = mapped_column(String(16), nullable=True)
     isbn_index: Mapped[str] = mapped_column(String(TARGET_INDEX_MAX), nullable=False, default="")
@@ -3899,17 +7324,167 @@ class CatalogueTarget(Base):
     refuses_component_parts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     requires_isbn_claim: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     reads_author_identifiers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    #: NULL on every seeded row. #132 enforces it, under
-    #: `metadata.SEARCH_DEADLINE_SECONDS` as the ceiling over the whole fan out.
+    #: `targets.Target.timeout_seconds`, which says what reads it and why a
+    #: Z39.50 row's seed carries an extra second.
     timeout_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
-    #: Whether this row is still the application's rather than the household's.
-    #:
-    #: True on all nine today, because nothing can edit one yet. Read by
-    #: `main.seed_catalogue_targets`, which reconciles exactly these rows against
-    #: `targets.SEEDED` on every start, so a corrected constant reaches the table
-    #: instead of drifting from it in silence. #130 clears it on a row somebody
-    #: edits, and that row stops being reconciled.
+    #: Whether this row is the application's (true) or an admin typed it
+    #: (false). Never cleared on a seeded row: an edit of a seeded source is a
+    #: `CatalogueTargetFork`, so `main.seed_catalogue_targets` keeps
+    #: reconciling every seeded row against `targets.SEEDED`.
     is_seeded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    #: The name an admin gave a typed row; NULL on a seeded row.
+    label: Mapped[str | None] = mapped_column(String(TARGET_LABEL_MAX), nullable=True)
+    #: When an admin added a typed row; NULL on a seeded row.
+    added_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: A typed row's switch (Q218: a restored one arrives off). Always true on
+    #: a seeded row, whose switch is the stored plan's.
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+
+
+class CatalogueTargetFork(Base):
+    """A library's own edit of one seeded source, holding only what it changed.
+
+    **An overlay rather than a copy, so it has no address column.** Address,
+    transport, indexes and reader are not editable on a fork, so there is
+    nowhere to put one, and a restore or a hand edit cannot give a fork an
+    address. The overlay applies over the current `targets.SEEDED` row on every
+    request, so a seed correction in a later release still reaches a forked
+    source, and the fork rides the shipped door.
+
+    **No CHECK on `source` membership, deliberately**: an archive from a release
+    knowing a source this one does not must restore, and the read path ignores
+    a key `CatalogueSource` does not hold.
+    """
+
+    __tablename__ = "catalogue_target_forks"
+
+    __table_args__ = (
+        # `ck_catalogue_targets_timeout`'s literal, so the two agree with
+        # `targets.TIMEOUT_CEILING_SECONDS` through the test that holds that one.
+        # NaN is refused on Postgres because it compares above every number
+        # there; SQLite stores it as NULL, which the NOT NULL refuses.
+        CheckConstraint(
+            "timeout_seconds IS NULL OR (timeout_seconds > 0 AND timeout_seconds <= 10.0)",
+            name="ck_catalogue_target_forks_timeout",
+        ),
+        # **The key's shape, not its membership** (see above): a `String(32)`
+        # bounds nothing on SQLite, and a restore writes this through Core. The
+        # charset is `ck_catalogue_credentials_source`'s, so the characters are
+        # the bytes and the 32 is a byte ceiling.
+        CheckConstraint(
+            DialectSQL(
+                sqlite=(
+                    "length(source) BETWEEN 1 AND 32 AND instr(source, char(0)) = 0 "
+                    "AND source NOT GLOB '*[^a-z0-9_-]*'"
+                ),
+                postgresql="length(source) BETWEEN 1 AND 32 AND (source COLLATE \"C\") !~ '[^a-z0-9_-]'",
+            ),
+            name="ck_catalogue_target_forks_source",
+        ),
+    )
+
+    #: The seeded `CatalogueSource` value. One fork per source by construction.
+    source: Mapped[str] = mapped_column(String(CATALOGUE_SOURCE_MAX), primary_key=True)
+    #: NOT NULL because a fork with no change is not a fork. A later editable
+    #: column arrives nullable, meaning the seed's value.
+    timeout_seconds: Mapped[float] = mapped_column(Float, nullable=False)
+    #: Display only; who forked is the roster log's.
+    forked_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
+#: The widest snapshot one history row holds on either side, in bytes.
+#:
+#: A snapshot is a JSON object of one catalogue row's fields, so 8 KiB holds a
+#: typed row with every address at `TARGET_BASE_URL_MAX` several times over.
+#: `roster_log.record` refuses a wider one before it reaches the database.
+ROSTER_SNAPSHOT_MAX_BYTES: Final = 8192
+
+
+class CatalogueRosterEvent(Base):
+    """One change to the library's catalogue configuration, append only.
+
+    Owner, Q215: every source configuration change is recorded (forks, the list
+    reset, the seeded plan's order and switches, registry picks and drops, typed
+    rows, restores), so an institution can justify its configuration to
+    somebody else. `roster_log.record` is the one writer and no route updates
+    or deletes a row. **`backup.restore` is the exception**: it replaces the
+    table with the archive's rows, as it does every table in `backup._TABLES`,
+    so the history is only as trustworthy as the archive. A restore appends
+    one `RESTORED` event as the record of that, written by the restore route
+    once the archive is in.
+
+    **No foreign key on `actor_user_id`**: a deleted account must not erase its
+    history, and `backup.restore` must not refuse a row over the order tables
+    are inserted in. `actor_name` is the name at the time, for the same reason.
+
+    The column names avoid `at`, `before` and `after`, which are SQL keywords.
+    """
+
+    __tablename__ = "catalogue_roster_events"
+
+    __table_args__ = (
+        # **Bounded in bytes because a restore writes these through Core**, and
+        # an archive is a file somebody was handed. JSON escapes a NUL, so a
+        # raw one is never this application's, and refusing it keeps SQLite's
+        # `length()` honest. Top level conjuncts with no `OR`, so a NULL side
+        # passes (a CHECK fails only on false) and the other is still bound.
+        CheckConstraint(
+            DialectSQL(
+                sqlite=(
+                    "instr(before_json, char(0)) = 0 "
+                    f"AND length(CAST(before_json AS BLOB)) <= {ROSTER_SNAPSHOT_MAX_BYTES} "
+                    "AND instr(after_json, char(0)) = 0 "
+                    f"AND length(CAST(after_json AS BLOB)) <= {ROSTER_SNAPSHOT_MAX_BYTES}"
+                ),
+                postgresql=(
+                    f"octet_length(before_json) <= {ROSTER_SNAPSHOT_MAX_BYTES} "
+                    f"AND octet_length(after_json) <= {ROSTER_SNAPSHOT_MAX_BYTES}"
+                ),
+            ),
+            name="ck_catalogue_roster_events_snapshots",
+        ),
+        # **The two names the history panel renders**, bounded for the same
+        # restore. `actor_name` is a username at the time, so it takes a
+        # character arm and a byte arm, as `ck_custom_fields_name_bounds` does;
+        # `subject` is a source key, a registry value or a typed key, all lower
+        # ASCII, so its charset makes its 32 a byte ceiling. A NULL subject
+        # passes, its clauses being NULL.
+        CheckConstraint(
+            DialectSQL(
+                sqlite=(
+                    "instr(actor_name, char(0)) = 0 "
+                    f"AND length(actor_name) BETWEEN 1 AND {USERNAME_MAX} "
+                    f"AND length(CAST(actor_name AS BLOB)) <= {4 * USERNAME_MAX} "
+                    "AND instr(subject, char(0)) = 0 AND length(subject) BETWEEN 1 AND 32 "
+                    "AND subject NOT GLOB '*[^a-z0-9_-]*'"
+                ),
+                postgresql=(
+                    f"length(actor_name) BETWEEN 1 AND {USERNAME_MAX} "
+                    f"AND octet_length(actor_name) <= {4 * USERNAME_MAX} "
+                    "AND length(subject) BETWEEN 1 AND 32 AND (subject COLLATE \"C\") !~ '[^a-z0-9_-]'"
+                ),
+            ),
+            name="ck_catalogue_roster_events_names",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    actor_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor_name: Mapped[str] = mapped_column(String(USERNAME_MAX), nullable=False)
+    #: `DegradingEnum`, so an action a newer build recorded reads as None
+    #: rather than failing the history panel. `enums.RosterAction` says why.
+    #: **Nullable so the degrade has somewhere to land**: a NULL reads as the
+    #: same None, and `roster_log.record` always writes a member.
+    #: `tests/test_house_rules.py::TestEveryEnumColumnIsConstrainedOrExemptWithAReason`
+    #: refuses a non nullable column behind the degrade.
+    action: Mapped[RosterAction | None] = mapped_column(DegradingEnum(RosterAction, 20), nullable=True)
+    #: A source key, a registry value or a typed key; NULL for a list action.
+    subject: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    #: The row's fields before and after the change, as JSON; NULL where there
+    #: was none.
+    before_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 #: The widest sealed envelope this application can write, in bytes.
@@ -4082,7 +7657,7 @@ class CatalogueCredential(Base):
     )
 
     #: The `catalogue_targets.source` this credential is for.
-    source: Mapped[str] = mapped_column(String(32), primary_key=True)
+    source: Mapped[str] = mapped_column(String(CATALOGUE_SOURCE_MAX), primary_key=True)
     #: `<version>.<generation>.<nonce>.<ciphertext>`, base64url without padding.
     #: The version is what this build can open rather than what it recognises;
     #: see `credentials.VERSION` and `credentials.KNOWN_VERSIONS`.
@@ -4240,9 +7815,9 @@ class OpdsServer(Base):
         # attacker needs a copy of the archive and not the key, which is exactly
         # the loss sealing was bought to prevent.
         #
-        # **That envelope no longer opens beside an address it was not sealed
+        # **That envelope does not open beside an address it was not sealed
         # for**, because `credentials.seal` binds the origin, so this clause is
-        # no longer the only thing between an archive and that plaintext. It
+        # not the only thing between an archive and that plaintext. It
         # stays because it is a different rule: it keeps the two key spaces
         # apart, so a household's server cannot be handed a roster catalogue's
         # row at all, whether or not the envelope would open.
@@ -4533,3 +8108,204 @@ class ReadwiseBook(Base):
     #: rather than an inference from `book_id`, which is committed first: a pull
     #: stopping between the two would otherwise never ask again.
     whole_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+
+
+# ── The local copy of a subject vocabulary ───────────────────────────────────
+
+#: The longest label a vocabulary copy keeps, in characters: a classification's
+#: caption, since a label is what a heading picked from the copy would store
+#: there. A longer one is passed over by the load and counted.
+VOCABULARY_LABEL_MAX: Final = CLASSIFICATION_LABEL_MAX
+
+#: The longest entry identifier a copy keeps. The two shipped forms are
+#: `(DE-588)` and a GND number, and an id.loc.gov URI of about fifty characters.
+VOCABULARY_IDENTIFIER_MAX: Final = 120
+
+
+class VocabularyCopy(Base):
+    """What is loaded of one declared vocabulary, and which load is current.
+
+    **One row per vocabulary, written only by the swap** in `vocabulary_copy.py`,
+    in the transaction that makes a finished load the one lookups read. So a
+    row exists only for a vocabulary that has completed a load at least once,
+    and its dates and count describe the rows `generation` names.
+
+    `released` is the source's own date for the release, its `Last-Modified`;
+    `fetched_at` is when this application fetched it. Both are naive UTC.
+    """
+
+    __tablename__ = "vocabulary_copies"
+
+    scheme: Mapped[str] = mapped_column(String(CLASSIFICATION_SCHEME_CODE_MAX), primary_key=True)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    entries: Mapped[int] = mapped_column(Integer, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    released: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class VocabularyLabel(Base):
+    """One label of one entry of a vocabulary's local copy.
+
+    **Labels and identifiers, not authority records**: an entry's preferred
+    label is one row and each alternate label another, under the same
+    `identifier`, so a search for a variant reaches the entry and from it the
+    preferred term.
+
+    **Rows of a load in progress sit beside the current ones** under the next
+    `generation`, and nothing reads them until `VocabularyCopy.generation` names
+    it. A load that stops halfway leaves rows no lookup joins, removed by the
+    next load of that vocabulary.
+    """
+
+    __tablename__ = "vocabulary_labels"
+
+    __table_args__ = (
+        # One label once per entry per load. Leads with what a lookup from a
+        # variant to its preferred term filters on.
+        Index("uq_vocabulary_labels_entry_label", "scheme", "generation", "identifier", "label", unique=True),
+        # The exact label lookup.
+        Index("ix_vocabulary_labels_label", "scheme", "generation", "label"),
+        # The byte arm beside each character arm for the reason
+        # `ck_digital_references_bounds` gives: `backup.restore` writes through
+        # Core and SQLite's `length()` stops at a NUL.
+        CheckConstraint(
+            DialectSQL(
+                sqlite=(
+                    f"length(label) BETWEEN 1 AND {VOCABULARY_LABEL_MAX} "
+                    f"AND length(CAST(label AS BLOB)) <= {4 * VOCABULARY_LABEL_MAX} "
+                    f"AND length(identifier) BETWEEN 1 AND {VOCABULARY_IDENTIFIER_MAX} "
+                    f"AND length(CAST(identifier AS BLOB)) <= {4 * VOCABULARY_IDENTIFIER_MAX}"
+                ),
+                postgresql=(
+                    f"length(label) BETWEEN 1 AND {VOCABULARY_LABEL_MAX} "
+                    f"AND octet_length(label) <= {4 * VOCABULARY_LABEL_MAX} "
+                    f"AND length(identifier) BETWEEN 1 AND {VOCABULARY_IDENTIFIER_MAX} "
+                    f"AND octet_length(identifier) <= {4 * VOCABULARY_IDENTIFIER_MAX}"
+                ),
+            ),
+            name="ck_vocabulary_labels_bounds",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scheme: Mapped[str] = mapped_column(String(CLASSIFICATION_SCHEME_CODE_MAX), nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    identifier: Mapped[str] = mapped_column(String(VOCABULARY_IDENTIFIER_MAX), nullable=False)
+    label: Mapped[str] = mapped_column(String(VOCABULARY_LABEL_MAX), nullable=False)
+    preferred: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+def _instances_left(session: Session) -> tuple[set[int], set[int], set[int]]:
+    """What this flush asks of instances: the ones an item leaves, the items
+    leaving them, and the ones a new or changed item points at.
+
+    **Where it points is asked only once an item leaves one**, and off the
+    loaded state: reading `item.instance` on an expired Book dirtied after a
+    commit is a refresh SELECT per item, in every flush of a loop that commits
+    and then writes, though nothing left any instance.
+    """
+    candidates: set[int] = set()
+    leaving: set[int] = set()
+    for item in session.deleted:
+        if isinstance(item, Book) and item.instance_id is not None:
+            candidates.add(item.instance_id)
+            leaving.add(item.id)
+    changed = [item for item in (*session.new, *session.dirty) if isinstance(item, Book)]
+    for item in changed:
+        _repointed(item, candidates, leaving)
+    if not candidates:
+        return candidates, leaving, set()
+    return candidates, leaving, {_points_at(item) for item in changed}
+
+
+def _repointed(item: Book, candidates: set[int], leaving: set[int]) -> None:
+    """The instance a dirty item points away from, read off both attributes,
+    since a writer may set either."""
+    old = _instances_left_by(inspect(item))
+    if old:
+        candidates.update(old)
+        leaving.add(item.id)
+
+
+def _points_at(item: Book) -> Any:
+    """The instance id an item will hold after this flush, None for a new one.
+
+    The id column first where a writer set it, since the relationship then
+    still holds the old object until the flush; the relationship otherwise,
+    since setting it leaves the id column stale until the flush. Read off the
+    loaded state, never the attribute, so an expired item costs no SELECT: one
+    whose neither is loaded points where the database says, which
+    `shelf.instances_still_held` reads anyway.
+    """
+    state = inspect(item)
+    loaded = state.dict.get("instance")
+    if state.attrs.instance_id.history.added or loaded is None:
+        return state.dict.get("instance_id")
+    return loaded.id
+
+
+def _its_cover_goes_with_it(session: Session, instance_id: int) -> None:
+    """Unlink the deleted instance's cover file once the delete commits.
+
+    **Here rather than at each door**, because the file is named by the
+    instance and the instance goes only here. A Book id names no cover file
+    since the cover moved to the instance, so a purge removing `<book id>.<ext>`
+    would delete another instance's cover of that number. After the commit
+    for the reason in `database.on_commit`; an instance id is never issued
+    twice, so a late unlink cannot take a newer instance's file.
+    """
+    on_commit(session, partial(cover_store.remove, instance_id))
+
+
+def _sweep_described_by_nothing(session: Session, _context: object, _instances: object) -> None:
+    """Delete, in this flush, every instance the flush takes its last item from.
+
+    **Why a listener and not each door**: a Book is destroyed by a purge, an
+    empty trash, a merge and a repoint, and a door added later would forget.
+    Trashing is an UPDATE and leaves the instance, so a restore needs nothing.
+    One SELECT, and only in a flush that deletes or repoints an item; the question is
+    `shelf.instances_still_held`, which reads past every viewer
+    because another member's private item holding an instance must keep it.
+    """
+    candidates, leaving, pointed = _instances_left(session)
+    if not candidates - pointed:
+        return
+    import shelf
+
+    with session.no_autoflush:
+        # No lock here: `harvest._before_flush`, which runs after this listener
+        # and before the unit of work, holds every instance a deleted or
+        # repointed item names, in the one statement that keeps the lock order.
+        held = shelf.instances_still_held(session, candidates, leaving)
+        for instance_id in sorted(candidates - pointed - held):
+            emptied = session.get(Instance, instance_id)
+            if emptied is not None:
+                session.delete(emptied)
+                _its_cover_goes_with_it(session, instance_id)
+
+
+def _sweep_after_a_bulk_delete(state: ORMExecuteState) -> Any:
+    """The same rule for a DELETE on `books` given to `Session.execute`, which
+    no flush sees: every instance left with no item goes after it."""
+    if not state.is_delete or getattr(getattr(state.statement, "table", None), "name", None) != "books":
+        return None
+    result = state.invoke_statement()
+    import shelf
+
+    if orphans := shelf.instances_no_item_holds(state.session):
+        state.session.execute(delete(Instance).where(Instance.id.in_(orphans)))
+        for instance_id in sorted(orphans):
+            _its_cover_goes_with_it(state.session, instance_id)
+    return result
+
+
+event.listen(Session, "before_flush", _sweep_described_by_nothing)
+event.listen(Session, "do_orm_execute", _sweep_after_a_bulk_delete)
+
+
+# Last, and for its side effect: the session events that keep `Book.oai_datestamp`
+# and `OaiTombstone` true. Here rather than in `main.py` so that any process able
+# to name a Book has them, a script or a test that never imports the app
+# included. A module import rather than a name, so the cycle it closes is safe:
+# `harvest` reads nothing from this module until a session flushes.
+import harvest  # noqa: E402, F401

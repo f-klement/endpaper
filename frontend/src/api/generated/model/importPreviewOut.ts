@@ -22,7 +22,7 @@ export interface ImportPreviewOut {
   /** @minimum 0 */
   distinct_tags?: number;
   /**
-   * Rows the file itself marked as not wanted, such as a title deleted at the source. Read off the uploaded file alone, so unlike `skipped` on the result it discloses nothing about this instance
+   * Rows the file itself marked as not wanted, such as a title deleted at the source. Read off the uploaded file alone, so it discloses nothing about this deployment
    * @minimum 0
    */
   excluded?: number;

@@ -27,12 +27,14 @@ than renamed because an `<img>` decodes by magic number, so it displays.
 `backup._cover_bytes` carries the reasoning.
 """
 
+import io
 import os
 import threading
 from pathlib import Path
 from typing import Final
 
 from fastapi import HTTPException, UploadFile, status
+from PIL import Image, ImageOps
 
 from config import ALLOWED_IMAGE_EXTENSIONS, MAX_UPLOAD_BYTES
 
@@ -140,9 +142,11 @@ def sweep_other_formats(directory: Path, base: str, kept: Path) -> None:
 def write_image(directory: Path, base: str, extension: str, data: bytes) -> Path:
     """Write `data` as `base.extension`, atomically, touching nothing else.
 
-    `replace_image` without the sweep, and the split is not tidying: **a restore
-    must not sweep.** `cover_store.restore` carries that reasoning, because it
-    is the one caller and the one place the choice is made.
+    `replace_image` without the sweep, for a caller that must not sweep now or
+    at all. **A restore must not sweep**: `cover_store.restore` carries that
+    reasoning. `cover_store.write` sweeps once the row commits, and a further
+    image's slot and a cover a rollback puts back have no other format to
+    sweep. Each caller in `cover_store` says which.
 
     **Two files of a base is a stable state, not a coin flip**, which is what
     makes leaving them the safe answer rather than the lazy one: the two lookups
@@ -163,7 +167,7 @@ def write_image(directory: Path, base: str, extension: str, data: bytes) -> Path
     # other failed with ENOENT and was counted as a failed download.
     #
     # The failure that is not merely untidy: a body large enough to need more
-    # than one write could be promoted half written, and `cover_store.book_ids`
+    # than one write could be promoted half written, and `cover_store.instance_ids`
     # would then never revisit that book, because a file is there.
     temporary = directory / f".{base}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
@@ -173,3 +177,75 @@ def write_image(directory: Path, base: str, extension: str, data: bytes) -> Path
         temporary.unlink(missing_ok=True)
         raise
     return destination
+
+
+#: The most pixels a welcome screen image may claim before it is decoded:
+#: a 50 megapixel phone photo shrunk by the admin's browser comes in well under
+#: it, and a decompression bomb, a small file whose header claims a vast image,
+#: is refused on that header alone. **Not Pillow's global `MAX_IMAGE_PIXELS`**,
+#: which the label sheets share in this process.
+NORMALISED_PIXELS_MAX: Final = 40_000_000
+
+#: The longest edge a stored welcome image keeps: a 4K screen's.
+NORMALISED_EDGE_MAX: Final = 3840
+
+#: The format plugins `normalise_image` may open the bytes with: the sniff's
+#: three, whatever the bytes claim. **It does not keep Pillow's TIFF directory
+#: reader away**: applying the EXIF orientation parses the upload's EXIF block
+#: with it.
+_DECODABLE: Final = ("JPEG", "PNG", "WEBP")
+
+#: One decode at a time in this process. A decoded image at
+#: `NORMALISED_PIXELS_MAX` is 160 MB, the thread pool runs dozens of requests
+#: at once, and the room check before a decode is per request, so without this
+#: a batch of uploads decodes all of its images together, beside the label
+#: sheets.
+_ONE_DECODE_AT_A_TIME: Final = threading.BoundedSemaphore(1)
+
+
+def normalise_image(data: bytes) -> bytes:
+    """The pixels of `data` encoded again as WebP, and nothing else of it.
+
+    **The stored file is the server's own encoding**: no EXIF, so no GPS and no
+    camera serial, no ICC profile, no XMP, no comment and no trailer after the
+    image, since none of them is passed to the encoder. EXIF orientation is
+    applied to the pixels first, so a portrait photo stays upright. An animated
+    image keeps its first frame. The longest edge is cut to
+    `NORMALISED_EDGE_MAX`, and transparency is kept.
+
+    Raises 400 for bytes Pillow cannot decode as one of `_DECODABLE` and for a
+    header claiming more than `NORMALISED_PIXELS_MAX` pixels, which is checked
+    before a pixel is decoded. CPU bound for up to a second, and a call waits
+    while another decodes, so an async route runs it in the thread pool.
+    """
+    with _ONE_DECODE_AT_A_TIME:
+        return _normalise(data)
+
+
+def _normalise(data: bytes) -> bytes:
+    try:
+        with Image.open(io.BytesIO(data), formats=_DECODABLE) as opened:
+            width, height = opened.size
+            if width * height > NORMALISED_PIXELS_MAX:
+                raise _refused(f"Image must be {NORMALISED_PIXELS_MAX // 1_000_000} megapixels or fewer")
+            # A JPEG decodes at the smallest scale still covering the bound,
+            # and the orientation is applied in place: a full size copy at each
+            # step made one decode cost up to three times its pixels.
+            opened.draft(None, (NORMALISED_EDGE_MAX, NORMALISED_EDGE_MAX))
+            ImageOps.exif_transpose(opened, in_place=True)
+            opened.load()
+        mode = "RGBA" if opened.has_transparency_data else "RGB"
+        kept = opened if opened.mode == mode else opened.convert(mode)
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise _refused("File must be a JPEG, PNG or WebP image") from error
+    kept.thumbnail((NORMALISED_EDGE_MAX, NORMALISED_EDGE_MAX), Image.Resampling.LANCZOS)
+    # Cleared as well as left unpassed: what the encoder writes is read from its
+    # arguments alone today, and this keeps it so if a release reads `info` too.
+    kept.info.clear()
+    encoded = io.BytesIO()
+    kept.save(encoded, format="WEBP", quality=82, method=4)
+    return encoded.getvalue()
+
+
+def _refused(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)

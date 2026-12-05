@@ -5,11 +5,10 @@ without ever exceeding `MAX_IDENTIFIERS_PER_BOOK` or depositing one twice.
 
 **A module rather than a private function in `routers/books.py`**, which is
 where `classifications.add_headings` was until MARC import gave it a second
-caller. The same is coming here: `_create_book` is the only caller that writes
-this table today, shared by `POST /api/books` and `POST /api/books/scan`, and a
-store import that learns to refresh a Book it already added is the second, so
-the ceiling and the deduplication have one home before there are two callers
-rather than after.
+caller. Two callers write this table: `_create_book`, shared by `POST
+/api/books` and `POST /api/books/scan`, and the open access accept in
+`routers/books.py`, which writes a DOI onto a Book that already exists, under
+`database.hold_book_ceilings`. The ceiling and the deduplication have one home.
 
 **Nothing here queries.** It takes a Book somebody else resolved and adds rows
 to it. The privacy rule is `shelf.py`'s and is applied before a Book reaches
@@ -22,6 +21,7 @@ from collections.abc import Sequence
 
 from sqlalchemy.orm import Session
 
+import logs
 from enums import BookIdentifierScheme
 from models import Book, BookIdentifier
 from schemas.identifier import MAX_IDENTIFIERS_PER_BOOK, BookIdentifierIn
@@ -43,7 +43,7 @@ def add_identifiers(book: Book, entries: Sequence[BookIdentifierIn], db: Session
 
     Deduplicated against what the Book already carries **and within the
     payload**: a client may post one identifier twice, and two identical rows in
-    one flush trip `uq_book_identifiers_book_scheme_value` rather than the check
+    one flush trip `uq_book_identifiers_instance_scheme_value` rather than the check
     above it. The index refuses the second copy at the database and this refuses
     it before the flush, where there is still a request to answer.
 
@@ -77,9 +77,16 @@ def add_identifiers(book: Book, entries: Sequence[BookIdentifierIn], db: Session
                 book.id,
                 len(existing),
                 entry.value,
+                extra=logs.event(
+                    "book_identifier.dropped",
+                    book_id=book.id,
+                    count=len(existing),
+                    scheme=entry.scheme,
+                    reason="limit",
+                ),
             )
             continue
-        db.add(BookIdentifier(book=book, scheme=entry.scheme, value=entry.value))
+        db.add(BookIdentifier(instance=book.instance, scheme=entry.scheme, value=entry.value))
         existing.add(key)
         added.append(entry.value)
     return added

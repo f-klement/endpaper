@@ -35,18 +35,19 @@ binding necessary, and `backup.restore` already drops those credentials. So the
 envelopes that exist in the field are exactly the ones that can be carried
 forward safely, and the ones that could not be were never released.
 
-**Re-sealing happens on the read path instead, not here.** `credentials.unseal`
-opens a `v1` envelope at its own version and the caller re-seals it, so the old
-scheme empties itself as logins are used and the key is already proven by the
-open that just succeeded. A migration cannot prove that: a key may sit in an
+**Re-sealing happened on the read path instead, not here.** Until 2026-11-25
+`credentials.unseal` opened a `v1` envelope at its own version and the caller
+re-sealed it, so the old scheme emptied itself as logins were used and the key
+was already proven by the open that had just succeeded. A migration cannot prove that: a key may sit in an
 environment variable, a keychain or a file, and a machine upgrading without one
 would have lost the logins anyway. Re-sealing here would also have taken the
 address **the row already names**, which is the laundering this design refuses.
 
-**What ends the old scheme's acceptance is a guard rather than a date.** It is
-safe only while a roster address is a module constant, so
-`test_credentials.py` fails when the ticket that makes a catalogue row editable
-lands. `credentials._UNBOUND_VERSION` carries the condition.
+**The old scheme's acceptance has ended.** It was safe only while a roster
+address was a module constant, and a catalogue row an admin can fork or add
+ends that, so `credentials.unseal` refuses a `v1` envelope from 2026-11-25 and
+its login is typed again. This migration still admits `v1` in the constraint,
+so an archive holding one restores: `credentials._UNBOUND_VERSION`.
 
 """
 
@@ -101,10 +102,9 @@ def upgrade() -> None:
     # decision, 2026-09-07: that is not an acceptable upgrade.
     #
     # Nothing has to be removed here because nothing has to be converted here.
-    # `credentials.unseal` opens a `v1` envelope at its own version and the read
-    # path re-seals it, so the old scheme empties itself as the logins are used,
-    # with the key already proven by the open that just succeeded. A migration
-    # cannot prove that: the key may be in an environment variable, a keychain
+    # The read path re-sealed a `v1` envelope once it opened, until 2026-11-25
+    # retired the scheme; see the module docstring. A migration cannot prove
+    # the key: it may be in an environment variable, a keychain
     # or a file, and a machine upgrading without it would have lost them anyway.
     #
     # So the whole upgrade is widening the constraint to admit both versions.

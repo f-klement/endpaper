@@ -10,40 +10,69 @@ import logging
 import os
 import re
 import sqlite3
+import unicodedata
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import CheckConstraint, String, delete, select, text
+from sqlalchemy import (
+    CheckConstraint,
+    String,
+    bindparam,
+    create_engine,
+    delete,
+    event,
+    insert,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 import credentials
 import filing
 import models
-from database import Base, engine
+from database import Base, SessionLocal, engine
 from enums import (
+    LIVE_PICKUP_STATES,
     AuthorityProvenance,
     AuthorityScheme,
+    AuthoritySupplier,
     BookFormat,
     CatalogueSource,
     ClassificationScheme,
+    HoldState,
+    OwnershipStatus,
+    PickupState,
+    WithdrawalReason,
 )
 from models import (
     AUTHORITY_IDENTIFIER_MAX,
     CLASSIFICATION_NUMBER_MAX,
     CLASSIFICATION_SORT_KEY_MAX,
+    HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL,
     ONE_BORROWER_SQL,
     OPDS_CREDENTIAL_PREFIX,
+    AppendOnlyRefused,
     AuthorIdentifier,
     Book,
+    CardFeeRule,
+    Classification,
     Collection,
+    FeeRule,
+    Instance,
     Loan,
     Note,
+    Patron,
     Quote,
+    Station,
     Tag,
     User,
     UserBook,
+    harvested_is_nobodys_and_public,
     is_switch_target,
     names_exactly_one_borrower,
     new_opds_credential_key,
@@ -55,7 +84,7 @@ from models import (
 # One walk of the tree, shared, so a rule added here scans the corpus every
 # other rule scans. See its docstring for why the exclusion lives there.
 from tests.corpus import application_sources
-from tests.helpers import REFUSED_BY_THE_DATABASE, duplicated_key
+from tests.helpers import REFUSED_BY_THE_DATABASE, a_pickup, duplicated_key
 
 TREE_GUARDS = {
     "TestAHighlightReadIsNarrowedToItsReader": ("application_sources",),
@@ -375,21 +404,101 @@ class TestQuote:
         assert db.query(Quote).count() == 0
 
 
+class TestPickup:
+    """`uq_pickups_one_live_per_book`: the database, not a router, refuses a
+    second pickup of a copy while one holds it."""
+
+    @pytest.mark.parametrize("state", LIVE_PICKUP_STATES, ids=str)
+    def test_a_second_live_pickup_of_a_copy_is_refused(self, db, book, state):
+        a_pickup(db, book.id, state)
+        with pytest.raises(REFUSED_BY_THE_DATABASE) as refused:
+            a_pickup(db, book.id)
+        assert duplicated_key(refused.value) == ("pickups.book_id",)
+
+    @pytest.mark.parametrize(
+        "state", [PickupState.COLLECTED, PickupState.CANCELLED, PickupState.LAPSED], ids=str
+    )
+    def test_a_closed_pickup_leaves_room_for_a_live_one(self, db, book, state):
+        a_pickup(db, book.id, state)
+        a_pickup(db, book.id)
+        assert db.query(models.Pickup).filter_by(book_id=book.id).count() == 2
+
+    def test_a_ready_pickup_without_a_date_is_refused(self, db, book):
+        db.add(models.Pickup(book_id=book.id, source="desk", state=PickupState.READY, loaned_to_name="Kim"))
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            db.commit()
+
+
+class TestHold:
+    """`uq_holds_one_waiting_per_patron_title`: one place per patron per title,
+    held by the database when two places race past `lending.place_hold`."""
+
+    @staticmethod
+    def _hold(db, book: Book, patron_id: int, state: HoldState = HoldState.WAITING) -> None:
+        closed = None if state is HoldState.WAITING else datetime(2026, 1, 1)
+        db.add(
+            models.Hold(
+                instance_id=book.instance_id,
+                patron_id=patron_id,
+                source="desk",
+                state=state,
+                closed_at=closed,
+            )
+        )
+        db.commit()
+
+    @staticmethod
+    def _patron(db) -> int:
+        patron = models.Patron(card_number="C1", surname="Lee")
+        db.add(patron)
+        db.commit()
+        return patron.id
+
+    def test_a_second_waiting_hold_by_one_patron_on_one_title_is_refused(self, db, book):
+        patron = self._patron(db)
+        self._hold(db, book, patron)
+        with pytest.raises(REFUSED_BY_THE_DATABASE) as refused:
+            self._hold(db, book, patron)
+        assert duplicated_key(refused.value) == ("holds.instance_id", "holds.patron_id")
+
+    @pytest.mark.parametrize("state", [HoldState.FILLED, HoldState.CANCELLED, HoldState.EXPIRED], ids=str)
+    def test_a_closed_hold_leaves_room_for_a_waiting_one(self, db, book, state):
+        patron = self._patron(db)
+        self._hold(db, book, patron, state)
+        self._hold(db, book, patron)
+        assert db.query(models.Hold).count() == 2
+
+    def test_a_closed_hold_without_a_date_is_refused(self, db, book):
+        db.add(
+            models.Hold(
+                instance_id=book.instance_id, patron_id=self._patron(db), source="desk", state="cancelled"
+            )
+        )
+        with pytest.raises(REFUSED_BY_THE_DATABASE):
+            db.commit()
+
+
 class TestBook:
     def test_title_is_required(self, db):
         db.add(Book())
         with pytest.raises(IntegrityError):
             db.commit()
 
-    def test_isbn_is_unique(self, db):
+    def test_the_database_lets_two_instances_share_an_isbn(self, db):
+        """The rule that one ISBN is one Book is the add door's, not an index's:
+        the split instances of an all private copy group share its ISBN (owner,
+        Q209), and a race past the door lands a duplicate /duplicates offers for
+        merge (owner, Q212). The door's refusal is
+        `routers/test_books.TestAddBook.test_duplicate_isbn_is_409`. A unique
+        index put back makes the second commit raise, and this arm goes red."""
         db.add(Book(title="One", isbn="9780441013593"))
         db.commit()
         db.add(Book(title="Two", isbn="9780441013593"))
-        with pytest.raises(IntegrityError):
-            db.commit()
+        db.commit()
+        assert db.scalars(select(Instance.isbn)).all() == ["9780441013593", "9780441013593"]
 
     def test_several_books_may_have_no_isbn(self, db):
-        """SQL treats NULLs as distinct, which is what makes manual entries work."""
+        """The ISBN is nullable: a hand added book carries none."""
         db.add_all([Book(title="One"), Book(title="Two")])
         db.commit()
         assert db.query(Book).count() == 2
@@ -519,6 +628,51 @@ class TestCollection:
         db.commit()
 
         assert db.query(Book).filter(visible_to(user.id)).count() == 1
+
+
+class TestAPatronsNamesAreStoredFolded:
+    """`fold_patron_name`, and the two columns the validators keep in step with it."""
+
+    @pytest.mark.parametrize(
+        ("name", "folded"),
+        [("Müller", "muller"), ("STRAßE", "strasse"), ("Ångström", "angstrom"), ("Søren", "søren")],
+        ids=["umlaut", "sharp_s", "ring_and_umlaut", "no_decomposition"],
+    )
+    def test_case_and_accents_fold_away(self, name, folded):
+        assert models.fold_patron_name(name) == folded
+
+    def test_every_code_point_folds_to_a_fixed_point_within_the_columns_width(self):
+        """Postgres refuses a fold longer than the column, so the growth is the column's bound.
+
+        A code point the fold leaves alone (already folded for case, already
+        decomposed, not a mark) is its own fold, so only the rest are folded.
+        """
+        moved = [
+            character
+            for character in map(chr, itertools.chain(range(0xD800), range(0xE000, 0x110000)))
+            if character.casefold() != character
+            or unicodedata.combining(character)
+            or not unicodedata.is_normalized("NFKD", character)
+        ]
+        folds = [models.fold_patron_name(character) for character in moved]
+
+        assert max(map(len, folds)) <= models.PATRON_NAME_KEY_MAX // models.PATRON_NAME_MAX
+        assert [fold for fold in folds if models.fold_patron_name(fold) != fold] == []
+
+    def test_each_write_of_a_name_refolds_its_column(self, db):
+        patron = Patron(card_number="C1", surname="Müller", given_names="Zoë")
+        db.add(patron)
+        db.commit()
+        patron.surname, patron.given_names = "Öztürk", None
+        db.commit()
+
+        assert (patron.surname_folded, patron.given_names_folded) == ("ozturk", None)
+
+    def test_the_full_name_is_the_given_names_then_the_surname(self):
+        named = Patron(card_number="C1", surname="Müller", given_names="Anna")
+        mononym = Patron(card_number="C2", surname="Cher")
+
+        assert (named.full_name, mononym.full_name) == ("Anna Müller", "Cher")
 
 
 class TestARenamedTagStopsBeingASeededOne:
@@ -748,6 +902,92 @@ class TestTheBorrowerRule:
         assert db.query(Loan).count() == 1
 
 
+class TestThreeKindsOfBorrower:
+    """Exactly one of a member, a patron and a typed name, or none once erased.
+
+    Every combination of the three, with and without `borrower_anonymised_at`,
+    written through the ORM to the migrated table and asked of the predicate.
+    Sixteen rows rather than the six the ticket names, because the rows nobody
+    names are where `<>` chained over three columns would have passed: parity
+    admits all three at once.
+    """
+
+    COMBINATIONS = [
+        (member, patron, named, erased)
+        for member in (False, True)
+        for patron in (False, True)
+        for named in (False, True)
+        for erased in (False, True)
+    ]
+
+    @staticmethod
+    def _expected(member: bool, patron: bool, named: bool, erased: bool) -> bool:
+        return member + patron + named == (0 if erased else 1)
+
+    @pytest.mark.parametrize(("member", "patron", "named", "erased"), COMBINATIONS)
+    def test_the_database_and_the_predicate_agree_with_the_rule(
+        self, db, book, user, member, patron, named, erased
+    ):
+        card = Patron(card_number="C1", surname="Pat Lee")
+        db.add(card)
+        db.commit()
+        user_id = user.id if member else None
+        patron_id = card.id if patron else None
+        name = "the neighbour" if named else None
+        db.add(
+            Loan(
+                book_id=book.id,
+                loaned_by_user_id=user.id,
+                loaned_to_user_id=user_id,
+                loaned_to_patron_id=patron_id,
+                loaned_to_name=name,
+                borrower_anonymised_at=datetime(2026, 11, 20) if erased else None,
+            )
+        )
+        try:
+            db.commit()
+            stored = True
+        except IntegrityError:
+            db.rollback()
+            stored = False
+        predicate = names_exactly_one_borrower(user_id, name, patron_id=patron_id, anonymised=erased)
+        assert (stored, predicate) == (self._expected(member, patron, named, erased),) * 2
+
+
+class TestAHarvestedRowHasOneSpelling:
+    """`HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL` and its Python reading agree on every
+    row the three columns can make, against a table built from the constant
+    through `sqlite3`, for `TestTheBorrowerRuleHasOneSpelling`'s reason."""
+
+    def test_the_two_spellings_agree_on_every_row(self):
+        connection = sqlite3.connect(":memory:")
+        connection.execute(
+            "CREATE TABLE probe (harvest_id INTEGER, added_by_user_id INTEGER, "
+            f"is_private BOOLEAN NOT NULL, CHECK ({HARVESTED_IS_NOBODYS_AND_PUBLIC_SQL}))"
+        )
+
+        def accepted(row: tuple[int | None, int | None, bool]) -> bool:
+            try:
+                connection.execute("INSERT INTO probe VALUES (?, ?, ?)", row)
+            except sqlite3.IntegrityError:
+                return False
+            connection.execute("DELETE FROM probe")
+            return True
+
+        rows = list(itertools.product((None, 1), (None, 5), (False, True)))
+        verdicts = {row: accepted(row) for row in rows}
+
+        assert [row for row in rows if verdicts[row] != harvested_is_nobodys_and_public(*row)] == []
+        # Anti vacuity: the constraint refuses the three harvested rows with an
+        # adder or private, and stores the rest.
+        # A set, because sorting tuples that mix None and int raises TypeError.
+        assert {row for row in rows if not verdicts[row]} == {
+            (1, None, True),
+            (1, 5, False),
+            (1, 5, True),
+        }
+
+
 class TestTheBorrowerRuleHasOneSpelling:
     """The rule above, stated twice on purpose, and asked rather than read.
 
@@ -958,7 +1198,8 @@ class TestTheBorrowerRuleHasOneSpelling:
         """
         connection = sqlite3.connect(":memory:")
         connection.execute(
-            f"CREATE TABLE probe (loaned_to_user_id INTEGER, loaned_to_name TEXT, CHECK ({ONE_BORROWER_SQL}))"
+            "CREATE TABLE probe (loaned_to_user_id INTEGER, loaned_to_name TEXT, "
+            f"loaned_to_patron_id INTEGER, borrower_anonymised_at TIMESTAMP, CHECK ({ONE_BORROWER_SQL}))"
         )
 
         def accepted(user_id: int | None, name: str | None) -> bool:
@@ -967,7 +1208,7 @@ class TestTheBorrowerRuleHasOneSpelling:
             # catching it would say the opposite of what the docstring above is
             # at pains to say.
             try:
-                connection.execute("INSERT INTO probe VALUES (?, ?)", (user_id, name))
+                connection.execute("INSERT INTO probe VALUES (?, ?, NULL, NULL)", (user_id, name))
             except sqlite3.IntegrityError:
                 return False
             connection.execute("DELETE FROM probe")
@@ -1150,6 +1391,7 @@ class TestTheAuthorityIdentifierConstraints:
                 "scheme": AuthorityScheme.GND,
                 "identifier": "1042243212",
                 "provenance": AuthorityProvenance.CATALOGUE,
+                "asserted_by": AuthoritySupplier.CATALOGUE,
             }
             | overrides
         )
@@ -1230,7 +1472,9 @@ class TestTheAuthorityIdentifierConstraints:
         assert shared == {"gnd"}
 
     def test_a_provenance_that_is_neither_is_refused(self, db):
-        self._row(db, provenance="robot")
+        # A member supplier, so `ck_author_identifiers_supplier` holds and
+        # the provenance CHECK is the only one this row breaks.
+        self._row(db, provenance="robot", asserted_by=AuthoritySupplier.MEMBER)
         with pytest.raises(IntegrityError) as refusal:
             db.commit()
 
@@ -1248,7 +1492,12 @@ class TestTheAuthorityIdentifierConstraints:
     def test_a_member_assertion_with_no_person_is_allowed(self, db):
         """The other direction is deliberately open, so a row whose author is
         gone still reads `member` rather than becoming a machine's."""
-        self._row(db, provenance=AuthorityProvenance.MEMBER, created_by_user_id=None)
+        self._row(
+            db,
+            provenance=AuthorityProvenance.MEMBER,
+            created_by_user_id=None,
+            asserted_by=AuthoritySupplier.MEMBER,
+        )
         db.commit()
 
         assert db.query(AuthorIdentifier).count() == 1
@@ -1316,9 +1565,7 @@ class TestTheShelfKeyFitsItsColumn:
         return "Q1" + "x" * (CLASSIFICATION_NUMBER_MAX - 2)
 
     def test_the_widest_key_the_number_column_can_produce_still_fits(self):
-        widest = max(
-            len(filing.rule_for(scheme).sort_key(self._worst_number())) for scheme in ClassificationScheme
-        )
+        widest = max(len(rule.sort_key(self._worst_number())) for rule in filing.FILING_RULES.values())
 
         assert widest == CLASSIFICATION_SORT_KEY_MAX
 
@@ -2355,3 +2602,523 @@ class TestNoConstraintSpellsAnEnumListOutByHand:
             f"have: {sorted(declared ^ walked)}"
         )
         assert self._lists_an_enum(), "no CHECK in this schema renders a quoted IN list"
+
+
+class TestAStationBuiltFromTheModel:
+    """The model's `sqlite_autoincrement` on `Station`, which the suite never reads.
+
+    The suite's schema is the migrations', and `create_all` then finds
+    `stations` built, so `test_a_deleted_stations_id_is_never_handed_out_again`
+    goes red without the revision's flag and stays green without the model's.
+    The model's flag carries a schema `create_all` builds from nothing, as
+    `test_sru.py` and `test_dialect.py` build theirs, and the `create_table` a
+    future `--autogenerate` writes. The application itself only migrates.
+    """
+
+    def test_never_hands_a_deleted_stations_id_out_again(self):
+        fresh = create_engine("sqlite://")
+        Base.metadata.create_all(fresh)
+        with Session(fresh) as session:
+            first = Station(user_id=1, label="Desk", epoch="e")
+            session.add(first)
+            session.flush()
+            deleted = first.id
+            session.execute(delete(Station))
+            second = Station(user_id=1, label="Desk", epoch="e")
+            session.add(second)
+            session.flush()
+            assert second.id != deleted
+        fresh.dispose()
+
+
+class TestACollectionBuiltFromTheModel:
+    """The model's `sqlite_autoincrement` on `Collection`, for the reason on
+    `TestAStationBuiltFromTheModel`; the revision's is
+    `test_the_highest_ones_id_goes_to_no_later_collection` in `test_collections.py`."""
+
+    def test_never_hands_a_deleted_collections_id_out_again(self):
+        fresh = create_engine("sqlite://")
+        Base.metadata.create_all(fresh)
+        with Session(fresh) as session:
+            first = Collection(name="Reference")
+            session.add(first)
+            session.flush()
+            deleted = first.id
+            session.execute(delete(Collection))
+            second = Collection(name="Atlases")
+            session.add(second)
+            session.flush()
+            assert second.id != deleted
+        fresh.dispose()
+
+
+class TestAFeeRuleIsAppendOnly:
+    """A stored rule of either kind takes one change, its stamp, so a loan or
+    a card fee naming it keeps the terms it was charged under (Q70)."""
+
+    @pytest.fixture(params=["fee", "card fee"])
+    def rule(self, db, request) -> FeeRule | CardFeeRule:
+        terms = {"amount_minor": 50, "per": "day", "grace_days": 0, "skip_closed_days": False}
+        stored: FeeRule | CardFeeRule = (
+            FeeRule(**terms, created_at=datetime(2026, 11, 28))
+            if request.param == "fee"
+            else CardFeeRule(amount_minor=50, created_at=datetime(2026, 11, 28))
+        )
+        db.add(stored)
+        db.commit()
+        return stored
+
+    def test_an_edit_to_its_terms_is_refused_at_the_flush(self, db, rule):
+        rule.amount_minor = 100
+        with pytest.raises(AppendOnlyRefused):
+            db.flush()
+
+    def test_it_may_be_stamped_superseded_once(self, db, rule):
+        rule.superseded_at = datetime(2026, 11, 29)
+        db.commit()
+
+        rule.superseded_at = datetime(2027, 1, 1)
+        with pytest.raises(AppendOnlyRefused):
+            db.flush()
+
+
+def _instances_held(db, *ids: int) -> set[int]:
+    """Which of `ids` are still rows of `instances`, read in SQL so no object
+    the session still holds can answer for a row the flush deleted."""
+    return set(db.scalars(select(Instance.id).where(Instance.id.in_(ids))))
+
+
+class TestAnInstanceNeverStandsEmpty:
+    """The sweep in `models.py`: an instance goes in the flush that takes its
+    last item, and only then. Each arm is one way an item leaves."""
+
+    def test_destroying_the_last_item_destroys_its_instance(self, db, book):
+        held = book.instance_id
+
+        db.delete(book)
+        db.commit()
+
+        assert _instances_held(db, held) == set()
+
+    def test_a_sibling_keeps_the_instance(self, db, book):
+        sibling = Book(instance=book.instance)
+        db.add(sibling)
+        db.commit()
+        held = book.instance_id
+
+        db.delete(book)
+        db.commit()
+
+        assert _instances_held(db, held) == {held}
+        assert sibling.title == "A Book"
+
+    def test_trashing_the_last_item_keeps_its_instance(self, db, book):
+        """Trashing is an UPDATE, so a restore from the trash finds the
+        description where it left it."""
+        book.deleted_at = datetime.now()
+        db.commit()
+
+        assert _instances_held(db, book.instance_id) == {book.instance_id}
+
+    def test_repointing_the_last_item_by_its_relationship_empties_the_old_instance(self, db, book):
+        other = Book(title="Another Book")
+        db.add(other)
+        db.commit()
+        old, new = book.instance_id, other.instance_id
+
+        book.instance = other.instance
+        db.commit()
+
+        assert _instances_held(db, old, new) == {new}
+
+    def test_repointing_the_last_item_by_its_id_empties_the_old_instance(self, db, book):
+        """The other spelling of the same write: the column, with the
+        relationship still holding the old object until the flush."""
+        other = Book(title="Another Book")
+        db.add(other)
+        db.commit()
+        old, new = book.instance_id, other.instance_id
+
+        book.instance_id = new
+        db.commit()
+
+        assert _instances_held(db, old, new) == {new}
+
+    def test_a_new_item_taking_the_instance_in_the_same_flush_keeps_it(self, db, book):
+        held = book.instance_id
+        successor = Book(instance=book.instance)
+
+        db.delete(book)
+        db.add(successor)
+        db.commit()
+
+        assert _instances_held(db, held) == {held}
+
+    def test_a_bulk_delete_sweeps_the_instances_it_empties(self, db, book):
+        """`Session.execute(delete(Book))` is seen by no flush, so the
+        listener on statements is what removes the emptied instance."""
+        sibling = Book(instance=book.instance)
+        alone = Book(title="Another Book")
+        db.add_all([sibling, alone])
+        db.commit()
+        shared, emptied = book.instance_id, alone.instance_id
+
+        db.execute(delete(Book).where(Book.id.in_([book.id, alone.id])))
+        db.commit()
+
+        assert _instances_held(db, shared, emptied) == {shared}
+
+
+class TestASpineStampClearsWhenTheClassNumberMoves:
+    """`models._forget_the_spines` (owner, Q48): a heading of the item's
+    instance added, removed or renumbered, or the item given another instance,
+    lists it again under "no spine label yet". Each arm is one kind of write;
+    the doors that make them are tested at their own modules."""
+
+    PRINTED = datetime(2026, 11, 1)
+
+    @pytest.fixture
+    def stamped(self, db, book) -> Book:
+        """`book` with both stamps, a DDC heading on its instance, committed."""
+        book.spine_label_printed_at = book.item_label_printed_at = self.PRINTED
+        book.instance.classifications.append(Classification(scheme="ddc", number="004"))
+        db.commit()
+        return book
+
+    def _stamps(self, db, *books: Book) -> list[tuple[Any, ...]]:
+        """As stored, read past the session."""
+        rows = db.execute(
+            select(Book.spine_label_printed_at, Book.item_label_printed_at)
+            .where(Book.id.in_([book.id for book in books]))
+            .order_by(Book.id)
+        )
+        return [tuple(row) for row in rows]
+
+    def test_a_heading_added_clears_the_spine_of_every_item_and_keeps_the_item_stamp(self, db, stamped):
+        sibling = Book(instance=stamped.instance, spine_label_printed_at=self.PRINTED)
+        db.add(sibling)
+        db.commit()
+
+        stamped.instance.classifications.append(Classification(scheme="lcc", number="QA76"))
+        db.commit()
+
+        assert self._stamps(db, stamped, sibling) == [(None, self.PRINTED), (None, None)]
+
+    def test_a_heading_removed_clears_the_spine(self, db, stamped):
+        stamped.instance.classifications.clear()
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_heading_renumbered_clears_the_spine(self, db, stamped):
+        stamped.instance.classifications[0].number = "005"
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_caption_filled_in_keeps_the_spine(self, db, stamped):
+        """The spine prints the number, never the caption."""
+        stamped.instance.classifications[0].label = "Informatik"
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(self.PRINTED, self.PRINTED)]
+
+    def test_another_instances_heading_keeps_the_spine(self, db, stamped):
+        other = Book(title="Another Book", spine_label_printed_at=self.PRINTED)
+        db.add(other)
+        db.commit()
+
+        other.instance.classifications.append(Classification(scheme="ddc", number="510"))
+        db.commit()
+
+        assert self._stamps(db, stamped, other) == [(self.PRINTED, self.PRINTED), (None, None)]
+
+    def test_the_session_reads_the_cleared_stamp_without_a_refresh(self, db, stamped):
+        stamped.instance.classifications.append(Classification(scheme="lcc", number="QA76"))
+        db.flush()
+
+        assert stamped.spine_label_printed_at is None
+
+    @pytest.mark.parametrize("attribute", ["instance", "instance_id"])
+    def test_an_item_repointed_clears_its_spine(self, db, stamped, attribute):
+        other = Book(title="Another Book")
+        db.add(other)
+        db.commit()
+
+        setattr(stamped, attribute, getattr(other, attribute))
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_bulk_repoint_clears_the_spine(self, db, stamped):
+        """`shelf.items_follow`'s shape, seen by no flush."""
+        other = Book(title="Another Book")
+        db.add(other)
+        db.commit()
+
+        db.execute(update(Book).where(Book.id == stamped.id).values(instance_id=other.instance_id))
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_bulk_heading_update_clears_the_spine(self, db, stamped):
+        db.execute(update(Classification).where(Classification.number == "004").values(number="005"))
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_bulk_heading_moved_clears_the_spine_where_it_lands(self, db, stamped):
+        """Its own WHERE no longer matches once moved, so the value names it."""
+        other = Book(title="Another Book", spine_label_printed_at=self.PRINTED)
+        db.add(other)
+        db.commit()
+        held = stamped.instance_id
+
+        db.execute(
+            update(Classification)
+            .where(Classification.instance_id == held)
+            .values(instance_id=other.instance_id)
+        )
+        db.commit()
+
+        assert self._stamps(db, stamped, other) == [(None, self.PRINTED), (None, None)]
+
+    def test_a_bulk_heading_delete_clears_the_spine(self, db, stamped):
+        db.execute(delete(Classification).where(Classification.instance_id == stamped.instance_id))
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    @staticmethod
+    def _spine_clears(db, write) -> int:
+        """How many UPDATEs clearing spine stamps `write` issues. Another UPDATE of
+        `books` may move the datestamp of an item whose headings changed."""
+        statements: list[str] = []
+
+        def record(_conn, _cursor, statement, *_rest) -> None:
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            write()
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        return sum(
+            statement.startswith("UPDATE books SET spine_label_printed_at=") for statement in statements
+        )
+
+    def test_headings_of_a_new_instance_issue_no_spine_clear(self, db):
+        """A MARC import creates an instance per record: no stored item can read it.
+
+        Passes without the spine clear, which issued none at all: it pins the
+        clear's cost, so a clear that read every heading fails it."""
+        fresh = Book(title="Fresh")
+        fresh.instance.classifications.extend(
+            [Classification(scheme="ddc", number="004"), Classification(scheme="lcc", number="QA76")]
+        )
+        db.add(fresh)
+
+        assert self._spine_clears(db, db.flush) == 0
+
+    def test_headings_of_an_instance_made_earlier_in_the_transaction_issue_no_spine_clear(self, db):
+        """The MARC import's shape: the record's book is flushed for its id first.
+
+        Passes without the spine clear, which issued none at all: it pins the
+        clear's cost, so a clear that read every heading fails it."""
+        fresh = Book(title="Fresh")
+        db.add(fresh)
+        db.flush()
+        fresh.instance.classifications.append(Classification(scheme="ddc", number="004"))
+
+        assert self._spine_clears(db, db.flush) == 0
+
+    def test_a_stamp_on_an_item_of_a_fresh_instance_clears_under_a_later_heading(self, db):
+        fresh = Book(title="Fresh")
+        db.add(fresh)
+        db.flush()
+        fresh.spine_label_printed_at = self.PRINTED
+        db.flush()
+
+        fresh.instance.classifications.append(Classification(scheme="ddc", number="004"))
+        db.commit()
+
+        assert self._stamps(db, fresh) == [(None, None)]
+
+    def test_a_bulk_stamp_on_an_item_of_a_fresh_instance_clears_under_a_later_heading(self, db):
+        fresh = Book(title="Fresh")
+        db.add(fresh)
+        db.flush()
+        db.execute(update(Book).where(Book.id == fresh.id).values(spine_label_printed_at=self.PRINTED))
+
+        fresh.instance.classifications.append(Classification(scheme="ddc", number="004"))
+        db.commit()
+
+        assert self._stamps(db, fresh) == [(None, None)]
+
+    def test_an_instance_rolled_back_is_not_fresh_under_the_id_it_freed(self, db):
+        """SQLite gives a rolled back id to the next row, here one another
+        session stamps, which this session's flushes never see."""
+        db.add(Book(title="Gone"))
+        db.flush()
+        db.rollback()
+        with SessionLocal() as other:
+            stored = Book(title="Kept", spine_label_printed_at=self.PRINTED)
+            other.add(stored)
+            other.commit()
+            kept_id = stored.id
+        kept = db.get_one(Book, kept_id)
+
+        kept.instance.classifications.append(Classification(scheme="ddc", number="004"))
+        db.commit()
+
+        assert self._stamps(db, kept) == [(None, None)]
+
+    def test_headings_written_in_one_flush_clear_in_one_update(self, db, stamped):
+        stamped.instance.classifications.extend(
+            [Classification(scheme="lcc", number="QA76"), Classification(scheme="ddc", number="510")]
+        )
+        stamped.instance.classifications[0].number = "005"
+
+        assert self._spine_clears(db, db.commit) == 1
+        assert self._stamps(db, stamped) == [(None, self.PRINTED)]
+
+    def test_a_bulk_heading_update_by_primary_key_clears_only_the_rows_it_names(self, db, stamped):
+        """The ORM's bulk update by primary key carries no WHERE of its own."""
+        other = Book(title="Another Book", spine_label_printed_at=self.PRINTED)
+        other.instance.classifications.append(Classification(scheme="ddc", number="510"))
+        db.add(other)
+        db.commit()
+
+        db.execute(update(Classification), [{"id": stamped.instance.classifications[0].id, "number": "005"}])
+        db.commit()
+
+        assert self._stamps(db, stamped, other) == [(None, self.PRINTED), (self.PRINTED, None)]
+
+    def test_a_bulk_heading_write_bound_by_parameters_is_refused_before_it_runs(self, db, stamped):
+        heading = stamped.instance.classifications[0].id
+
+        with pytest.raises(RuntimeError, match="WHERE"):
+            db.execute(delete(Classification).where(Classification.id == bindparam("cid")), {"cid": heading})
+        db.rollback()
+
+        assert db.scalar(select(Classification.id).where(Classification.id == heading)) == heading
+
+    def test_a_bulk_heading_moved_by_an_expression_is_refused_before_it_runs(self, db, stamped):
+        held = stamped.instance_id
+
+        with pytest.raises(RuntimeError, match="as a number"):
+            db.execute(update(Classification).values(instance_id=Classification.instance_id + 0))
+        db.rollback()
+
+        assert self._stamps(db, stamped) == [(self.PRINTED, self.PRINTED)]
+        assert db.scalars(select(Classification.instance_id)).all() == [held]
+
+    def test_a_bulk_caption_update_keeps_the_spine(self, db, stamped):
+        """As the flush does: the spine prints the number, never the caption."""
+        db.execute(update(Classification).values(label="Informatik"))
+        db.commit()
+
+        assert self._stamps(db, stamped) == [(self.PRINTED, self.PRINTED)]
+
+    def test_a_bulk_repoint_in_ordered_values_is_refused(self, db, stamped):
+        other = Book(title="Another Book")
+        db.add(other)
+        db.commit()
+
+        with pytest.raises(RuntimeError, match=r"\.values\(\)"):
+            db.execute(
+                update(Book)
+                .where(Book.id == stamped.id)
+                .ordered_values((Book.instance_id, other.instance_id))
+            )
+
+
+class TestADigitalCopysBasisCarriesItsOwnQualifier:
+    """`ck_digital_copies_basis` on the migrated table, the one a restore meets."""
+
+    @pytest.fixture
+    def book_id(self, make_book, admin) -> int:
+        return make_book(admin["headers"], format="ebook")["id"]
+
+    def insert(self, db, book_id, **row):
+        db.execute(insert(models.DigitalCopy).values(book_id=book_id, store_path="a.epub", **row))
+        db.commit()
+
+    def test_a_copy_count_on_a_file_with_no_basis_is_refused(self, db, book_id):
+        """A CHECK passes on NULL: without `COALESCE` this row is admitted."""
+        with pytest.raises(IntegrityError):
+            self.insert(db, book_id, copies_held=3)
+
+    def test_a_basis_nobody_attested_is_refused(self, db, book_id):
+        with pytest.raises(IntegrityError):
+            self.insert(db, book_id, rights_basis="own_work")
+
+    def test_an_attested_licensed_file_is_stored(self, db, book_id):
+        self.insert(db, book_id, rights_basis="licensed", copies_held=1, attested_at=datetime(2026, 11, 29))
+
+    def test_an_lcp_link_on_a_file_with_no_basis_is_refused(self, db, book_id):
+        """A licence would be issued for a file nobody attested (owner, Q147)."""
+        with pytest.raises(IntegrityError):
+            self.insert(db, book_id, lcp_content_id="content-1")
+
+    def test_one_lcp_content_links_one_file(self, db, book_id, make_book, admin):
+        other = make_book(admin["headers"], format="ebook")["id"]
+        attested = {"rights_basis": "own_work", "attested_at": datetime(2026, 11, 30), "lcp_content_id": "c"}
+        self.insert(db, book_id, **attested)
+        with pytest.raises(IntegrityError):
+            self.insert(db, other, **attested)
+
+
+class TestChangingACopysOwnership:
+    """`Book.change_ownership`: a withdrawal's date and reason go with it."""
+
+    AT = datetime(2026, 12, 1, 9)
+
+    @staticmethod
+    def _held(db) -> Book:
+        book = Book(title="A copy", ownership=OwnershipStatus.OWNED)
+        db.add(book)
+        db.flush()
+        return book
+
+    @staticmethod
+    def _move(book: Book, to: OwnershipStatus, reason: WithdrawalReason | None, at: datetime) -> None:
+        """Stand in for `lending._move`, which writes the ownership, then follow it."""
+        was = book.ownership
+        book.ownership = to
+        book.change_ownership(to, reason, at, was=was)
+
+    def test_a_withdrawal_stamps_its_date_and_reason(self, db):
+        book = self._held(db)
+
+        self._move(book, OwnershipStatus.WITHDRAWN, WithdrawalReason.LOST, self.AT)
+
+        assert (book.ownership, book.withdrawn_at, book.withdrawal_reason) == (
+            OwnershipStatus.WITHDRAWN,
+            self.AT,
+            WithdrawalReason.LOST,
+        )
+
+    def test_a_withdrawal_undone_clears_its_date_and_reason(self, db):
+        book = self._held(db)
+        self._move(book, OwnershipStatus.WITHDRAWN, WithdrawalReason.LOST, self.AT)
+
+        self._move(book, OwnershipStatus.OWNED, None, self.AT)
+
+        assert (book.withdrawn_at, book.withdrawal_reason) == (None, None)
+
+    def test_a_copy_already_withdrawn_keeps_its_date_and_takes_a_new_reason(self, db):
+        book = self._held(db)
+        self._move(book, OwnershipStatus.WITHDRAWN, None, self.AT)
+
+        self._move(book, OwnershipStatus.WITHDRAWN, WithdrawalReason.WORN, datetime(2027, 1, 1))
+
+        assert (book.withdrawn_at, book.withdrawal_reason) == (self.AT, WithdrawalReason.WORN)
+
+    def test_a_copy_already_withdrawn_keeps_its_reason_when_none_is_given(self, db):
+        book = self._held(db)
+        self._move(book, OwnershipStatus.WITHDRAWN, WithdrawalReason.DUPLICATE, self.AT)
+
+        self._move(book, OwnershipStatus.WITHDRAWN, None, self.AT)
+
+        assert book.withdrawal_reason == WithdrawalReason.DUPLICATE

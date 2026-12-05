@@ -7,7 +7,7 @@ what is pinned here is the round trip a member gets and the boundary that made
 this a second field rather than a wider one.
 """
 
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 import settings_store
 from database import engine
@@ -15,6 +15,7 @@ from enums import SettingKey
 from models import Book, BookIdentifier
 from routers.public import PUBLIC_PREFIX
 from schemas import MAX_IDENTIFIERS_PER_BOOK
+from tests.helpers import a_private_copy_of
 
 ASIN = "B00J4YQKHY"
 VOLUME_ID = "zyTCAlFPjgYC"
@@ -29,7 +30,10 @@ def identifiers(book_id, db):
     """
     db.expire_all()
     return (
-        db.query(BookIdentifier).filter(BookIdentifier.book_id == book_id).order_by(BookIdentifier.id).all()
+        db.query(BookIdentifier)
+        .filter(BookIdentifier.instance_id.in_(select(Book.instance_id).where(Book.id == book_id)))
+        .order_by(BookIdentifier.id)
+        .all()
     )
 
 
@@ -153,7 +157,7 @@ class TestAddingABookWithIdentifiers:
 class TestAnIsbnLookupCannotBeGivenAnAsin:
     """The boundary this whole store exists to keep.
 
-    `books.isbn` is the importer's match key and the lookup key, and every path
+    `instances.isbn` is the importer's match key and the lookup key, and every path
     into it check digits its input. A row carrying an ASIN there matches nothing
     and corrupts the deduplication for the rows that do.
     """
@@ -196,7 +200,7 @@ class TestAnAsinRecognisesTheBook:
         assert again.status_code == 409
         assert again.json()["detail"]["book_id"] == first.json()["id"]
 
-    def test_two_books_carrying_it_outside_a_copy_group_answer_409_naming_neither(self, client, admin, db):
+    def test_two_books_carrying_it_outside_one_instance_answer_409_naming_neither(self, client, admin, db):
         """The pair an earlier defect left, two imports of one Kindle library.
         A client lands files on the Book a 409 names and offers a copy of it,
         so naming the lower id would pick between two Books. The second row is
@@ -204,7 +208,9 @@ class TestAnAsinRecognisesTheBook:
         body = {"title": "Docker", "identifiers": [{"scheme": "asin", "value": ASIN}]}
         client.post("/api/books", json=body, headers=admin["headers"])
         twin = client.post("/api/books", json={"title": "Docker"}, headers=admin["headers"])
-        db.add(BookIdentifier(book_id=twin.json()["id"], scheme="asin", value=ASIN))
+        db.add(
+            BookIdentifier(instance_id=db.get(Book, twin.json()["id"]).instance_id, scheme="asin", value=ASIN)
+        )
         db.commit()
 
         res = client.post("/api/books/scan", json=body, headers=admin["headers"])
@@ -298,7 +304,7 @@ class TestAMergeMovesThem:
     def test_an_exact_repeat_is_dropped_rather_than_flushed_twice(self, client, admin, db):
         """Two Books carrying one identifier are two imports of one library made
         before an add refused the second, or a private Book made public: without
-        the drop the flush trips `uq_book_identifiers_book_scheme_value` and the
+        the drop the flush trips `uq_book_identifiers_instance_scheme_value` and the
         merge 500s. The second row is written directly because an add now
         refuses it."""
         keeper = client.post(
@@ -310,7 +316,7 @@ class TestAMergeMovesThem:
             headers=admin["headers"],
         ).json()
         loser = client.post("/api/books", json={"title": "Docker"}, headers=admin["headers"]).json()
-        db.add(BookIdentifier(book_id=loser["id"], scheme="asin", value=ASIN))
+        db.add(BookIdentifier(instance_id=db.get(Book, loser["id"]).instance_id, scheme="asin", value=ASIN))
         db.commit()
 
         res = client.post(
@@ -752,3 +758,22 @@ class TestACalibreRecordIsRecognisedByItsUuid:
 
         assert again.status_code == 409
         assert again.json()["detail"]["book_id"] == record["id"]
+
+
+class TestRemovingOneFromAPrivateCopy:
+    """The identifier is the instance's, so a removal from a private copy reaches
+    every copy of the title (owner, Q207 and Q208)."""
+
+    def test_it_is_refused_while_a_public_copy_shares_the_title(self, client, member, db):
+        book = client.post(
+            "/api/books",
+            json={"title": "Docker", "identifiers": [{"scheme": "asin", "value": ASIN}]},
+            headers=member["headers"],
+        ).json()["id"]
+        copy = a_private_copy_of(client, member["headers"], db, book)
+        [row] = identifiers(book, db)
+
+        res = client.delete(f"/api/books/{copy}/identifiers/{row.id}", headers=member["headers"])
+
+        assert res.status_code == 409, res.text
+        assert [stored.id for stored in identifiers(book, db)] == [row.id]

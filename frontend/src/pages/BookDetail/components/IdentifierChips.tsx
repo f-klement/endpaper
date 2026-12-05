@@ -21,6 +21,7 @@ const SCHEME_LABEL: Record<BookIdentifierScheme, MessageKey> = {
   [BookIdentifierScheme.asin]: "identifier.asin",
   [BookIdentifierScheme.google_books]: "identifier.google_books",
   [BookIdentifierScheme.calibre_uuid]: "identifier.calibre_uuid",
+  [BookIdentifierScheme.doi]: "identifier.doi",
 };
 
 /**

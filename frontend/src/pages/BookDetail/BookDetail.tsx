@@ -1,15 +1,22 @@
 import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import {
+  Link,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
 
 import {
+  BookCondition,
   OwnershipStatus,
   ReadStatus,
   type BookOut,
   type UserOut,
 } from "../../api/generated/model";
 import { CollapsibleSection, ErrorState, Spinner } from "../../components";
-import { useGoodreadsLookup } from "../../app/hooks";
+import { useGoodreadsLookup, useLibraryMode } from "../../app/hooks";
 import { useTranslation } from "../../i18n";
+import { fileableCollections } from "../../lib/fileableCollections";
 import GoogleBooksHelp from "../components/GoogleBooksHelp";
 import BookHeader from "./components/BookHeader";
 import DiscussToggle from "./components/DiscussToggle";
@@ -18,7 +25,12 @@ import HighlightList from "./components/HighlightList";
 import ReadingPanel from "./components/ReadingPanel";
 import LoanBadge from "./components/LoanBadge";
 import AccessPanel from "./components/AccessPanel";
+import AccessionNumber from "./components/AccessionNumber";
 import LoanPanel from "./components/LoanPanel";
+import HoldQueuePanel from "./components/HoldQueuePanel";
+import type { PatronDoors } from "./components/PatronPicker";
+import LoanRequestPanel from "./components/LoanRequestPanel";
+import MaintenancePanel from "./components/MaintenancePanel";
 import NoteList from "./components/NoteList";
 import OwnershipPicker from "./components/OwnershipPicker";
 import KosyncDocuments from "./components/KosyncDocuments";
@@ -28,9 +40,13 @@ import CollectionPicker from "./components/CollectionPicker";
 import CopiesPanel from "./components/CopiesPanel";
 import CopyPanel from "./components/CopyPanel";
 import ClassificationPanel from "./components/ClassificationPanel";
+import HeadingField from "./components/HeadingField";
+import PendingHeadingsPanel from "./components/PendingHeadingsPanel";
 import CustomFieldsPanel from "./components/CustomFieldsPanel";
+import CoverImagesPanel from "./components/CoverImagesPanel";
 import DigitalReferencesPanel from "./components/DigitalReferencesPanel";
 import OnlineLinksPanel from "./components/OnlineLinksPanel";
+import OpenAccessPanel from "./components/OpenAccessPanel";
 import EnrichPicker from "./components/EnrichPicker";
 import ShelfPanel from "./components/ShelfPanel";
 import StatusPicker from "./components/StatusPicker";
@@ -44,23 +60,34 @@ import {
   useBookAccess,
   useBookActions,
   useBookCopies,
+  useBookCoverImages,
   useBookCustomFields,
   useBookEnrichment,
   useBookFiles,
   useBookHighlights,
   useBookKosync,
   useBookLoan,
+  useBookLoanRequests,
   useBookNotes,
+  useBookOpenAccess,
+  useLibraryLink,
+  useBookPendingHeadings,
+  useBookHeadingField,
   useBookProgress,
   useBookQuotes,
+  useBookQueue,
   useBookSections,
   type UseBookAccessResult,
   type UseBookActionsResult,
+  type UseBookPendingHeadingsResult,
+  type UseBookHeadingFieldResult,
   type UseBookCustomFieldsResult,
   type UseBookEnrichmentResult,
   type UseBookKosyncResult,
   type UseBookLoanResult,
+  type UseBookLoanRequestsResult,
   type UseBookProgressResult,
+  type UseBookQueueResult,
   type UseBookResult,
   type UseBookSectionsResult,
 } from "./hooks";
@@ -97,6 +124,9 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
   const goBack = useGoBack();
   const { t } = useTranslation();
   const bookId = Number(id);
+  // Opened by a maintenance scan: the copy's section opens, and a link leads
+  // back to the scan field for the next copy.
+  const maintaining = useSearchParams()[0].get("maintain") === "1";
 
   const {
     book,
@@ -104,6 +134,9 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
     users,
     locations,
     collections,
+    isReserved,
+    needsApproval,
+    isReadingRoom,
     isLoading,
     error,
     refetch,
@@ -113,18 +146,29 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
   const quotes = useBookQuotes(bookId);
   const highlights = useBookHighlights(bookId);
   const loan = useBookLoan(bookId);
+  const loanRequests = useBookLoanRequests(bookId, needsApproval);
   const access = useBookAccess(bookId, book?.format);
   const progress = useBookProgress(bookId);
   const kosync = useBookKosync(bookId);
   const enrichment = useBookEnrichment(bookId);
   const copies = useBookCopies(bookId);
   const files = useBookFiles(bookId);
+  const coverImages = useBookCoverImages(bookId);
   const customFields = useBookCustomFields(bookId);
+  const pendingHeadings = useBookPendingHeadings(bookId, currentUser.is_admin);
+  const headingField = useBookHeadingField(bookId);
   const showGoodreadsLink = useGoodreadsLookup();
+  const libraryLink = useLibraryLink(bookId);
+  const libraryMode = useLibraryMode();
+  const queue = useBookQueue(bookId, libraryMode);
   // Above the early returns, because hooks are. Null until the book lands, and
   // the page shows a spinner until then, so no section is ever drawn against a
   // default computed from a book that was not there.
-  const sections = useBookSections(bookId, book ? sectionDefaults(book) : null);
+  const sections = useBookSections(
+    bookId,
+    book ? sectionDefaults(book, maintaining) : null,
+    maintaining,
+  );
 
   if (isLoading) return <Spinner label={t("common.loading")} />;
 
@@ -147,6 +191,7 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
         isRefreshing={actions.isRefreshing}
         refreshError={actions.refreshError}
         showGoodreadsLink={showGoodreadsLink}
+        libraryLink={libraryLink}
         onBack={goBack}
         onUploadCover={actions.uploadCover}
         onRefreshMetadata={actions.refreshMetadata}
@@ -154,6 +199,23 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
       />
 
       <div className="px-4 py-5 space-y-4">
+        <LargeAccessionNumber book={book} libraryMode={libraryMode} />
+        {maintaining && (
+          <>
+            <Link to="/maintain" className="text-sm underline">
+              {t("maintain.backToScanning")}
+            </Link>
+            <MaintenancePanel
+              book={book}
+              isSaving={actions.isSavingDetails || actions.isSavingOwnership}
+              onMarkDamaged={() =>
+                actions.updateDetails({ condition: BookCondition.damaged })
+              }
+              onSetOwnership={actions.setOwnership}
+            />
+          </>
+        )}
+
         <PageError
           errors={[
             actions.error,
@@ -162,7 +224,9 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
             highlights.error,
             loan.error,
             access.error,
+            loanRequests.error,
             progress.error,
+            pendingHeadings.error,
           ]}
         />
 
@@ -188,11 +252,19 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
             book={book}
             tags={tags}
             locations={locations}
-            collections={collections}
+            collections={fileableCollections(
+              collections,
+              currentUser.is_admin,
+              book.collection_id,
+            )}
+            isReserved={isReserved}
+            needsApproval={needsApproval}
             actions={actions}
             customFields={customFields}
             sections={sections}
             canDeleteTags={currentUser.is_admin}
+            pendingHeadings={pendingHeadings}
+            headingField={headingField}
           />
 
           <CollapsibleSection
@@ -228,11 +300,31 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
               error={files.error}
               onForget={files.forget}
             />
+
+            {/* Here for the files' reason: an image of the back or the jacket
+                is evidence of which object this row is. */}
+            <CoverImagesPanel
+              title={book.title}
+              images={coverImages.images}
+              isUploading={coverImages.isUploading}
+              busy={coverImages.busy}
+              listError={coverImages.listError}
+              error={coverImages.error}
+              onUpload={coverImages.upload}
+              onRemove={coverImages.remove}
+              onShelve={coverImages.shelve}
+            />
           </CollapsibleSection>
 
           <LendingSection
             book={book}
             currentUserId={currentUser.id}
+            isAdmin={currentUser.is_admin}
+            isReserved={isReserved}
+            needsApproval={needsApproval}
+            isReadingRoom={isReadingRoom}
+            loanRequests={loanRequests}
+            queue={queue}
             users={users}
             access={access}
             loan={loan}
@@ -329,6 +421,31 @@ interface PrivacyControlProps {
  * Privacy is the owner's decision alone: making someone else's book private
  * would hide it from everyone.
  */
+/**
+ * The accession number drawn large, in library mode and on a copy the library
+ * owns: a withdrawn copy, or one not owned, is not pencilled. A copy with no ownership
+ * reads as owned, as the ownership picker below reads it. Its own component so
+ * that this branching stays out of `BookDetail`, which is at its complexity
+ * ceiling.
+ */
+function LargeAccessionNumber({
+  book,
+  libraryMode,
+}: {
+  book: BookOut;
+  libraryMode: boolean;
+}) {
+  const owned =
+    (book.ownership ?? OwnershipStatus.owned) === OwnershipStatus.owned;
+  if (!libraryMode || !owned) return null;
+  return (
+    <AccessionNumber
+      accession={book.accession}
+      existingNumber={book.existing_number}
+    />
+  );
+}
+
 function PrivacyControl({
   book,
   currentUserId,
@@ -432,11 +549,17 @@ interface FilingSectionProps {
   tags: UseBookResult["tags"];
   locations: UseBookResult["locations"];
   collections: UseBookResult["collections"];
+  isReserved: UseBookResult["isReserved"];
+  needsApproval: UseBookResult["needsApproval"];
   actions: UseBookActionsResult;
   customFields: UseBookCustomFieldsResult;
   sections: UseBookSectionsResult;
   /** Deleting a tag is admin only on the server; anybody else gets a 403. */
   canDeleteTags: boolean;
+  /** A harvest's suggestions, which only an admin is ever handed. */
+  pendingHeadings: UseBookPendingHeadingsResult;
+  /** Headings offered from a local vocabulary copy, in library mode. */
+  headingField: UseBookHeadingFieldResult;
 }
 
 /** Where the book sits in this library: its tags, shelf and collection. */
@@ -445,10 +568,14 @@ function FilingSection({
   tags,
   locations,
   collections,
+  isReserved,
+  needsApproval,
   actions,
   customFields,
   sections,
   canDeleteTags,
+  pendingHeadings,
+  headingField,
 }: FilingSectionProps) {
   const { t } = useTranslation();
 
@@ -489,6 +616,29 @@ function FilingSection({
           and a caption is that flattening them loses which is which. */}
       <ClassificationPanel classifications={book.classifications ?? []} />
 
+      {/* Under the headings it adds to, so a cataloguer sees what the book
+          carries before choosing another. */}
+      <HeadingField
+        vocabularies={headingField.vocabularies}
+        scheme={headingField.scheme}
+        onChooseScheme={headingField.chooseScheme}
+        typed={headingField.typed}
+        onType={headingField.type}
+        suggestions={headingField.suggestions}
+        onPick={headingField.pick}
+        isPicking={headingField.isPicking}
+        error={headingField.error}
+      />
+
+      {/* Straight under the headings it would add to, so an admin reads
+          what the book carries before what a harvest suggests. */}
+      <PendingHeadingsPanel
+        headings={pendingHeadings.headings}
+        isBusy={pendingHeadings.isBusy}
+        onConfirm={pendingHeadings.confirm}
+        onDiscard={pendingHeadings.discard}
+      />
+
       {/* Beside the classification: both are a catalogue's statements
           about the book, kept apart from the household's own. */}
       <OnlineLinksPanel
@@ -496,11 +646,17 @@ function FilingSection({
         onRemove={actions.removeOnlineLink}
       />
 
+      {/* Under the links it would add to. Only for a book with an ISBN or a
+          DOI, since a lookup for any other asks nobody. */}
+      <OpenAccess book={book} />
+
       {/* Under the shelf, because both answer "where does this one
           live": one physically, one in this library's own filing. */}
       <CollectionPicker
         book={book}
         collections={collections}
+        isReserved={isReserved}
+        needsApproval={needsApproval}
         isSaving={actions.isFiling}
         onChange={actions.setCollection}
         onCreate={actions.createCollection}
@@ -526,24 +682,54 @@ function FilingSection({
 interface LendingSectionProps {
   book: BookOut;
   currentUserId: number;
+  /**
+   * Answering a request is an admin's alone, and so is lending to a patron
+   * outside library mode: `LoanPanel` and `LoanRequestRow` say why.
+   */
+  isAdmin: boolean;
+  isReserved: UseBookResult["isReserved"];
+  needsApproval: UseBookResult["needsApproval"];
+  isReadingRoom: UseBookResult["isReadingRoom"];
   users: UserOut[];
   access: UseBookAccessResult;
   loan: UseBookLoanResult;
+  loanRequests: UseBookLoanRequestsResult;
+  /** The title's queue, empty outside library mode. */
+  queue: UseBookQueueResult;
   actions: UseBookActionsResult;
   sections: UseBookSectionsResult;
+}
+
+/**
+ * Which doors lend to a patron: an admin's register in any mode, a member's
+ * desk in library mode (Q231), and none for a household member.
+ */
+function patronDoorsFor(
+  isAdmin: boolean,
+  libraryMode: boolean,
+): PatronDoors | null {
+  if (isAdmin) return "register";
+  return libraryMode ? "desk" : null;
 }
 
 /** Who has the book, or who asked for the digital copy. */
 function LendingSection({
   book,
   currentUserId,
+  isAdmin,
+  isReserved,
+  needsApproval,
+  isReadingRoom,
   users,
   access,
   loan,
+  loanRequests,
+  queue,
   actions,
   sections,
 }: LendingSectionProps) {
   const { t } = useTranslation();
+  const libraryMode = useLibraryMode();
 
   return (
     <CollapsibleSection
@@ -564,15 +750,32 @@ function LendingSection({
           onDecide={access.decide}
         />
       ) : (
-        <LoanPanel
-          book={book}
-          members={users.filter((member) => member.id !== currentUserId)}
-          isBusy={loan.isBusy}
-          isSavingDetails={actions.isSavingDetails}
-          onSaveLending={actions.updateDetails}
-          onLend={loan.lend}
-          onMarkReturned={loan.markReturned}
-        />
+        <>
+          <HoldQueuePanel queue={queue} />
+          <LoanRequestPanel
+            requests={loanRequests.requests}
+            viewerId={currentUserId}
+            isAdmin={isAdmin}
+            busyIds={loanRequests.busyIds}
+            onApprove={loanRequests.approve}
+            onDecline={loanRequests.decline}
+            onCancel={loanRequests.cancel}
+          />
+          <LoanPanel
+            book={book}
+            members={users.filter((member) => member.id !== currentUserId)}
+            patronDoors={patronDoorsFor(isAdmin, libraryMode)}
+            isReserved={isReserved}
+            // An admin lends an approval copy outright; only a member asks.
+            asksApproval={needsApproval && !isAdmin}
+            isReadingRoom={isReadingRoom}
+            isBusy={loan.isBusy}
+            isSavingDetails={actions.isSavingDetails}
+            onSaveLending={actions.updateDetails}
+            onLend={loan.lend}
+            onMarkReturned={loan.markReturned}
+          />
+        </>
       )}
     </CollapsibleSection>
   );
@@ -678,5 +881,27 @@ function Enrichment({ enrichment }: { enrichment: UseBookEnrichmentResult }) {
         />
       )}
     </>
+  );
+}
+
+/**
+ * The open access offer, for a book with an ISBN or a DOI: a lookup for any
+ * other asks nobody, so it offers nothing to press. Its own component so the
+ * hook lives beside the one panel that reads it.
+ */
+function OpenAccess({ book }: { book: BookOut }) {
+  const openAccess = useBookOpenAccess(book.id);
+  const hasDoi = (book.identifiers ?? []).some((row) => row.scheme === "doi");
+  if (!book.isbn && !hasDoi) return null;
+
+  return (
+    <OpenAccessPanel
+      offer={openAccess.offer}
+      onAsk={openAccess.ask}
+      isAsking={openAccess.isAsking}
+      onAccept={openAccess.accept}
+      isAccepting={openAccess.isAccepting}
+      error={openAccess.error}
+    />
   );
 }

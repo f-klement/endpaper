@@ -76,8 +76,10 @@ class TestBookCreate:
         book = BookCreate(title="x", cover_url="http://books.google.com/c.jpg")
         assert book.cover_url == "https://books.google.com/c.jpg"
 
-    def test_an_uploaded_cover_path_is_accepted(self):
-        assert BookCreate(title="x", cover_url="/covers/1.jpg").cover_url == "/covers/1.jpg"
+    def test_a_held_cover_path_is_refused(self):
+        """It names another copy's file, which a merge would carry (Q225)."""
+        with pytest.raises(ValidationError):
+            BookCreate(title="x", cover_url="/covers/1.jpg")
 
     def test_a_script_url_is_rejected(self):
         """This is the one schema a member supplies a cover URL through, and

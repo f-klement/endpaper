@@ -16,7 +16,7 @@ import type { ThemeMode } from "./themeMode.ts";
  *
  * Every field is nullable and null means "has not chosen", which is what a
  * new account and every directory shadow account start as. The client then
- * follows the system for the mode, uses the house palette, and picks a
+ * follows the system for the mode, uses the default palette, and picks a
  * different wallpaper each visit.
  */
 export interface AppearanceOut {

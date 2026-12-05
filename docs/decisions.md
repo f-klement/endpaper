@@ -83,10 +83,11 @@ location index publishing a name and a count over every member's private books:
 **A guard whose limits are undocumented is read as a guarantee it never made**, and that one
 documented the opposite of its limit, which is worse than the hole.
 
-**Where the rule does not reach, named rather than left to be discovered.** Two functions read
-past a viewer and they are two rules, not one hatch: `whole_table_for_uniqueness()`, because
-the ISBN and copy group constraints are table wide, and `rereading_filtered_rows()`, which
-re-reads rows a caller already filtered. `notifications.py` is outside the guard because the
+**Where the rule does not reach, named rather than left to be discovered.** One function reads
+past a viewer: `rereading_filtered_rows()`, which re-reads rows a caller already filtered. The
+add door's ISBN rule used to need a second, `whole_table_for_uniqueness()`, because it was
+library wide; it is gone (owner, Q222), since the rule now reads nothing past the viewer.
+`notifications.py` is outside the guard because the
 overdue digest has no viewer and partitions on privacy rather than filtering by it, and
 `backup.py` is invisible to it because it queries a loop variable, reads every row so a restore
 cannot lose one, and is admin only.
@@ -218,9 +219,9 @@ figure and the palette it came from are both right.
 
 **The `unread` pill is under the floor and this change did not put it there.** As it actually
 draws, `paper-600` on `paper-200` at 70% over the `paper-0` card, it is under 4.5 on seven of
-the ten palettes and worst on solarized. **No ordering is written here, and that is the
-point**: composited in eight bits, which is what reaches the screen, six of the ten move at
-the second decimal against the same blend left in floating point, and none at the first. Any
+the fourteen palettes and worst on solarized. **No ordering is written here, and that is the
+point**: composited in eight bits, which is what reaches the screen, ten of the fourteen move at
+the second decimal against the same blend left in floating point, and cyanotype at the first. Any
 ordering to two decimals is a statement about an instrument rather than about the palettes.
 `tests/theme/palettes.test.ts::the status pill's ink, as it draws` composites and recomputes
 it. It is left alone deliberately: a status
@@ -488,7 +489,8 @@ Four consequences worth writing down.
 ### The cover bytes are files on the volume, not a column
 
 **Decided by the owner on 2026-08-22, after both sides were put to them twice.** Covers are
-files under `COVERS_DIR`, named `<book id>.<ext>`. A `books.cover_blob` column was built and
+files under `COVERS_DIR`, named `<instance id>.<ext>` since the cover moved to the instance, with a
+URL that names the copy (*The cover file is the instance's and its URL the copy's*, Q225). A `books.cover_blob` column was built and
 withdrawn, so the alternative is not hypothetical: it was measured on this schema.
 
 What decided it:
@@ -506,25 +508,27 @@ What decided it:
 
 What it costs, which is real and is handled rather than waved at:
 
-* **Orphan files.** A row delete does not delete a file. `_purge` hands `cover_store.remove` to
-  `database.on_commit`, so purging a book and emptying the trash both take the cover with them
-  once their commit lands, and a merge moves the
-  loser's file to the keeper when the keeper absorbed its `cover_url` and deletes it
-  otherwise. `_trash` deliberately does not: a trashed book can be restored, and restoring
-  one to a placeholder is a delete that half happened. All four paths have a test in
+* **Orphan files.** A row delete does not delete a file. The instance sweep, not the purge,
+  removes it: deleting an instance hands `cover_store.remove` to `database.on_commit`
+  (`models._its_cover_goes_with_it`), so purging the last copy and emptying the trash take the
+  cover once their commit lands, and purging one copy keeps the cover its sibling shows. A
+  merge writes the chosen cover under the keeper's instance before its commit, a write and not
+  a move, so a rollback undoes it; the losing instance's file goes with that instance. `_trash`
+  deliberately removes nothing: a trashed book can be restored, and restoring one to a
+  placeholder is a delete that half happened. The paths have tests in
   `tests/routers/test_books_covers.py::TestTheDirectoryDoesNotDriftFromTheDatabase`.
-  Getting this wrong is not only clutter: an id SQLite can still issue again (one freed before
-  revision 0850786d1753 and above every surviving id, or one above every survivor on a database
-  downgraded below it) would make a leftover file the next book's cover.
+  Getting this wrong is not only clutter: the instance and Book id spaces overlap, so a purge
+  removing `<book id>.<ext>` would delete another instance's cover of that number.
 * **The column and the directory can drift.** So nothing trusts `cover_url` to decide whether
-  a cover exists. `_store_cover` and the backfill ask the filesystem, via `covers.stored_ids`
-  (one directory read for the whole library, not a `stat` per book), and a `/covers/<id>.<ext>`
-  with no file behind it is treated as missing and re-fetched. That is also what makes the
-  backfill safe to press twice.
+  a cover exists. `_store_cover` asks the filesystem for its instance's file
+  (`cover_store.path_of`) and the backfill reads `cover_store.instance_ids` (one directory read
+  for the whole library, not a `stat` per book), and a held cover with no file behind it is
+  treated as missing and re-fetched. That is also what makes the backfill safe to press twice.
 
 `FORMAT_VERSION` stays at **1**: the backup envelope did not change, covers are the same
 files under `covers/` in the same zip, and bumping it would refuse every archive a library
-already holds for no reason.
+already holds for no reason. An archive taken before the cover moved restores through the
+revision's own `move_cover` (`backup._convert_a_pre_cover_archive`).
 
 ### The cover backfill is every member's own, not the admin's
 
@@ -901,7 +905,7 @@ may cut a number short for its own shelves (`005.13/3`); it is a printing instru
 the DNB stores the same heading as `005.133`. Measured against K10plus on 2026-08-23 over
 463 live `$a` values, 53 carry one (11.4%). Rejecting them would throw away an eighth of
 what that catalogue supplies; keeping them raw leaves two spellings of one heading that
-`uq_classifications_book_scheme_number` cannot collapse.
+`uq_classifications_instance_scheme_number` cannot collapse.
 
 ### The DDC projection is a suggestion, and "suggestion" means pre-selected
 
@@ -1189,7 +1193,7 @@ number, always exactly one, and 17 carry an LC call number, 11 of them one, five
 one three.
 
 **Only the first LC value is stored.** The repeats are one call number written several
-ways (`QB45.Z43 1998`, `QB45 .Z43 1998`, `QB45`), and `uq_classifications_book_scheme_number`
+ways (`QB45.Z43 1998`, `QB45 .Z43 1998`, `QB45`), and `uq_classifications_instance_scheme_number`
 cannot collapse them because they differ by a character. Storing all three would spend three
 of a book's eight rows saying one thing.
 
@@ -1490,6 +1494,37 @@ days, so a run that is missed sends nothing at all, ever, for those loans. State
 loan (`notified_at`) plus an interval is robust to a skipped tick, which matters here
 because the ticker lives in the web process and dies with a restart.
 
+**Server messages are written in the instance's default language, from a backend catalogue**
+(ticket 846, 2026-11-30). `mail_text.py` rather than the frontend's catalogues, because the
+image carries the frontend built and no mail string is shown in the browser; the frontend's
+rules (same keys, same placeholders, no dash, German addresses nobody) are kept by
+`tests/test_mail_text.py`. A member's or patron's own language is not used: the household
+mailbox has many readers and a patron has no language setting. A key German lacks is sent in
+English; a placeholder left unfilled raises rather than sends.
+
+**The library's texts meet one rule: the send's, not the house's** (ticket 920, owner Q281,
+Q282). `mail_text.refusal` refuses only what would break a send or reach past a format
+field: an unknown key, an unbalanced brace, a placeholder the shipped text lacks or one it
+takes left out, an attribute, index, conversion or spec, a blank text, a control character,
+a line or paragraph separator in a subject, and over 200 characters for a subject or 2,000
+otherwise. No dash rule, no German addressing rule and no link check: the words are the
+library's. The shipped catalogue keeps both house rules by test, and passes `refusal` by
+test. Every shipped placeholder is required, which is what keeps `{code}` and `{link}` in a
+security mail. `MESSAGES` and `SHARED` partition the catalogue's keys, refused at import, so
+a key added is editable by construction.
+
+**Every outgoing word comes from the catalogue, by type** (ticket 920, owner Q279). A send
+takes a `mail_text.Said`, which only `mail_text` builds, and a text's fields take `Said`, a
+record's `Datum`, a whitespace free `Link` or a number, so mypy refuses a word written in code
+on its way out. A source walker was tried first and reviewed open: its spellings (append,
+attribute, import, subscript, loop) do not close.
+`test_house_rules::TestEveryOutgoingWordComesFromTheCatalogue` holds the types' door, and
+`test_mail_text::_words_written_in_code_are_refused_by_mypy` pins the types, since under strict
+mode an unused ignore is an error. **Residue**: a value typed `Any`, such as a digest entry,
+reaches a send unchecked. Each patron message, the file loan mail included, ends with an
+optional closing paragraph, shipped blank and sent only when written, which may name
+`{library}` and is left out where the library has no name (owner Q280).
+
 ### The overdue digest excludes private books, on every channel
 
 None of the three has a member identity behind it, and each lands where everyone here
@@ -1740,6 +1775,12 @@ that base leaves a real request body out of the rule entirely. Neither was live
 when it was found, which is the point: the rule exists so the fifth instance of
 this class is caught by a test rather than by a reviewer.
 
+**The request body lint takes its scope from the running app**, each route's body fields and
+the models they reach through fields and bases, not from the source's names: an alias, `import
+... as`, a dotted name, a chained assignment and a string annotation are one class once FastAPI
+has resolved them. Whether a field is bounded is still read from its class statement, since
+`# unbounded ok:` is a comment.
+
 **The alias has to bring a parameter into scope, not just satisfy the check.**
 The first version of the parameter lint tested for the literal name `int`, so
 `book_id: RowId` was skipped before boundedness was ever asked about: the alias
@@ -1798,10 +1839,13 @@ so out loud rather than leaving it implicit: `GET /api/books?unfiled=true` is it
 parameter, and the library filter offers it as its own option, because "what have I not
 filed yet" is the question the feature creates.
 
-### A collection is never a privacy boundary, and its label is not per library
+### A collection is a privacy boundary only when marked restricted, and its label is not per library
 
 Any member may make one, rename it, and file any book they can write to into it. Filing a
-book changes **nothing** about who can see it.
+book changes **nothing** about who can see it, unless an admin has marked the collection
+restricted: `visible_to`, `in_trash_for` and `_public_criteria` read that mark as an arm beside
+`is_private`, and nothing else of the collection (*A restricted collection*, ticket 824 phase 2).
+What follows holds for open and reserved collections.
 
 This is the decision with the sharpest failure mode in the batch, which is why it is
 recorded rather than left obvious. `visible_to()` is already a scoping predicate, and a
@@ -1810,8 +1854,8 @@ gets weakened by accident: the moment a collection sometimes hides rows, somebod
 it as permission, and the first "private collection" feature request would arrive with half
 an implementation already in the tree.
 
-So the separation is kept mechanical rather than intended. `visible_to()` is not given a
-collection to consult. `Collection.created_by_user_id` is recorded for provenance and no
+So the separation is kept mechanical rather than intended. `visible_to()` is given no
+collection to consult beyond the restricted mark. `Collection.created_by_user_id` is recorded for provenance and no
 query reads it, which is what keeps the previous sentence true rather than merely meant.
 Every count served with a collection applies `visible_to`, and so does the row set. The
 count was recorded here as the one thing a label could disclose, and that was wrong: the
@@ -1884,25 +1928,25 @@ formats wants them apart.
 
 Two consequences worth having written down.
 
-`copy_count` still counts the whole group, across collections. It answers "how many do we
+`copy_count` still counts the whole instance, across collections. It answers "how many do we
 own", not "how many are on this screen", so a library filtered to Ebooks can show a book
 whose card reads 2. The alternative, scoping the count to the current filter, would make the
 same book report different numbers on different screens and would require `BookOut` to know
 what was being asked, which it deliberately does not.
 
-A **merge** does absorb it, unlike `copy_group`. `collection_id` is in
+A **merge** does absorb it. `collection_id` is in
 `book_columns.COPY_DETAIL`, so a merge fills it, for the same reason `location` is: merging two entries for one book, one of them filed,
 should leave the survivor on that shelf. It fills a gap and never overrides, so a keeper
-already in a collection stays where its owner put it. That is safe in a way absorbing
-`copy_group` is not, because a collection makes no claim about other rows.
+already in a collection stays where its owner put it. That is safe
+because a collection makes no claim about other rows.
 
-`/duplicates` ignores collections entirely. Two ungrouped rows naming the same book are
-still offered for merge even when they sit in different collections, because a collection is
-not a statement that a second row was deliberate: the `copy_group` token is, and it is the
-only thing that is. The unique ISBN index is table-wide for the same reason, and is
-**not** scoped per collection: making it per collection would let "add this book to Ebooks
-too" quietly create a second ungrouped row with the same ISBN, which is precisely the state
-the constraint exists to refuse.
+`/duplicates` ignores collections entirely. Two instances naming the same book are still
+offered for merge even when they sit in different collections, because a collection is not a
+statement that a second row was deliberate: being an item of one instance is, and only `POST
+/api/books/{id}/copies` makes one. The add door's ISBN rule is library wide for the same
+reason, and is **not** scoped per collection: scoping it would let "add this book to Ebooks
+too" quietly create a second instance with the same ISBN, which is precisely the state the
+rule exists to refuse (*The ISBN's rule is the add door, and a race past it is accepted*).
 
 ### A collection is not an import option, and not a grant scope
 
@@ -1957,25 +2001,34 @@ a re-scan still collides and still answers 409, which is the mistake that constr
 always been catching. Dropping it outright would have turned the commonest mistake in this
 app into a silent second row.
 
+**Superseded in mechanism by the instance split (revision e5d608a3183d).** A copy is now an
+item of one instance, the instance carries the ISBN, and no index refuses a second holder; the
+add door does, as *The ISBN's rule is the add door, and a race past it is accepted* says. The
+reasoning above about a count column and a copies table stands.
+
 ### Deliberate copies and accidental duplicates are told apart by a token
 
 They are otherwise indistinguishable, and getting it wrong in either direction is bad: a
 duplicate finder that offers two copies for merge invites somebody to destroy a book they
-own, and a scan flow that quietly adds a copy on a mis-scan is the bug the unique ISBN was
-put there to prevent.
+own, and a scan flow that quietly adds a copy on a mis-scan is the bug the ISBN rule is
+there to prevent.
 
 The token is written by exactly one endpoint, `POST /api/books/{id}/copies`, reached by
 pressing something that says "add another copy". Nothing infers it. In particular the CSV
 importer never mints one: an export listing a book twice is an artefact of the export, and a
 copy is a thing a person says they own, one press at a time.
 
-Three places read it. `uq_books_isbn_single_copy` skips grouped rows. `/duplicates` collapses
-each group to one row before matching, so a group can never be reported against itself.
-`book_columns.COPY_STANDING` holds it rather than a fillable cell, so a merge cannot absorb
-it: absorbing a loser's group would make the survivor a copy of the loser's siblings, which
-the survivor's owner never agreed to.
+The token retired at revision e5d608a3183d: a copy is an item of its book's instance, so the
+instance tells copies from duplicates, written only by `POST /api/books/{id}/copies`.
+`/duplicates` answers one row per instance, and a merge folds instances by the collapse rule
+(owner, Q211).
 
 ### The copy group is a shared label, not a self-referencing foreign key
+
+**Retired at revision e5d608a3183d**, with `copy_group` and `_normalise_copy_group`. The
+symmetry argument carried over: the instance is neither copy, so a purge needs no promotion
+rule, and the last item's purge sweeps the instance (`docs/data-model.md`, *Copies*, *No
+distinguished row*).
 
 "Is a copy of" is symmetric. Two paperbacks of one title are peers and neither is the
 original, so a `copy_of_id` would have invented a distinguished row. Every distinguished row
@@ -1987,15 +2040,11 @@ or the promotion is what raises. A shared label has no such row and therefore no
 It is deliberately not a foreign key either, so purging any member of a group leaves the
 rest exactly as they were rather than dangling.
 
-The one piece of housekeeping it does need is `_normalise_copy_group`: a group that shrinks
-to a single row has its token cleared, because the token is what suspends the unique index
-for that ISBN and a group of one should be exclusive again. It runs on a **purge**, never on
-a trash, and that is not a detail. A trashed copy can be restored, and clearing the token
-underneath it would leave two formerly grouped rows with the same ISBN and no token, which
-is precisely what the index refuses. The restore would fail on a button that has nothing to
-do with copies.
-
 ### The copy's cover file is copied, not shared
+
+**Retired at revision d2f18f1aa623**, with `covers.adopt` and `covers.duplicate`. The file is
+the instance's, so a copy shares it and writes none, and the last item's purge removes it with
+the instance (*The cover file is the instance's and its URL the copy's*).
 
 Covers are files named by book id, and `cover_store.remove` deletes by id. Two rows pointing at
 one file would mean purging either copy blanks the other's cover while leaving a `cover_url`
@@ -2005,10 +2054,12 @@ resolved from its ISBN like any other new row.
 
 ### `_create_book` frees every holder of the ISBN, not the first one
 
-That query returned one arbitrary row, which was correct while `books.isbn` was unique and
-stopped being correct the moment several rows could hold one ISBN. Both failures were
-measured through the API rather than reasoned about, and they differ by group size, which is
-why the smaller-looking fix was refused:
+Several items of one instance, or the split instances of an all private copy group (Q209),
+hold one ISBN. Freeing only the first holder lands the new Book beside the rest still holding
+it, which no index refuses (Q212). The query once returned one arbitrary row, which was
+correct while `books.isbn` was unique. The two failures below were measured through the API
+before revision e5d608a3183d, rather than reasoned about, and they differ by group size, which
+is why the smaller-looking fix was refused:
 
 | Set-up | Then scanning the ISBN | Why |
 |---|---|---|
@@ -2071,7 +2122,9 @@ day a sync helper gains an async caller; `await` already answers it statically).
 
 ### Duplicate detection matches on title and author, not ISBN
 
-An accidental exact repeat is already refused by `uq_books_isbn_single_copy`. The case left
+An accidental exact repeat is already refused at the add door, which answers 409 for an ISBN
+the library holds (*The ISBN's rule is the add door, and a race past it is accepted*); one
+that races past it is the pair this page offers. The case left
 to catch is a hardback and a paperback, which are the same book and two legitimately
 different ISBNs. Deliberate copies are collapsed out first: see *Deliberate copies and
 accidental duplicates* above.
@@ -2324,9 +2377,10 @@ says so rather than implying a round trip.
 `Z` under a plain comparison; collation for display order is a separate change.
 ### A route docstring is API documentation, not an internal comment
 
-FastAPI serves a handler's docstring as the operation description at `/docs`, `/redoc` and
-`/openapi.json`, and `orval` ships it as a doc comment in `frontend/src/api/generated/`. So
-a route docstring has an audience that cannot open the repository.
+FastAPI serves a handler's docstring as the operation description in `/openapi.json`, which
+any signed in member can read, and `orval` ships it as a doc comment in
+`frontend/src/api/generated/`. So a route docstring has an audience that cannot open the
+repository.
 
 Recorded because moving logic out of two handlers took their documentation with it.
 Measured on `openapi.json`: `POST /api/books/authors/merge` went from **1277 characters to
@@ -2390,7 +2444,7 @@ table answers "is this the same **person**". Neither reads nor writes `author_al
 
 Folding them in would have moved code without anything becoming deeper, which is the exact
 test the router split failed. If the duplicate scan ever earns its own module, the thing it
-would own is `_duplicate_key`, `_one_per_copy_group`, `_absorb_fields` and
+would own is `_duplicate_key`, `_one_per_instance`, `_absorb_fields` and
 `_repoint_relations`, and that is a different module from this one.
 
 ### The alias mapping is library wide; the shelf is what `visible_to` filters
@@ -2544,7 +2598,7 @@ but its owner, because the book is, and an invisible book is 404 rather than 403
 ### A quote belongs to a copy, not to a work
 
 Multiple copies shipped first, so a book row can be one of several joined by a
-`copy_group`, and a quote from "the paperback" is arguably a quote from the work. It hangs
+`copy_group` (items of one instance since revision e5d608a3183d), and a quote from "the paperback" is arguably a quote from the work. It hangs
 off the **book row** anyway, for one concrete reason: the page number is a fact about an
 edition. Page 214 of the paperback is not page 214 of the hardback, and a quote promoted to
 the work would carry a page number that is wrong for most of the rows it then appears
@@ -3083,9 +3137,9 @@ books the viewer may not see. That is the `list_tags` disclosure again by a
 different door.
 
 **The fourth pass reports every read of those tables and decides nothing.** Which
-statements are safe is a hand written allowlist of ten, each a source fragment and
+statements are safe is a hand written allowlist, each entry a source fragment and
 a reason, with a test asserting the fragment appears in the statement at the line
-it is matched to. Two of the ten are correct queries reported anyway, and a test
+it is matched to. Some entries are correct queries reported anyway, and a test
 keeps them reported so the cost is not quietly removed.
 
 **Deciding correctness was tried first and abandoned on evidence.** Five versions
@@ -3245,9 +3299,9 @@ accepted.** No session event reaches a killed process, so the new file stays bes
 one: `path_of` may then prefer the new format, and a copy or a merge takes the image whose row
 never committed. It never leaves a row naming a missing file. The window is one commit long.
 
-The fix is a design of its own: `covers.duplicate` and `merge_books`' adoption would read
+The fix is a design of its own: the merge's cover carry (`_carry_the_cover`) would read
 the extension off the source row's `cover_url` rather than off the disk, so a stray format
-is never chosen. That changes what a copy reads and is not worth one commit window today.
+is never chosen. That changes what a merge reads and is not worth one commit window today.
 
 ### A payload's per viewer half is a type, and it carries no defaults
 
@@ -3767,9 +3821,9 @@ holes reads as missing data rather than as data a book does not have.
 **The status is plain muted text, not the card's coloured pill.** One pill among
 covers is a marker; thirty stacked is a colour field with no signal. Measured as
 drawn, with the formula `tests/theme/palettes.test.ts` uses: `paper-600` on the
-card's `paper-0` is **5.03:1** at worst across the ten palettes (rosepine; 5.91 at
+card's `paper-0` is **5.03:1** at worst across the fourteen palettes (rosepine; 5.91 at
 best, on endpaper, where an earlier draft of this line said 5.30, which is nord's), and `paper-400` on `paper-900` in dark is
-**6.00:1** at worst, against the pill as drawn, which is under the floor on seven of the ten
+**6.00:1** at worst, against the pill as drawn, which is under the floor on seven of the fourteen
 palettes and is recomputed rather than quoted, for the reason recorded where that pill is. The replacement is
 better on contrast as well as quieter, and the word carries the same
 information.
@@ -3876,7 +3930,7 @@ Three consequences worth knowing before touching any of it.
   Solving at runtime means an eighth palette needs nothing here at all.
 - **The alpha ceiling had to move**, from 0.15 to 0.30. That number guarded "make it
   visible" from becoming a page that competes with a book cover, and it guarded it in the
-  wrong unit: seven of the ten palettes need more than 0.15 in dark to reach the weight
+  wrong unit: eleven of the fourteen palettes need more than 0.15 in dark to reach the weight
   Endpaper reaches at 0.13. The weight ceiling is `TARGETS` now, identical for every
   palette; the alpha ceiling is a guard against an ink so close to its own page that no
   reasonable alpha reaches it. The highest solve that ships is Solarized dark's bloom at
@@ -3900,7 +3954,7 @@ than off the source.
 **Tint contrast**: the tile's ink, blurred, as RMS contrast against its own mean. The floor is
 0.196, which is **not chosen**: it is what a field of parallel lines at exactly the 12px mark
 pitch measures through the same filter. At 4px, the grey wash, the same field measures 0.018;
-at 30px, 1.140. The ten shipped patterns run 0.354 to 1.696.
+at 30px, 1.140. The twenty shipped patterns run 0.354 (Nonpareil) to 1.696 (Pimpernel).
 
 **The floor is a measurement, not a formula**, so the blur that produced it is part of the
 definition: three passes of a width 7 box, a cascade with a standard deviation of 3.46px.
@@ -3985,6 +4039,28 @@ It is on Willow and Strawberry and nowhere else because the band forbids the res
 Pimpernel and Golden Lily are already inside it, so a plane there would mean taking the same
 ink out of the foliage to pay for it, which is a different pattern rather than a deeper one.
 
+### Other traditions are a third family, and Cracked Ice is checked at load
+
+Ticket 838 added Çintemani, Fleur de Lys, Cracked Ice and Sternblume.
+
+- **A third family, `ornament`** (owner, Q79), headed "Other traditions" in the picker, for a
+  repeat that is neither Morris nor a decorated paper. The headings are a `Record` over
+  `PatternFamily`, so a family added without a heading does not compile.
+- **Cracked Ice is its crack network written as data**, and `refuseLooseIce` checks three of
+  the design's five rules at module load: no end in mid air, no crack near horizontal, no
+  secondary crossing a primary. The size of the cells is measured, not checked: it needs the
+  faces of the net rather than its edges.
+- **`place` has no mirror.** The motifs that need one are drawn symmetric (`ARMS`, `FLEUR`).
+- **Cracked Ice is held to the empty run guard by id**, beside Fleur de Lys: it is the one
+  irregular net.
+- **The ink budget asserts the rasterised weight beside the analytic one, for every tile.**
+  Çintemani passed analytically and read 4.6% over rasterised. It costs nothing, since the
+  field is shared with the tint and peak tests. This narrows *The ink budget is measured
+  analytically*: the budget is still analytic, and a tile over it on either measure fails.
+- **Every rasterising test in `patterns.test.ts` carries the 30 s timeout**: the memoised
+  fields are paid for by whichever test reads them first, so the timeout follows the first
+  reader rather than a named test.
+
 ### A dark hover state is stated at every call site, and the rule has no exemptions
 
 Every ramp runs the other way in the dark, so `text-accent-700 hover:text-accent-800`
@@ -4018,16 +4094,16 @@ record, and folding the bug fixes into the theming release would have lost which
 
 ### `warn`, `ok` and `loan` stay raw Tailwind, for now, minus one repair
 
-They are amber, green and orange at 29 lines across 16 files, so nine of the ten palettes
+They are amber, green and orange at 29 lines across 16 files, so thirteen of the fourteen palettes
 ship a success message and an overdue badge in colours belonging to none of them. Tokenising
-them is three ramps times ten palettes times two modes, which is a phase of its own and
+them is three ramps times fourteen palettes times two modes, which is a phase of its own and
 not this one.
 
 **One repair landed anyway, because it was a live AA failure and needed no token.**
 `text-green-600` on the card measured **2.61 (Tokyo Night) to 3.22 (Endpaper)** for text
 that needs 4.5, and it is the success message on four screens. It is now `text-green-800`,
-measured **5.78 (Tokyo Night) to 7.13 (Endpaper)**, clearing on all ten. `green-700` was
-the obvious step and does not clear on five of the ten: 4.01 Tokyo Night, 4.12 Kanagawa,
+measured **5.78 (Tokyo Night) to 7.13 (Endpaper)**, clearing on all fourteen. `green-700` was
+the obvious step and does not clear on five of the fourteen: 4.01 Tokyo Night, 4.12 Kanagawa,
 4.29 Nord, 4.37 Catppuccin, 4.49 Gruvbox.
 
 That measurement is also the argument for the token job. A raw hue is a bet on seven
@@ -4106,7 +4182,7 @@ behind.
 three times the page's opacity is a lie about what is being chosen, and somebody picks
 khatam and finds nothing there. `background-size: contain` with four columns inside
 `max-w-6xl`, less the page's padding and the section's, is a 257px cell, against tiles that
-repeat at 240px to 300px, so nine of the ten are drawn at 86% to 107% of the size they have
+repeat at 240px to 300px, so nineteen of the twenty are drawn at 86% to 107% of the size they have
 on the page. Asanoha, at 420px, is the one that shrinks, to 61%.
 
 ### The front door does not shuffle
@@ -5447,7 +5523,8 @@ argued in its own words for exactly this reason.
 
 **Koha is GPL.** This project is not, so Koha is a source to read for behaviour
 and not a source to lift from. Its value was always the holds queue and
-notification model, which is the part deliberately scoped out.
+notification model. The holds queue is built (ticket 843, owner Q179 and Q198 to
+Q205); pickup notification stays ticket 845's.
 
 **Reusable, and used as such:** Jelu (MIT) for author pages and merging, BookLogr
 (Apache-2.0) for quotes beside notes. Where a design here departs from Jelu, the
@@ -5475,10 +5552,10 @@ deletes belong with the two book deletes, and the enrichment family has three ro
 which only `GET /{id}/enrich/candidates` fails to serialise its book. Counting families
 rather than routes is what produced the 19.
 
-So the numbers are recomputed by
-`tests/test_shelf.py::TestTheRoutesThisDocstringCounts` rather than restated, in the
-shape `test_the_number_in_the_docstring_is_the_number_it_costs` already uses for the
-statement counts. **Each bucket is asserted separately**, because a guard on the total
+So the numbers were recomputed by a test rather than restated. **Since the test pruning
+(2026-12-04) the docstring states no count at all**: a count in prose is deleted before it is
+guarded, and `tests/test_shelf.py::TestTheRoutesThatServeTheBookTheyRead` holds what the
+routes do. While the count stood, **each bucket was asserted separately**, because a guard on the total
 alone passes when one bucket moves and another moves back, which is precisely the
 difference between the two seats' splits. The first draft of the class asserted only
 the sum and passed the wrong split; that is recorded here because it was written by the
@@ -5845,10 +5922,12 @@ writer here can produce**, and these pass it: the identifier arrives free from a
 this app already has a reason to read.
 
 Being able to resolve one is a later question, and it runs the other way. `acervo.bn.gov.br`
-answers 403 to every agent tried and has no open Z39.50 port, and the rest wait on a Z39.50
-transport this app does not have. So an adapter is blocked on a transport rather than on
-this list, and the identifier stored today is what makes that adapter cheap on the day the
-transport lands.
+answers 403 to every agent tried and has no open Z39.50 port, and the rest were measured on
+2026-11-18 once the Z39.50 client existed: Portugal's authority file answers by number over
+plain HTTPS and is resolved; Spain's, Italy's and Argentina's do not take a stored number over
+any protocol this app speaks, and Chile's accepts no connection. So an adapter is blocked on
+the libraries rather than on this list, and the identifier stored today is what makes one
+cheap on the day a library serves it.
 
 `SUDOC` is deliberately still absent though every cluster carries it: it is a French union
 catalogue rather than one of the six national files that were asked for.
@@ -6157,21 +6236,55 @@ would have been permanent. A Renovate custom manager now raises the version from
 new hash, so the merge request is expected to be red at `sha256sum -c` until a person
 supplies it, and that failure is the design rather than a defect.
 
-### YAZ encrypts a TLS connection and does not authenticate it
+### YAZ checks a TLS target's certificate
 
 
 Up to 5.37.3 YAZ performed no certificate verification: `verify_peers`,
 `set_x509_system_trust`, `session_set_verify_cert`, `set_x509_trust_file` and
 `GNUTLS_CERT` appeared nowhere in `src/` or `client/`, checked on 5.35.1 and 5.37.3, and
 `src/tcpip.c` allocated certificate credentials without ever loading a trust store.
-5.38.0 added it as an opt in, checked with the same grep: `gnutls_certificate_verify_peers3`
-against the system trust, behind the ZOOM option `check_cert`, which defaults to 0. This
-application does not set it (the options it does set are `_options()` in
-`backend/z3950_yaz.py`), so the position is unchanged by the upgrade: an `ssl:`
-target is protected against a passive listener and not against anyone who can answer for
-the address. Recorded rather than acted on: no target this application reaches uses TLS.
-Turning `check_cert` on is an issue in the tracker, not done here, because the first
-`ssl:` target added would then need its certificate to verify.
+5.38.0 added it as an opt in: `gnutls_certificate_verify_peers3` against the system trust,
+behind the ZOOM option `check_cert`, which defaults to 0. Without it an `ssl:` target is
+protected against a passive listener and not against anyone who can answer for the address.
+
+**`_options()` in `backend/z3950_yaz.py` sets `check_cert` to 1 on every connection, and
+no target can turn it off**, because a setting a target can switch off is a default rather
+than a bound. It is on before any target uses TLS, so the first `ssl:` target added has
+to verify from its first lookup. None does yet, though four seeded rows reach Z39.50: a
+row's address is `z3950://host:port/database` in `_Z3950_ADDRESS`'s grammar in
+`backend/targets.py`, whose host admits no colon, so no row can spell `ssl:` and every
+live lookup is `tcp:`. The first `ssl:` target arrives with a change to that grammar.
+
+**An older YAZ would ignore the option without a word**, as ZOOM ignores any key it does
+not know, and connect unverified. `test_z3950_yaz.py` holds the Dockerfile's pinned
+version at 5.38.0 or later for that reason.
+
+Measured 2026-11-19 in a pod on the released image (YAZ 5.38.1, running as uid 1000),
+driving `CtypesBindings` with `_options()` as it stands:
+
+| Target | `check_cert` 1 | `check_cert` 0 |
+|---|---|---|
+| `ssl:` to a self signed certificate | `[10000] Connect failed` in 0.05 s | `[10007] Timeout` after the handshake |
+| `ssl:` to a public host by IP, so the name does not match | `[10000] Connect failed` | `[10007] Timeout` |
+| `ssl:` to a public host by name, valid certificate, not Z39.50 | `[10007] Timeout`: verified, then no Init answer | the same |
+| `tcp:` to a plain listener | `[10007] Timeout` | the same |
+| `lx2.loc.gov:210` | connected, and a search answered | the same |
+
+gnutls loaded 118 certificates from the system trust, `ca-certificates`. The base image
+carries it, and the runtime stage's `apk add` names it anyway, because a base without it
+would refuse every `ssl:` target in a way that looks like each being down. **YAZ does not log that count** and offers no hook to ask for it, so a check at
+startup would mean binding gnutls directly for one log line; the valid public certificate
+verifying is the same fact, shown end to end. With an empty store the check fails closed:
+every `ssl:` target is refused.
+
+**A refused certificate reaches a caller as an ordinary connect failure.** ZOOM reports
+`ZOOM_ERROR_CONNECT` with the address as its detail; the reason gnutls gave (`status=66`
+for an unknown signer, `16386` for a wrong name) goes only to YAZ's own log, which is off.
+So `classify` makes it `Unreachable`, the same as a closed port. To learn why a new `ssl:`
+target is down, set `YAZ_LOG=comstack` in the container's environment and restart it:
+YAZ reads that variable once when the library initialises, and writes `TLS certificate
+verification failed: status=... host=...` to standard error, which is the pod log. That
+level logs every connection, so it is for the diagnosis and comes off after.
 
 ### A suite pod must not outlive the run that made it
 
@@ -6428,10 +6541,12 @@ something open.
 
 Three placements are worth their sentence:
 
-* **`location` is withheld** although in library mode it is the shelf mark a
-  patron needs. The column is shared with household mode, where it holds
-  "bedroom", and the publish switch does not change what is in it. A shelf mark
-  for patrons wants its own field.
+* **`location` is withheld from `PublicBookOut`**, because the column is shared with household
+  mode, where it holds "bedroom", and the publish switch does not change what is in it. In
+  library mode the shelf mark reaches the internet through `LibraryBookOut` alone (owner, Q32,
+  ticket 828 phase 5): a subclass rather than a field, because every `from_attributes` builder
+  of `PublicBookOut` would otherwise read the column. A household's response omits the key
+  (`exclude_unset`), never sends it as null.
 * **`copy_count` is withheld** because it cannot be computed here: it counts the
   copies *the caller may see*, and there is no caller.
 * **A locally uploaded `cover_url` is dropped**, keeping only an https URL a
@@ -6917,6 +7032,47 @@ visible, and a palette drawing it fainter would have retired that justification 
 failing anything. `palettes.test.ts::the hairline the badge floor is anchored to stays
 visible` now holds it, in both modes, on every palette. Verified by putting Ayu's third
 surface back: exactly one test fails and it is that one.
+
+### House palettes are drawn from a material of the book
+
+Ticket 106 set that a palette here is a port of a published one, not an invention. Ticket 837
+narrows that, by the owner's answer of 2026-11-28 (Q81 to Q83): a **house palette** is
+allowed, and is one drawn from a historical material of the book (a binding leather, a
+bookcloth, a dye, a print process), with `attribution: null`, no member names, and the same
+contrast contract as every port, measured by the same tests. Morocco, Emerald Green, Mauveine
+and Cyanotype are the first four.
+
+- **Why a material.** Every port is an editor theme; the field the app is named for was empty
+  on the palette map, and a material gives a hue with a source a reader can look up, where an
+  invented palette has only taste behind it.
+- **Why the same contract.** Lightness belongs to the app, so a house palette is generated by
+  the same bisection as the missing rungs of a port: nothing published is kept, nothing is
+  corrected, and the tests judge it as they judge a port.
+- **Names translate; ports do not.** A house palette's name is a word, so it comes from the
+  i18n catalogue (German: Maroquin, Smaragdgrün, Mauvein, Cyanotypie); a port's is a title and
+  is printed as upstream writes it. The catalogue holds one or the other, never both, so the
+  English name has one home in `en.ts`.
+- **Order.** The house palettes sit straight after Endpaper in the picker, so the house's own
+  sit together.
+- **"The default palette" is Endpaper.** The four are "the house palettes"; Endpaper is one of
+  this project's own but is not counted among them, so the appearance docstrings and the API
+  call it the default palette.
+- **What the test holds.** `palettes.test.ts::credits every port and leaves only a house
+  palette uncredited`: an uncredited palette is Endpaper or carries a name key; a credited one
+  is MIT and carries none. A port that forgets its credit still fails.
+- **Where the four are generated.** By an internal tool, not published, whose check re-derives
+  the shipped blocks from its specification file.
+- **Refused candidates** (design round): rubric red and Turkey red, whose red accent reads as
+  `danger`; archive box blue grey, the most crowded region of the map; gamboge, which is olive
+  at `accent-700`.
+
+**The figures over every palette in the entries above were re-derived when the four
+arrived**, over the fourteen in `PALETTES`, with the formulas `tests/theme/palettes.test.ts`
+and `tests/theme/patterns.test.ts` measure by. Every bound held: each new palette lands
+inside the range already stated. One claim did not hold: quantising moves cyanotype's pill at the
+first decimal, and the entries now say so. The dark hover band below is the exception, a
+record of its own date. The contract those figures argued for is held by the tests over
+every palette.
 
 ### The channel record lives in two places, and they answer two questions
 
@@ -7496,6 +7652,50 @@ A design seat proposed a stored cut position driving `_SECONDARY_SOURCES` and it
 was refused on that measurement. Recorded because it is the obvious next
 proposal and the reason it does not work is not obvious.
 
+### An institution's order is an ask order too, and trust stays measured
+
+Ticket 32's second story asked an institution to order its sources "so that the catalogue we
+trust most fills a field first". That is the trust order, and the stored list is the ask order;
+the entry above gives the three measured reasons one list cannot drive both. The owner chose
+on 2026-11-19 to narrow the story to ask order rather than add a second list or let the ask
+order overturn `_MATCH_PRECEDENCE` and `_preferred_source`.
+
+**Why not a second list.** Scanning asks with nobody watching, so whatever decides a contested
+field decides it for every book scanned. The measured precedence is the better default there,
+and an order an admin sets once for compliance reasons is not evidence about which catalogue
+spells a title better. Where a cataloguer does want a say, per search narrowing (ticket 133)
+gives it at the moment the choice is made, which is the shape Koha's human in the loop takes.
+
+**Why not make the ask order the trust order.** It would move the field a household never
+touched: an institution that switches off Open Library and K10plus on compliance grounds would
+also change which catalogue's title wins, without being told.
+
+The settings page already says the order changes who is asked and not who is believed, so the
+screen needed no new line.
+
+### Which schemes a catalogue supplies is declared per reader
+
+The provider list warns before switching off the last supplier in force of a classification
+scheme. The supplier map is `sources.CLASSIFIES`, keyed on the reader, and a source's schemes
+follow from `targets.Target.reader`. The ticket named the DNB as the only supplier of GND and
+the Library of Congress as the only one of LCC; read off the decoders, neither holds: every row
+whose reader is `MARC_GND` can supply GND, and Open Library supplies LCC. So on the roster of
+2026-11-19, with every row in force, the warning fires for one row alone: the Library of
+Congress, the only supplier of LCSH. Switching off the DNB, the case the ticket named, warns of
+nothing, because every other `MARC_GND` row counts as a GND supplier whether or not its records
+carry GND headings. The owner accepted that on 2026-11-19. A seeded row changes it without
+touching this table.
+
+**A supplier is a row in force**, switched on and able to answer, which is what
+`sources.in_force` asks of a lookup. A row without its key is no supplier, and switching it off
+asks nothing.
+
+**A capability, not a measurement of any catalogue's records.** A reader that can produce a
+scheme counts as a supplier whether or not that library fills the field, so the warning errs
+towards silence. Measuring each catalogue's actual yield would need live sampling per source
+and would go stale; the declaration is held to the decoders by
+`tests/test_decoders.py::TestEveryReaderDeclaresTheSchemesItProduces`.
+
 ### The tier a source is asked in is a position, not a property of the source
 
 An earlier draft made "asked on every lookup" a per source constant, reading
@@ -7991,8 +8191,8 @@ in `MarcImport._create` and one arm of `TestAMatchedBookNeverGainsAnIsbn`, which
 tuple and would have to be changed deliberately.
 
 **The objection is the value, not the mechanism.** A cut ISBN is a different identifier:
-`_KEPT_WHOLE_ON_UPLOAD` already records that, `books.isbn` is unique across the whole table
-and is this importer's primary match key, so a truncation invents a key that can collide with
+`_KEPT_WHOLE_ON_UPLOAD` already records that, the ISBN is one Book across the whole
+library (the add door's rule) and is this importer's primary match key, so a truncation invents a key that can collide with
 a row no catalogue ever named. Measured: a 40 character value cuts to 20 characters that
 `isbn.parse` refuses. Closing it wants a bound that **drops** rather than cuts, which is its
 own ticket, and the reason recorded here is that one rather than an impossibility.
@@ -8052,19 +8252,20 @@ block and is what stops the step being deleted as unexplained. It lives there ra
 this entry because that module is stripped from the published tree, so it may name the pipeline
 file; a published document may not, which is how this paragraph first failed the gate.
 
-### `isbn` is never gap-filled onto a matched Book, and that is what stops a 500
+### `isbn` is never gap-filled onto a matched Book, which keeps one ISBN to one Book
 
 `importing._MARC_GAP_FIELDS` excludes it, and the exclusion was load bearing and
 unstated until the security seat's last round. A record whose ISBN belongs to a
 Book the member cannot see, but whose title and author match one they can, is
 **matched**: `recognition` asks the shelf on both keys before the whole table, so
 the identity key answers and the hidden ISBN is never reached. If the gap filler wrote
-`isbn`, it would put the invisible Book's ISBN onto the visible one and trip
-`books.isbn`'s unique index. That is the failure the hidden ISBN refusal exists to
-prevent, arriving by a door
-nothing guarded, and it is one transaction, so the transfer writes nothing and
-answers 500. The incoming ISBN is dropped instead, which is the cheaper loss,
-and `TestAMatchedBookNeverGainsAnIsbn` pins it.
+`isbn`, it would put the invisible Book's ISBN onto the visible one: an ISBN would
+reach a Book without the recognition the add door and the importers ask, and no index
+would notice. The gap filler never writes an ISBN onto a matched Book, which keeps one
+ISBN to one Book among the Books a member can see. Before revision e5d608a3183d the unique index
+tripped instead, in one transaction, so the transfer wrote nothing and answered 500. The
+incoming ISBN is dropped instead, which is the cheaper loss, and
+`TestAMatchedBookNeverGainsAnIsbn` pins it.
 
 **Worth keeping for the method rather than the fact.** Four statements of the
 mechanism were made and all four were wrong, two of them mine. The last one
@@ -8093,38 +8294,23 @@ statements of it, across three seats, each survived a round. It was settled by
 one `grep` of the session factory rather than a sixth traceback: **a measurement
 is only evidence about the configuration it was taken under.**
 
-The same shape is why `blocked` under-counts, which narrows the oracle below
-rather than widening it: a hit there means the ISBN is held **and** nothing on
-this shelf matches the record.
+### The MARC preview names no hidden holder, because the add no longer refuses one
 
-### The MARC preview publishes an ISBN existence oracle, and it is accepted
+`MarcPreviewOut` once carried `blocked`, the records whose ISBN belonged to a book the caller
+could not see. It was an ISBN existence oracle: a member account against another member's three
+private books, five records, answered `already_held: 0` and `blocked: 3`, exactly the three
+private ISBNs, and 20,000 records (3,860,064 bytes) answered 200 in 1.08 seconds with zero books
+written, so at three requests a minute 60,000 ISBN existence probes a minute, non destructive and
+invisible to the owner (security seat, 2026-08-30). The field was kept then, because no
+arithmetic hides it: `readable`, `already_held` and `blocked` were the three numbers the screen
+exists for.
 
-`MarcPreviewOut.blocked` counts the records whose ISBN belongs to a book the
-caller cannot see. The **fact** is not new: it has been readable off
-`ImportResultOut.skipped` since the CSV importer, and `importing.py` argues why
-the alternative is worse, namely letting the insert reach the unique index,
-raise, and write nothing for the whole file with a 500. What is new is the
-**price**. The import pays for each probe by writing a Book for every ISBN that
-does not collide; a preview writes nothing.
-
-Measured by the security seat, 2026-08-30: a member account against another
-member's three private books, five records, `already_held: 0` and `blocked: 3`,
-exactly the three private ISBNs; 20,000 records, 3,860,064 bytes, answered 200
-in 1.08 seconds with zero books written. At three requests a minute that is
-60,000 ISBN existence probes a minute, non-destructive and invisible to the
-owner.
-
-**Kept, because no arithmetic hides it.** `readable`, `already_held` and
-`blocked` are the three numbers the screen exists for, and publishing any two
-publishes the third. Removing the field removes the answer to "will this double
-my catalogue", which is the accident the whole feature is shaped around, and
-puts back the overstatement that a preview promised records the import then
-refused.
-
-What it discloses is that **some** book in this house carries an ISBN. Never
-whose, never its title, never anything about the book, and never a 403 that
-would confirm an id. The seat that found it recommended keeping the field and
-recording the decision, which is what this is.
+**Closed by the owner's Q222 (2026-11-25, against the recommendation).** An ISBN held only by
+Books the member cannot see no longer refuses anything, so the field and the oracle are gone:
+`blocked` is removed from the MARC and harvest previews and from the importers' results, and
+`already_held` counts only Books the member can see. What the screen reports is what the import
+will do. The ISBN existence bit is no longer on any channel (*One ISBN is one Book among the
+Books a member can see*, in the instance split section).
 
 ---
 
@@ -9555,7 +9741,7 @@ about a book in its own group rather than one English ISBN for all of them.
 `str.isdigit()` is true for every Unicode digit, and the two halves of that fail in
 opposite directions: `int()` **raises** on a superscript two and **accepts** an
 Arabic-Indic zero. So the same predicate produced a 500 on `GET /api/books/lookup` and a
-silently stored non ASCII ISBN on `POST /api/books` that `uq_books_isbn_single_copy` could
+silently stored non ASCII ISBN on `POST /api/books` that `uq_books_isbn_single_copy`, the ISBN index of the time, could
 not match. `dependencies.row_ids` had the crashing shape on a query string.
 
 **The helper was the obvious fix and is the weaker one.** An `is_ascii_digits()` that four
@@ -9861,117 +10047,25 @@ own reason.
 **The lookup fold is two records, not nine.** `Record.merged_with` unions subjects on the
 lookup path only; every path constructing a `BookMatch` folds with `filled_from`, which takes
 the leading catalogue's list whole.
-### The roster count is guarded by a census with a verdict, not by a scan and not by a list
 
-The size of the catalogue roster is spelled in prose at dozens of sites, and adding one
-source made twenty two statements stale, found in three passes, every pass believing it was
-the last.
+### A count of catalogue sources is not written in prose (Q272)
 
-**"The roster count" is not one number.** Six named cardinalities over three values, all
-computed from `sources.py`: the whole roster and `DEFAULT_ORDER` at 10, `SEARCH_SOURCES` at 8,
-`LOOKUP_SOURCES` at 8, the free lookup sources at 7, lookup-or-search at 10. So "eight sources"
-is a correct lookup count, a correct search count, or a stale count of something else,
-and nothing in the sentence's shape separates them. **The classification is semantic, so a
-person makes it once and a machine notices when it needs making again.**
+The size of the roster, or of any set in `sources.py`, is not written beside a roster noun in
+the docs, a docstring or a comment: the sentence names the set instead ("the catalogue
+sources", "the search sources", `sources.SEARCH_SOURCES`). Adding one source once made twenty
+two statements stale. A census test with a verdict per sentence held them in step and cost
+about three thousand lines; the owner removed it (Q272) and the numbers with it. A test that
+needs a count computes it from `sources.py` at its own site. A figure measured over a dated,
+committed sample stays, because it is a record rather than a count of the roster. The rate
+limit table's sentence in the security document counts no counters either; its test still
+holds one row per counter.
 
-**The shape: a census, and a verdict for everything it finds, enforced both ways**, in
-`backend/tests/test_roster_counts.py`. The census matches a number, at most two words and a
-roster noun, and admits a candidate only if its **value** is one of the live cardinalities, so
-the bound is derived and widens on its own. Every candidate carries a verdict in `CLAIMS`,
-keyed on the file plus the phrase **with the number elided**, so the table holds no counts and
-correcting a stale sentence needs no edit to it. An unclassified candidate fails, a verdict
-matching nothing fails, and a `KnownStale` that has been corrected fails.
+### ADR 0008's depth table is printed on demand, not committed (Q273)
 
-**Rejected: a blanket scan.** Most occurrences count something that is not the roster, so an
-unclassified scan fails on its first run at that scale and is switched off within the day.
-
-**This register is inside its own subject**, and two prunings are what prove the arrangement
-works. On 2026-09-05 entries were rewritten, the sentences several verdicts were written for
-went with them, and the guard failed rather than going quiet. On 2026-09-16 the live claim
-here went the same way: the OPDS entry's statement of how much of the title search fan out
-refuses an electronic record carried four counts of the seeded roster, the roster gained a
-fifth MARC source, and the sentence was rewritten to name which two sources apply no rule
-rather than to count anything. Its verdict went with it, and this guard is how that was
-noticed rather than left.
-
-The census raises 3 candidates in it. **0** are live claims the guard now checks against
-`sources.py`; **3** are not the roster, being one of this entry's own worked examples, a
-sentence about what a shared pattern would have changed, and a survey of national libraries
-in the Z39.50 transport entry.
-All three figures are recomputed from the verdict table rather than reread.
-
-**Rejected: an enumeration of sites.** A list of regexes goes stale exactly like the numbers
-and does it silently: the site nobody adds is the site nobody checks. `CLAIMS` is not that
-list, because it does not decide **where the guard looks**. The census does, over the whole
-tree, and fails on anything `CLAIMS` has not judged. The difference is the direction of the
-failure.
-
-**A date is not the exemption rule, and that was measured rather than assumed.** The obvious
-rule is that a count naming a date is history and may disagree; measured over the census, the
-occurrences carrying a date held both correct exemptions and a stale claim. What separates
-them is tense and subject, not the date. **The exemption for a historical count is therefore a
-verdict whose subject names what was counted**, not a pattern match on a year.
-
-**Both spellings, in `backend/` and in `docs/`.** Every stale site in the original incident was
-spelled rather than digits.
-
-Every figure this guard quotes lives in its own module docstring and is deliberately not
-copied here: a count in this register is a count nobody recounts, and this file is itself in
-the census.
-
-**`CHANGELOG.md` is out of scope.** Every entry in it is dated by construction, so a count
-there is history by definition.
-
-#### The hole a reviewer should know about
-
-**A verdict changed from `Counts` to `NotTheRoster` silences a real failure**, and no rule
-catches it, because the guard cannot know what a sentence means. That is the cost of the
-semantic classification and it is accepted rather than hidden: review a verdict change the way
-you would review a deleted assertion.
-## A stale count outside the census grammar is fixed by rewriting the sentence, not by widening the census
-
-`backend/tests/test_roster_counts.py` finds a number written beside a roster noun and
-demands a verdict for every one it finds. Three counts sat outside that grammar and were
-stale: a route docstring with the noun elided, "searches all seven", and two comments
-counting "entries" of a row rather than sources.
-
-The obvious two options were both refused. **Widening the grammar** costs more than it
-buys, measured: matching a bare number after "all" at a live cardinality, and "the other
-N", between them find several dozen occurrences the census does not already see, almost
-all of them palettes, routes, call sites and authority schemes that would each need
-classifying forever. Both counts are snapshots and live in the guard's docstring, for the
-reason the entry below gives. **Leaving them unguarded and saying so** is what the previous wave
-already did, and it is what let all three go stale.
-
-So the sentences were brought into the grammar instead: each now names the set it counts,
-the census sees it, and a `Counts` verdict compares it with `sources.py` on every run. The
-cost is that it constrains how those sentences may be written, and a claim whose subject is
-a position or a sub count cannot be rewritten as a size without lying, so this does not
-generalise to every blind spot.
-
-**What makes it more than a prose fix is the census's other direction.**
-`test_every_verdict_still_has_a_claim_to_judge` names a verdict that judges nothing, so
-rewording a sentence back out of the grammar fails a test rather than going quiet. That
-rule was already there and is now driven by a test of its own rather than only observed
-against the live tree.
-
----
-
-## Four figures in the roster census are snapshots rather than recomputed, deliberately
-
-The census size, the size it would reach under a widened bound, and the two figures beside
-them counting what the refused widenings would newly have to classify, are snapshots. A
-test asserting one would count sentences across the whole tree, so it would go red on an
-edit to any unrelated paragraph, which teaches a reader to change a number until the
-failure stops. What is stated instead is the multiple, which moves least: roughly four
-times as many occurrences.
-
-**The current values are in the guard's own module docstring and are deliberately not
-copied here.** They have now drifted three times: written as 57 and 228, found at 64 and
-238, and again once this register itself came into the census. Every drift was
-found by somebody recounting rather than by anything failing, which is what a snapshot
-costs and why the docstring now carries the instrument beside each figure. A second copy
-in this register is a copy nobody recounts, and this entry was one for a day.
+The committed table of lines and surface per module went red on any edit to a measured
+module, which is a test restating the code. **The owner removed it (Q273)**: the depth tool
+prints the table over its own module list when asked, and the test keeps only the rank rules,
+so a deep module that turns shallow still fails.
 
 ---
 
@@ -11001,6 +11095,9 @@ The same reasoning gives it the catalogue's rate limit counter rather than one o
 size: there is one published catalogue, and a harvester and a browser reading the same
 records should not have two budgets between them.
 
+The SRU server also has a switch of its own, read after this gate: see *The SRU server has a
+switch of its own*.
+
 ## The column boundary for a MARC record is `marc.py`'s field mapping, and it is now pinned
 
 `Shelf.seen_by_the_public` filters rows and `schemas/public.py` is the column boundary for
@@ -11063,6 +11160,8 @@ obvious derivation fails: "the column has no length limit" gets `dc.description`
 `dc.subject` wrong, since its column is `String(100)` and its cost is a correlated `EXISTS`
 over a join. The two classes are declared per row with no default, so a thirteenth index
 cannot be added without somebody deciding what it costs.
+`dc.subject` adds a charge per tag per book on top of its class: see *`dc.subject` is
+charged by the public shelf's tags per book*.
 
 **The parse bounds stay.** They bound structure, which is memory and stack; the budget
 bounds work, which is CPU. Neither is the other, and the budget is applied on top, so it is
@@ -11093,7 +11192,9 @@ the first pass.** A heading carries a declared kind, which moves `$2` from `gnd`
 **partial** on `copy_group IS NULL`, so a page of rows declared copies of one title holds fifty
 identical ISBNs at the declared maximum with no serial. Measured, the two are 3,600 bytes a page,
 and without them a published document stated a figure as the widest a write can produce when it
-was not. The shipped arm asserted a quarter of a mebibyte against a fixture measuring 159,035, so
+was not. Measured while the partial index existed. Since revision e5d608a3183d no index
+constrains the ISBN at all, so fifty identical ISBNs on a page stay as legal as they were, and
+the figure stands. The shipped arm asserted a quarter of a mebibyte against a fixture measuring 159,035, so
 `MAX_RECORDS` could rise from 50 to 82 with it green, and the class of change it could not see at
 all was a widened column bound, because its fixture carried a literal.
 
@@ -11138,8 +11239,8 @@ of that one caller and is no longer offered to anybody else.
 the first draft's.** The SRU arm answers from a query, so its fifty books are rows. Exactly one
 column forces a serial and the uniqueness that forces it is total: `(book_id, scheme, number)` on
 a classification. 32 bytes a record at the widest fill, so the figure understates by about 1,600
-bytes a page. `books.isbn` forces none, because its uniqueness is partial and a page of declared
-copies is outside the predicate.
+bytes a page. The ISBN forces none: `instances.isbn` is not unique (*The ISBN's rule is the add door, and a
+race past it is accepted*).
 
 **And the unstored page carries a passenger that slack was hiding.** The export fixture never
 saves its books, so `book.id` is `None` and `001` carries the four characters `None` in every
@@ -11355,14 +11456,19 @@ it, and `isbn`, which the paragraph below is about. The rule was written as
 "except the title", which returns the same nine names today and refuses only
 one of the two.
 
-**`isbn` is in neither tuple, and that is what stops a 500 rather than an
+**`isbn` is in neither tuple, and that is what keeps one ISBN to one Book rather than an
 economy.** It is written once, on the create path, and never filled in on a
 matched Book. Adding it here would reach this shape: a record whose ISBN
 belongs to a Book this Member cannot see, whose title and author match one
 they can. `recognition` asks the shelf on both keys before the whole table, so the
 identity key answers and the hidden ISBN is never reached, and the gap filler would
 then write the invisible Book's
-ISBN onto the visible one, tripping `books.isbn`'s unique index.
+ISBN onto the visible one's instance: an ISBN would reach a Book without the recognition
+the add door and the importers ask, and no index would notice. Never writing an ISBN onto a
+matched Book is what keeps one ISBN to one Book among the Books a member can see.
+
+The paragraphs below measured the collision while `books.isbn` was unique, before revision
+e5d608a3183d; they stay as the record of how a session's autoflush hides it.
 
 **The assignment is silent, and no lazy load can surface it**, which is the
 first thing to know because it is the first thing a reader guesses. This
@@ -11397,8 +11503,7 @@ at **its** insert, and with nothing after the collision it waits for the
 commit.
 
 The conclusion never depended on which: it is one transaction, so the whole
-transfer writes nothing and answers 500, which is the exact failure
-the hidden ISBN refusal exists to prevent by another route. The incoming ISBN is
+transfer writes nothing and answers 500. The incoming ISBN is
 dropped instead, silently, and that is the cheaper loss.
 
 **Written down anyway, because five statements of this mechanism were made
@@ -11469,10 +11574,14 @@ now.** A scheme has to be a value some writer can produce, which was the rule
 the old sentence was reaching for and which these pass: the identifier
 arrives free from a VIAF cluster this app already has a reason to read.
 Being able to *resolve* one is a separate and later question, and it is what
-makes the argument run the other way: Brazil and Argentina answer 403 to
-every agent tried and have no open Z39.50 port, so an adapter for them is
-blocked on a transport rather than on this list, and the identifier stored
-today is what makes that adapter cheap on the day the transport lands.
+makes the argument run the other way: Brazil answers 403 to every agent
+tried and has no open Z39.50 port. Argentina does have one:
+`200.123.191.9:9991/BNA10` serves its MARC21 authority file with the login
+the app already ships for the catalogue row, but no index there takes the
+stored number, only a name (measured 2026-11-18). So an adapter for either
+is blocked on something other than this list, and the identifier stored
+today is what makes that adapter cheap on the day the library serves the
+number.
 
 So the closed set is still closed for the same reason: a member has to be
 something a writer here produces. What changed is that six more things are.
@@ -12392,8 +12501,8 @@ be recovered from a bare `700`.
 
 ## The heading count was already derived, and the sentence around it was wrong
 
-The derivation test the heading count ticket asks for shipped earlier the same day, as
-`tests/test_classifications.py::TestHowManyCataloguescanFeedOneBooksHeadings`. What was
+The derivation test the heading count ticket asks for shipped earlier the same day, in
+`tests/test_classifications.py`; the test pruning deleted it with the count (Q272). What was
 still stated rather than derived was the sentence's other half: "every source that builds a
 `Heading` at all" is false, because `marc._record` builds them out of an uploaded file and
 `routers/imports` hands them to `bounded_headings` directly. Corrected to catalogues in both
@@ -12471,22 +12580,24 @@ held one bespoke source whose secret is a settings row.
 
 **The mapping is resolved for the SRU targets and no others**, because the SRU door is what
 passes a credential to `fetch`. A bespoke target's secret is an argument to its own adapter,
-so a login resolved for one would be dropped without a word. That residual cannot be refused
-in `metadata.resolve`, which is where a row naming an unservable capability is turned away at
-boot: which store a source's secret lives in is `settings_store._SECRET_IS_A_SETTINGS_ROW`,
-and the capability that would make it refusable is not built yet. Until then
-`tests/test_credentials.py::TestASealedLoginNeedsATransportThatCarriesIt` is the tripwire.
+so a login resolved for one would be dropped without a word. `metadata.resolve` refuses that
+residual at boot, where a row naming an unservable capability is turned away: which store a
+source's secret lives in is `targets.Target.credential_kind`, and a row whose credential is a
+login going out of a door that carries none is refused.
+`tests/test_credentials.py::TestASealedLoginNeedsATransportThatCarriesIt` asks the same of
+the roster.
 
-**Which transport carries a login has one spelling, `metadata.carries_a_credential`, and the
-router and the tripwire both ask it.** Written at both sites instead, the day a transport
-starts carrying one turns the tripwire red and the cheap edit is to the test's own copy,
-which greens the suite while the router still skips the row and the request still goes out
-unauthenticated. The predicate is measured against the wire rather than compared with a
+**Which transport carries a login has one spelling, `metadata.carries_a_credential`, a
+column of `metadata._DOORS`.** `metadata.resolve` reads that column for the refusal above,
+and the tripwire and `TestWhichDoorCarriesALogin` ask the predicate; no production code calls
+it. A copy of the rule written into the tripwire instead would be the edit a red tripwire asks
+for, and would green while the door still dropped the login. The predicate is measured against
+the wire rather than compared with a
 second reading of the transport field: `TestWhichDoorCarriesALogin` drives every seeded row
 that answers a lookup through `_lookup_one` holding a login for that row's own origin, and
-asserts the answer matches whether an `Authorization` header left the process. `_lookup_one`
-still spells the transport test at its own branch, deliberately, because calling the
-predicate there would make that test compare the rule with itself.
+asserts the answer matches whether an `Authorization` header left the process. The column is
+a declaration and each door's own `lookup` is the behaviour, so that test compares the two
+rather than the rule with itself.
 
 **The call sites are guarded structurally rather than by one behavioural test each.** Measured
 by mutation: dropping the credential inside `metadata._sru_search` was caught only in
@@ -12686,6 +12797,25 @@ decrypt every credential stored on the instance. That is a property of holding t
 a defect to be fixed by a switch, and a deployment whose tenants cannot accept it should not
 offer the feature.
 
+## A catalogue login is stored only for a source whose credential is a login
+
+Owner's decision, 2026-11-22. `PUT /api/settings/catalogue-sources/{source}/credential`
+answers 409 for a source whose `targets.Target.credential_kind` is not LOGIN, naming that it
+takes none, and the settings screen offers only the sources that take one.
+
+**It reverses the rule the route's docstring stated**: any roster source, because a library
+may hold an account at a catalogue that also answers anonymously. Nothing ever sent such a
+login. `settings_store.catalogue_logins` resolves one for `sources.NEEDS_A_LOGIN` and no other
+source, so a login stored for a free catalogue, or for Google Books, whose credential is this
+deployment's key, was sealed, shown on the screen as held, and read by nothing. Accepting it
+promised an effect the code did not have.
+
+**The delete is unchanged.** A row stored before the refusal, or carried in by an archive, is
+still removable, for the reason `catalogue_credentials` carries no foreign key.
+
+The 409 is undeclared in the schema, like every other 409: `refusals.DECLARED` holds 401, 403
+and 404 only.
+
 ## The importer gets a reader per service, rather than a pre-pass in front of one path
 
 Owner's decision, 2026-09-06. Three export shapes cannot be expressed as candidate header
@@ -12792,6 +12922,11 @@ mechanism: the reset has no mailbox to send to at all, so the admin reads the co
 bcrypt rather than a digest, because a code short enough to say aloud needs a slow hash, and
 it is found by the username beside it rather than by an indexed token.
 
+**This rule is for members' mails.** A patron's invite is a mailed link, because the address it is
+built from is one an admin typed rather than a header (*The library web address is typed by an
+admin*), and its code is found without a username, so it is stored as a keyed digest rather than
+bcrypt (*A patron's invite code is stored as a keyed digest*).
+
 ## Confirmation is stamped when an account is made, not evaluated against the current policy
 
 Turning the switch on gates accounts created after it and never strands a member already in
@@ -12877,20 +13012,20 @@ That is the route sweep's job, and the two meet at the routes and diverge off th
 rather than closed, because closing it would mean a rule that tries to recognise a correct
 payload, which is the cleverness the shelf rule already refused five times.
 
-## One instance issues a loan, and today that is two checkable claims
+## One deployment issues a loan, and today that is two checkable claims
 
 Authority follows the physical object: the book is in one house, and the person who hands it
 over is the one who records it. That gives one writer per loan, so there is no consensus, no
-reconciliation and no window in which two instances both issue.
+reconciliation and no window in which two deployments both issue.
 
 The reason it is a rule rather than a preference is `uq_loans_one_open_per_book`, a cross row
 invariant. Two issuers is not a conflict a merge rule repairs: it is a book out with two
 people at once, which is exactly the defect a merge left behind once already.
 
-There is one instance today, so the rule reduces to two things a test can check: the places
+There is one deployment today, so the rule reduces to two things a test can check: the places
 that write the table are places somebody argued for, and the issuer is always the member this
-instance resolved from a session. The second is the arm that survives a second store
-existing. The transport that would carry a loan between instances does not exist, so nothing
+deployment resolved from a session. The second is the arm that survives a second store
+existing. The transport that would carry a loan between deployments does not exist, so nothing
 checks a wire, and the guard says so rather than implying otherwise.
 
 ## The borrower rule is one predicate, and the constraint is stricter than it by one shape
@@ -13371,24 +13506,196 @@ would make the public catalogue a weaker artefact than the thing it imitates.
 one named field joining it and not a relaxation of the rule. The security seat owns the check
 that it is the only surface that moved.
 
-## A harvested Book is owned by the harvest, not by the admin who ran it
+## Harvesting an OAI-PMH repository (owner, 2026-11-20)
 
-Owner's decision, 2026-09-07, against the recommendation that it be attributed to the
-running admin.
+### A harvested Book has no owner, points at its harvest run, and is never private
 
-Attribution to a person is a claim, and a bulk import of three thousand records is not that
-person's shelf. **A service account says what actually happened**, and it keeps the harvest
-out of every place that reasons about what a member added.
+This replaces the owner's decision of 2026-09-07, which gave harvested Books to a service
+account because the owner column could not be empty. It can, and has been since the baseline
+(`books.added_by_user_id` is nullable). A service account as a `users` row is adopted, with its
+Books, by any proxy or LDAP identity of the same name, so the run is recorded in `harvests`
+instead, one row per run, and `books.harvest_id` points at it.
+`ck_books_harvested_is_nobodys_and_public` (`harvest_id IS NULL OR (added_by_user_id IS NULL
+AND NOT is_private)`) holds it in the database. An ownerless private row would be seen by
+nobody, so `set_privacy` refuses with a 409. The reason harvested rows are public is
+unchanged: an institution cataloguing its holdings is publishing them, and a bulk import that
+lands three thousand private rows only defers the decision to whoever has to unprivate them.
 
-**This needs a non human owner, which does not exist today**, and that is the cost the
-decision accepts rather than a reason to refuse it. Every row needs an owner and the column
-is not nullable, so the concept has to be built rather than worked around. **It is very
-likely the same concept the patron record needs**, which also introduces an actor who is not
-a member of the household, and building two would be storing one fact twice.
+**The per member statistics count Books a member added.** A harvested Book has no adder, so it
+is in the total and in no member's row, the way an unfiled Book is in no collection's.
 
-Harvested rows are not private: an institution cataloguing its holdings is publishing them,
-which is the whole point of the harvest, and a bulk import that lands three thousand private
-rows only defers the same decision to whoever has to unprivate them.
+### The repository may be a household address, over http or https
+
+Migrating off another system on the same network is the case the feature exists for. Every
+request goes through `fetch.py`'s pinned client under `HOUSEHOLD_ADDRESSES`; the settings write
+refuses an address literal that policy refuses, and the settings card says this is the one
+setting that makes the server connect where a person typed. This server's own loopback is
+admitted with the household range, as at the OPDS door: an admin may point a harvest at a
+service on the pod's loopback, which the OPDS client already allows.
+
+**The harvester's switch is refused on without a repository**, as the OAI provider's switch is
+without a contact address. The write answers 409, and the card holds the switch off with the
+reason under it. `settings_store.harvest_repository` reads library mode, the switch and a non
+blank address again at every harvest, and `harvester.configured_repository` applies
+`is_harvestable` to it, since a restore stores the rows without passing the route.
+
+### A harvest reads MARCXML where offered, and Dublin Core where not
+
+**MARCXML whenever the repository offers it, and Dublin Core only when it does not** (owner,
+2026-11-21). `oai_dc` is the protocol's mandatory format, so a repository with no MARC21 slim
+is still harvestable; it is known by the `oai_dc` namespace or by the prefix the protocol
+reserves. MARC is known by its namespace whatever the repository calls it, and a prefix wider
+than `harvests.metadata_prefix` is passed over, since the run could not record it. The choice
+is made once, from what the repository lists. A repository listing MARCXML and refusing it
+with `cannotDisseminateFormat` on the first `ListRecords` request of a run from the start is
+read in Dublin Core, as if it had not listed it: nothing has been read and the fallback costs
+one request. Refused after a page was read, or on a continuation's first request, it fails the
+run. The preview and the result name the
+format read, and a Dublin Core run says it carries less.
+
+A MARC record goes through `marc.read`, as a file's records are read. A Dublin Core record is
+read by the same upload profile in that serialisation (`harvester._dublin_core_record`): it
+refuses only a record with no title, and reaches the same apply and matching ladder. **Each
+OAI record is at most one Book**: a MARC record holding another, or a `<metadata>` holding two
+records side by side, in either format, is unreadable. A record a repository marks deleted is
+counted and deletes nothing.
+
+**What Dublin Core cannot say is not guessed.** It carries no heading, since `dc:subject`
+names no scheme and a guessed one would put a number in the wrong vocabulary, so a Dublin
+Core run raises no pending heading. An ISBN is read only from an identifier naming itself one
+or a bare ISBN-13, because the list holds whatever identifies the record and a local ten digit
+number passes the ISBN-10 checksum one time in eleven; an ISMN's `979-0` is not an ISBN. The
+year is the earliest in any `dc:date`, because DSpace lists the accession and availability
+dates beside the issue date, and a year nought or one is passed over as a date never set.
+Every creator is an author in record order, since Dublin Core has no role, and contributors
+are authors only where no creator is named, as MARC credits everybody only where nobody is the
+author. No series, since `dc:relation` is any relation, and no links, since an identifier URL
+is as often the repository's landing page. These value rules live in `bibliographic.py`, and
+the BnF's and the NKP's catalogue readers, which answer in Dublin Core, read by them too; the
+NKP's stamps the ISBN it was asked for.
+
+### A harvest's headings wait as suggestions
+
+**Naming a repository once confirms no record, so a harvest writes no Classification.** ADR
+0006 lets a chosen MARC file's headings cross as confirmed because choosing the file is the
+confirmation; pulling thousands of records is not. A harvest raises each record's headings as
+`pending_headings` rows, but only on a Book the record is: one the run created, or one an
+earlier run of the same repository created from the same identifier. A Book the ladder matched
+by ISBN or by author and title is another record's and gets gaps and links only.
+
+**An admin confirms or discards a Book's whole set**, as selecting a picker row confirms a whole
+record (ADR 0006, amended). Both keep the rows, marked `settled_at`: a re-harvest then raises
+only a heading the record newly carries, never a discarded one, nor a confirmed one a member
+later removed or the ceiling dropped.
+
+**A run raises only what the ceiling leaves room for**: eight less the headings the Book carries
+and those already waiting, a heading in both counted once, so every suggestion fits at the
+confirm. One left out is not remembered, and a later run raises it once there is room. A
+confirm meets the ceiling only when the Book gained headings between the raise and the confirm,
+from a member or a merge; it then drops the suggestions that no longer fit and settles them,
+and the Book it answers shows what landed.
+
+`scheme` carries no foreign key, so a suggestion never blocks deleting a scheme and the confirm
+drops one whose scheme has gone. A merge leaves the loser's to the cascade, since the keeper
+keeps its own identifier and the loser's record will never find it. The routes are admin only,
+and a Book the caller cannot see is 404 before any 403, pinned for a member. The result reports
+`headings_pending`, the count this run raised; the preview has no count.
+
+### How a harvested record is matched
+
+**A harvested Book keeps its record's OAI identifier**, and a later run of the same repository
+matches it first, so a Book corrected since is not created again. A merge whose survivor is not
+the harvested Book drops the identifier, and the absorbed record is then matched as a file's
+is. **A record crediting nobody and carrying no ISBN matches a Book crediting nobody by its
+title**, as a file's record does, so two such records of one repository are one Book.
+
+**Dublin Core makes title only matching common, and the rule stands.** DSpace and EPrints
+repositories hold reports, theses and grey literature that often name neither a creator nor an
+ISBN, so two different records of one title, such as two "Annual report 2019", become one Book
+on the first run. The rule stands because it is the one a file's records are matched by, and a
+harvest is a bulk import like a file: a harvest matching by a looser or stricter ladder would
+make the same record two Books depending on how it arrived.
+
+### A run is cut short rather than failed
+
+The run deadline, a request's timeout or a 503 after the first page ends a run truncated with
+the pages read, and `Retry-After` is not honoured. Where it stopped is kept, and the next run
+may carry on from there: *A truncated harvest carries on as a new run*. **The preview and the apply each fetch
+the repository**, and nothing is kept between them, so with truncation the two can read
+different spans. **One run at a time**, preview or apply, a second answered 409. A failed run
+leaves no `harvests` row, so the table records the runs that wrote.
+
+**The apply names the address its client held when it read the preview**, and a 409
+`repository_changed` refuses it when another is stored, whether that one was saved before the
+read or after it. The preview route does not echo the address it read, so a tab holding an
+address saved over in another tab still learns of it at the apply, before anything is written.
+One case passes: the address changed and changed back between the read and the apply, which
+needs two saves elsewhere.
+
+**The preview's two count panels repeat four count rows between the MARC file card and the
+harvest card.** Sharing them needs one shape over two preview types with different extra rows
+(would add, deleted), which costs more than the four rows it saves.
+
+### A truncated harvest carries on as a new run
+
+A run a cap, the deadline or a busy repository cuts short records where it stopped on its
+`harvests` row: the resumption token that asked for the page it stopped in or before (null for
+the first request) and how many of that page's records it read, since the record cap cuts
+inside a page and the rest of it would otherwise fall between the two runs. It records the
+format it read too, because the token is the repository's position in that format's list and
+set.
+
+**A continuation is a new row pointing at the old one (`continues_harvest_id`), not the old
+row extended.** Each row stays a true record of one run: who pressed the button, when, what it
+read and what it added; and `/?harvest=<id>` lists the Books that run added, as the result's
+link says. It is also the reversible choice: rows can later be merged into a chain by rewriting
+`books.harvest_id`, while one row holding several runs can never be split again. The pointer
+carries no foreign key, because `backup.restore` inserts a table's rows in an order nothing
+fixes, so a key into the same table could refuse a restore.
+
+**No CHECK holds `resume_skip` non negative or pairs it with the token.** Every write is
+`_applied`'s, which writes the pair together from `harvester.Resume`, whose skip is the stored
+skip plus the records taken, both non negative. Only a hand edited archive reaches the table
+otherwise, a restore is admin only, and a negative skip there reads the tail of one page.
+
+**Only the latest run of the stored repository is offered**, of any set, matched by its exact
+address, so a token is never sent to a repository that did not issue it. A continuation
+becomes the latest, so a run is never continued twice, and a run from the start made since
+replaces whatever an older run left. The offer is checked again under `one_run`: a second tab
+pressing while the first continuation runs is told `harvest_running`, and one pressing after
+it is told `not_resumable`.
+
+**A token the repository has forgotten (`badResumptionToken` on the continuation's first
+request) is a 502 telling the admin to read the repository again from the start.** Nothing is
+lost by that: a rerun matches what an earlier run harvested by its record identifiers and adds
+none of it twice. The stored point is left as it was, so the card keeps offering to carry on,
+and each press costs one Identify and one request for the same 502, until the next run from
+the start replaces the point. A preview writes nothing, so leaving it costs requests and no
+data.
+
+**`MAX_TOKEN_LENGTH` is the column's width**, so any token a run could stop on fits; a wider
+one is refused while it is read, before any run could store it. The one run rule applies
+unchanged: a continuation is a run.
+
+### The books list filters by origin and by harvest run
+
+`GET /api/books?origin=harvested` lists the Books a harvest created and `origin=added` every
+other, so a member can review what harvesting brought in. `?harvest=<run id>` lists one
+run's Books, so a member can review what that run brought in; it arrives by the link a
+run's result offers, and the library page shows it as a removable chip rather than a
+picker, since no route lists the runs. Both narrow the caller's shelf like any column
+filter, composing with each other, the rest, the paging and the count. `origin` takes two
+values rather than a boolean, so the parameter says what it asks and the panel offers it as
+one select.
+
+**Refused with 403 outside library mode**, as the MARC export and the catalogue narrowing
+are, rather than answered with the whole shelf. The library page draws the select only in
+library mode and holds both filters at null in a household, so a link or a saved search
+carrying one never turns the grid into an error.
+
+**A listing whose filters name an origin or a harvest run waits for the feature flags before
+it asks**, so a deep link does not paint the unfiltered shelf first; a listing naming neither
+does not wait.
 
 ## The competitor register's reference counts get a stated command and no guard
 
@@ -13546,10 +13853,11 @@ including at another catalogue's address. The second read only the address, whic
 household case as soon as an archive pointed a row at a catalogue's address. Each covered one
 axis of a two axis rule, and each was measured open by a critic seat.
 
-**`credentials._may_open_unbound` is the rule**: a superseded envelope opens at the address this
-build published for that very source, and nowhere else. It is the rule `shipped` already applies
-to a value that ships with the build, which is the argument for it being that one rather than a
-third invention. `UnboundCredential` is the refusal.
+**A predicate in `credentials.py` was the rule, and it is gone** (owner, Q220: *A login sealed
+before the origin binding is no longer opened*): a superseded envelope opened at the address this
+build published for that very source, and nowhere else. It was the rule `shipped` already applies
+to a value that ships with the build, which was the argument for it being that one rather than a
+third invention. `UnboundCredential` is the refusal, now of every superseded envelope.
 
 Recorded because the argument was right twice while the code implemented half of it, which is
 the pairing a reader agrees with and reads past.
@@ -15017,7 +15325,7 @@ two string halves to escape its own rule**, and why it no longer needs to.
 ## The dark hover band was never measured on the pair it named
 
 The rule stated `1.36 to 2.85 across the seven palettes` for one hover pairing on the dark
-card. Re-derived over the ten palettes that exist: **1.3616 (nord) to 2.6299 (ayu)**. The lower
+card. Re-derived over the ten palettes that existed on 2026-09-10: **1.3616 (nord) to 2.6299 (ayu)**. The lower
 bound is that pair and the upper bound is not: `2.845` belongs to a different colour on Rose
 Pine, quoted two files away. **Bumping the count alone would have carried a number nobody had
 measured on either palette set**, which is what makes a spelled count worse than no count.
@@ -15238,6 +15546,78 @@ outcome the bounding exists to prevent. `/[\s\p{Cc}\p{Cf}]/u` makes the two equa
 in either direction, and the frontend test now carries one arm per case the backend test
 names.
 
+## A DOI is stored only where Crossref names one book for the ISBN (2026-12-01)
+
+Ticket 895 phase 1.
+
+- **A DOI is stored as a `book_identifiers` row (`doi`), lowercased**, and only one Crossref
+  registers for the Book's ISBN as a whole book (`book`, `monograph`, `edited-book`): measured,
+  a chapter carries its book's ISBN, and several book DOIs on one ISBN offer none. Owner, Q208.
+- **DOAB is not asked** (owner, Q260). Its REST API refuses this deployment's address (403,
+  measured 2026-12-01), and its OAI-PMH is a harvest of about 100,000 books with no ISBN
+  lookup; Crossref and Unpaywall already find most open access books.
+
+### A member is offered a free online copy and accepts it (2026-12-03)
+
+Ticket 895 phase 2.
+
+- **A lookup is asked only on a member's request, never on page load**, and only for a Book the
+  member can see; a Book with neither ISBN nor DOI answers an empty offer and spends none of
+  the member's lookup budget.
+- **An accept names the halves it takes and never a value**: the server asks Crossref and
+  Unpaywall again and stores what they answer, so this door cannot put a member's own DOI or
+  URL on a shared Book.
+- **An accept adds no DOI to a Book already carrying one**, whatever its value, so a merge
+  racing the accept cannot leave two.
+- **Unpaywall's contact address is an admin setting, `open_access_email`, empty by default**:
+  Unpaywall asks every caller for one, and it leaves the server with each lookup. Empty means
+  only Crossref is asked.
+
+### An admin runs open access offers over the library (2026-12-04)
+
+Ticket 895 phase 3; owner Q208 and Q260.
+
+- **The run lives in the server's memory and is never stored**, since an offer is not a row
+  until it is kept (Q208): a restart ends it and drops its offers, which the card and the
+  operator docs say. It is the one exception to nothing running in the background unasked,
+  because an admin starts it.
+- **One run at a time, one Book a second** (`open_access.PACE_SECONDS`, Crossref's measured
+  public pool limit), one copy per edition, and only Books the admin may see that are held,
+  have an ISBN and carry no DOI. DOAB is not asked (Q260).
+- **The Books asked are fixed when the run starts.** One made private mid run still has its
+  ISBN sent, and is never listed or written for anyone who cannot see it.
+- **The run's counts include the starting admin's own private Books, and any admin reads
+  them**: a count, with no title or id, for admins only.
+- **An accept writes the values the run found, never asked again and never a client value**: it
+  names Books and halves, since asking again would spend an hour on the accepts of a run of
+  hundreds. A Book whose ISBN changed since it was asked is not kept. The one writer of an
+  accepted offer, shared with a member's accept, answers nothing for a Book a merge deleted,
+  and each caller words that itself: the member's accept as 404, the run's as not kept.
+- **An accept takes at most 500 Books**, and the page sends a larger selection in requests of
+  500, one after another, with the answers merged.
+- **The run, like the overdue ticker, assumes one server process.** `WEB_CONCURRENCY` above one
+  is warned of at startup rather than refused.
+- **Starting a run reads its Books on the event loop, and the page's poll serialises every held
+  offer every 3 seconds**: fine at a household's size, to revisit for a large academic shelf.
+
+### A book page links out to the library's resolver (2026-12-04)
+
+Ticket 895 phase 4.
+
+- **The server builds the OpenURL, per book, behind the book's read rule**
+  (`GET /api/books/{id}/library-link`), rather than the client building it from a resolver
+  address on `/api/settings/features`: that endpoint answers a caller with no token, and the
+  resolver address names the institution, so it stays off it. A book the caller cannot see is
+  404.
+- **The base address is checked at the write and again at the read**
+  (`openurl.is_resolver_base`, read through `settings_store.link_resolver_url`), and the client
+  draws only an http or https link: a restore or a hand edit can store a `javascript:` address,
+  and the page renders it as a link's target.
+- **A resolver address holding any `#` is refused**, a bare trailing one included, not only a
+  nonempty fragment: the ContextObject appended after it is one the browser never sends.
+- **A settings write does not drop a cached link**, so an old one shows until it goes stale; and
+  every book page asks once more even with no resolver set. Both accepted.
+
 ## A store that cannot say who owns a book says so, and the default meant it never could
 
 `BookCreate` had no `ownership` field, so every store import wrote the column default, `owned`.
@@ -15415,7 +15795,8 @@ re-spelled a helper that already existed thirty lines up in the same file.** The
 collector, the `IN` matcher, the collect and extract disagreement and the annotation walk are
 all that one thing.
 
-`_enum_types` is the only annotation walk in `backend/tests/test_house_rules.py` and
+`_types_inside` is the only annotation walk in `backend/tests/test_house_rules.py`, which the
+enum column rule (through `_enum_types`) and the request body rule both call, and
 `_bounds_column` the only `<col> IN (` matcher. **Each was written to fix a miss this file had
 already paid for, and each was re-spelled, worse, by a rule added beside it.**
 
@@ -15713,8 +16094,8 @@ readable floor. The palette harness now blends, quantised to eight bits because 
 reaches the screen.
 
 **No ordering of those figures is written anywhere, and the reason is the instrument.**
-Against the same blend left in floating point, six of the ten palettes move at the second
-decimal and none at the first, so an ordering to two decimals is a statement about where the
+Against the same blend left in floating point, ten of the fourteen palettes move at the second
+decimal and cyanotype at the first, so an ordering to two decimals is a statement about where the
 blend was quantised. The property is recomputed by
 `tests/theme/palettes.test.ts::the status pill's ink, as it draws`.
 
@@ -16152,12 +16533,12 @@ collection: `mailer` imports `settings_store`, which would import `metadata`,
 which imports `catalogue`, which imports `schemas.book`, which imports the
 `schemas` package, which imports `schemas.user`, which reads
 `mailer.MAX_ADDRESS` before `mailer` has defined it. Measured 2026-09-17,
-`AttributeError: partially initialized module 'mailer'`. So `metadata` is
-imported inside the two functions that need it at run time and under
-`TYPE_CHECKING` for the annotation, which PEP 649 never evaluates. **What goes
-red if that block is deleted is `mypy`, not the suite**: collection still exits
-0 and the targeted files pass, while `mypy` reports `Name "metadata" is not
-defined`. The rung is tested rather than self enforcing.
+`AttributeError: partially initialized module 'mailer'`. So `settings_store`
+does not import `metadata` at all: which sources a login is resolved for is
+`sources.NEEDS_A_LOGIN`, read off `targets.Target.credential_kind`, and
+`metadata.resolve` refuses at boot a login row whose door carries none, so
+nothing here asks `metadata.carries_a_credential` at run time, and nothing here
+annotates a `metadata` type.
 
 **The Google Books switch is not read on the outbound path any more.**
 `ready_sources` puts Google Books in the plan only when its section is on and a
@@ -16258,19 +16639,14 @@ reachable. `tests/test_catalogue_access.py::TestALocallyRefusedRequestSpendsNoBu
 both routes. The first draft of that test used ten zeroes as its malformed ISBN, which is a
 **valid** ISBN-10, and passed for the wrong reason.
 
-## Two predicates decide whether a credentialled catalogue is asked, and they ask different questions
+## A credentialled catalogue is admitted and resolved over one subject, and a disagreement is logged
 
-`settings_store.ready_sources` admits a credentialled source on `credentials.is_held`, over
-`sources.NEEDS_A_KEY` minus the one source whose secret is a settings row.
-`settings_store.catalogue_logins` resolves a login on `metadata.carries_a_credential`, over
-`sources.NEEDS_A_KEY`. Different subjects, different readers. A source in the first and not
-the second sits in the plan with no entry in the mapping, and every request to it goes out
-with no credential and nothing saying so.
-
-**They agree today on a set of size one, by coincidence**, and `catalogue_logins`' docstring
-carries the measurement. `carries_a_credential` answers False for every transport but SRU, so
-the first catalogue that needs a key, keeps its secret sealed rather than in a settings row,
-and speaks anything else opens the gap.
+`settings_store.ready_sources` admits a source whose credential is a login on
+`credentials.is_held`, and `settings_store.catalogue_logins` resolves its login on
+`credentials.for_request`, both over `sources.NEEDS_A_LOGIN`, which
+`targets.Target.credential_kind` derives. A source in the first and not the second would sit
+in the plan with no entry in the mapping, and every request to it would go out with no
+credential and nothing saying so.
 
 **Logged rather than refused, and the refusal of the refusal is the decision.** A raise would
 turn a silent unauthenticated request into a 500, on a case that cannot happen today, for a
@@ -16279,7 +16655,9 @@ key rotated between them is a legitimate disagreement. The runtime half is
 `catalogue_access._warn_about_any_source_asked_with_no_login`, which makes the silent case
 audible, and it reads the resolved value rather than either predicate. The test half is
 `tests/test_settings_store.py::TestThePlanAndTheLoginsAgreeOnWhoNeedsOne`, which fails on the
-row that opens the gap rather than on the search that goes out bare.
+row that opens the gap rather than on the search that goes out bare. It asks
+`catalogue_logins` itself with `credentials.for_request` stubbed, so a filter written inside
+that loop is red there too.
 
 ## One matcher serves both catalogue door rules, with a receiver exemption
 
@@ -16507,10 +16885,10 @@ suite does not run on the second engine and nothing skips on one. SQLite is the 
 target and what the whole suite runs on. The published prose says so in those words.
 
 **`postgresql+pg8000://` is the spelling, and the bare scheme is the trap.** SQLAlchemy
-resolves `postgresql://` to its default driver, psycopg. Nothing in `database.py` rewrites it, so the obvious
-URL still fails, with an error naming a package the image deliberately does not carry.
-Every published table and every comment now spells the full scheme; normalising it in code
-is a separate decision and is in the tracker.
+resolves `postgresql://` to its default driver, psycopg, which the image deliberately does
+not carry. `database.py` does not rewrite the URL; it refuses it at startup with a message
+naming the full scheme (see *A Postgres URL naming any driver but pg8000 is refused at
+startup, never rewritten*). Every published table and every comment spells the full scheme.
 
 **The connection is not certificate checked and can be cleartext, and shipping the driver
 is what made that an operator's problem rather than a developer's.** It is authenticated,
@@ -19677,7 +20055,7 @@ reader keyed table carrying a credential slot is wrong now.
 `metadata.carries_a_credential`, which is a claim about the effect of a branch and is measured
 against whether an `Authorization` header left the process. A second spelling on the row would be
 checked only against the first, and the measurement is the whole reason that function exists
-rather than being written out at its call sites.
+rather than being written out where it is read.
 
 **The two tables are the enforcement, not a check.** `_FREE_LOOKUPS` values take an ISBN and
 `_KEYED_LOOKUPS` values take an ISBN and a key, so the free door has no parameter a secret could
@@ -21931,7 +22309,7 @@ destination.
 
 **The address is logged by a host only when the host is a clean name.** Five malformed addresses
 the save check admits make `urlparse` take path text for the host, a token in the path included, so
-`notifications._host` answers `unknown` unless every character is a letter, a digit or one of
+`logs.host` answers `unknown` unless every character is a letter, a digit or one of
 `.-_:[]`. An internationalised name is logged in the form httpx dials, through the `idna` package
 rather than Python's codec, which implements an older standard and maps `straße` to a different
 name that may exist.
@@ -21956,6 +22334,42 @@ the message:
 wherever it is logged, and a house rule refuses an engine built without it anywhere outside the
 tests, the migrations' engine included. **Residue**: an engine builder reached through an
 assignment rather than called by name or imported under another one.
+
+## Structured logs through the standard library, not structlog (ticket 919, 2026-12-04)
+
+One formatter per rendering over `logging` keeps every existing `getLogger` site and every
+`caplog` test working unchanged; structlog's processors would be a context variable and a dict
+here. The member id is bound by mutating the open context object, because a sync dependency
+runs on a copy of the context in a worker thread and a `set` there never reaches the
+middleware. **A field's value is written only when its type is on a list**: a plain scalar, a
+date, an enum, or a mapping or sequence of those; anything else as its type's name. A key
+based net alone let a pydantic model under a neutral key write its password. Redaction by
+field name stays as a net, not the rule: a message is free text.
+
+**The request id is replaced, never cleaned.** An incoming `X-Request-ID` is kept only at 1 to
+64 of `[A-Za-z0-9._-]`; anything else is replaced by 32 hex characters, so a forged id cannot
+carry a newline into a text log or bloat every record. Any caller's well formed id is honoured,
+not only a trusted proxy's, so a caller can reuse another request's id: accepted, since nothing
+can be injected and correlation is a convenience.
+
+**An ISBN may be logged** (owner, Q278). `catalogue.lookup_failed` carries the ISBN a member
+was adding, private shelf or not, and an ISBN names the title to anyone with a catalogue. Kept
+because the operator needs it to reproduce a failed lookup, and the message carried it before
+this ticket. The alternative, dropping it, leaves the source and its reply and no way to
+reproduce the failure from the log.
+
+**A failed title search logs no traceback** (phase 2a). The query is what a member typed, and a
+failure's own text can repeat it (`targets.BadQuery` names the term) or name the URL that
+carried it, so `catalogue.search_failed` carries the query's length and the failure's type
+name, at each of the four search doors. A lookup failure keeps its traceback: it names an
+ISBN, which Q278 allows.
+
+**A log line names a URL's host, never the URL** (phase 2b). A cover URL is a member's and a
+repository URL an admin's, and either may carry a key in its path or query, so covers, the
+harvester, `fetch` and the notifications write `logs.host(url)`, and an exception that may
+quote the URL is written as its type. `logs.host` is the one host rule, described under *A
+webhook address is refused where the URL parser would raise*. A refusal raised by `fetch`
+names the URL without its query or a login.
 
 ## A route's crash is answered inside the app, so the server logs it once
 
@@ -22057,6 +22471,12 @@ time**: the property budget entry refuses a wall clock deadline, and a traced pe
 where a timing is not. The peak is taken on a second call with logging off, so it is the input's
 cost rather than a first traceback filling a source cache; a door keeping state per input reads as
 free under that, and its docstring says so.
+
+**Under coverage the catalogue properties and the costliest shape hold the per byte bound on the
+warm call alone**, since the tracer allocates as it first meets each code object inside the
+first traced call; the fixed inputs with megabytes of room hold the first call in every run, and
+so catch a door keeping state per input under `--cov` (measured 2026-11-26). Raising the bound
+to fit the tracer instead would let a door grow eightfold unnoticed in every other run.
 
 **The properties draw a spec and build the bytes from it**, because raw bytes reached nothing past
 the MARC door's parse. The rules every property follows on both sides are in the testing
@@ -22339,7 +22759,7 @@ Settled by the owner. `_checked_collection` already answered 400 for a collectio
 
 `subtitle`, `author`, `publisher`, `description` and `series_name` hold no empty or whitespace only string. `models.BLANK_IS_NULL` names them and `models.blank_as_none` is the rule, with four callers: `Book`'s `@validates` hook for every ORM write (the request bodies, evidence, and the MARC, OPDS and CSV creates, which build a `Book` from a record with no request body), the two request bodies' `mode="before"` validators, `backup._parse_row` for a restore, and `evidence.is_empty`. Revision d3f8a1c6b250 nulled the stored ones.
 
-* **Only all whitespace changes.** Text keeps its spaces, because trimming is a second rule nobody asked for. Whitespace is `str.isspace`'s 29 characters on both engines; a character that looks blank and is not whitespace (zero width space, Hangul filler, byte order mark, Mongolian vowel separator U+180E, which left the whitespace set in Unicode 6.3) is a value and is kept. A test runs every one of the 29 and the four lookalikes through the revision on SQLite in CI, and on PostgreSQL 18 in the nightly whole suite run, since the `test:postgres` selection on the release paths does not include that file.
+* **Only all whitespace changes.** Text keeps its spaces, because trimming is a second rule nobody asked for. Whitespace is `str.isspace`'s 29 characters on both engines; a character that looks blank and is not whitespace (zero width space, Hangul filler, byte order mark, Mongolian vowel separator U+180E, which left the whitespace set in Unicode 6.3) is a value and is kept. A test runs every one of the 29 and the four lookalikes through the revision on SQLite in CI, and on PostgreSQL 18 in the nightly whole suite run, since the `test:postgres` selection on the release paths does not include that class.
 * **Why the model is the home.** It is the one hook every ORM write passes, so a new writer is covered without knowing the rule. It does not fire on a Core insert or `Query.update`, so the restore calls the function itself, as it does `covers.storable` for `cover_url`; no `Query.update` or bulk write touches the five columns today.
 * **Why the request bodies keep their validators.** They run before `max_length`, so a blank wider than the column is null rather than a 422. They call the same function over the same tuple, so it is one rule at two sites, not two rules.
 
@@ -22488,7 +22908,7 @@ Two landing edge cases:
   lookup finds the unset copy by the location and refreshes the sighting there, ranked ahead of
   an exact copy matching only by fingerprint, so the file no longer lands on both rows. It is not moved: an unset format copy is a
   legitimate landing under the ruling, and moving a reference is a member's Forget and re-pick, not a guess.
-- **An ungrouped book sharing the ISBN hid another copy group's ebook from the 409 path.** When
+- **An ungrouped book sharing the ISBN hid another copy group's ebook from the 409 path (before the instance split).** When
   that ebook already holds the file, by location or by fingerprint, the lookup finds it directly
   and nothing reaches the 409. When the ebook has never been told about this file the lookup
   cannot see it, because it keys on the file and not on the ISBN; that half stays with the 409
@@ -22939,14 +23359,15 @@ second add carrying it is the same record arriving again.
 
 **Amended 2026-10-17** by "An ASIN refuses an add with 409, through the shelf" below: an
 ASIN and a Google volume id are now match keys at the add as well. The copy and its original this paragraph
-protects are answered by the tie rule: copies in one group answer with the lowest id, any
+protects are answered by the tie rule: items of one instance answer with the lowest id, any
 other pair answers 409 naming neither, and a copy made by `POST /api/books/{id}/copies`
 carries no identifier anyway.
 
 **Matched through the Shelf, not across the table**, which is the opposite of
-the ISBN walk. The ISBN is unique across `books`, so a hidden holder is a clash
-the insert hits anyway. Nothing makes a uuid unique, so refusing on a hidden
-holder would only tell a member that somebody else holds that record. A hidden
+the ISBN walk. One ISBN is one Book across the whole library, the add door's own rule
+(owner, Q212 narrowed by Q222), among the Books the member can see; a hidden holder refuses nothing there
+as well. Nothing makes a uuid one Book, so refusing on a hidden holder would only tell a member that
+somebody else holds that record. A hidden
 or trashed holder answers as no Book and the add goes ahead.
 
 **Checked on the server rather than looked up by the client.** `_create_book`
@@ -23200,10 +23621,10 @@ the keeper carries, then expires the keeper so every count is read under it.
 
 Owner's ruling, 2026-10-17. `backend/recognition.py` answers which Book on one member's shelf a
 record is, over `identity.py`, which stays pure. It owns, per source kind, the key ladder, the
-tie rule, which rows count (the Shelf, the trash view, the whole table) and the ISBN forms. One
+tie rule, which rows count (the Shelf and the trash view) and the ISBN forms. One
 answer shape: `Seen` (one visible Book), `Unknown`, `Tied` (two or more visible Books the tie
-rule does not settle), `InTrash` (only Books in the member's trash view hold the ISBN), `Hidden`
-(a Book the member cannot see holds the ISBN; it carries nothing). The CSV, OPDS and MARC
+rule does not settle), `InTrash` (only Books in the member's trash view hold the ISBN). It once answered
+`Hidden` for a holder the member cannot see; it reads nothing past the viewer now (owner, Q222). The CSV, OPDS and MARC
 importers, the Readwise pull and the add door ask it; each maps the answer to its own tally.
 Same split as `authors.py` under `authorship.py`.
 
@@ -23218,10 +23639,10 @@ which key on a file rather than a record; and the docstring of migration `e6c2a9
 names the function the add door used to call, because a migration records the code it was
 written against.
 
-## A tie inside one copy group takes the lowest id; any other tie is no answer
+## A tie inside one instance takes the lowest id; any other tie is no answer
 
-Owner's ruling, 2026-10-17, for the CSV, OPDS and MARC imports. Rows sharing one non null
-`copy_group` token are deliberate copies (minted only by `POST /api/books/{id}/copies`), so a
+Owner's ruling, 2026-10-17, for the CSV, OPDS and MARC imports. Items of one instance are
+deliberate copies (made only by `POST /api/books/{id}/copies`), so a
 status landing on the lowest id is right. Any other tie, two Books sharing a title in a reading
 history or two editions sharing a work key in a catalogue, is listed as ambiguous
 (`ImportResultOut.ambiguous` and `ambiguous_titles`, shown on the CSV and MARC result panels)
@@ -23238,13 +23659,12 @@ to the copy somebody read, so a copy and its original still wait.
 
 ## A tie at the add door refuses without naming a Book
 
-A `Tied` answer at the add door (two or more visible Books outside one copy group carrying the
-uuid, the ASIN or the ISBN) answers 409 with the bare message, the same body shape as a hidden
-holder. **The id is acted on, not only shown**: the Calibre import lands a record's files on a
+A `Tied` answer at the add door (two or more visible Books outside one instance carrying the
+uuid, the ASIN or the ISBN) answers 409 with the bare message, a string rather than an object. **The id is acted on, not only shown**: the Calibre import lands a record's files on a
 copy of the Book the 409 names, and the scan page offers to open it and to add a copy of it, so
 naming the lowest id would pick between two different Books. Reachable live: the Kindle defect
 left ASIN pairs that are left alone, and an ISBN-10 row beside its ISBN-13 is the ISBN rung's
-pair. A tie inside one copy group still names the lowest id, because `recognition` answers it
+pair. A tie inside one instance still names the lowest id, because `recognition` answers it
 `Seen`.
 
 What a client does with the bare 409: the Calibre import and the scan page's rapid queue record
@@ -23294,7 +23714,7 @@ that Book is in their trash view, where they may restore it; who may delete it f
 is in `Shelf.trashed_by`, which the caller already lists with titles (`disclosure.py`, arm 2).
 It is withheld because on this door `book_id` means a Book on the caller's shelf this record
 already is, and both clients act on it: `lib/fileLanding.ts` lands the record's files on it and
-the Scan page offers a copy of it. A trashed Book is neither, and a copy group can put several
+the Scan page offers a copy of it. A trashed Book is neither, and the items of one instance can put several
 in the trash at once. The door's other 409s keep their shapes and carry no code.
 
 **Every door reads the refusal through one predicate.** `lib/fileLanding.refusedForTheTrash`
@@ -23319,9 +23739,8 @@ It amends two paragraphs elsewhere in this register:
 - **"The add door asks `recognition` three times"**, the sentence "`InTrash` is the purge set".
   The purge set is now an `InTrash` answer whose holders are all the caller's own; an `InTrash`
   answer with another member's holder among them is the `in_trash` refusal, and purges nothing.
-- **"Hidden outranks the trash"**, its **Accepted** paragraph, which cites a create and a purge
-  per ISBN as the price at the add door. Where the trashed holder is another member's, the door
-  now answers that bit with no write; that is the price the bulk channel already had.
+- **"Hidden outranks the trash"**, which no longer exists: the hidden answer is gone (owner, Q222), so
+  another member's trashed private Book is outside the trash view and refuses nothing.
 
 ## Deleting for good reaches only the trashed Books the caller added
 
@@ -23350,8 +23769,9 @@ no code, because no client acts on it: the trash page never offers the verb on s
 **`DELETE /api/books/trash` skips what the rule refuses and counts only what it purged**, so
 `PurgeResult.purged` is the number destroyed, not the number listed.
 
-**A Book with no adder goes to an admin** (owner's answer of 2026-10-24). `added_by_user_id` is nullable, every write path in the application sets it and
-no route deletes an account, so a null is reachable only by a row written outside the
+**A Book with no adder goes to an admin** (owner's answer of 2026-10-24). `added_by_user_id` is nullable, every write path in the application but a harvest sets it,
+and no route deletes an account, so a null is reachable only by a harvested Book, which has no
+adder by decision (*Harvesting an OAI-PMH repository*), or a row written outside the
 application. Before the ruling nobody could ever destroy such a row. The owner's answer is
 about deleting such a Book on purpose, so it reaches the single purge and empty the trash,
 not the add door: an admin's scan or import card over such a holder answers 409 `in_trash`
@@ -23432,29 +23852,22 @@ away first, then put back in id order. Cut in id order alone, a group whose firs
 other members' dropped out although the caller's rows past them could be merged. An admin may
 fold away every row, so an admin's cut is still id order.
 
-## Hidden outranks the trash, and the disclosure that costs is accepted
+## A Book the member cannot see answers as no Book, and a trashed one is not theirs to purge
 
-Where a Book the member cannot see also holds the ISBN, the answer is `Hidden` and an import row
-is counted in `skipped`. `InTrash` promises every holder is one the member could restore or
-purge, which is what lets the add door decide a purge safely: with a hidden co-holder a purge
-would not free the number, and the insert would raise.
+Owner's Q222, 2026-11-25, against the recommendation (which kept the refusal): the add door and
+the importers' recognition ask nothing past the viewer, so a Book the member cannot see holds
+no ISBN as far as they are concerned. This removed the answer `Hidden`, which used to outrank
+the trash (an ISBN held by both a Book in the caller's trash view and a Book they could not see
+answered `Hidden`, so a member who saw ISBN I in their trash learned whether somebody else held
+a private Book on I). The disclosure the old section accepted is gone with it, and so is its
+price on the MARC preview.
 
-**The price, measured by the security review.** An ISBN held both by a Book in the caller's
-trash view and by a Book they cannot see answers `Hidden`; without the hidden row it answers
-`InTrash`. The CSV and OPDS imports report the two differently (`skipped` against `in_trash`
-with `create_missing`, `unmatched_titles` against `in_trash_titles` without), and so does the
-MARC preview (`blocked` against `in_trash`). So a member who sees ISBN I in their trash learns
-whether somebody else holds a private Book on I, through a channel that writes nothing and
-answers up to `marc.MAX_RECORDS` ISBNs per rate limited preview.
-
-**Accepted.** The add door already gave the same bit (a hidden live holder kept its bare 409 and
-no purge; without it, purge and 201), at the price of a create and a purge per ISBN where the
-trashed holders are the caller's own. Where one is another member's, the door answers that bit
-with no write: a hidden co holder gives the bare string 409, and without one the object 409
-`in_trash`. That is the price the bulk channel already had, and it was accepted there, so the
-acceptance stands. The alternative the review offered, `InTrash` carrying a flag only the door reads, closes the bulk
-channel and leaves the door's; recorded so it is not rediscovered as new, and open to the owner
-if the channel's price matters.
+**Trash.** `InTrash` promises every holder is one the member could restore or purge, and it is
+now true by construction, since the trash view holds only the caller's own Books and public
+Books other members added. Another member's trashed private Book is outside the trash view, so
+it neither refuses the add nor is purged: the member's own trashed holder beside it is purged
+and the add creates. A public trashed copy another member added still answers `in_trash`, as
+*An import row whose ISBN only the trash view holds is listed "in the trash"* says.
 
 ## ISBNs compare by `isbn.parse`
 
@@ -23462,8 +23875,8 @@ Every reader produces a canonical ISBN-13. A row stored before canonicalisation,
 from an archive that held one, keeps its ISBN-10, and the importers compared raw strings, so such
 a row was never matched and was created again beside itself. `recognition` keys both sides
 through `isbn.parse`, falling back to the stored string where `parse` refuses it. The same
-applies off the shelf: a hidden ISBN-10 now refuses a row carrying its ISBN-13, where it used to
-let the import mint a second spelling of somebody's private Book's number.
+applies to the trash view, where an ISBN-10 spelling is found by the ISBN-13 a row carries. It no
+longer applies past the viewer, which nothing reads (owner, Q222).
 
 ## The add door finds an ISBN stored with hyphens or a lower case x
 
@@ -23494,7 +23907,7 @@ five seconds in all.
 
 Owner's ruling, 2026-10-17. An add (`POST /api/books`, `POST /api/books/scan`) carrying an ASIN
 that a Book the member can see already carries answers 409 naming that Book, with the message
-"Book from this store record already in catalog". Two Books outside one copy group carrying it
+"Book from this store record already in catalog". Two Books outside one instance carrying it
 answer 409 naming neither. A second Kindle import used to add every book again: its entries
 carry an ASIN and never an ISBN, and the add refused only on an ISBN or a Calibre uuid.
 
@@ -23506,11 +23919,10 @@ ahead. Refusing on a hidden holder would only tell a member somebody else holds 
 the ISBN across the whole table. Each read is narrowed to the record's own keys, and a record
 carrying no key for a ladder reads nothing for it. `_refuse(message, book_id)` raises the 409,
 and only a `Seen` answer passes an id. `InTrash` is the purge set only when every holder is the
-caller's own; with another member's holder among them it is the `in_trash` refusal and purges
-nothing ("The add door refuses another member's trashed holder", above). A hidden holder
-outranks it, so somebody else's trashed private Book keeps its 409 and the member's own trashed
-row is not purged beside it. A visible live holder is
-named before a hidden one.
+caller's own; with another member's public holder among them it is the `in_trash` refusal and purges
+nothing ("The add door refuses another member's trashed holder", above). Another member's trashed
+private Book is not in the trash view at all (owner, Q222), so it refuses nothing and the member's
+own trashed row beside it is purged.
 
 **The narrowed identifier read compares exact spellings** (as sent, upper cased, lower cased), so
 `ix_book_identifiers_scheme_value` serves it; an ASIN stored in mixed case is the one it misses.
@@ -23689,14 +24101,12 @@ holder, the server refuses it with `file_held_elsewhere` on every add, and befor
 refusal stopped the book's later files too. They are counted in `on-holder.left` with the
 files the server refused for the same reason, and both pages show that count.
 
-## A tie has its own outcome and its own sentence, true of both cases it covers
+## A tie has its own outcome and its own sentence
 
-A 409 naming no Book answers `tie`, and no file lands. The server answers a tie outside one copy
-group and a holder hidden from this member alike (`_refuse` in `routers/books.py`), so the
-client cannot tell them apart, and the wording first proposed ("two Books in your library
-match; open them to choose") would be false for a hidden holder and has nothing to open. Both
-pages say "already in the catalogue as more than one book, or as one you cannot see", which
-discloses nothing the string body of the 409 does not already say. The Scan page throws
+A 409 naming no Book answers `tie`, and no file lands. The server answers a tie outside one instance (`_refuse` in `routers/books.py`), which names no
+Book and so has nothing to open. It once answered a holder hidden from this member the same way,
+and the sentence said "or as one you cannot see"; the hidden refusal is gone (owner, Q222), so the
+bare 409 means a tie only and both pages say "already in the catalogue as more than one book". The Scan page throws
 `HeldUnnamed` for the `held-unnamed` reason; the Calibre card throws the same class, which lives
 in `lib/fileLanding.ts` beside `Landing` because it is a fact about the outcome, and is
 listed through an optional `unnamed` sentence in `OutcomeMessages` that the store card does not
@@ -24453,6 +24863,20 @@ the selection adds itself: both roots asked, and the paths the pod is never ship
 **No test is exempted from the run judging its branch.** A guard red by construction on a branch is
 raised as a decision instead.
 
+## A tree guard run's base is named, never detected, and never narrower than the merge base with `main`
+
+A gate worktree is detached, so no branch name says what it stacks on, and the merge base with
+`main` lies below a parked tip: one wave's gate read 30 of 37 handoff lines from other duos'
+tests. The gate brief names the cut (`--branch-base=<cut>`). A base git cannot resolve, that
+HEAD does not descend from, or that no branch lacking HEAD holds (one too new, hiding the
+branch's own commits from a tree diff) refuses with exit 2. A tree diff is not monotonic in its
+base: one below commits the branch merged hides the branch putting a file back, so the named
+base is read only where it holds the merge base with `main`, and gives way to it otherwise.
+Residue: a ref other than the duo's branch holding an earlier round's sha (a backup or merge
+branch, the branch before an amend) lets that sha through, and a branch that merged a newer
+parked tip than the one named reads from the older; both need the cut filled wrong, and closing
+either needs an allow list of holders.
+
 ## The handoff checks report what a branch's tests lost, after the suite in the same pod
 
 The suite runner's tree guard mode runs three checks over a branch's changed tests: which of
@@ -24697,18 +25121,16 @@ A title hit answers `Resembles`, a new answer, rather than `Seen`. A title and
 author match may be another edition, so the UI has to say it is weaker; a
 separate answer type lets a caller tell the two apart without a flag it could
 forget to read. Whether the save then refuses that edition is not this answer's
-to say: the save asks about its ISBN past the member's shelf, and the check
-never does. Only `LOOKUP` sets `title_is_a_guess`, so the import ladders' title
+to say: the save also asks the trash view, which the check never does. Only `LOOKUP` sets `title_is_a_guess`, so the import ladders' title
 rungs still answer `Seen`. `_Ladder` refuses the flag on a ladder that reads past
 the Shelf or asks no title, and refuses `asks_off_the_shelf=False` on a scheme
 ladder, where nothing reads it.
 
 `LOOKUP` sets `asks_off_the_shelf=False`, so it never reads past the viewer and
-never answers `Hidden` or `InTrash`. A warning shown before any write that said
-"a Book you cannot see holds this ISBN" would disclose it (ADR 0003) and refuse
-nothing, and the member's own trashed holder needs no warning, because the save
-purges it. The add door still refuses on its ISBN with a 409 naming no Book, as
-it did before; the pre save check adds no disclosure beyond that. Accepted with
+never answers `InTrash`. The old warning "a Book you cannot see holds this ISBN"
+would have disclosed it (ADR 0003) and refused nothing, and the member's own trashed holder needs no warning, because the save
+purges it. The add door asks the same view, so its refusal and this check agree
+(owner, Q222); the pre save check adds no disclosure. Accepted with
 it: re-scanning another member's trashed public Book gets no warning, then the
 409.
 
@@ -24716,7 +25138,7 @@ The warning is shown on the single scan confirm card only. Rapid mode's queue
 gets none and still meets a duplicate at its 409, as before.
 
 It builds the full Shelf index per request, one read of id, ISBN, title, author
-and copy group over every visible Book, with `work_key` computed in Python for
+and instance over every visible Book, with `work_key` computed in Python for
 each. Accepted for a household library. Measured on 2026-11-07 in a suite pod on
 the slowest worker (two cores), over the test database (SQLite), build plus one question, median of
 five: 22 ms at 1,000 visible Books, 111 ms at 5,000, 455 ms at 20,000 and
@@ -24729,10 +25151,9 @@ accepted for this wave at about 25 ms per 1,000 books.
 
 **Accepted residue.**
 
-* The add door's existing 409 discloses at save time that a Book the member cannot see holds the
-  ISBN. It is forced by `books.isbn` being unique across the whole table, since a check filtered to
-  the member's view would turn that 409 into a 500. It is older than this wave and the pre save
-  check adds nothing to it; rank 2.
+* The add door no longer discloses a Book the member cannot see: it refuses only an ISBN a Book the
+  member can see holds (owner, Q222, which retired the residue this bullet recorded). The pre save
+  check reads the same view, so it and the door agree.
 * On a title and author match the link reads as the copy already in the library, which asserts
   the sameness the sentence above it doubts; rank 1. Rapid mode has no pre save warning, as said
   above.
@@ -24807,6 +25228,38 @@ so the privacy scope cannot differ. The columns are named in `routers/books._htm
 **The case against, kept.** Location is a household's own data and the plain text export
 leaves it out; the page carries it because finding the book is the page's purpose, and the
 CSV already carries it to the same member.
+
+### The HTML export carries no covers
+
+Neither linked nor embedded. A cover by URL is one of two things. Where the fetch was
+stored, it is this server's `/covers/` route, behind sign in and out of reach of the person
+the file is handed to. Where it failed, it stays a third party's `https://` URL (*A stored
+cover must be https, or one of ours*), which would learn who opened the page. The page's
+own `default-src 'none'` policy refuses both. A cover embedded as a data URL is up to
+`covers.MAX_COVER_BYTES` (5 MiB) a book, a third more as base64, so a thousand books could
+reach gigabytes at the bound; a real cover is tens of kilobytes, so tens of megabytes is
+the usual file, against roughly a hundred kilobytes of rows. The policy would also need an
+`img-src data:` hole. `TestTheHtmlExport::test_the_page_names_nothing_a_browser_would_fetch`
+refuses `src` and the other fetching attributes it lists, so an `<img>` cover fails it; a
+cover in a CSS `url()` passes that test and is left to the policy. The reason sits in the
+docstring of `routers/books._html_chunks`.
+
+**The case against, kept.** A person browsing a shelf recognises a cover faster than a
+title. Embedding a thumbnail rather than the stored image would bound the size, but needs
+a resize step that does not exist; the page stays text until somebody asks for that.
+
+### The HTML export has no size cap of its own
+
+The precedent is *The MARCXML export is paged rather than capped*. The page is streamed
+from the same `_export_pages` walk, one page of `marc.EXPORT_PAGE_RECORDS` rows at a time,
+so the server's peak is one page whatever the shelf's size (measured flat at about 1 MiB
+from 10,000 to 40,000 books for the MARCXML arm), and the file grows linearly with six
+short escaped columns a book. A cap could only truncate or refuse. One that truncates is a
+short export nobody can notice, which `_export_pages` and *An oversized MARC file is
+refused, where an oversized CSV is truncated* both rule out. One that refuses would protect
+no resource, because the peak does not grow with the shelf. `ratelimit.EXPORT_LIMIT` allows
+five starts a minute a member, which, as `ratelimit.py` says, bounds neither concurrency nor
+members together; it is not offered as a size bound.
 
 ## Five exports a minute is held to the formats the menu offers
 
@@ -25069,6 +25522,13 @@ is reproducible. The mutation build caps each test
 binary's heap at 1 GiB, after a mutant that broke the parse walk appended nodes until a pod was
 killed; planting that mutant ends the run on the cap.
 
+**The handoff scoring advises only on a function whose lines the diff changes** (`--touched`,
+which marks a row `TOUCHED` from the branch's `git diff -U0`). A handoff runs only the diff's
+own tests, so every function they do not reach reads at low coverage: unmarked, that raised 37,
+50 and 83 advisories on untouched functions in three rounds, each answered as untouched. The
+cost is accepted: an untouched function whose coverage a diff lowers no longer advises. The RED
+rule and the whole suite gates are unchanged, so the merged gate still scores it.
+
 **Accepted residue.**
 
 * The unscored function values above are a known blind spot, left as said.
@@ -25213,7 +25673,7 @@ on condition that it is measured once on a quiet cluster.
 
 **Why the narrower legs run one at a time, not all at once.** With two nodes held by the
 suites, only the third is free; a second concurrent leg would find every node busy and wait for
-builder behind the backend.
+the first of them to free, which is one the suites hold.
 
 **What a refusal does.** No leg starts after it; a leg already running is waited for and its
 verdict reported. The refusals met in practice (a stale generated file) come before a node is
@@ -25312,6 +25772,100 @@ guard's cases at once contended for them; `--dist loadfile` hid it and
 takes a lock directory from the environment, refused outside a test, and the cases that set it own their locks;
 **the serialisation can go once every case does**.
 
+## A running suite pod gives way to a CI job (2026-11-30)
+
+**Owner's decision: the suite runner's pods yield to GitLab CI jobs, as a sibling project's
+runner's pods do.** On the two build nodes CI jobs come first on, from the pod's readiness to
+the run's end, the runner lists the CI jobs on the node every 10 s; while one runs it lowers the
+pod's CPU request from 500m to 10m through the `pods/resize` subresource, and sets 500m back
+once none does. The runner already gave builder's pod a lower limit when a job ran as the run
+started; a job that started later found the pod at full weight.
+
+**Measured.** In that sibling project's push pipeline of 2026-11-30, its three retried heavy
+jobs ran on builder together beside two suite pods of this runner, which averaged 1.36 and 1.64
+cores; one job stopped at 1471 s of its 1500 s budget. Over the 14 days to that date (cadvisor,
+2 minute steps), a suite pod and a job ran on builder together for 1488 minutes, the suite pods
+at 1.93 cores on average (p90 3.21) beside the jobs' 1.60.
+
+**Why the request, and only it.** A busy node shares CPU between pods by the cpu.weight of each
+pod's slice, which the kubelet sets from the CPU request: 20 for a suite pod's 500m (500 shares,
+read from cadvisor on builder), 39 for a job pod's 1000m, and 1 for 10m. The container's own
+cgroup, which a reader inside the pod sees, reads 59 and 4 and splits nothing between pods. On a
+probe pod shaped as builder's suite pod (500m request, 4000m limit, k3s 1.37) the resize to 10m
+and back applied at once, with no restart and `cpu.max` unchanged. So a job beside a suite gets
+66 % of the CPU the two want, and 97.5 % once the suite yields. The limit stays, so the suite's
+workers keep every core no job wants, and the worker count read at the start stays right.
+
+The lower request also frees 490m in the scheduler's books at once, so a job pod waiting for
+room on the node can be let in beside the run; on 2026-11-30 two job pods sat unscheduled on
+builder for want of CPU.
+
+**What it costs, and what the run gets back.** At weight 1 a yielded run loses to every
+neighbour at its full request, not only to the jobs: the sibling project's seats and older runs
+of this runner too. On 2026-11-30 a yielded run on builder got 0.00 to 0.04 cores for five
+minutes and went red on three subprocess timeouts that pass in 12 s alone. **Owner's decision
+(2026-11-30): a yielded run's own limits grow by the time it yielded.** The yield writes the
+seconds yielded into a file in the pod at each look, before it lowers the request; the run's
+bound (`ENDPAPER_CI_TIMEOUT`) and the pod's own hour grow by them, up to 2700 s, the timeout of
+the sibling project's heavy jobs. A test's own time bound was fixed when it started and cannot
+grow, so **a nonzero status of a run that yielded is YIELDED-TIMEOUT**: the verdict says how
+long it yielded and that the status is not the code's verdict, and the gate and the mutation
+sweep read it as inconclusive. A real red then costs one rerun and never lands. **A yield never
+makes a green**: a 0 stays a plain 0. A restore the node has no room for is deferred by the
+kubelet until it has, so the log says the request was asked for, not that it is back.
+
+Refused:
+
+| alternative | why not |
+|---|---|
+| a lower PriorityClass for suite pods | it orders scheduling and preemption, not the CPU of a running pod |
+| a permanently low request | it would lose to every other neighbour while no job runs too, and the third node's smaller request was chosen for its scheduling |
+| a yielded run's red read as any other | its own time bounds fire while it starves, so the red is the yield's, not the code's |
+| SIGSTOP of the suite while a job runs | every timer in it (pytest-timeout, the run's bound, the pod's own hour) fires on resume |
+| lowering the limit as well | the workers were sized from it at the start, so a lower limit throttles them rather than sharing |
+
+**The third CI node does not yield**: no rule gives a job that node first, and the suite pod's
+request there is already a quarter of a job pod's.
+
+## A red `main` pages on its second failed pipeline (2026-12-04)
+
+**Owner's decision (Q275).** Every push to `main` failed from 2026-11-22 to 12-03, eleven days of
+it on one refused licence notice, and nobody heard: a failed push pipeline mails nobody. Each
+`main` pipeline now pushes its result to a Gatus endpoint of its own, `pager:main` on a red and
+`pager:main:resolve` on a green, through the nightly Postgres run's pager, token and route. The
+endpoint's failure threshold of 2 makes it page on the second red in a row rather than the first,
+which may be a flake a retry clears.
+
+**The green push is what re-arms it**: Gatus alerts on the transition into failure, so an
+endpoint left failing never pages again. **`pager:main` takes no retry**, because a retried push of
+one red is the second red Gatus counts. The condition is `.main-branch`'s, reused by a YAML anchor,
+since a `!reference` to a rules list cannot take the `when:` beside it. The reasons sit at the
+jobs in the pipeline file, and its tests pin each one.
+
+## The whole suite jobs share one pinned node, sized for four workers (2026-12-04)
+
+| job | change | why |
+|---|---|---|
+| `test:backend` | memory limit 6Gi (owner, Q274) | its peak read the 4Gi limit on the last green runs, and every run from 12-01 was OOMKilled |
+| `test:frontend` | pinned to `test:backend`'s node, four CPUs, four vitest workers | unpinned it landed on a smaller node while `test:backend` held the pinned one, and passed its 25 minute bound or a CPU bound test's timeout there on every run from 12-01 to 12-02 |
+| `nightly:postgres` | the same node, four CPUs, `-n 4`, 6Gi, a 90 minute timeout | at two workers unpinned it grew to 2904 s and hit the 1 hour default three nights |
+
+**The 6Gi depends on the runner's own maximum**: a value over it is refused at pod creation, not
+clipped, so the cap was raised before this reached `main`. Q274 also asks what grew; the raise buys
+room, not a cause. **The cost** is that both suite jobs queue for that node together, and the
+summed limits there pass allocatable while real use sat at 44 %: the arithmetic is in
+`test:frontend`'s comment, and the after_script peaks are what to read before adding another
+large pod there.
+
+## The local gate collects the third party notices, as the pipeline does
+
+`qrcode-generator` publishes no licence text, so the notice collection refused it and `build`
+failed on every push to `main` while every local gate was green: no local leg ran the
+collection. The repository now ships its MIT notice (`frontend/public/licences/`, a
+`SHIPPED_NOTICE` row), and `bun run check:notices` builds and collects. The local gate's build leg
+runs it and names a refused package in its report, and the frontend tree guards run it first on a
+branch that changes what the collection reads, because no vitest test reaches a build.
+
 ## A total table over a generated union is the compiler's to check, and its runtime arm is deleted
 
 `Record<Union, MessageKey>` refuses a missing member (TS2741), and `MessageKey` is `keyof typeof
@@ -25344,13 +25898,38 @@ before the next `waitFor`, which polls on them. The advance opens with the one n
 real wait gave and then runs every timer scheduled inside the window, so the window is never
 narrower than before and costs no wall clock.
 
-**The four wall clock ceilings in the parser sweeps stay** (`lib/pdf.test.ts`, `lib/mobi.test.ts`,
-`lib/opf.test.ts`). They bound CPU work rather than wait on time: a fake clock does not move
-while the parser runs, so the assertion would hold vacuously. Each sits orders of magnitude
-from the failure it catches and none failed in the month before the change. The way to end
+**The wall clock ceilings in the MOBI and OPF parser sweeps stay**; the PDF sweeps' two were
+deleted, since they sat above vitest's 5 s test timeout and could never fire. They bound CPU
+work rather than wait on time: a fake clock does not move while the parser runs, so the
+assertion would hold vacuously. Each sits orders of magnitude from the failure it catches and
+none failed in the month before the change. The way to end
 them is the deadline decision's: discrimination that is not a duration, which here needs a
 count of the work done (a comparison counter on the dedupe), and so a seam in `src/`. They stay
 until that seam is built.
+
+## A test pins what a caller can observe, so the frontend suite dropped what no caller sees (2026-12-04)
+
+A test that reds on a version, a count of the code's own parts or a restatement of the code
+catches nothing a user meets, and one that waits on real time reds on a starved node. The
+frontend suite was pruned to that rule:
+
+| what | became |
+|---|---|
+| fast-check's whole export list, by equality | deleted; the door arm reads the installed version's exports instead |
+| the count of `KEYS` in `invalidate.test.ts`, with its history | deleted; the inventory equality arm and the glob's non vacuity stay |
+| `FLOOR` asserted equal to its own literal | deleted; the profile arm stays |
+| the PDF sweeps' wall clock ceilings | deleted: at 30 s they sat above vitest's 5 s test timeout, so they could never fire |
+| the scan page's pace arms on real two second waits | a held clock: `setTimeout`, `clearTimeout` and `Date` faked until the test ends, waits under it by `vi.waitFor`, which moves the fake clock per poll |
+| fixed real waits before an absence check (devices, library settings, fees box) | a wait on the query's own key, or one zero delay turn after a positive wait |
+
+**A wall clock bound stays only where a timing alone proves the property**, with the input grown
+until the broken form cannot finish inside the per test ceiling: the bracket arm of
+`legalText.test.ts` doubles its input and bounds it at 1000 ms. The oxlint ratchet's 300 s bound
+stays as a hang detector, because `execFileSync` holds the worker's event loop and vitest's own
+timeout cannot fire under it.
+
+**Accepted loss**: `propertyBudget.test.ts` no longer reds when a fast-check version adds a
+runner; that runner runs outside the door and the floor until it is listed.
 
 ## Renovate records the uv and bun sums, with no version on the command
 
@@ -25374,6 +25953,13 @@ writes nothing when the pin is recorded for every target**. A named version alre
 or a pin recorded for some targets only, is still refused.
 
 A bun digest update is left out: it moves no version and rides the Docker digests group.
+
+## A schema page is judged after two quiet turns (2026-11-30)
+
+`overSchema` in `frontend/tests/schemaPage.tsx` judges a page only after two turns in which
+neither cache changed and nothing was in flight. Counting `isFetching` alone missed an answer
+asked for and landed within one turn, and judged the page before it drew it. A red that shows
+on one node and not another is this, before it is order dependence.
 
 ## test:backend installs with `uv sync --locked`, the other uv jobs with `--frozen`
 
@@ -25731,7 +26317,8 @@ Public APIs Terms of Service (updated 23 October 2024, read 2026-11-16 at
 the public to access our Anonymous API and Public API (together the "Public APIs")", and say
 "you may not make use of the public APIs in connection with any revenue-generating product or
 service". The anonymous tier is inside that definition. `docs/configuration.md` says so to
-deployers; whether ORCID is asked by default is the owner's question.
+deployers. Whether ORCID is asked by default was the owner's question, answered on 2026-11-18:
+see *ORCID is asked by name only in library mode; a stored iD resolves in either*.
 
 **A lookup on demand, not a suggest source.** It is asked by `search` under
 `ratelimit.AUTHORITY_LIMIT`, once per name search that missed, never per keystroke: 25,000
@@ -25739,9 +26326,10 @@ reads a day per address would not carry a typeahead.
 
 **Ranked last, as the owner ruled on 2026-09-05**: asked only where lobid and the Library of
 Congress name authority file both answered and found nobody, so its request is paid on a miss
-alone. A national file that did not answer raises "try again" before ORCID is asked, as it did
-before ORCID was a file: its researchers sharing the name are no answer to an outage. Its people arrive under `AuthorityScheme.ORCID` and are cross checked against Wikidata
-by `P496`. A stored iD resolves only where no GND or LCNAF number is stored.
+alone, and only in library mode. A national file that did not answer raises "try again" before
+ORCID is asked, as it did before ORCID was a file: its researchers sharing the name are no
+answer to an outage. Its people arrive under `AuthorityScheme.ORCID` and are cross checked
+against Wikidata by `P496`. A stored iD resolves only where no GND or LCNAF number is stored.
 
 **ORCID and ISNI are never compared, and that is the dedupe rule.** ISNI reserved a block of its
 numbering space for ORCID to mint from (`0000-0001-5000-0007` to `0000-0003-5000-0001`, and
@@ -26396,3 +26984,4147 @@ committed sample.
 Refused alternatives, with figures: follow the rule as written (tier DNB, K10plus, SBN; tail
 NLG, BN_PL, KB_DK, PORBASE, OSZK, Open Library, OENB, NKP, BNE, LIBRIS, BIBSYS, Melinda), or
 K10plus with the SBN at two (the DNB to the tail with 14 marginal).
+
+## The Slovak National Library joins the roster over Z39.50 (2026-11-17)
+
+One row in `targets.SEEDED`, ISBN lookup only, migration `5c3e9a1d7b20`:
+
+| row | address | syntax, charset | records | ISBN-10 retry | remit |
+|---|---|---|---|---|---|
+| SNK | `z3950://z3950.snk.sk:1111/Default` | MARC21, UTF-8 | 5 | no | `978-80` |
+
+Chosen on its own country's frame: of fifty Slovak ISBNs drawn from Wikidata by publisher
+country (pool 120, seed 20261116) the fifteen keyless sources find 16 and the SNK 27, **NEW 16**
+(17 with remits applied), every one `978-80`; on the 29 `978-80` ISBNs of that frame the fifteen
+find 13 and the SNK 27. The lowest NEW built before it is Melinda's 9.
+
+Measured through `metadata._lookup_one` on the row as first built, with the ISBN-10 retry on, system libyaz 5.34.4, one lookup at
+a time, over 700 ISBNs: the committed 500, the Polish, Danish and Hungarian frames, and the Slovak
+fifty. Figures are in `metadata`'s block for the row; the 500's and the frames' answers are
+committed as the `snk` column, with `seconds_snk` on the 500.
+
+### Where the placement rules put it
+
+**Remit `978-80`.** The bar (`sources.SERVES_GROUPS`): no book of the 500 that it alone answers
+outside the remit. It answers 16 of the 500: 10 Czech, all `978-80`, and 6 outside (4 Austrian,
+2 German), each held by a source still asked about it. Bar met. `978-80` is shared with Czech
+publishers and is the NKP's group too; the NKP carries no remit (it fails the bar on its own
+two books), so a `978-80` ISBN is asked of both.
+
+**Not in the leading tier.** p90 0.066s, inside `FIRST_TIER_BUDGET_SECONDS`. It adds 4 books to
+the DNB and K10plus, all Czech; that is under `SLOT_MUST_EARN`, so its concentration is not read
+and it enters the pool a tier may hold, which moves `TIER_UNION` from size 4 on (228, then 232,
+235, 236, 237, 238, 238, 238 over ten sources, against 231 ... 234 over nine). As a third slot it
+earns 4, against LIBRIS's 6 and the bar of 10, so the pair is unchanged and `ALWAYS_ASKED` stays 2.
+Every tier guard holds with it in the pool (budget and concentration sweeps unchanged).
+
+**Tail: just ahead of Open Library, after the OSZK.** Inside `978-80` the leading pair misses 41
+books, all in the sample's Czech frame; the SNK answers 4 of them, Open Library 1, the NKP 40,
+the BNE, LIBRIS, Melinda and BIBSYS 0. By the rule, a remitted row goes ahead of the first
+unremitted row it beats on its own ISBNs: 4 against Open Library's 1, so ahead of Open Library.
+Among the remitted rows meeting there it goes by `TAIL_MARGINAL`, where it reads 4, the least,
+so last of them: NLG 34, BN_PL 30, KB_DK 29, SBN 26, PORBASE 25, OSZK 17, SNK 4, then Open
+Library. For any `978` ISBN in a named group that position is the whole walk: no other remitted
+row serves `978-80`, so a Czech or Slovak book asks the SNK first after the pair, then Open
+Library, then the NKP. The order among the remitted rows matters only to a `979` ISBN or one
+with no named group, which now asks seven remitted rows before Open Library, p90s summing to
+about 3.4s.
+
+**No Slovak frame committed, by the rule's own wording.** `TAIL_MARGINAL` counts a remitted row on
+the ISBNs inside its remit, from the sample where the sample holds them and from a committed
+frame only where it holds none. The sample's Czech frame is fifty `978-80` ISBNs, so the SNK is
+counted on those. With the Slovak fifty added it would read 20 against Open Library's 5 inside
+`978-80` and sit between PORBASE and the OSZK, which changes no walk for a named group; the
+same frame would also count over every unremitted row and break the Melinda and BIBSYS tie the
+other way (BIBSYS 9, Melinda 8), a reorder of two rows unrelated to Slovakia. Measured both
+ways; the frame stays in the seat's scratch, not the tree.
+
+**The remit model** (`SERVES_GROUPS`) re-run with the row: 2.376s per lookup without the table,
+1.263s with it, 2,325 tail requests becoming 781, for the same 429 books; per frame 0.166s
+(German) to 2.209s (Czech). Demotion instead of skipping models at 1.6635s.
+
+**Coverage of the 500 unchanged**: the SNK adds no book of the 500 to the other fifteen keyless
+sources, so the sixteen answer 429 and the eighteen a stock install asks 441.
+
+### Its door closes after about eight connections a minute
+
+The SNK's Metaproxy closes a new connection at open once about eight have arrived from one
+address within a minute: at one every 1.5s, eight were accepted and every one after refused for
+half a minute; at one every 7.5s, one in eight was refused; at one every 8.2s, none in about 500.
+22 of the 700 lookups were refused this way and each answered when asked again 20 to 30s later.
+The client reads it as a lost connection, `Unreachable`, so the lookup marks the SNK
+`UNAVAILABLE` and walks on, as for the OSZK's refusals; where nothing else holds the book the
+lookup reports the catalogue unavailable and that is cached for `_MISS_TTL_SECONDS`.
+The door counts by address, so every member's lookups, refreshes and enrichments count
+together, and it is met by `978-80` books and by `979` ones or any whose group cannot be named,
+which `_serves` puts to every remitted row, once the leading pair misses them.
+`METADATA_LIMIT` (60 a minute per member) does not prevent it. Recorded in the security rate row
+and the limiter's comment. Not built: a per host pace in the Z39.50 door, which would be a design
+change to the door rather than to this row.
+
+### No ISBN-10 retry: the index matches the ten digit form
+
+6 books were found by the thirteen digit search alone though every record fetched for them
+states only the ten digit form in `020`, so the SNK's index normalises the two, as the BN_PL's
+does, and the row does not retry, as the BN_PL's does not. Measured with the retry on, the second
+search ran on 652 lookups and found nothing. The latency in `metadata`'s block and the committed
+`seconds_snk` (p90 0.066s in `sources.MEASURED`) were taken with it on and stand as an upper
+bound: subtracting the retry's search from each logged lookup gives median 0.042s and p90 0.053s
+against 0.060s and 0.069s. The order is unchanged, the SNK's place resting on its counts and not
+its p90.
+
+### Leader/07 `b` records arrive among the hits
+
+5 of 93 rendered records were leader/07 `b`, articles about the book with no ISBN of their own;
+`refuses_component_parts` refuses them, and each of the 3 lookups that returned one found the
+book in another record.
+
+### Three survey candidates refused, each on its own frame (2026-11-17)
+
+The last four candidates of the national catalogue survey were each measured on fifty ISBNs of
+their own country, drawn from Wikidata by publisher country (P212 of an item whose publisher's
+P17 is that country, at most 3,000 rows, valid ISBN-13s deduplicated, sorted and shuffled with
+seed 20261116), against the fifteen lookup sources that need no credential, each asked as its row
+asks. The Slovak National Library joined; the other three are refused, and the figure is the one
+the bar reads: the books a candidate finds that none of the fifteen does (NEW). The lowest NEW
+built so far is Melinda's 9 of 50.
+
+| candidate | endpoint | NEW | why refused |
+|---|---|---|---|
+| Netherlands, KB GGC | SRU 1.2 `jsru.kb.nl/sru/sru`, `x-collection=GGC`, `dc.identifier` | **3 of 50**, remits applied or not | under the bar, and only one of the three is a printed book |
+| Lithuania, LIBIS | Z39.50 `z3950.libis.lt:210/KNYGOS`, UNIMARC | **2 of 6** | no measurement: Wikidata holds six ISBNs with a Lithuanian publisher |
+| Belgium, KBR | Z39.50 `catalog.kbr.be:9001`, MARC21 | not measured | the database name is not discoverable from outside |
+
+**The Netherlands, KB GGC.** The Dutch frame's pool hit the 3,000 row limit (2,948 valid), so
+it is whatever the endpoint returned first; 22 of its 50 are in a Dutch group (`978-90`,
+`978-94`). The fifteen find 46 of the 50. KB finds 18, every one Dutch, 6 of them only through
+the ISBN-10 retry, and NEW 3: `9789070066727` a printed book, `9789025866655` a sound recording
+(DAISY streaming audio) and `9789024443451` an ePub, read off KB's own records. On the Dutch
+subframe the fifteen find 18 and KB 18. **It would also need a reader nothing here has**: KB
+answers namespaced Dublin Core. `DUBLIN_CORE_BARE`, the one Dublin Core lookup reader, reads the
+NKP's un-namespaced shape and sees nothing in it, and the BnF's `DUBLIN_CORE` is wired for title
+search only; its record builder would find the elements but refuses an online record by
+`dc:format` or "electronic resource" in `dc:type`, and KB writes neither (the extent is in
+`dcterms:extent`, "online resource" in `dc:type`), so the ePub above would pass as a book. Median
+0.099s.
+
+**Lithuania, LIBIS.** Wikidata's whole pool for the rule is six ISBNs, and only two of them are in
+the Lithuanian group `978-609`; the other four are Portuguese groups. LIBIS finds the two
+Lithuanian ones and nobody else does, so NEW 2 of 6, which ranks nothing. A frame of Lithuanian
+books from another source is what would let it be measured. Median 0.95s over 6 queries,
+against 2.56s on an earlier day, so about a second per query is what holds.
+
+**Belgium, KBR.** The Z39.50 door at `catalog.kbr.be:9001` (Metaproxy/YAZ) accepts a connection
+and names no database: `IR-Explain-1` is diagnostic 235, "database does not exist", and so are
+146 guessed names (case variants of Default, KBR, catalogue, biblios, the OPAC's Syracuse and
+CATALOGUE, Alma's `32KBR_INST`, the Voyager, Aleph, Virtua and Koha defaults, `*`). The same port
+over HTTP is Metaproxy's 400 for every path, so it has no SRU front end. IRSpy, Tellico's server
+list and Koha's directory name no Belgian national target, and KBR's own page names the host, the
+port and MARC21-XML and no database. The route left is to ask `metadata@kbr.be`. Twenty of the
+Belgian frame's fifty are Dutch language group ISBNs, where KB GGC would overlap it.
+
+## A list of ISBNs joins the rapid queue and its paced run, and adds no route (2026-11-18)
+
+A pasted or uploaded list of ISBNs is a fifth way into the queue rapid mode, the file picker and
+a Calibre library fill (`IsbnListPanel` on the Scan page). Each valid ISBN becomes a `listed`
+row keyed as a barcode is, so a book listed and then scanned is one row, and the paced lookup
+(`runTheLookups`, one start per `FALLBACK_INTERVAL_MS`, half of `METADATA_LIMIT`) asks each one
+through the same `GET /api/books/lookup` a barcode takes. Nothing is written until Add all. The
+merge of several sources into one record is the lookup's own, so the server gains nothing: no
+route, no schema, no new limiter. A second queue or a server side job would be a second pace
+beside the one the page already shares with the scanner and the search box, which is what
+`runTheLookups` exists to refuse.
+
+**It starts the run without a second press**, unlike a picked folder, whose lookup is offered and
+never automatic. Pointing at a folder is not a request to send its names anywhere; handing over a
+list of identifiers is the request to look them up, the button that does it says so, and the only
+thing that leaves the browser is the ISBNs the member wrote. A run already going finishes first; a stop
+pressed meanwhile leaves the list's rows waiting for the Look up press instead, because a stop is
+a request to stop asking. Leaving the Scan page stops the run, so a list cannot go on spending
+lookups into a page nobody is on, nor run beside a second list pasted on coming back.
+
+**The list size bound is 500 rows waiting for the lookup, the list's and those already waiting
+together, and a list that does not fit is refused whole.** The queue's bound rather than each
+list's, because two lists of 500 are the thousand rows one list may not queue. Priced against
+the pace and the queue rather than the server: every row goes through the one paced run, so a list spends no
+more of the metadata limit a minute than a folder does, only more of the clock, about 17 minutes
+for 500. The queue draws every row with no windowing, and 500 is the folder size the paced lookup
+was priced for. Refused whole rather than cut at 500, because a cut leaves the member to find the
+line it fell on. An uploaded file over 1 MB is refused before it is read: 500 ISBNs one a line is
+under 9 KB. **Every row waiting for a lookup counts**, a picked folder's names not
+yet looked up among them, because that is what the next Look up press walks; so a folder of
+more than 500 refuses any list until it has been looked up, and the panel's copy says what is
+counted rather than promising room for 500.
+
+**The pace meets the Slovak National Library's door sooner on a list than on a folder.** The SNK
+closes a connection past about eight lookups a minute per address (`ratelimit.py`), and the paced
+run starts 30 a minute. A list of a Slovak shelf is uniformly `978-80`, so it holds that rate
+against the SNK where a folder of mixed names rarely does; past it the SNK reports itself
+unavailable and those rows go `not-reached`, which the lookup offers again. Accepted rather than
+slowed: a slower pace for every list to suit one catalogue would cost every other member the
+clock.
+
+**Progress on a long list is a figure beside the stop**, "Asked n of m", counted over the rows the
+run set out to ask, so a row picked meanwhile does not move it; each row also changes from
+"Waiting for the lookup" to "Asking the catalogues..." to its answer. Not a live region, for the
+reason the add's progress is not: it moves once per row.
+
+**An ISBN no source answers becomes what a scanned barcode no source answers becomes**: a
+`not-found` row with a titleless draft, which the batch does not take and which says
+"Not found: ISBN"; the member removes it or adds that book by hand. An unreachable catalogue makes
+it `not-reached`, offered to the lookup again. One rule for both entries, in
+`queue.ts`'s `ASKED_AS_A_BARCODE`.
+
+**An invalid ISBN is reported and never queued.** A token shaped like one, ten or thirteen
+characters once normalised, whose check digit fails or whose prefix is not Bookland's, is named
+back as written, so the typo can be found (the first fifty, and a count of the rest); any other token (a header, a title word, a year) is
+only counted, because listing each word of a title as a bad ISBN would bury the real typo.
+A leading `ISBN:` or `ISBN-13:` label, as copied bibliographic text writes it, is read past
+rather than costing the ISBN. `lib/isbnList.ts` holds the reading.
+
+## ORCID is asked by name only in library mode; a stored iD resolves in either (2026-11-18)
+
+**A name search asks ORCID only in library mode.** Measured on the catalogue sample's
+authors (385 distinct authors over ten frames, 2026-11-18): ORCID's top hit was the book's own
+author for 30 (8%, 0 to 17% by frame, every one an academic), and 192 (50%) got some hit, mostly
+namesakes. On a household shelf a hit is therefore usually a researcher sharing a novelist's
+name, offered as a candidate a member can confirm by mistake. A library with an academic
+collection is where the 8% sits, so library mode keeps the fallback. `authority.search` takes
+`ask_orcid`, off by default, and the route passes `settings_store.library_mode`. Off by default
+so a new caller that forgets it offers nobody's namesakes.
+
+**Resolving a stored ORCID iD stays on with library mode off.** The ruling is about the name
+search's namesakes, and a stored iD has none: it is a key that names one person, and it got
+there because a member confirmed it or a confirmed GND record carried it. Turning library mode
+off must not make an author with only an ORCID iD answer nothing on the next lookup, which is
+the defect an LCNAF number alone once caused. Its cost is one ORCID request per stored iD,
+already bounded by `MAX_CANDIDATES` and the authority limiter.
+
+**The GND record's `orcid.org` cross reference is still stored on a confirmation, in either
+mode.** It is read from lobid's `sameAs` and costs no request to ORCID, and the GND asserts it
+rather than a name matching it, so the namesake argument does not reach it.
+
+This answers the question *ORCID is the last file a name search asks, and never compared with
+ISNI* left to the owner, and narrows its ranking to library mode.
+
+## A Portuguese author number is checked against the BNP's authority file and looked up there, and the other five are not (2026-11-18)
+
+**Measured 2026-11-18** over the 300 ISBNs of the Italian, Spanish, Portuguese, Brazilian,
+Argentine and Uruguayan survey frames: 163 author names, 153 VIAF clusters, and each stored scheme
+put back to its own library by the number the cluster carries.
+
+| Scheme | Route | Found by number | Why not, where not |
+|---|---|---|---|
+| PTBNP, Portugal | HTTPS GET `urn.bnportugal.gov.pt/nca/unimarc-authorities/marcxchange?id=<n>` | **20 of 20**, each named as its cluster names the person; median 0.20 s, max 0.46 s | |
+| BNE, Spain | Alma SRU `alma.authority_id=<n>`; Z39.50 `z3950.bne.es:210` | 0 of 20 | The open SRU serves bibliographic records only; 40 of 42 stored numbers are Alma record ids, and neither `alma.authority_id` (19 asked) nor `alma.mms_id` (1 asked) takes one; the one legacy `XX` number asked, of 2, found linked book records. Z39.50 answers `[101] Access-control failure` without a login. |
+| ICCU, Italy | Z39.50 `opac.sbn.it:2100/nopac`, `1=1016` | 0 of 20 | SBN serves no authority database over Z39.50 (`[235] Database does not exist` on every name tried) and no SRU; `nopac` does not index the `$0` that carries the number. |
+| ARBABN, Argentina | Z39.50 `200.123.191.9:9991/BNA10`, published login | 0 of 12 | The authority file answers, MARC21, `001` the stored number; **no use attribute takes the number** (`1=12`, `1=1032` and 29 others `[123]`, `1=1016` finds nothing). A name search confirmed by `001` found 6 of 12, which is a name lookup and not a number lookup. |
+| BLBNB, Brazil | none | not measurable | `acervo.bn.gov.br` answers 403 behind Cloudflare; no Z39.50 port accepts a connection; no directory lists a target. |
+| BNCHL, Chile | none | not measurable | `www.bncatalogo.cl` accepts no connection on ports 80, 443, 210, 2100, 9909, 9991 or 9992; VIAF's numbers are 23 digits where Wikidata's `P1890` records 9. |
+
+**Choices in the build:**
+
+- **The URN service, not Z39.50.** The BNP's Z39.50 server ignores the database name: `aut`,
+  `autoridades` and `zzzznonsense` all answered the same 981 bibliographic hits. The URN service is
+  plain HTTPS with a valid certificate and needs no new client. The record's own `003` host,
+  `id.bnportugal.gov.pt`, redirects to `urn.bn.pt`, whose certificate does not match; the
+  `urn.bnportugal.gov.pt` host is asked directly.
+- **Asked at confirmation time, on the owner's ruling (2026-11-18).** A PTBNP number arrives as a
+  cross reference of a confirmed GND record, so a lookup resolves that person by the GND number
+  and would never reach the BNP. So `national_identifiers` puts the number the VIAF cluster (or,
+  where VIAF produced none, Wikidata) names back to the BNP, through the same request the lookup
+  makes and with no Wikidata call, and compares names:
+  - **the record names the person, or links the VIAF cluster that named the confirmed GND record
+    back**: the number is stored;
+  - **the record names somebody else and links no such cluster, the BNP answers its miss, or the
+    number is not one it would be asked by**: the number is not stored, and nothing else changes:
+    the other national numbers are stored as before and no name is written anywhere;
+  - **the BNP cannot answer** (no connection, a 5xx, a body it cannot read, a collection holding
+    no record, the deadline spent): the number is stored unchecked, as it was before the BNP was
+    asked. The supplier already tied it to the confirmed person (VIAF in both directions, Wikidata
+    by the GND number), and a confirmation must not fail or lose a number because one library is
+    down. An empty collection counts as no answer because the miss is a different, measured body;
+    read as a miss, a format drift would drop every Portuguese number confirmed while it lasted.
+- **What "names the person" means**: any name the GND record gives (heading or variant) is any
+  name the BNP record gives, as the same words in any order under `authors.author_key`. Measured
+  2026-11-18 over the 19 of the 20 sampled people whose VIAF cluster carried a GND number,
+  lobid's record against the BNP's: **18 of 19 match**, 16 on the two headings alone and 17
+  with variants but word order kept (`Taibo, Paco Ignacio II.` meets the BNP's `Taibo II, Paco
+  I.` only through word order). The one refused is a true person the BNP misspells,
+  `Fogazarro, Antonio`, in its heading and both variants.
+  **0 of 361** pairings of one person's GND record with another's BNP record match.
+  **What that does not measure**: the name check catches a number for somebody else entirely,
+  and no more. A namesake shares a form and passes, and a namesake is the error a VIAF mis-merge
+  most plausibly makes; a single word form (`Nietzsche` in a `400`, `Plutarco` as a heading) is
+  enough on its own. The 361 pairings are of differently named people, so they do not measure
+  that risk, and no wrong number was seen in the 19 (nor in the 20 asked).
+- **The rescue: the record's own VIAF link.** Where the names do not meet, the number is still
+  kept when the BNP record links the very cluster that named the confirmed GND record back: the
+  bidirectional check `national_identifiers` makes for the GND number, from the BNP's side.
+  Measured over the 20 sampled records: **4 of 20 carry a VIAF link**, every one the cluster the
+  number was read from: three in `856 $u` (`https://viaf.org/viaf/<n>/`: Nietzsche, Marías,
+  Sánchez Dragó) and Fogazzaro's in `810 $a` (`VIAF http://viaf.org/viaf/39408145/`). Eco's
+  record, outside the 20, writes `https://viaf.org/en/viaf/<n>`; all three shapes are read. So
+  Fogazzaro is kept on the VIAF route, and the trade over the 19 is now 0 of 19 correct numbers
+  lost and 0 of 19 wrong caught. On the Wikidata route no cluster spoke, so the link rescues
+  nothing there and the misspelling still drops.
+- **The cost**: one request on a confirmation whose cluster names a PTBNP number, 0.17 to 0.46 s
+  measured, so the confirmation's worst path is about 4.9 s against the 8.0 s deadline; a
+  confirmation is up to 9 requests over four hosts, 15 on the Wikidata fallback.
+- **A lookup still reaches the BNP through `resolve_stored`, last in `_STORED_ORDER`**, only for a
+  PTBNP number with no GND, LCNAF or ORCID number beside it: the same one file per lookup rule as
+  the LCNAF and ORCID resolvers.
+- **A miss is read from the body.** The service answers HTTP 200 with `<urn-response><error>Registo
+  inexistente</error></urn-response>` for a number it does not hold (measured on `99999999`); that
+  is None. Any other `urn-response`, a non 200, or a body that is not MarcXchange is
+  `AuthorityUnavailable`, so an outage is never shown as nobody.
+- **The record must be the one asked for**: `001` equal to the stored number, leader/06 `x` (an
+  established entry, 20 of 20 sampled), and a `200` personal name heading. Name and `400` variants go
+  through `metadata.unimarc_name_heading`, the rule the catalogue door's UNIMARC crosswalk already
+  applies to a `700`, now a named export so both read a name alike. Dates are `200 $f` split at the
+  hyphen and kept as written. `830`, a biographical note, is not read.
+- **Wikidata is asked by `P1005`** for the item and its description, as the LCNAF and ORCID
+  resolvers ask by `P244` and `P496`, **and nothing is compared**: a BNP candidate carries no
+  `same_as`, and the record's own `856` Wikidata link is not read, since 1 of 21 records fetched
+  carried one (Eco's; none of the 20 sampled). As with the NAF, a wrong `P1005` claim would show
+  another person's description beside the BNP's name; it writes nothing.
+- **An undifferentiated heading is not refused**: UNIMARC `120` is not read, where the NAF's
+  `008/32 b` is. None of the 20 sampled records carried a `120`.
+- **Bounds.** A PTBNP number is `[1-9][0-9]{0,9}` (sampled 4 to 7 digits) before it reaches a query.
+  `_BNP_LIMIT` is 65,536 bytes against a largest measured record of 2,901 over 20 (22x). The XML is
+  built through the module's one parse site, `_tree`, now shared by the NAF and the BNP, so the
+  doctype refusal and `xml_parse` bounds hold; **the allocation factor was not measured for this
+  record shape**: the NAF's `ALLOCATION_FACTOR` of 33 is measured on MARC21 slim, and MarcXchange is
+  the same element shape, so at the 64 KiB cap the bound is about 2.4 MB. The 20 real records
+  (870 to 2,901 bytes) sit inside `ALLOCATION_FLOOR`, so they cannot measure it; a local read
+  (CPython 3.15, not the suite pod) on records built to the cap peaked at 11.7 to 14.7 a byte.
+  The deadline is the
+  lookup's `DEADLINE_SECONDS`; one BNP request measured 0.17 to 0.46 s. The rate row in
+  `docs/security.md` carries the fifth host: a lookup at most 15 requests and about 20 KB per call,
+  and a confirmation 9 requests over four hosts, 15 on the fallback, 150 a minute at the ceiling.
+- **Terms**: the BNP's open data page offers the URN service for retrieval by identifier, mainly for
+  library systems, and states nothing beyond a contact.
+
+## picomatch ReDoS advisory accepted, not overridden (2026-11-19)
+
+GHSA-fc5q-39xc-vjpf (HIGH, CVE-2026-112366) covers picomatch `<= 4.0.7` with no patched
+version: an extglob with one repeated branch, such as `+(*)` or `+(*a)`, skips the
+`analyzeRepeatedExtglob` guard in `lib/parse.js` and compiles to a regex that backtracks
+exponentially on a short crafted string. 4.0.7 is picomatch's latest release, so there is
+nothing to override to, and bun's range resolution did not block anything. GitHub withdrew
+the advisory on 2026-11-18, and npm's bulk audit endpoint no longer returns it for 4.0.7.
+
+It is accepted in `.trivyignore` rather than pinned, because:
+
+| Question | Answer |
+|---|---|
+| Who pulls it | vite, vitest, tinyglobby and @rollup/pluginutils (fdir as an optional peer), at build and test time only |
+| Does the image carry it | No. The runtime stage copies only `frontend/dist`; the v0.22.0 image has no node_modules, no node or bun binary, and no picomatch code in its static bundle |
+| Who writes its patterns | The repository: `vite.config.ts` globs, vitest `include`, the PWA `globPatterns`. None is an extglob and none comes from a request |
+
+The entry expires on 2027-02-17, the 90 day ceiling the acceptance file test enforces. If the
+withdrawal holds, no scanner reports it by then and the entry can lapse.
+
+## The printed ISBN is read in the browser, lazy loaded (2026-11-19)
+
+The owner decided the recognition runs in the browser and is lazy loaded; what follows is
+what the build settled inside that.
+
+**The engine is Tesseract, through `tesseract.js-core` alone, not the `tesseract.js`
+wrapper.** The wrapper's defaults fetch its worker, its engine and its model from jsdelivr,
+start the worker from a `blob:` URL, and its two bundles carry `Function` fallbacks
+(regenerator runtime and webpack's global shim) that `scripts/check-build.ts` refuses. All
+three are refused by the content security policy, which is unchanged. What it would add over
+the hundred and thirty lines of `src/lib/textRecognition.worker.ts` is a job queue and an
+IndexedDB cache, neither needed: every asset is a hashed file the browser keeps under the
+backend's year long `immutable` rule. Going to the core directly also drops nine transitive
+packages (`node-fetch`, `idb-keyval`, `zlibjs`, `bmp-js` and the rest) to none. The core's
+emitted loader scans clean for string evaluation.
+
+**One build of the engine: SIMD, LSTM only.** A browser without WebAssembly SIMD lacks
+`DecompressionStream` too (Safari gained both in 16.4), and the model needs that, so the
+plain build would serve nobody the SIMD one does not. Such a browser is told the reader
+cannot start and to type the ISBN.
+
+**The model is the English `best_int` LSTM model** from `@tesseract.js-data/eng`, the one
+the wrapper itself defaults to for an LSTM only engine. No digits only model is published
+as a package; a character whitelist (`0123456789X-ISBN: `) does the narrowing instead, and
+the space in it is load bearing: without it the engine dropped every space and glued a
+barcode's price add-on onto its EAN.
+
+**Sizes, measured on the build of this branch** (raw; the backend sends no compression):
+
+| File | Raw | Gzipped |
+|---|---|---|
+| Worker chunk | 1.26 kB | |
+| Lazy main thread chunk | 1.09 kB | 0.60 kB |
+| Engine loader | 89.27 kB | |
+| Engine WebAssembly | 2,857.60 kB | 1,077.41 kB |
+| Model (gzip on disk) | 2,952.87 kB | |
+
+The first open fetches about 5.9 MB; nothing of it is precached (`globIgnores` in
+`vite.config.ts`), so a session that never opens the reader pays nothing, and the shipped
+image grows by the same 5.9 MB. The main chunk grows by 7.02 kB raw and 1.98 kB gzipped (1,494.20 to 1,501.22 kB, 403.42 to 405.40 kB gzipped, base against this branch), which is the reader's page code and its strings; the precache grows by 6.88 KiB, so no engine file is in it. `scripts/check-build.ts` passes over the emitted engine loader and worker.
+
+**First open, timed in headless Chromium against a local server** sending this app's policy,
+so with no network cost: the engine and model opened in 193 ms and 1,428 ms on two runs, and
+a read of one ISBN line took 66 ms to 581 ms. On a phone over the LAN the 5.9 MB download
+dominates; that was not measured.
+
+**The frame is cropped to the guide box before it is read**: a copyright page holds a dozen
+lines of numbers, and every line read costs time. The box is drawn with the same fractions
+over a picture shown at its own aspect ratio, so what is in the box on screen is what is
+read.
+
+**What the member sees.** A read whose check digit holds is offered as "Read ISBN …" with a
+Look it up button; nothing is looked up without that tap. A read shaped like an ISBN whose
+check digit fails says so, names what was read, and offers only another read. A read with
+nothing ISBN shaped says the box held no ISBN. Where one read finds more than one valid
+ISBN (a copyright page printing the ISBN-10 and ISBN-13 of different editions), each is
+offered.
+
+**Why groups are joined only at their boundaries.** A barcode's digits are printed in
+spaced groups (`9 783161 484100`), so a line's groups are joined to ten or thirteen
+characters, but never by cutting a group: the first ten digits of an EAN pass the ISBN-10
+check one time in eleven. A one digit group only starts a join, so a printer's key
+(`10 9 8 7 …`) is not read as a misread.
+
+**A camera frame is a member's bytes, and two rules hold the claim that none leaves.**
+The server cannot back it the way it backs the book file claim, because the cover route
+accepts any image, and the frame is reachable outside `src/lib/` (the reader owns the
+`<video>`). So the premise is the encoding: a frame carries nothing until something turns it
+into bytes, and `tests/houseRules.test.ts` holds that exactly one module under `src/`
+names a pixel encoder, `lib/textRecognition.ts`, which sits under the `lib/` network rule
+with its worker. The worker's three requests (the loader by `importScripts`, the engine's
+WebAssembly through `locateFile`, the model by `fetch`) are each exempted by expression,
+pinned to its `?url` import and to two occurrences of its name; `importScripts` is otherwise
+refused in `lib/`. `RTCPeerConnection` is on both lists, since WebRTC is not bound by
+`connect-src` and can carry a frame without encoding it by name. The encoder list is an
+enumeration and says so.
+
+**Closing the reader abandons a load in flight.** `openTextRecogniser` takes an
+`AbortSignal`; aborting it terminates the worker mid download, so closing and reopening
+never runs two loads.
+
+**Third party notices for the engine.** `tesseract.js-core` and the Tesseract model are
+Apache-2.0, whose clause 4(a) asks for the licence with every copy, and the engine's
+WebAssembly statically links Leptonica, libtiff, libpng, zlib, the IJG libjpeg, giflib, libwebp
+and OpenLibm, each under its own terms. `frontend/public/licences/tesseract.txt` reproduces
+every one of those licences from the commit `tesseract.js-core` 7.0.0 pins, so it is in the
+build at `/licences/` and in the image beside the engine files. `frontend/tests/licence.test.ts`
+holds one phrase per library, and that the build copies `public/` into the served dist.
+
+## Pages load on demand (2026-11-28)
+
+Ticket 833, beside ticket 832, which loads the barcode reader only when a camera opens.
+
+**Routes load on demand; Home does not.** Every page but Home, the sign in, patron join,
+public catalogue and not found screens arrives through `import()`, so a first load carries
+the shell and the screen it opens (entry 1337.98 kB raw before, 411.50 after). Home stays
+static because it is the landing screen; the signed out screens stay static because
+`App.tsx` draws them before any route table. The station's two screens drawn before a
+session and the first run's question, `useSetupPending`, are imported from their own modules,
+since the shell needs them on a first load; the station, the Lectern and the first run screen
+are each loaded on demand. `tests/firstLoad.test.ts` names each module so admitted. The
+service worker still precaches every chunk after the load event, so first visit bytes are
+about the same (1956.31 against 1979.65 KiB); what moved is the critical path to the first
+screen.
+
+**The automatic reload fires only from the page boundary.** `vite:preloadError` only marks
+the error. A screen whose chunk failed never drew, so a reload loses nothing; an `import()`
+inside a drawn page (the scanner, the printed number reader, handler imports) fails through
+its own catch, and the scanner draws a message in its frame, because a reload or the page
+boundary would discard a half entered form. The reload is counted in `sessionStorage` over
+30 s; storage refusing means no reload, as for the edge sign out.
+
+**An error boundary's screens draw under `WithLocale`**, because the app's outermost boundary
+sits above the locale provider, so that a crash in a provider still draws something.
+
+## Further images of a book (2026-11-19)
+
+A book holds further images beside its shelf cover, shown on its page only.
+
+### Slot count: the shelf cover plus seven
+
+`models.MAX_COVER_IMAGES_PER_BOOK = 7`, so eight images a book. The use is evidence of an
+edition: front, back, spine, a dust jacket and its variants, a title page, a colophon. Eight
+covers that with room, and stays a bounded number a household can sort through on a phone.
+uBiblio's sixteen buys nothing this use needs and doubles the disk bound below.
+
+### The shelf image: `books.cover_url`, unchanged, chosen by a swap
+
+The shelf cover stays the one column every listing, the OPDS feed, the export, the MARC
+doors and the public catalogue already read, so none of them changed. Further images live
+in a child table `cover_images` and are shown only on the book page.
+
+Choosing one for the shelf (`PUT /api/books/{id}/cover-images/{image_id}/shelf`) is a
+**swap**: the image's bytes are written as the book's cover through `cover_store.write` and
+settled like an upload, its row goes, and the cover it replaced is kept as a new further
+image. The count is unchanged and nothing a member kept is lost.
+
+Every writer of a book's cover files holds `hold_book_ceilings` before it writes one: both
+uploads, the swap, and a merge, which holds every book it touches, keeper and losers, in
+ascending id, because taking the keeper first deadlocked two merges whose keepers were
+swapped. The
+swap reads `cover_url` and the image only after the lock: two swaps on one book otherwise
+both demoted the same old cover and one chosen image survived nowhere, and on Postgres a shelf
+cover uploaded while the swap waited was read as the link it replaced and written over. The
+shelf cover upload holds it before writing the file, since a swap writes the same name. A
+merge holding only its keeper repointed a loser's images and then waited at the loser's
+DELETE, whose cascade took an image a writer holding the loser had added meanwhile. Each of
+the three is proved against a live Postgres in
+`tests/test_database_ceilings_on_a_real_server.py`, because SQLite serialises writers and
+cannot show any of them. The lock answers whether the book is still there: a book a merge
+deleted while a writer waited makes the upload, the further image upload and the swap answer
+404 and a merge answer 409, each before it writes anything. A
+rollback of a same format swap writes the old cover's bytes back over the shelf name
+(`cover_store.write_over`), because the further image they were copied to goes with the same
+rollback; an upload does not, since the member asked to replace.
+
+Rejected: letting `cover_url` point at a slot. Every reader of `cover_url` (merge adoption,
+the backfill, `covers.settle`, the public schema's local cover rule) reasons about
+`<book id>.<ext>`, and each would have learnt a second shape.
+
+### The storage bound per book: eight times the upload cap
+
+Every slot is written only through the shelf cover's bounds: `uploads.read_image_upload`
+(5 MB cap, 413; JPEG, PNG or WebP by magic number, 400) and `cover_store`'s sniff on every
+write. So one book holds at most 8 × `MAX_UPLOAD_BYTES` = 40 MB through the writers that add
+one. The ceiling is counted after the insert under `hold_book_ceilings`, as the file
+reference ceiling is, and a refused upload's file goes with its rollback.
+
+A merge may carry a survivor past seven (below); it adds no bytes to the disk, and the
+survivor takes no further upload until one goes.
+
+### A replaced cover gets a new URL: `?v=` on `cover_url`
+
+The cover route caches for a week (`private, max-age=604800`), and a same format replace
+writes the same `<id>.<ext>`, which a swap makes the common case. So the two routes that write
+a stored cover over its own name, the upload and the swap, record `covers.replaced_url`: the
+plain URL plus `?v=` and eight random hex digits. Random rather than the file's change time,
+because it needs no `stat`. Every other writer (a catalogue store, an adoption, a copy) puts
+a file under a name no browser fetched with a 200, so it stays unversioned.
+
+Two readers compared `cover_url` with a URL built from a name, and both would have failed
+silently on a version: `covers.settle` (no sweep of the other format on commit, no discard on
+a rollback) and the merge's adoption plan (the loser's file swept rather than adopted). Both
+compare through `covers.unversioned`, which strips the query.
+
+Rejected: a versioned file name, which breaks every reader of `<id>.<ext>`; `no-cache` with
+revalidation, since Starlette's `FileResponse` sets an ETag and answers no `If-None-Match`, so
+every listing would refetch every cover in full. Existing rows need no migration.
+
+### Catalogue cover and uploaded images
+
+A catalogue cover lives only in the shelf slot, as it always has: fetched through
+`covers.py`'s host allowlist and size cap and stored as `<book id>.<ext>`. A further image
+is always an upload; no catalogue writes a slot, so the fetch path gained no new writer.
+
+When an image is shelved over a catalogue cover that was **stored**, the catalogue's bytes
+become a further image like any other. When the shelf cover is only a remote link (the
+download failed and the URL was kept), there are no bytes to keep, and the link is let go:
+a metadata refresh asks the catalogue for it again.
+
+### Files are named by the row, not the book
+
+`image_<row id>.<ext>` in the covers directory. A merge then carries a row by repointing it
+and moves no file; `cover_store.book_ids` never counts one (its stem is not an integer);
+`cover_store.files` lists them, so a backup carries them and a restore writes them back by
+name. `sqlite_autoincrement` on the table, because a reused id on SQLite would hand a new
+row a URL a browser cached for another image (`private, max-age=604800`).
+
+### What each path does with the images
+
+| Path | What happens |
+|---|---|
+| Read | `GET /api/books/{id}/cover-images` behind `BookForRead`; the file at `/covers/{book id}/images/{image id}.{ext}` behind `BookForCover`. An invisible book, an image of another book, and a wrong extension are each 404. |
+| Trash | Rows and files stay: a trashed book is restored whole. |
+| Purge | Rows cascade; `_purge` queues each file's removal on the commit, as the cover's. |
+| Merge | `folding` moves every row to the survivor (`_moves_wholesale`), no ceiling: dropping one would delete a photograph nothing puts back. A loser's own shelf cover keeps the existing adoption rule; it is not turned into a further image. |
+| Add a copy | Not copied. A copy is another object, and its jacket is its own evidence. |
+| Backup and restore | The table is in the archive's manifest; the files ride with the covers. |
+| Export (CSV, JSON, MARC), OPDS, public catalogue | Nothing: they carry the shelf cover only. The public schema already drops a local cover, and further images have no public route. |
+
+## The image ships one generated notices file, served at /licences/third-party.txt (2026-11-19)
+
+**Decision.** A Dockerfile stage, `notices`, writes `static/licences/third-party.txt`
+beside the OCR engine's `licences/tesseract.txt`, and the Appearance page's licences
+section links both. It credits three populations: the JavaScript the browser is served,
+every distribution in the runtime virtualenv, and YAZ. A package with no licence text
+fails the image build and nothing is written.
+
+**Why the JavaScript is read from the module graph, not the lockfile.** The
+`dependencies` closure in `package.json` and `bun.lock` both overshoots (tree shaken
+packages) and misses: Vite's preload helper, Rolldown's runtime, Tailwind's preflight in
+the stylesheet, the Workbox runtime and its module loader in the service worker. None is
+a dependency and all of them ship. So a Vite plugin (`bundleRecorder`, in
+`frontend/scripts/notices.ts`) records every `node_modules` package with a module or an
+asset in the application's bundle and in each worker's, and `collect-notices.ts` then
+accounts for every file in `dist/`: emitted by the bundle, copied from `public/`, or one
+of the PWA plugin's templated files (`sw.js`, `workbox-*.js`, `registerSW.js`). A file
+nothing accounts for fails the build; a virtual module id with no owner fails it.
+
+**Why the Python side reads the installed venv, not `uv.lock`.** What is credited is
+what was installed. Every `*.dist-info` is read: `licenses/` (PEP 639) and any top level
+LICENSE, COPYING, COPYRIGHT, UNLICENSE or NOTICE.
+
+**What counts as licence text.** Both collectors take the same file names, and both drop a
+file that is empty or only whitespace before the check, so an empty `LICENSE` does not pass
+as one. `AUTHORS` is not read: it names people and grants nothing, so a package carrying
+only that would pass as licensed.
+
+**A gap reds the merge request that brings it.** Renovate automerges minors and patches,
+and `build:merge-request` fires on no lockfile, so a refusal only in the image build would
+first red `build` on `main`, after the merge. So both halves also run on every merge
+request, in jobs that already have their dependencies installed: `test:frontend` runs
+`collect-notices.ts` over the build `check:build` has just made, and `test:backend` syncs
+a runtime only virtualenv under `/tmp` and runs `notices.py check-venv` on it. Runtime only
+because the job's own venv carries the dev group, which the image does not ship; under
+`/tmp` because the suite's tree walks would read a venv inside the checkout. Not chosen:
+adding the lockfiles to `build:merge-request`'s `changes:`, which is a full image build per
+Renovate merge request. A pipeline test pins the steps, and that neither job's merge
+request rule carries `changes:` or `when:`.
+
+**Offline.** No new dependency and no network: the JS half is a bun script over
+`node_modules`, the rest is a standard library Python script (`docker/notices.py`) on
+the base image. YAZ's `LICENSE` is kept aside by `docker/build-yaz.sh` at
+`/opt/yaz-notice/LICENSE`, outside the runtime subset so it ships once.
+
+**Packages with no licence file of their own.** `SHIPPED_NOTICE` in `notices.ts` maps
+`tesseract.js-core` and `@tesseract.js-data/eng` to `licences/tesseract.txt`; the
+generated entry points there. A row whose package leaves the bundle fails, so the table
+cannot outlive what it describes.
+
+**The OCR engine's residue.** libwebp's PATENTS grant and OpenLibm's per file notices,
+which `tesseract.txt` points at without reproducing, are committed as
+`docker/ocr-engine-notices.txt` and appended whole to the generated file. Taken from
+libwebp at 20ef03ee and OpenLibm at ae2d9169 (the commits `tesseract.txt` names); the
+OpenLibm part is every distinct licence comment in the directories a wasm32 build
+compiles (src, wasm32, bsdsrc, include), one copy each with the files carrying it. It
+overshoots a little: a handful of other architectures' headers live in src. Two of those
+comments, the FDLIBM notice and Stephen L. Moshier's ISC notice, are word for word in
+OpenLibm's own licence, which `tesseract.txt` carries; their entries keep the file list and
+point there, so the generated file holds each text once.
+
+**Bounds.**
+- A file is accounted for, not every byte: a tool that starts injecting a helper of a
+  new package into a file the bundle already emits is not seen. `INJECTED` names the
+  one known (Tailwind's banner).
+- The base image's own software (CPython, musl, Alpine's libxml2, libxslt, gnutls) is
+  not credited; Alpine ships those under its own terms.
+- Vite's `LICENSE.md` is about 98 KB because it carries the notices of Vite's own bundled
+  Node dependencies; it is included whole rather than trimmed by a special case.
+- The link to `/licences/third-party.txt` is a 404 under `bun run dev`: the file exists
+  only in a built image.
+
+## `dc.subject` is charged by the public shelf's tags per book (2026-11-19)
+
+**Decision.** A `dc.subject` comparison charges `Cost.EXPENSIVE` (8) plus
+`SUBJECT_CHARGE_PER_TAG` (1) for each tag per book above one, rounded up. Tags
+per book is tag links over books on `Shelf.seen_by_the_public`, measured once per
+request and only when the query names the index. The two value enum stays.
+
+**Why this shape and not a separate bound.** Measured on builder, 3,000 public
+books, 2,000 character descriptions, 400 tag vocabulary, two runs of three:
+eight subject comparisons go from 45 to 56 ms at one tag per book to 624 to 644 ms
+at forty, while description and title stay flat. One subject comparison at forty
+tags is 78 to 80 ms, most of the 102 to 115 ms the whole budget buys. So a
+separate bound that does not know tags per book has to pick a density: set for
+forty it allows one subject comparison per query in every library, refusing
+`dc.subject any "two words"` that costs about 12 ms at one tag, and it is still
+wrong past forty. A bound that does know tags per book is this shape plus a
+second calibrated constant. The measurement this shape needs costs 6 to 16 ms per
+request that names the index, on the same corpus.
+
+**Why the mean and the public shelf.** The `EXISTS` evaluates once per tag link,
+so the cost is links over the shelf: the mean, not the maximum. The charge
+reaches a client in a refusal's details, so a count including private books
+would publish an aggregate of them.
+
+**What was measured and not taken.** Rewriting the `EXISTS` as an uncorrelated
+`IN` over `book_tags` joined to `tags` still scales with tags per book (in8 151 to
+155 ms at ten tags, 577 to 585 ms at forty), so the SQL shape is not the lever.
+Vocabulary size from 40 to 30,000 at ten tags per book moves neither form.
+SQLite VM steps were tried as a deterministic instrument and rejected: they
+count one opcode for a LIKE over 2,000 characters, so they rank description below
+title. LIKE evaluations are the instrument the test pins.
+
+**Consequence.** A public shelf averaging more than 57 tags per book refuses every
+`dc.subject` query. One comparison there extrapolates to 109 to 117 ms, the
+whole budget's worth, so that is the bound working rather than a side effect.
+
+**Pinned by** `tests/test_sru.py::TestTheSubjectChargeFollowsTagsPerBook`.
+
+## A catalogue's own bound is applied at the door seam, inside the fan out's wait (2026-11-19)
+
+Ticket "bound each source separately" (GitLab 132), decision D8 of the source as data epic.
+
+`Target.timeout_seconds` ends one question to one catalogue: a lookup with its ISBN-10 retry, or one title search. It is applied in `metadata._within_its_own_bound`, which `_lookup_one` and `_search_one` call around the door, so one rule covers the SRU, Z39.50 and bespoke doors alike.
+
+**On a search, the shared deadline stays the ceiling by construction rather than by a comparison.** The bound runs inside `_within_deadline`'s wait, so a bound longer than the time left is never reached and the fan out's cancellation arrives first. Nothing reads `SEARCH_DEADLINE_SECONDS` to clamp a row, which is why `targets.py` does not import `metadata`. **A lookup holds no shared deadline**, so there the row's bound is the only one over the question beyond one request's own.
+
+**The two protocol doors are handed the same absolute moment.** `fetch.get_once(deadline=)` and `z3950.association(deadline=)` already took one; handing it on means the Z39.50 client's own socket timeout is derived from the row's bound rather than from `z3950.TIMEOUT_SECONDS`, so an abandoned association frees its thread at the bound instead of up to ten seconds later. The bespoke door's adapters own their clients and are bounded by the seam alone.
+
+**A row is refused a bound outside `0 < seconds <= targets.TIMEOUT_CEILING_SECONDS`**, the lower of `fetch.TIMEOUT_SECONDS` and `z3950.TIMEOUT_SECONDS`. Past the Z39.50 figure `z3950.association` raises `ValueError`, which would reach a member as a 500 rather than as one source being `UNAVAILABLE`; past the SRU figure the row would wait longer than it did before it had a bound. The comparison is written so NaN fails it, and `ck_catalogue_targets_timeout` holds the same rule in the table, so a restore cannot write a row the dataclass would refuse when one is read back.
+
+**A seed is a margin over a measurement, not the measurement.** The slowest ask the row answered, doubled and rounded up to whole seconds, at least 3 and at most 10. The slowest rather than the 95th percentile: over about 20 asks the percentile discards the one or two slowest, and at the BNE that left an observed ask at 80% of the bound. **The measurement is narrow, and a seed is read against it.** One run through `metadata._lookup_one` and `_search_one` from one cluster node (builder), on 2026-11-19 from 13:33Z to 13:37Z, one ask at a time per host at least 2 s apart: 22 ISBN lookups and 20 title searches per row answering each. It covers one time of day only, so a catalogue slower in its own evening is not measured, and most Z39.50 lookups were misses, so a hit's record transfer is barely sampled there. Generous because a leading source cut by its bound leaves a merged record without it in the cache for a day, where a miss is cached for minutes. **A Z39.50 row gets one second more**: YAZ takes whole seconds and `z3950_yaz._options` truncates what is left, which keeps an abandoned thread inside the bound but opens a 3 second row with a 2 second wait. A row with no trustworthy measurement keeps NULL, one request's own 10 seconds as before.
+
+**The seed migration updates each row by source, whatever it held.** No row can carry a household's choice yet, and the seeder writes `targets.SEEDED` over every seeded row on every boot; a condition on the old value would only let a restored archive and the constant disagree until that boot.
+
+**Rejected: wrapping only, with no deadline handed down.** It holds the bound, but leaves a Z39.50 thread running to the client's ten second socket timeout after every miss.
+
+## A Postgres URL naming any driver but pg8000 is refused at startup, never rewritten (2026-11-19)
+
+**`database._refuse_a_driver_this_image_lacks` refuses a URL whose backend is
+`postgresql` or `postgres` and whose driver is not `pg8000`, before `create_engine`
+imports anything.** The message names `postgresql+pg8000://` and never the URL, which
+carries the password. Owner, 2026-11-19 (GitLab 333, Q3): refuse rather than rewrite.
+
+**Wider than the bare scheme, deliberately.** SQLAlchemy 2.1 resolves a bare
+`postgresql://` to psycopg, which dies in `create_engine` with a `ModuleNotFoundError`.
+`postgres://` fails with SQLAlchemy's `NoSuchModuleError` and `postgresql+psycopg2://`
+with a `ModuleNotFoundError`, the same failure under other names, and nothing but pg8000
+is installed. The engine is pg8000
+shaped besides: `ssl_context`, the cleartext check and the SQLSTATE mapping read pg8000
+alone. A derived image that installs another driver on purpose is refused too, which is
+the cost of not rewriting: the message tells that operator what this image supports.
+
+**Placed in `_connect_args`, whose result is `create_engine`'s argument**, so it runs
+first by evaluation order. A child interpreter arm in `tests/test_database.py` holds the
+order: placed after `create_engine`, startup dies on the import error again.
+
+## The schema is behind sign in, its two viewers are gone, and `google_books_ready` stays public (2026-11-19)
+
+**`/openapi.json` requires `get_current_user`.** FastAPI's own is off (`openapi_url=None`)
+and `main._schema` serves it, `include_in_schema=False`. Owner, 2026-11-19 (GitLab 398, Q4).
+
+**`/docs` and `/redoc` are removed rather than gated** (`docs_url=None`, `redoc_url=None`,
+and no route of ours). They never rendered: the page's CSP (`script-src 'self'`) refuses
+the CDN script and the inline bootstrap both viewers depend on, so each was a blank page
+for everybody. Loosening the CSP for them was not worth it, since it guards every page of
+the app and the schema itself is what a caller reads. Both paths stay in
+`errors.API_PREFIXES`, so a browser opening one gets a JSON 404 rather than the app shell.
+`/docs/oauth2-redirect` went with them: FastAPI adds it only when `docs_url` is set.
+
+- **Every auth mode works through the one dependency**: a bearer token under local and
+  ldap (ldap issues the same token at sign in), the proxy's header under proxy.
+- **A browser navigation carries no bearer token**, and the only cookie is the cover
+  cookie at `Path=/covers`, so under local and ldap a member opening `/openapi.json` in a
+  tab gets 401. Widening the cover cookie was not taken: it is narrowed to one GET route
+  on purpose. A caller sends the token as `Authorization: Bearer <token>`.
+- **Regeneration is untouched**: `scripts/dump_openapi.py` calls `app.openapi()` in
+  process and Orval reads the committed `frontend/openapi.json`. Nothing fetches the
+  route. The public catalogue and the SRU server do not read it.
+
+**`google_books_ready` on `GET /api/settings/features` stays public, deliberately.** The
+backfill refusal, `catalogue_access.GOOGLE_BOOKS_IS_NOT_ASKED`, tells any member whether
+Google Books is asked; that is safe only because the flag tells anybody.
+Narrowing the flag fails
+`tests/test_catalogue_access.py::TestTheBackfillRefusalTellsAMemberOnlyWhatAnybodyCanRead`,
+and that test goes with the refusal: whoever narrows the flag rewrites both in the same
+change. The constant's comment says so.
+
+## The SRU server has a switch of its own (2026-11-19)
+
+**Decision.** `/sru` needs library mode, the catalogue published, and `sru_server_enabled`,
+which defaults off. The switch is read after `routers.public.public_reader` by
+`routers.sru.sru_switch`, through `settings_store.sru_is_served`, which also reads the publish
+state. Off, the route answers the gate's own 404, same status and same body.
+
+**Why a switch.** Owner, 2026-09-05, on issues #176 and #178: publishing a catalogue to people
+and serving a machine protocol are two decisions, and an archive may want the first without
+the second. This revises "The SRU server borrows the public catalogue's gate rather than
+growing one": it still borrows the gate and adds one row after it.
+
+**Why a 404 and not an SRU diagnostic.** SRU's diagnostics are how a server that is answering
+refuses one request. A switched off server is not answering, and every SRU client reads a 404
+as "no SRU service at this address". A diagnostic (1/2, "system temporarily unavailable", was
+the candidate) would tell a stranger that a catalogue is here and its protocol is withheld,
+which is what the 404 rule exists not to say. It would also need a new member of
+`sru.Diagnostic`.
+
+**Why the conjunction is repeated in `sru_is_served`.** The router runs `public_reader` first
+for the rate limit, so the publish check runs twice per request. Two settings reads buy an
+answer that stays right for any caller that asks it alone, and a switch that cannot publish a
+catalogue whatever the dependency list says.
+
+**Why default off, and why an upgrade keeps SRU where it was served.** The owner's rule on
+#178: every export protocol defaults off, so a fresh install serves no SRU until an admin says
+so. The owner's decision of 2026-11-19: a deployment whose catalogue is published when it
+upgrades keeps answering on `/sru`. Revision `f73ebc9f0436` writes the switch on where no row for
+it exists and both library mode and the publish row read true as `settings_store` reads them,
+so an upgrade neither narrows nor widens what any deployment serves. Library mode is part of
+the condition because without it the public gate refused `/sru` before the switch existed.
+
+**One row per protocol, never a shared one.** #178's testing section: a shared gate is where
+two switches become one.
+
+## A public record says on the shelf or on loan, at its own path, for the title (2026-11-19)
+
+Owner's decision on issue #29, 2026-11-19: a stranger may see whether a copy is on the shelf or
+on loan, with no due date, behind its own switch, off by default. A due date says when a member
+will have the book at home, which is more than availability needs. The ticket's own text already
+ruled out the borrower, a member, a patron and a count.
+
+**Its own route, `GET /api/public/books/{id}/availability`, not a field on `PublicBookOut`.** A
+field would be `null` on every record and every listing row while the switch is off, which
+changes every public answer for a feature that is off by default. As a route, the record and
+the listing are byte for byte what they were with the switch on or off, and the switch decides
+only whether this path answers. The cost is a second request per record view, against the same
+rate limit; a person reading records stays far under 120 a minute.
+
+**The switch off is the gate's own 404**, as with SRU: a stranger cannot tell it from an
+unpublished catalogue. It runs after `public_reader`, so probing it spends the catalogue's rate
+limit. No migration: nothing showed availability before, so off is right for a fresh deployment
+and an upgraded one alike.
+
+**A stranger can tell when the answer changes, and that was accepted.** The payload says only
+on the shelf or on loan, but nothing coarsens it and no cache holds it, so somebody polling one
+record (the rate limit allows twice a second) learns when it went out and when it came back. They
+never learn when it is due back or who has it. The owner accepted availability on that basis: the
+due date was the line drawn, not the moment of change.
+
+**It answers for the title, not the row.** A copy is a row of its own, so the record reads on
+the shelf while it or any public item of its instance has no open loan, and on loan only when
+every one is out. **Private copies count for nothing in either direction**: only the ids
+`Shelf.seen_by_the_public` returns are asked, through `Loans.open_on`. A private copy on the
+shelf making a title read as available, or its loan making one read as out, would tell a
+stranger the private copy exists. `tests/test_nothing_private_leaves.py::TestAPrivateLoanChangesNoPublicAnswer`
+lends a private copy of the public Book and asserts no public answer changes, once with the
+public copy out and once with it in, because each state hides one direction of a miscounted
+private loan; beside it, a control that lending the public copy does change one.
+
+**Search results do not carry it.** Story 2 asks to see that a copy is out; the item record is
+where a reader decides to come. Adding it to the listing would need a field on the listing row,
+which is the byte for byte cost above, or a request per row.
+
+## The OAI-PMH provider (2026-11-20)
+
+The provider at `/oai` answers harvesters while the catalogue is published, its own switch is
+on, and a contact address is stored (`settings_store.oai_is_served`).
+
+### The OAI-PMH provider keeps persistent tombstones of an id and a datestamp, with no backfill
+
+Owner's decision for the provider: `deletedRecord` is `persistent`, the tombstone holds the
+identifier and the datestamp only, and any record a harvester could have seen that it can no
+longer see answers as a deleted header. The table is `oai_tombstones` (book id, datestamp); the
+id carries no foreign key, because the Book it names may be gone. **No tombstone is backfilled
+by the migration**: nothing was served over OAI-PMH before it, so no harvester holds a record it
+could need told about. A tombstone is written only for a Book that was public immediately before
+the write, read off `Shelf.seen_by_the_public`, so a Book that was always private never gets one.
+**Public there means not private and not trashed, whatever the publish state**, which the next
+entry bounds.
+
+### No tombstone before the provider first served a request
+
+Owner's decision (Q7, 2026-11-19). `routers/oai.py` records the first moment it answers a
+request as the `oai_first_served` setting, once. Before it, no departure is tombstoned: no
+harvester could have seen the record, and a tombstone would publish its id and the day it left,
+which is how a Book made private before the catalogue was ever harvested reached a deleted
+header. After it, every departure is tombstoned whether or not the switch is on at that moment,
+since a harvester may still hold the record. A restore counts the provider as served when either
+the database or the archive says so, and keeps the earlier moment. Rejected: tombstoning only
+while the switch is on, which would lose a departure during a short switch off that a harvester
+still needs told about.
+
+### Datestamps are served to the day, and the day a Book was added is an accepted disclosure
+
+Owner's decision (Q6, 2026-11-19). `Identify` advertises `YYYY-MM-DD`, every header carries the
+day, and a `from` or `until` given to the second is `badArgument`, as the specification makes
+a granularity finer than the repository's. Datestamps are still stored to the second, so a
+write's order is kept. **What remains disclosed, accepted**: a record never edited carries the
+day its Book was added, which `PublicBookSort` withholds from the JSON catalogue, and every
+record carries the day it last changed or left. The day narrows the second, which would have
+dated an acquisition to the moment. The migration stamps every existing Book with the one moment
+of the upgrade, never its `added_at`, so the disclosure starts with changes made after it.
+
+### The datestamp is kept by session events registered from models.py, not by each write path
+
+One mechanism a new write path cannot forget: `harvest.py` registers `before_flush`,
+`after_flush_postexec` and `do_orm_execute` on `Session`, and `models.py` imports it at its foot.
+The watched set is derived from `PublicBookOut`, so a new public field is watched without an
+edit. Rejected: bumping in each router (forgettable), a database trigger (two dialects, and the
+visibility rule would be restated in SQL). **Blind spots, accepted**: text SQL and a bare
+`Connection`. `tests/test_harvest.py::TestNothingWritesPastBothDoors` refuses a literal text
+write to the harvested tables, driver SQL, and a `connection()` or zero argument `connect()`
+call outside `harvest.py`, the migration runner and the database creation script; a
+`Connection` reached under another name (`engine.begin()`, `session.bind`) and text built from a
+variable pass it. Migrations are outside it: a migration changing published values leaves
+datestamps unmoved, which under reports a change and never publishes a row. A bulk INSERT into a
+child table whose Books its parameters do not name is refused outright, and a bulk child UPDATE
+that sets the column naming a Book stamps the Book it moves to as well as the one it left. Cost:
+two primary key SELECTs per flush that deletes a Book or changes a column the public shelf reads,
+none for any other edit or for one that only creates; a bulk UPDATE or DELETE of `books` asks twice
+per statement whatever it sets.
+
+### A restore re-stamps every record and raises the Book id counter
+
+`backup.restore` runs under `harvest.wholesale`: both events suspended, then every Book stamped
+now, public ids before minus after tombstoned (where the provider has served), after's
+tombstones cleared, and the Book id counter raised past every tombstone. A restore can change
+any record to anything, so a harvester re-collects the whole catalogue once; the alternative,
+comparing restored rows to the old ones, is a second copy of the record definition. **The
+counter**: an archive carries Books with their ids and not the counter, so on a fresh database
+the next Book would take the id of a record purged before the backup, and a harvester's
+identifier would come to name another work. Raised on SQLite through `sqlite_sequence` and on
+Postgres with `setval`, never lowered. Rejected: refusing such an archive, which would refuse
+every ordinary backup taken after a purge.
+
+**Every other table's counter on Postgres** is raised to its highest restored row by
+`backup._raise_the_id_counters`: Postgres moves a sequence only when it issues the id, so
+without it the first insert into any restored table on a fresh database would take a restored
+row's id. SQLite needs nothing, since it issues above the highest row.
+
+### OAI-PMH is GET only
+
+The specification also allows POST. No harvester this serves needs it, and a second method is a
+second way in to keep equal to the first.
+
+### Identify serves a repository contact address an admin stores
+
+Owner's decision (Q8, 2026-11-19). `Identify` must name an address, and a member's would put on
+an unauthenticated surface what the JSON catalogue withholds, so it is a setting of its own,
+`oai_admin_email`, given on the public catalogue screen beside the switch. The switch cannot be
+stored on while the address is empty: `PUT /api/settings` answers 409 for a write that would
+leave it so, whichever field it changes, and the screen disables the switch and says why.
+`settings_store.oai_is_served` also requires it, so a restored or hand edited row with the
+switch on and no address serves nothing. The reserved `.invalid` placeholder is gone.
+
+### Identifiers are oai:<request host>:<book id>
+
+The host is the one the request named, read by `routers.sru.server_for` against its bounded
+pattern, falling back to `localhost`. An id is never issued twice: `AUTOINCREMENT` and the
+Postgres sequence never step back at head, and a restore raises the counter past every tombstone
+(above), so an identifier never comes to name a different Book. Cost: a deployment reached under
+two names gives the same record two identifiers; a harvester is configured with one base URL, so
+it sees one.
+
+### The resumption token carries only what a fresh request could ask, and no bound finer than a day
+
+base64url of format, window start and end as day numbers (`date.toordinal`), and the last id
+served; at most 64 characters, parsed strictly. The page size (50) and the row filter are the
+server's. Paging is by id rather than offset, so a record changing mid harvest is neither served
+twice nor makes another skip; one whose datestamp moves out of the window is caught by the next
+incremental harvest. A token from before an upgrade that changed its shape is
+`badResumptionToken`, which tells the harvester to start again.
+
+**Day granularity holds at the comparison, not only at the door.** `oai._within` compares each
+bound as the start of its day, whatever built the `Harvest`, so neither the arguments nor a
+forged token can bisect a day to recover a stored datestamp to the second, which for a
+never edited Book is its `added_at`.
+
+**Rejected: an HMAC over the token**, keyed with the JWT secret the app already holds. It would
+stop a forged token, and that is all it would do: a token reaches no more than a fresh request
+once its bounds are days, so signing adds nothing to privacy, while it ties every in flight
+harvest to the session key (a rotation, or a restore onto another machine, ends them) and
+lengthens the token. The truncation holds without a secret, and covers any later path that builds
+a `Harvest`, which a signature on one path does not.
+
+### Known limit: datestamp against responseDate
+
+Datestamps are served to the day and taken in the flush, before commit. A record committed on
+the day a harvester's `until` names, after that harvest ran, is caught by the next one, since a
+harvester at day granularity overlaps `from` with the day of its last `responseDate`. A
+harvester that sets `from` to the day after its last harvest misses it. Not fixed.
+
+## One search or lookup narrowed to some catalogues (2026-11-20)
+
+In library mode a member may name, for one request, the catalogues an ISBN lookup or a title
+search asks, as `only` on either route. The route `GET /api/books/lookup/catalogues` offers
+the names, since a member cannot read the settings.
+
+### A narrowing is refused rather than intersected, with a 409
+
+`catalogue_access._narrowed_access` checks the names against the path's own roster in force,
+`lookup_chain` for a lookup and `searched_harder` for a search, and refuses the request when
+any name falls outside it: switched off, without its key, or unable to answer that path, such
+as the BnF on an ISBN. It intersects nothing. A request that quietly asked fewer catalogues
+than it named would answer from a set the member did not choose and say nothing. The refusal
+comes before the allowance is charged, and an unknown name is FastAPI's own 422.
+
+**409, not 422.** `tests/test_errors.py` refuses a string detail under 422, because the
+committed schema types that status with a list detail, and 409 is the status every refusal
+about what this Library asks already answers with. Library mode off answers 403, as the
+MARCXML export does.
+
+### The ticks are a draft spent by the one request they narrow
+
+A submit or a lookup carries the ticks and clears them, so a tick never sends a request
+and the next search or ISBN asks every catalogue. Rejected: ticks held until cancel, which made
+"this search only" false and fired a fan out on every tick.
+
+**The line under an answer names what was asked, not what was ticked.** A narrowed search
+still leaves a slow catalogue to a harder search and may be refused that slot, so the search
+names the ticks the answer's `asked` holds. A lookup has no `asked` on the wire and asks every
+ticked catalogue on a miss, so it names its ticks, except above a draft entered by hand.
+
+### A refused narrowing asks for the roster again
+
+A narrowed request refused with 409 means the page's roster is out of date: the plan in force
+moved since the page read it. The page asks for the roster again, drops a tick it no longer
+offers, says the list changed, and offers no retry, which would send the same names and be
+refused again. Rejected: refetching the roster on focus, which the app turns off for every
+query and which would miss a second admin's write made while this tab stays focused.
+
+## Classification schemes are rows a library can add to (2026-11-20)
+
+A scheme was a closed enum of four. It is now a row of `classification_schemes`, which a
+library's admin can add to, rename and delete while no book uses it.
+
+### The four built in schemes are locked
+
+`ddc`, `lcc`, `gnd` and `lcsh` cannot be renamed, refiled or deleted. Readers produce them
+(`sources.CLASSIFIES`), `BookSort` orders by two of them and the MARC export writes fields
+for them, so a delete or a new rule would break code rather than data. This extends the
+owner's rule of 2026-11-19 (refuse a delete while something references the row) to a
+reference from code.
+
+### A scheme's filing rule is fixed when it is defined
+
+Every stored `classifications.sort_key` was computed under the rule. Changing it would need
+every heading under the scheme refiled in the same transaction, so the edit route renames
+only, and a different rule means deleting the unused scheme and defining it again.
+
+### The sort key is derived at flush, under the row's rule
+
+The `@validates` hook read a closed enum at assignment. A rule is now a row, so mapper
+`before_insert` and `before_update` events derive the key, reading the rules once per session
+through a cache in `Session.info` (`models.filing_rules`) that every scheme write drops. A
+side effect: an unflushed instance has no key yet.
+
+### The delete refusal counts only books the caller may see, and says so
+
+The refusal counts through `Shelf.seen_by` plus `Shelf.trashed_by`, like every count of
+books, and words the number as that count: "N books you can see still use this scheme"
+(owner, 2026-11-20). A heading on another member's private book still blocks the delete and
+is not counted. Where only such books block it, the refusal gives no number: refusing at all
+already says some book quotes the scheme, and a count would say how many of another member's
+private books do. The 409 carries `code` `scheme_in_use` and the `count` beside the English
+sentence, so the client words it in English and German.
+
+### What the enum gave, each answered in code
+
+- **Graceful degradation.** Response schemas type `scheme` as a string. A restore adds a row
+  for each code its headings quote, degrades an unknown filing value to `generic`, and a
+  missing or overlong name to the code or the column's width; the migration adds a row for
+  each code already stored. `add_headings` drops and logs a heading from a record under a
+  code with no row, rather than failing the book at the foreign key.
+- **An unknown scheme on a member's write is still a 422.** `POST /api/books`,
+  `POST /api/books/scan` and `POST /api/books/{book_id}/enrich/apply` refuse a heading whose
+  code has no row, naming the field, as they did while the scheme was an enum. A member named
+  the scheme, so a typo or a wrong case (`DDC`) is told rather than dropped. A record is a
+  third party's, so MARC upload and lookup keep dropping.
+- **The check constraint** becomes `fk_classifications_scheme`, `ON DELETE RESTRICT`.
+- **The closed client union** is gone for headings. The client keeps it for the four built in
+  labels, and `CatalogueSourceOut.classification_schemes`, what a reader yields, stays the
+  enum.
+
+### A filter naming a scheme with no row matches no book
+
+`GET /api/books?classification=bogus:004` answered the whole library while the scheme was an
+enum, because the filter dropped a value it could not parse. Now any scheme reaches the
+query, an empty one or one longer than any code included, and matches no book. Dropping it
+would widen the listing silently, for a link that asked for less. The filter does not ask
+the table whether the scheme exists, which would cost every listing a statement. A value
+with no colon or no number is still dropped, as before.
+
+### A chip shows a library's own scheme by its code
+
+The book page, the filter and the table draw a library's own scheme as its code in capitals
+rather than its name, so no page that draws a heading has to fetch the scheme list. The
+settings card shows the name.
+
+### The API field is `scheme`, not `code`
+
+`ClassificationSchemeOut.scheme` matches the field a heading carries, and a field named `code`
+reads as a one time code to `TestAOneTimeCodeIsServedOnlyWhereItIsNamed`.
+
+### Defining a scheme is admin only
+
+Unlike a custom field, a scheme's rule orders the library's shelves and cannot be changed
+afterwards. Listing is open to any member, and carries no count.
+
+## A local copy of the GND and LCSH subject vocabularies (2026-11-20)
+
+The owner's answers of 2026-11-20 fix the shape. The copy is a table in the existing
+database, so it rides the existing backup and restore and the suggest field is an indexed
+query on both engines. Its download runs in the background with progress and is
+refreshed by hand from settings; where it is offered is the entry on the vocabulary
+download below. GND subjects and LCSH both
+land as first class vocabularies: "Given that this is going to be a FOSS project, both of
+these have to be first class citizens." This wave ships the loader and the two converters;
+the table and the download come with the next migration.
+
+### An LCSH entry's id is its id.loc.gov URI
+
+ADR 0009 decided an entry id takes the form imported records store as their first `$0`, and
+said LCSH's form was unmeasured. Measured 2026-11-20: the two LC MODS fixtures hold 35
+`<subject authority="lcsh">`, none with a valueURI or href, and the MODS subject reader in
+`metadata.py` stores no identifier anyway. 100 live LC MARCXML records carry 117 LCSH subject
+fields and no `$0` on any. So the ADR's rule has nothing to copy for LCSH.
+
+The owner chose the id.loc.gov URI, `http://id.loc.gov/authorities/subjects/sh...` (https
+mapped to http), in `vocabularies._URI_TO_STORED`. It is the publisher's spelling, stable
+across LC revisions, and what a catalogue writes in `$0` when it writes one. Rejected: the
+authorised string, which equals the stored LCSH classification number but changes across
+revisions, and the bare `sh` number.
+
+### A subject field's second indicator is read as a thesaurus only on a Library of Congress record
+
+MARC 21 defines the second indicator of `600`, `650`, `651` and `655` as the thesaurus: 0
+LCSH, 1 LC children's, 2 MeSH, 3 NAL, 5 Canadian, 6 RVM, 4 unspecified, 7 named in `$2`. LC
+writes LCSH as `#0` with no `$2` (117 of 117 above), so `marc_fields.Subfields.subject_vocabulary`
+falls back to the indicator where `$2` is absent, mapped to the MARC source codes `lcsh`,
+`lcshac`, `mesh`, `nal`, `cash` and `rvm`, **but only on a record whose `040 $a` is `DLC`**
+(`marc_fields._INDICATOR_TRUSTING_AGENCIES`).
+
+Other catalogues miscode it. Of 21 ÖNB `650` fields with indicator 0 and no `$2` in 150 live
+records (2026-11-20), at least 10 were MeSH from Austrian medical libraries, which an upload
+would have stored as LCSH and the SRU server republished as `$2 lcsh`. The owner's ruling:
+"Only for LC". On every other record a field with no `$2` declares no vocabulary, and `$2`
+wins where both are present. `689` is excluded: its second indicator numbers the heading
+inside an RSWK chain. `lcshac` is kept for indicator 1 although the source list now prefers
+`cyac`, because LC's MODS writes it and the MODS reader reads it.
+
+**The fallback for German speaking catalogues comes with the vocabulary table.** No German
+record in the live samples carries `040 $a DLC`, so the rule above labels nothing there.
+Judged by hand over 589 subject fields, trusting the indicator everywhere was 94.0% precise;
+the chosen rule was 99.8% (432 of 433) at 76.1% coverage. It reads a `$0` prefix where there
+is one, and otherwise the indicator's vocabulary only when the heading is an exact preferred
+label in that vocabulary's local copy. It needs the GND and LCSH copies, so it shipped beside
+the vocabulary table, with a MeSH match added when a MeSH copy exists: the entry on option AC
+below.
+
+### The GND converter reads JSON-LD, not MARC21 XML
+
+The DNB's open data page serves the Sachbegriff file as JSON-LD, RDF/XML and Turtle only,
+measured 2026-11-20, and the stable MARC file names answer 404. So the declaration says
+`origin-format: [gzip, json]`.
+
+### A data file is streamed and checked twice over one handle
+
+`vocabularies.read_entries` yields entries: it checks the SHA-256 before the first and the
+count after the last, over one open handle, so the next slot's loader writes beside the copy
+in use and discards what it took when the iterator raises. YAML is still parsed whole; JSON
+Lines and CSV are read a line at a time.
+
+### Points the ADR leaves open, decided in code
+
+- `origin` and `origin-format` are refused one without the other, and `origin-format` is
+  checked whatever the licence.
+- An unknown licence drops `origin` with the `data-file`.
+- The licences permitting a copy are `CC0-1.0` and `public-domain` only.
+- A conversion writes at most `vocabulary_dumps.MAX_DATA_FILE` bytes, 4 GiB, which nobody
+  has measured against a whole release.
+- The shipped declaration has no `suggest`: no source row has a suggest capability yet, so
+  the loader takes the capable source names from its caller.
+
+## The subject vocabulary download (2026-11-20)
+
+### It is offered in library settings, and by a notice to an admin
+
+The owner's answer of 2026-11-20 had the download offered at first initialization, and the
+app has no first run flow. So library settings carry a Subject vocabularies section, admin
+only, and an admin sees a notice on the library page pointing at it until a copy is loaded
+or the notice is dismissed (owner, 2026-11-20). The dismissal is a settings row, so it holds
+for the installation rather than one browser. A first run flow was rejected as a piece of
+work of its own for one item.
+
+### A restore holds off a download, and nothing else
+
+A restore and a load take the same lock, `vocabulary_copy._ONE_LOAD`: a restore while a load
+runs is refused, a load asked for during a restore waits, and a second restore is refused as
+a restore, not as a download. The lock is a `threading.Lock`, so it holds within the one
+uvicorn worker the image starts. Other writers are not held off: on SQLite an async write
+during a restore's minute can fail after the 5 s busy timeout, and on Postgres a row
+committed meanwhile can outlive the restore. Synchronous routes already ran beside a restore
+before it left the event loop.
+
+### The download's first URL is not checked for https
+
+`fetch.download` refuses a redirect to http (`_https_hop`) and does not check the URL it
+starts from. Both origins in `backend/vocabularies.yaml` are https, and that file is shipped
+configuration rather than a response, so an http origin needs an edit to the image. Accepted
+rather than adding a refusal to a module most door guards read.
+
+### Converting and loading share the interpreter with requests
+
+A load converts and inserts on a thread of the application's process, and a restore now runs
+on one too, so both share the GIL with every request. Measured 2026-11-20 in a pod limited
+to 500m over a million `vocabulary_labels` rows: with the restore on a thread, the event
+loop's longest stall was 0.10 s over 600 ticks, which is the ticker's own resolution. Accepted
+at that figure. A load's own stall was not measured; its work has the same shape.
+
+## Option AC: a subject field with no `$2`, outside a Library of Congress record (2026-11-20)
+
+**A `$0` prefix names the vocabulary first.** That rule needs no local copy and covers both
+paths, the catalogue lookup and an uploaded file (owner, 2026-11-20). On the catalogue path it
+changes only `Subject.vocabulary`, which nothing persists; on an upload with no copy loaded a
+`$0` at id.loc.gov now stores an LCSH row.
+
+**Otherwise indicator 0 is LCSH only where `$a`, its closing full stop removed, is an exact
+preferred label of the local LCSH copy and no subdivision opens lower case.** Judged by hand
+over 589 live fields from five German speaking catalogues: 99.8% precise (432 of 433) at
+76.1% coverage, against 94.0% for trusting the indicator; the review's reproduction on the
+built code read 429 of 430 (99.8%) and 75.5%. Indicator 4 stays unknown. MeSH waits for a MeSH
+copy (`marc_fields._SUBDIVISION_FORMS`).
+
+**The heading is stored in the form it was matched in**, without the closing full stop, which
+is the form the copy's labels and the MODS heading take; storing the stop would equal neither
+and keep two rows for one heading. Migration `c2015421927e` put the LCSH rows stored earlier
+into that form, merged the twins this made on one book, and moved the OAI datestamp of every
+book it changed.
+
+**Restoring an archive taken before that revision brings the stop forms back, and that is
+accepted.** The consequence is a duplicate row on the next MARC read, not a refusal or a leak,
+and a second frozen copy of the merge inside `backup.restore` would cost more than it saves.
+
+## Patron records (2026-11-20)
+
+### A card number is stored upper cased
+
+`a12` and `A12` are one card. `schemas/patron.py` upper cases the number on create and edit,
+before the unique index sees it, and the hint under the field says letters are saved as
+capitals. No migration, because the table is new. A restore inserts what the archive holds
+without upper casing it; no released build has written a patron, so no archive holds a lower
+case card. `CHECK (card_number = upper(card_number))` is the cheap hold if that changes.
+
+### The search carries its term in a POST body
+
+A patron's name in a GET's query string reaches uvicorn's access log and every proxy's. A
+filter on the access log covered the first only; `POST /api/patrons/search` covers both.
+Orval generates a POST as a mutation, which a typed search box reads badly, so
+`orval.config.ts` overrides `search_patrons` to a query.
+`test_no_patron_route_takes_a_query_parameter` holds every patron route to no query
+parameter.
+
+### An erasure zeroes the row on SQLite
+
+`database.py` sets `PRAGMA secure_delete=ON`. The image's SQLite is built with it on and uv's
+Python's is not, so setting it pins the erasure off a compile flag at no cost to the image.
+What it leaves is in `data-model.md`: the WAL keeps the old page until later writes overwrite
+it, and Postgres keeps a dead tuple until vacuum. Closing the WAL as well, by
+`journal_size_limit` or a truncating checkpoint after each erasure, is the owner's call if
+wanted.
+
+### Accepted as built
+
+- Two admins registering the same card number at once: the second is a 500 rather than a 409,
+  because telling the unique index from a CHECK failure needs the constraint name read.
+  Admin only, one process.
+- The patron text columns carry no byte bound CHECK: `String(n)` is unenforced by SQLite only
+  on the restore path, which is admin only.
+
+### A member finds a patron through a door of its own (2026-11-30)
+
+Ticket 825 phase 6, Q138: `POST /api/patron-search`, not the admin's `/api/patrons/search` with
+a role switch. The register's router keeps `require_admin` on the router, so no route under
+`/api/patrons` can forget the gate, and the member's door is a second router with its own gate
+(signed in, library mode, 404 in a household). It matches the name by contains and the card
+whole or by exactly its last four, never the email and never a card prefix, since a member is
+shown neither. It answers the name, the last four and the expiry, 25 rows and a `more` flag,
+with no limit or page field in its body, so a one letter term cannot page the register out.
+
+### A patron's names are searched through a stored fold that drops accents (2026-11-30)
+
+Ticket 825, design 2 phase 1. `models.fold_patron_name` (NFKD, marks dropped, casefold) differs
+from `fold_collection_name` on purpose: a collection's fold decides identity, a patron's only
+whether a typed term matches. It is stored because SQLite folds ASCII alone in a query. The one
+name was split once by the label sort name rule, frozen in revision `c5a2e9f17d34`, which keeps
+a suffix after a comma on the surname.
+
+**A comma in a search term means surname first**: each side is matched against its own name, so
+the list's "Müller, Anna" finds her and "Anna, Müller" does not. A term with nothing left once
+folded is refused as a blank one.
+
+### A patron's record at the desk, and its export (2026-12-01)
+
+Ticket 825 phase 7.
+
+- **The staff record has no contact field at all**, rather than nulling one for members: contact
+  cannot reach a member by a route that forgets to null it. Notes live on the record and the
+  export only.
+- **A loan over a copy the viewer may not see is a row with no title and no Book id**, read
+  through `lending.patron_loan_history` past the viewer, because Q132 wants the desk told the
+  patron has a copy out.
+- **The export titles each book on the patron's own loans, pickups, holds and loan requests,
+  whoever owns the copy** (owner, Q234 for loans, Q238 for the other three): the patron asked
+  for, waited for or was handed each one, so its title is already theirs, and titling all four
+  alike keeps a request from being listed untitled beside the pickup filed from it. The titles
+  come from two Shelf functions, each reading only that patron's own rows:
+  `titles_lent_or_held_for` over loans, pickups and loan requests by Book, `titles_awaited_by`
+  over holds by instance. The export carries no secret, and says so in its `left_out`.
+- **A new table about a patron joins the export or `LEFT_OUT`, and a test holds it**: it reads
+  off the metadata every table keyed to `patrons`, `patron_accounts` or a table already found,
+  to a fixed point, so a child of a loan or a hold is found as its parent is. A table naming a
+  patron without a foreign key is not seen, and `LEFT_OUT` names the one there is by hand.
+- **The export is a download, never a query**, so the file's contact and notes never sit in the
+  query cache.
+
+### Every member in a library registers a patron and takes a fee (2026-12-03)
+
+Ticket 873. The owner opened patron registration and fee taking to every member in library mode
+(Q231, as Q94 opened checkout), against the recommended fixed desk tier.
+
+- **A member registers through a door of its own**, `POST /api/patron-registrations`, beside
+  the search door and for its reason: the register's router keeps its admin gate whole. The
+  body carries no fee terms, and the answer is the name, the whole card number and the expiry,
+  so the member can hand the card over and reads back none of the contact details typed. It
+  carries no station mark, so a shared device enters no patron's personal data.
+- **A member reads a patron's bill and takes a payment as a station does**, on `desk_router`
+  in `routers/fees.py`: the fees still owed and no receipt, without the patron's name, card
+  number or any reason written about them (`_at_a_counter`). Waiving, charging by hand and
+  voiding stay an admin's; the yearly card fee is any member's too (Q267, under *The yearly
+  card fee*).
+- **A patron row records no registrar.** The row keeps `enrolled_at` and not who typed it: a
+  column naming the member is personal data about staff with its own erasure rule, and a wrong
+  registration is corrected by an admin, who edits every field. Revisit if a library asks who
+  registered somebody.
+
+## Lending to a patron (2026-11-20)
+
+### An admin names a patron on a loan, and so does any member in a library
+
+`POST /api/loans` with `loaned_to_patron_id` is an admin's in either mode and every member's in
+library mode (owner, Q231 of ticket 873, as Q94 opened checkout). A member in a household is
+answered 403 before the lookup, so a missing id and an existing one answer alike. The loan form
+draws the patron radio wherever the server would take it: the admin's register picker, or the
+member's desk search in library mode.
+
+**A member's lend by patron id at the fee limit is refused outright** (409 `fees_due`): the
+book page has no acknowledgement step, so the desk's checkout, which asks once, is where a
+member lends anyway. An admin's lend by id is not asked, as before Q231; it stays the admin's
+judgement.
+
+### An admin reads who has the book; everyone else reads that a patron has it
+
+Owner's decision, 2026-11-20. Every loan carries `to_patron`, a flag and never the id. An
+admin's loan also carries `patron`, the name and card number and no contact detail, on the
+badge, the loans and overdue pages and a lend or return, filled per viewer by
+`patrons.named_on_loans`, which reads nothing for anybody else. The desk asks "who has this
+overdue book", and only the loan answers it. The admin's patron record lists the patron's open
+loans, through the admin's own `Loans.seen_by`.
+
+**The overdue digest a channel receives names no patron.** It has no viewer and goes to third
+parties, so a patron's loan is in it with its title and due date and an empty borrower, as an
+erased borrower's is. The owner's answer named "the overdue digest an admin receives"; the in
+app overdue page an admin reads is the surface that answers it, and it names the patron.
+
+### An expired registration still lends
+
+`models.Patron` says `expires_on` is what a scheduled erasure would key on, and nothing makes
+it a bar to lending. Refusing the person at the desk over a date is a circulation policy, which
+the ticket puts out of scope. The picker shows "Registration expired on X" in words, and the
+desk decides. `CHECK` or a 409 is the hold if a library asks for one. **A scheduled erasure
+must skip a patron with an open loan, or count a loan as renewing the registration**:
+otherwise a loan just made to a lapsed patron is anonymised while still open, and the book is
+left out with nobody.
+
+### Registering at the loan is two requests, not one
+
+The register write hands back the stored patron, which becomes the pick, and the loan names it
+by id. A loan that fails after the registration keeps the pick, so a retry registers nobody. A
+combined endpoint would make the pair atomic, at the cost of a second create path for the same
+record and its 409.
+
+### The patron form and search are one copy, in the middle tier
+
+`PatronForm` is in `pages/components/`, the search and register hooks in `pages/hooks.ts`, and
+the draft helpers in `pages/types.ts`, since two pages now hold them.
+
+## The curated catalogue registry and the source test (2026-11-22)
+
+Catalogue settings list a registry of national and union catalogues this release ships, which
+an admin can pick, and every catalogue, seeded or registered, gains a Test action.
+
+### The catalogue registry is vendored, and a pick is a name
+
+The registry is a committed snapshot, `registry.py`, refreshed by a commit and never at
+runtime: a list fetched live would let a third party's page decide which addresses this server
+asks. An entry ships only once it was probed answering, with its date, its ISBN and its
+disposition. `TAKEN_ON` must equal the newest probe, and any other date, earlier or later, is
+refused at import, because the snapshot counts as aged 183 days after `TAKEN_ON` and a date
+later than every probe would hide an old one. The snapshot is checked again at each release.
+
+**A pick is a `RegisteredCatalogue` name in `SettingKey.PICKED_CATALOGUES`, never a
+`catalogue_targets` row**, so no table holds a picked address and the roster table stays a
+copy of the seeded targets.
+
+**A picked entry is asked at the tail of an ISBN lookup, lookup only** (owner, 2026-11-22):
+after the seeded chain missed, in `RegisteredCatalogue` order, never in the leading tier,
+a title search or a narrowed lookup, and with no login. That is the place a new catalogue gets:
+nothing measured where an entry would earn more, so it costs a request only on a book the chain
+could not find. Its own rate limits are unmeasured; `METADATA_LIMIT`, per member, is what bounds
+the requests it takes. The plan carries a pick as the snapshot's own `targets.Target`, filled at
+the one place an `Access` is built, because `metadata` reaches no database. A library whose only
+catalogue is a pick has something to ask: a lookup misses as not found rather than "nothing
+switched on", and enrichment is not refused up front. `RecordOrigin` holds every
+`RegisteredCatalogue` and the frontend names each, so a registry refresh that adds an entry is
+refused at import and by the frontend's catalogue name test until both exist; the type check does
+not refuse it, since the name's key is built from a template.
+
+The National Library of Wales was a candidate; on 2026-11-22 no Alma host gave a record of it
+to probe with, so it is not listed.
+
+### The test action is the scan's door
+
+`metadata.probe` is `_lookup_one`, the call a lookup makes, so the deadline, the byte cap, the
+redirect rule and the identity check a test meets are the scan's own. It takes the one resolved
+`Access`, so it cannot be handed a key the resolver never checked, but it does not consult that
+access's plan: an admin tests a catalogue to decide whether to switch it on. It returns a
+`Disposition` and never the record, since echoing the body would make the button an oracle for
+whatever an address serves.
+
+**Refused and unreachable are told apart at every door**, the bespoke Open Library and Google
+Books replies included, each arm under a test: a rejected key and a dead host need different
+fixes. The action is admin only and limited to 10 a minute for the deployment, which is per
+process; the image runs one.
+
+## A heading's vocabulary filters what the field offers and refuses nothing on save (2026-11-22)
+
+A book's heading field offers headings from the local GND and LCSH copies, and **the vocabulary
+filters what it offers and refuses nothing on save** (owner, 2026-11-22). A heading posted that
+no copy holds is written as any member's heading is, until ticket 136's batch matcher can mark a
+heading no copy holds. The field is behind `headings_from_vocabulary`, on by default and read
+together with library mode, so a household is not offered a cataloguer's field.
+
+**A picked heading is written as an import writes it** (`vocabularies.classification_row`): a
+GND heading as its bare number and label, an LCSH heading as its heading string with no URI. A
+pick and an import of the same heading are therefore one row rather than two.
+
+What a heading may be used as, `008/14` to `16`, is the vocabulary's rather than the entry's,
+since both copies are subject files. LCSH's subdivision records (`008/09`), valid only under a
+heading, are left out of a copy at conversion by their usage note, so neither the field nor the
+MARC import's confirmation of an untrusted `650 _0` sees them. A copy loaded before that keeps
+them until its next refresh.
+
+## A patron's own overdue notice names a private book the patron holds, and keeps its own reminder stamp (2026-11-22)
+
+**The notice names a private book the patron holds** (owner, 2026-11-22): privacy protects a
+book from other members, not from its borrower. The notice goes only to the patron the loan
+belongs to and never names another patron's or member's loan. The household digest and the
+other channels still withhold private books and count them as `skipped_private`, which reads 0
+when no channel is on.
+
+**The digest and the patron notice each keep a stamp per loan**, `notified_at` and
+`patron_notified_at`, and each selection reads its own, so a failure on one audience never
+silences the other. One shared stamp would let a digest that delivered hold back a patron whose
+mail failed for the whole interval, and a patron mail that delivered drop the loan out of the
+household digest.
+
+**The patron loop goes on only past a failure about one address** (a refused recipient, or a non
+ASCII address on a server without `SMTPUTF8`) and stops on any other, which would repeat for
+every patron: a server that is down costs one deadline, and a rejected login one attempt, rather
+than one per patron each hour. A server that refuses to relay refuses every recipient the same
+way, so it costs one refused conversation per patron per run and reads as `unreachable`; that is
+accepted, since it waits on no deadline and tries no login. A patron with no usable address is
+reported as `no_address`, a configuration fault shown at once.
+
+The notice greets the patron by name where one is held, lists each loan with its due date and
+asks for the books back. It is written in the library's default language (`mail_text.py`, and
+the entry on server messages), and names no library, since no setting holds one.
+
+Both notices turn on once, when library mode is first switched on, and each only where nobody
+has already set it. A later switch on, a switch off, and an upgrade that finds the mode already
+on change neither.
+
+### A patron is told a pickup is ready (2026-12-03)
+
+Ticket 845 phase 1.
+
+- **The ready mail is its own pass on the hourly tick, under its own switch,
+  `pickup_patron_mail_enabled`, off by default and left off by library mode** (owner, Q250).
+  The digest reports per channel and counts loans, so a pickup in it would give every run
+  report a row about no loan.
+- **A ready pickup is mailed once, stamped on `pickups.patron_notified_at`**, and a failed send
+  stays unstamped for the next run. The stamp is one `UPDATE` over the delivered ids, because an
+  ORM flush over a pickup deleted during the send raises `StaleDataError` and loses every stamp,
+  so the batch would be mailed again.
+- **A ready row past `expires_at` is not mailed**, even before its lapse is stored
+  (`lending.ready_on_the_counter`). Private copies are named to the patron they are put aside
+  for, by this entry's ruling. The last day named is the library's date one second before
+  `expires_at`, since without opening hours a pickup lapses at the midnight that starts the
+  next day.
+- **It reports a failed send and a patron with no usable address on its own health row**, as
+  *Each patron notice has a health row and a tally* below says.
+
+### A patron is reminded before a pickup lapses and before a loan falls due (2026-12-03)
+
+Ticket 845 phases 2 and 3.
+
+- **The lapsing mail goes under the pickup mails' switch (Q250), to a copy already told ready,
+  `pickup_lapsing_lead_days` before it lapses**: an admin setting from 1 to 30, default one
+  (owner, Q251). A ready mail sent inside the lead stamps the reminder too, on
+  `pickups.lapsing_notified_at`, since it named the last day, so no copy is mailed twice within
+  the hour.
+- **The due soon mail has its own switch, `due_soon_patron_mail_enabled`, off by default and
+  left off by library mode, `due_soon_days` ahead (default three), never for a reading room
+  loan** (owner, Q252). It reads the overdue notice's open loan clauses, so a loan claimed
+  returned or a trashed Book is not mailed. A loan whose period is shorter than the lead is told
+  on the first tick after it is lent.
+- **It is told once, and again after a renewal**, stamped on `loans.due_soon_notified_at`; a
+  closed day reschedule moves the date later without a second mail, so the patron returns a day
+  early at worst.
+- **Both stamp by one `UPDATE` over the delivered ids**, for the ready mail's reason above, and
+  report on their own health rows, as the next entry says.
+
+### Each patron notice has a health row and a tally (2026-12-03)
+
+Ticket 845 phase 4 (owner, Q253).
+
+- **Each patron notice is a sender for its health row and its tally, never a channel of the
+  digest.** The ready, lapsing and due soon mails are `OverdueSender` members, recorded in
+  `sender_health` and counted as `notice_sent` or `notice_failed` the way the overdue notice
+  is; `_NOTICES` keeps them out of `run_digest` and the admins' page. A patron with no usable
+  address is reported as `no_address`, as for the overdue notice, and a refused address is
+  retried hourly, as the overdue notice's is.
+- **A notice run that selects nothing clears its notice's `no_address` record**, and only that
+  reason: the rows an unaddressed patron held age out of a notice's selection, and `record_run`
+  records only attempted senders, so the row would otherwise stay broken on the Home banner
+  after its cause has gone. The overdue notice keeps the rule that a person clears it, since
+  its rows do not age out.
+- **`sender_health` is a read modify write row** (`record_run`, `forget_health`,
+  `_nothing_to_send`): Send now or a settings write racing the ticker can, on Postgres read
+  committed, overwrite a freshly written entry, losing a health update and never a mail.
+  Accepted; `SELECT ... FOR UPDATE` on the row if it is ever seen.
+- **The overdue page lists only the senders that chase an overdue loan**; the three notices
+  show under their switches in Lending.
+
+## Which file supplied an author identifier, and which checked it (2026-11-22)
+
+An author identifier records `asserted_by`, the file that supplied it, and `checked_by`, a second
+file that tied the same value to the same person, both `enums.AuthoritySupplier`.
+
+**Rows stored before the columns existed read `unrecorded`, never a supplier guessed from
+`provenance`** (owner, 2026-11-22), because an LCNAF member row can be a NAF confirmation or a
+lobid cross reference. `provenance` keeps its meaning beside them: it says who tied the number to
+the author, where the supplier says which file carried it.
+
+**A stored row changes only by gaining `checked_by`, never its `identifier`** (owner,
+2026-11-22). `Authorship.record_check` is that rule's one door, and an agreeing cross reference
+sets it by the same rule. Rows stored while a host is switched off are kept and shown with their
+supplier; an admin recheck that may set `checked_by` is not built yet.
+
+**Lobid holding a member's GND number is not a check** (owner, 2026-11-22): the member picked the
+number from a lobid search, and a wrong but existing number is held too. The row is stamped
+`checked_by = lobid` only where lobid's record is the number's own and its preferred or a variant
+name folds to the row's key by `authors.author_key` with words in any order, the fold the BNP
+check already uses; otherwise `checked_by` stays empty, so the recheck finds it. A plain key
+comparison would refuse `Stevenson, Robert Louis` against `Robert Louis Stevenson` on nearly every
+confirmation. A namesake passes, and so does a person whose name is the same words in another
+order: `Luther Martin` against `Luther, Martin`. Where the record does not name the author, its
+cross references are stored with their check cleared too, since Wikidata and the BNP corroborated
+somebody else.
+
+**Switching the authority spine off degrades author identity to name only, and the spine is a
+pick of ISNI, GND, LCNAF or none** (owner, 2026-11-22), the existing `suggest_merges(spines=None)`
+path. Not built yet.
+
+**Switching VIAF off removes the national numbers it supplied rather than promoting the Wikidata
+fallback** (owner, 2026-11-22), which changed 2 of 6 national values in the fixture. Only lobid,
+LoC and ORCID rerank, and the LoC authority switch leaves the LoC catalogue target alone. Not
+built yet.
+
+## The accession number (2026-11-22)
+
+A copy carries an accession number, the code its label prints and a scan resolves: the first
+slice of ticket 31, which tickets 25 and 26 also wait on.
+
+### Endpaper mints it, from the row
+
+Endpaper mints the number rather than taking one a member types (owner, 2026-11-22), which
+reverses the rule that Endpaper assigns none. It is nine ASCII digits: lead `2`, the zero padded
+row id, a Damm check digit (`backend/accession.py`, mirrored by `frontend/src/lib/accession.ts`,
+both held to `conformance/cases/accession.json`). Nine is no length a book or retail barcode
+carries, so a scan is told from an ISBN by its length. The lead digit reserves the minted range,
+so typed numbers can follow outside it. Damm misses no single digit error and no adjacent
+transposition, where Luhn misses 289 of 14441 transpositions. A scan is classified after
+stripping one pinned set, ASCII space and the C0 controls, on both sides.
+
+### A label prints Code 128 or Code 39, as its stock says
+
+Labels print either symbology by label stock, and the scanner reads both (owner, 2026-11-22).
+The case file names both, and each side must read its declared constant: `labels.py` refuses at
+import a set of drawn symbologies that differs from `accession.LABEL_SYMBOLOGIES`.
+
+### Member only
+
+The number is withheld from the public catalogue (owner, 2026-11-22): it is off
+`PublicBookOut`, so off OAI-PMH, SRU and the public pages. It is derivable from the public id,
+which is acceptable because it grants nothing. A malformed code is a 400, and a code on a copy
+the caller cannot see is the same 404 as one nobody holds.
+
+### Numbered when it comes to be owned
+
+A copy is given its accession number the moment it comes to be owned, in both modes (owner,
+Q43, Q46): added owned by any door, or set to owned later, singly or in bulk. An unconfirmed
+import or a wanted book has none, since a label names an object the library holds. Rows from
+before this keep none until the bulk action numbers them; the action counts a numbered row
+unchanged. `models.Book.take_accession` is the one minter. Library mode shows the number large
+on an owned copy's page, to be pencilled in before any label exists; a household shows it at
+normal size among the copy's details. The trash keeps the number.
+
+### A merge that takes an owned copy's number makes the kept row owned
+
+A merge fills a kept row's empty number from a dropped row and never overwrites one. Where the
+number came from an owned copy and the kept row is unconfirmed or wanted, the kept row becomes
+owned (owner, Q59): the merge says the two rows were one object and one of them was held, and
+the number may already be pencilled inside the cover. Moving the number alone left a row the
+desk and the label dialog refuse; refusing the merge was the third option. A withdrawn kept row
+stays withdrawn, since a member took it out of stock on purpose. When both rows carry a number
+the kept row's survives, and the dropped one becomes its existing number where it has none
+(*A merge keeps a dropped copy's number as the survivor's existing number*).
+
+### A number is unique for life, across a restore
+
+No number is ever issued twice, a restore onto a fresh database included (owner, 2026-11-22).
+Ids are never reused on one database, so the row id needs no counter of its own. A backup
+archive carries the books counter's highest issued id under `highest_issued`, and a restore
+raises the counter to it, so a purged copy's number, which leaves no row in the archive, is not
+minted again. An archive taken before that key existed still restores: its counter goes past the
+highest restored row and the highest serial a restored code carries, so a copy purged before it
+was taken may have its number issued again. Ticket 145, which splits a copy out of its instance,
+must keep the `books` id sequence as the item id, or move minting to a counter of its own.
+
+## A copy's existing number (2026-11-28)
+
+Ticket 830 phase 2: a copy records the number it carried before this app, and every scan finds
+the copy by it.
+
+### A second code, refused in the shape of a label, a card or an ISBN
+
+A copy may carry the number it had before the app as a second code, read by every scan as its
+label is (owner, Q44, Q46). It is spelt as a typed card is, upper cased, and unique over every
+row. One rule, `accession.existing_number`, decides which codes a copy may carry, and both the
+write and every scan read it: none in the shape of a label, a library card or an ISBN, **sound
+check digit or not** (owner, Q72, 2026-11-28). A sound one would make a scan read two ways
+(Q62's reason); an unsound one is a misread code, which the desk answers "unreadable, scan
+again" rather than resolving to a copy, the check digit's purpose (Q43). The cost: a library
+whose own scheme is ten digit numbers, or thirteen under 978 or 979, or eleven under 4, records
+none of them. A refusal can be relaxed later with no data to clean up; an accepted number cannot
+be withdrawn. MARC exports the number as `876 $x`, a nonpublic note.
+
+### A merge keeps a dropped copy's number as the survivor's existing number
+
+A survivor without an existing number takes the accession number of a dropped copy it does not
+take its label from, or else a dropped copy's own existing number (Q59), in
+`folding._keep_a_dropped_number`: the dropped copy's number is pencilled inside its cover and
+would otherwise answer 404 at the desk. **One slot**: where a merge drops several numbered
+copies, the first one's number survives and the rest go with the deleted rows.
+
+**A merge kept number is not retyped.** A merge may store a dropped minted label as the
+survivor's existing number, which the edit refuses as typed. The client sends the number only
+when edited, so another edit never trips it; a member who clears it cannot enter it again, and
+a scan of that label then no longer finds the copy. Accepted: the number was minted for a row
+that is gone.
+
+### The existing number's 409 tells that some copy carries it
+
+`PATCH /api/books/{id}` answers 409 `existing_number_taken` over any copy, another member's
+private or trashed one included, so a member can learn that some private copy carries `K-12`.
+Accepted: the index is global because a public desk or station scan must name one copy, and the
+answer names no copy and grants nothing.
+
+## The live shelf is indexed in instance order (2026-11-28)
+
+Ticket 835: `ix_books_deleted_at_instance_id` on `books (deleted_at, instance_id)`, revision
+`ad3a0a53bd15`, beside the plain `ix_books_deleted_at`.
+
+**An index in instance order, not statistics and not a partial trash index.** Measured on
+SQLite at 50,000 books against the plain index alone, the ticket's partial index was slower on
+the locations (4.59x), the newest sort (3.72x), the tags (2.03x) and the collections (1.44x);
+`ANALYZE` on the plain index was slower on the statistics (1.80x); the composite replacing the
+plain one was slower on two OAI lists (1.72x, 1.56x), the circulation statistics (1.47x) and the
+CSV export (2.23x, the id order trap). Both indexes together slowed none of 51 light routes
+(worst 1.03x). The MARCXML export's page read went from 11.24 s to 0.84 s, and its wall time
+from 30.3 s to 21.1 s over three runs.
+
+**`TestTheMigrationsAndTheModelsAgree` compares no indexes**, as its docstring says, so
+`test_schema.py::test_the_model_declares_the_index_the_revision_builds` holds this one.
+
+**Accepted unmeasured or unused:**
+
+- **Postgres carries the index and rarely chooses it.** Its plan for the export page is
+  unchanged, a merge join on `ix_books_instance_id`; the composite was picked in one to three
+  statements per route on some samples, with flat timings.
+- **The write cost on a restore of 50,000 books, and on a merge rewriting `instance_id`, was
+  not timed.** The desk and stocktake writes measured 0.92 to 1.01 of their old time on SQLite
+  over 20 runs and 0.83 to 0.97 on Postgres, a band wider than any regression.
+
+## Spine and item labels (2026-11-26)
+
+Ticket 31 lays labels out and draws them as a PDF (`backend/labels.py`). `layout` decides every
+coordinate and `render_pdf` only draws, so a thermal printer would be a second renderer over the
+same plan. A sheet PDF is the only output (owner, Q8): "Sheet PDF only here; ZPL filed as its own
+ticket now."
+
+### A label sheet prints one scheme, and refuses rather than prints wrong
+
+A sheet prints the class number that files first under the one scheme chosen for the job, the
+number the call number sort orders by, so the label and the sorted table agree; the scheme's name
+is not printed. A copy with no number in that scheme, a call number wider or taller than the
+label at 6 pt, a text the font cannot draw, a copy not owned or withdrawn, and an item label for
+a copy with no accession number are each refused and counted in the plan, never printed blank, truncated or
+in boxes. A title and a location are shortened with an ellipsis instead, since on a label they
+are conveniences. Where a number breaks across spine lines is the filing rule's `spine_lines`.
+
+**One font is embedded, DejaVu Sans** (owner, Q9: "One embedded font, DejaVu Sans; an
+undrawable label is refused and counted."): ReportLab's standard fonts draw Latin 1 only, and this
+one draws Latin, Greek and Cyrillic. **Right to left text (Hebrew, Arabic) is refused as
+undrawable too**: DejaVu Sans has the glyphs, but without a shaper ReportLab would print them
+reversed and unjoined. **A NaN or infinite length, and a page past 200 inches, refuse a stock or
+a printer profile**, since every other check is a comparison a NaN passes.
+
+### The author mark is a computed sort name
+
+Owner, Q6: "Number plus author mark, behind a layout switch." The mark is the first three
+letters of the first author's sort name in capitals, and `Options.author_mark` is the switch. The
+tree holds names in display order and no sort name, so `labels.author_mark` computes one: a
+trailing role and a suffix dropped, the last word, and the particles before it when the first of
+them is capitalised (`Le Guin` LEG, `De la Mare` DEL, `van Gogh` GOG). A surname of two words
+without a particle (`García Márquez`) cannot be told from a middle name and marks MAR; a library
+assigned call number, not built, is where a hand corrected mark would live.
+
+### No QR on a label
+
+No reader in the app is configured for QR, a keyboard wedge cannot read one, and a QR's only
+gain, a URL, would put a member only number behind a public looking link. An item label prints
+Code 128 or Code 39 as its stock names (*A label prints Code 128 or Code 39, as its stock says*).
+
+### Label stocks are read from gLabels
+
+The built in stocks' geometry is the gLabels template database's transcription of Avery's sheets
+(glabels-qt 37901c15), since Avery's template pages refuse an automated fetch. Each entry cites
+its source, and `labels.stock_refusals` refuses a grid that leaves its page or a label that
+cannot hold a nine digit code at 0.25 mm a module. **A library's own sheet must hold that code
+too, even one bought for spines only**: a stock names no label kind, so the one check every
+stock passes is that an item label fits, and a narrow sheet that cannot hold the code is refused
+rather than offered for one kind and not the other.
+
+### A withdrawn copy is refused as withdrawn, not as not owned
+
+It was once on the shelf and its record says so; a librarian told it is "not owned" would read
+the record as wrong. `labels.Copy` carries the `OwnershipStatus` itself rather than a flag, so
+the two reasons cannot contradict; it is compared with `==`, since the column loads as a plain
+string.
+
+### Two doors over one plan (2026-11-27)
+
+`POST /api/labels/plan` answers what a job would place and refuse; `POST /api/labels/pdf` draws
+the same plan (`routers/labels._plan`), so the dialog's count and the sheet cannot disagree. An
+id naming nothing, another member's private copy or a copy in the trash is counted `skipped`,
+one bucket, as the bulk actions count it.
+
+| What | Why |
+|---|---|
+| **The plan is a cached query sent as a POST**, placed with the catalogue in `invalidate.ts`; `book()` and `listings()` drop it too | 500 ids are a body; it writes nothing, and the dialog asks for it per option change. A book write can move the accession number, the class number, the author mark or the ownership a plan reads |
+| **A POST query is invalidated by its path, `getPlanLabelsQueryKey()[1]`**; `pathOf` steps over orval's `"POST"` marker at `[0]` | a key's first element is the method, so a set of paths never matched one |
+| **The plan has its own ration, 90 a minute, and the PDF 30** (`LABEL_PLAN_LIMIT`, `LABEL_LIMIT`), each keyed on the username | a shared counter let a dialog's option changes spend the print's ration, and one larger counter would let a script alternate doors for more PDFs. Measured 2026-11-27 at 500 copies on Avery L7651, one run: layout 0.080 s (item) and 0.031 s (spine), drawing 0.197 s and 0.042 s more |
+| **A PDF with no label placed is a 409** | no blank file; the plan says why each copy was refused |
+| **The PDF is a download, never a tab** (`pages/hooks.ts`, the PDF door) | a blob URL opened in a tab is a document under the app's CSP, `object-src 'none'`, where a browser's PDF viewer may draw nothing and report no failure to fall back from; a download renders nothing in the app's origin. A tab would need its own route with its own policy |
+| **The plan does not retry a 429; every other query does** (`retryUnlessRationed` beside `retryQuery`) | the rations are rolling windows that do not count a refused attempt, so a retry a second or two later can land, and the public catalogue and heading suggestions recover that way. The dialog shows `Retry-After` instead |
+
+### A library's own sheets and printers are settings rows (2026-11-27)
+
+A library's own label stocks and printer profiles are two settings rows, `label_stocks` and
+`printer_profiles`, not tables: a few dozen small records, each list replaced whole by an admin,
+the reason `catalogue_sources` is one row. Each is judged on the way in by the checks the built
+in stocks pass, `labels.stock_refusals` and `labels.PrinterProfile`, and an entry a later check
+refuses is left out on read.
+
+| What | Why |
+|---|---|
+| **Stored in the millimetres typed, rounded to the hundredth the answers give, before any check judges them** (`schemas/labels.py`) | the value checked, stored and answered is one number; otherwise the settings card's next save resends a rounded stock that can overflow its page and refuse the whole list |
+| **A stock holds at most 1000 labels, and its corner radius fits the label** (`labels.MAX_PER_SHEET`) | both bound what an admin can type: the calibration page draws every slot, and `start_at` stops at 999 |
+| **Any member may print a calibration page**, on the PDF door's ration | it names no copy |
+| **Every length and offset a label request carries has a schema ceiling, so one past it is a 422, not a 400 from the handler**: lengths at `labels.MAX_PAGE_MM`, offsets at ± `labels.MAX_OFFSET_MM`, each judging the rounded value | the request body ceiling guard (`TestEveryFieldARequestBodyCarriesIsBounded`, `tests/schemas/test_book.py`) refuses an unbounded field; the constants live in `labels.py`, one place, and `schemas/labels.py` reads them |
+
+### A label is marked printed on the member's word, one stamp per kind (2026-11-27)
+
+Generating the PDF is not printing it: a jam or a half used sheet leaves copies unlabelled, and
+only the member saw the sheet (owner, Q7). `POST /api/labels/printed` takes the member's word
+afterwards. Two stamps, `spine_label_printed_at` and `item_label_printed_at`, because a spine is
+reprinted on reclassification while the item label, which carries the code, stays. The door
+stamps a copy a label door would print for: seen, owned, and numbered for an item label; a spine
+is stamped whatever scheme it was printed under.
+
+**The confirm list is the downloaded sheet, read when the download was asked.** The plan may be
+asked again while the PDF is fetched (every book write drops it), so the checklist holds the
+labels the member saved rather than whatever the dialog shows later, and a second download
+starts a fresh list, all ticked.
+
+### The spine stamp clears when the class number a copy reads changes; the item stamp never clears
+
+Owner, Q48, 2026-11-27. A heading of the copy's instance added, removed or renumbered, or the
+copy moved onto another instance, a merge's bulk repoint included, clears it, so the copy is
+listed again under "no spine label yet". It clears at the flush and the statement in
+`models.py` rather than at each door, so a door added later cannot forget. Every heading
+counts, whatever its scheme: the stamp does not record which scheme the sheet printed, so a GND
+heading added by an enrichment clears it too, which errs toward listing a copy whose spine is
+right rather than hiding one that is stale. A move between rooms or collections does not clear
+it: the spine prints no location (Q48, option B declined). A restore puts back the stamps the
+archive holds.
+
+**The clear runs once per flush and skips instances made in the transaction that no stamped
+item reads.** Cleared per heading row, a MARC import issued an UPDATE per heading and ran slower
+than before the stamp existed; once per flush it still issued one per record, since the
+importer flushes each book for its id before its headings. A bulk heading write whose rows
+cannot be read (a WHERE bound by parameters, an instance named by an expression) is refused
+before it runs rather than read as every heading or none.
+
+### A merge carries the item stamp with the accession number, not on its own
+
+The stamp is about the code printed on the object, so the survivor takes it from the loser
+whose number it takes, and a survivor keeping its own number keeps its own stamp, null
+included; filled from any loser, it would vouch for a label carrying a dead code. One spelling,
+`folding._first_holding`, picks that loser for both. The spine stamp fills a survivor without
+one from the latest loser.
+
+## A reserved collection (2026-11-27)
+
+Ticket 824 phase 1. An admin marks a collection reserved (`PUT /api/collections/{id}/access`):
+reference, display or closed stacks, seen by every member and not lent in the ordinary course.
+
+### A reserved collection lends as never lent
+
+The mark lives on the collection (owner, Q13), read at the moment of the loan and never copied
+to the copy, so refiling changes it at once. A member's lend answers the same 409
+`not_lendable`, so existing clients confirm it once; a station gets `reserved_at_a_station` with
+no acknowledgement, because a once refusal is a member's own judgement and a shared device
+cannot make it. Reserved is a handling mark, not a privacy boundary: `visible_to()` does not
+read it, and *A collection is a privacy boundary only when marked restricted* holds for open and
+reserved collections; restricted is the exception (ticket 824 phase 2).
+
+### `collections.access` is closed
+
+`ck_collections_access`, like `ck_books_ownership`, not a `DegradingEnum`: a stray value
+degrading to open would silently relax the shelf's rule.
+
+## A restricted collection (2026-11-28)
+
+Ticket 824 phase 2. An admin marks a collection restricted (`PUT /api/collections/{id}/access`):
+a shelf seen by admins only (owner, Q14).
+
+### A restricted collection is a privacy boundary
+
+`visible_to`, `in_trash_for` and `shelf._public_criteria` read the mark as an arm beside
+`is_private`. Two arms, both must pass, and neither reads the other: an admin's own private copy
+on a restricted shelf is still that admin's alone. The admin test is a live `EXISTS` on `users`
+in the same statement, so a demotion ends sight on the next query and the interface stays
+`visible_to(user_id)`. The public shelf and the overdue digest read the arm with no admin in it,
+`models.outside_restricted`; the digest counts a restricted overdue loan with the private ones.
+
+**The member's cost is accepted.** The arm is a `NOT IN` over the restricted collections, with
+the admin test read first, so an admin's row skips the shelf test. It costs a member's shelf
+count about 4 ms on SQLite at 50,000 books (7.68 to 11.37 ms) and 9% on Postgres, with no new
+scan in the plans: the price of a boundary every member query must cross. A correlated
+`NOT EXISTS` measured slower for a member on both engines, and resolving the restricted ids once
+per request adds a statement to every request.
+
+### A restricted copy is never lent, by anybody
+
+The loan answers 409 `restricted` outright, before the once refusal: no acknowledgement lends
+it. **Nothing out on loan is hidden by the mark**: marking a shelf a copy is lent from
+(`shelf.lent_from`) and filing a lent copy onto a restricted shelf both answer 409, since either
+would take the loan out of its borrower's and its lender's lists silently. A merge carries no
+open loan: a lent loser is refused with `copy_on_loan` (Q229), one lent while the merge runs
+answers the same 409, and a keeper on a restricted shelf is never out, so the merge needs no
+restricted refusal of its own. It never fills the keeper's empty shelf from a restricted loser
+(`folding._fill_from`); the next loser's shelf may fill it. Narrowing a keeper by a merge would
+surprise.
+
+**A held public copy on a reserved shelf reads `not_for_loan`** in the public catalogue (Q60),
+checked before on the shelf and on loan, so a reserved copy lent with an acknowledgement still
+reads that way.
+
+### Deleting a restricted collection is allowed
+
+An admin may open the shelf anyway, so refusing the delete protects nothing. The confirmation
+says which copies become visible, and so does the one for opening it; the collection card hides
+the reserve toggle on a restricted shelf. Deleting settles the copies' OAI state: the flush
+unfiles them through `Collection.books` after `before_flush`, so their ids are taken there, and
+their public copies are restamped with their tombstones cleared.
+
+### Left open
+
+- **The create's 409 for a restricted name is a tell.** It withholds the stored spelling and
+  says the name is held by a shelf the caller may not see; answering 409 for every clash on a
+  collection the caller may not list would close it, and is a wire change.
+- **A restore into an older image fails** rather than restoring the shelf as open: the phase 1
+  image's CHECK lists open and reserved only. Not measured against an image older than phase 1.
+- **Q18** (a checkout becomes a request every member sees) conflicts with Q14 and this section;
+  built as Q14 says.
+
+## An approval shelf (2026-11-29)
+
+Ticket 824 phase 3: an admin marks a collection approval, and a member's lend of a copy on it
+becomes a request the admin answers.
+
+### An approval shelf hides nothing and gates the loan
+
+A third handling mark beside reserved and restricted, read off the shelf at the lend
+(`lending.needs_approval`). Neither visibility arm reads it. An admin's own session lends the
+copy; a station is refused first (409 `approval_at_a_station`), because it acts for its member but
+is a shared device. Its revision keeps AUTOINCREMENT: any later batch rebuild of `collections`
+must pass `sqlite_autoincrement`, pinned by the SQLite arm of `TestACollectionCanAskForApproval`.
+
+### A member's lend of an approval copy is a request
+
+- **The request is its own table, `loan_requests`**, after `access_requests`. It is filed after
+  every other refusal of `_lend`, so it never waits on a copy that is out; an approval re-enters
+  `_lend` as the admin. One request is pending per member per copy, and cancel and decline close
+  only a pending one.
+- **`loan_requests` is a child of books carrying a member of its own**, the requester, so the
+  shelf guard lists it in `BOOK_CHILDREN` and not among the tables with no viewer.
+- **Filing a copy onto or off an approval shelf is an admin's at every door**, a merge onto or
+  off one included. The public reads an approval copy as on the shelf, since the approval is the
+  library's step.
+- **A copy on an approval shelf stays public for a member** (owner, Q163): `set_privacy` refuses
+  a non admin making one private, 409 `approval_copy_stays_public`, since no admin sees a private
+  copy and the approval would be one toggle away. The private exemption in
+  `lending.needs_approval` stays for a copy already private when its shelf was marked approval.
+- **An approval keeps the period asked, not the date**: it is counted from the approval, so a late
+  answer never issues a loan born overdue, and overdue fees never charge the borrower for the
+  library's wait.
+- **Approving a copy marked never lent asks the admin nothing**: the member's acknowledgement
+  answered the copy at filing, though the owner may have marked it since.
+- **A member names a patron on the book page in library mode** (Q231 of ticket 873, under *An
+  admin names a patron on a loan, and so does any member in a library*), so a member's lend of an
+  approval copy to a patron is a request whichever door files it.
+- **The approval queue is read where it is answered.** The book page reads a copy's requests only
+  while it is on an approval shelf, and the loans page reads the pending queue for every viewer,
+  a member's own only, so a request filed at the desk or whose copy was refiled is still
+  withdrawn somewhere, and a library with no approval shelf makes no new call.
+
+### Filing into a marked collection is an admin's at every door (2026-12-03)
+
+Ticket 824 phase 4 (owner, Q263 and Q266). Filing a copy into a reserved, approval or reading
+room collection changes how the library handles it, so it is an admin's at every door: create,
+scan, add copy, the single book write, the bulk write, a merge filing an unfiled keeper on a
+loser's shelf, and a stocktake's walk, which files through the bulk write. A restricted one never
+resolves for a member at all (`_checked_collection`). A non admin meets one 403 with one detail,
+`routers.books.FILING_INTO_A_MARKED_COLLECTION`, from `_refuse_marked_filing`, and the pickers
+offer a non admin only the open collections and the one a copy already stands in.
+
+- **An admin's station is the admin**: `is_admin` is read off the account, as the shelf reads it,
+  so it files into a marked shelf through add copy and scan. A member's station is refused. Every
+  station refused would be one arm on `joined_station`.
+- **A member's merge into a marked collection is refused** like any other door.
+- **Taking a copy out of a marked collection stays a member's**, except an approval one (Q92),
+  where unfiling it would lend it unasked.
+
+## Lending a file (2026-11-30)
+
+Ticket 842 phases 1 to 3: library mode records which file it may lend for an ebook, on what
+rights basis, a member's loan of it, and the marked file the loan delivers.
+
+### A lendable file and its rights basis
+
+- **The lending store is a folder the operator mounts read only, named by `LENDING_STORE_DIR`,
+  never a runtime setting.** A path an admin could type would let any admin session make the
+  server read any file it can open, the database and the secrets among them. Other store kinds
+  (S3, WebDAV, Calibre, Kavita, Komga) are not built; they would sit behind
+  `digital_copies.resolve`.
+- **One digital copy per Book**: a Book row is a copy and a loan is of a copy, so an EPUB and a
+  PDF of one edition are two Books of one instance.
+- **Every basis is attested, who and when**, not only a licensed one. A changed basis restamps
+  it; a rewritten path does not.
+- **Only `BookFormat.EBOOK`, and only `.epub` and `.pdf`** (Q149), the containers phase 3 can
+  mark.
+- **A merge keeps the keeper's file, else the lowest id loser's**; the rest cascade.
+- **A table's nullable text ceiling sits inside its one bounds constraint under a top level
+  AND**, never alone as `col IS NULL OR (...)`: `ck_digital_copies_bounds`.
+
+### A loan of a file
+
+- **A file loan ends by itself**: active is "not given back and before `ends_at`", read against
+  the clock, with no expiry job and no column.
+- **A borrow counts after its insert, under `database.hold_book_ceilings`**, the file reference
+  ceiling's order, so Postgres cannot lend more than the copies held.
+- **One active loan per member per file.**
+- **The loan period is its own setting, `digital_loan_days`, 14 by default**, set at `PUT
+  /api/digital-loans/rule` (Q152).
+- **A member reads only their own file loans; an admin reads all**, rooted at the Shelf either
+  way.
+- **A merge moves file loans to the keeper wholesale.** The keeper may briefly hold more loans
+  than its copies, and lends no more until they run out.
+- **"Ends tomorrow" is the in app `ends_soon` flag**; nothing is pushed yet.
+- **A file loan's early return is `given_back_at`, never `returned_at`**: the loan house rules
+  identify a `loans` write by columns only `loans` has.
+- **Ended file loans follow the returned loans' retention**, in the same prune and the same
+  confirmed count; they add nothing to `circulation_months`.
+- **Trashing a Book, withdrawing its file or clearing its basis ends its active file loans**
+  (`given_back_at`); a restore brings none back.
+
+### Delivering a lent file with its marks (phase 3)
+
+- **One link per loan, open 48 hours from the borrow and never past the loan's end, for three
+  downloads**, and never reissued. A borrower who missed it returns the loan and borrows again.
+- **The link needs the borrower's session**: another member's link is a 404. Its token is an
+  HMAC of the loan's id and mark under `SECRET_KEY`, derived rather than stored so the app can
+  show it again; a forged signature on one's own loan answers 410 `loan_ended`.
+- **A download is counted by one conditional `UPDATE`**, whose row lock serialises two requests
+  for the last one, never a read then a write.
+- **The mark is a random column, not a digest of the loan's id**: it cannot be reversed without
+  the database, and it survives a `SECRET_KEY` rotation.
+- **A file that cannot be marked is not lent**. A licence that forbids
+  adaptation takes the invisible mark alone (Q149).
+- **The mail carries the Book's page, never the token or the file** (Q150).
+
+### Lending a PDF (phase 3, PDF)
+
+- **A lent PDF carries its loan's mark in a footer on every page, as `/EndpaperLoan` in the
+  document information, and as `endpaper:loan` in its XMP packet**; a licence that forbids
+  adaptation takes the two metadata marks alone (Q149). The footer wraps each page's content
+  in a saved graphics state and never decodes it; a page whose fonts already name
+  `/EndpaperLoan` is refused rather than drawn over.
+- **`check` never rewrites a PDF**: it reads the cross reference alone, as an EPUB's check plans
+  its package, because a borrower can ask for it on every request before anything is counted.
+  The rewrite runs once per counted download, whole and in memory, never on disk. So a fault
+  only the rewrite finds lends the file and refuses its first download, which gives the count
+  back; the file is then remembered (its device, inode, size and modification time, the newest
+  256) and the next check refuses it without another rewrite.
+- **A PDF the mark cannot reach is refused, not stripped**: an encrypted one, one with an XFA
+  form, an attached file, a portfolio or an associated file in its catalogue.
+- **The bounds are the builder's choice, not measured against a real catalogue**: 64 MiB on
+  disk, 500,000 objects, 10,000 pages, 128 MiB decoded in all and 16 MiB per decoded stream,
+  128 MiB written. A large scanned PDF is refused.
+
+### Readium LCP settings and the link to a file (ticket 842 L1 and L2, 2026-12-01)
+
+Experimental: verified against the test profile only.
+
+- **LCP talks to the library's servers through `HttpTransport` under
+  `fetch.HOUSEHOLD_ADDRESSES`**, since an LCP server is usually on the library's own network,
+  as the harvester's is (owner, 2026-11-20).
+- **The LCP password is never read back, not even masked**: `has_password` only. The card
+  removes it by a box of its own, so a save that changes an address cannot clear it.
+- **A server address is refused in `routers/lcp.py`, not the schema**, since `schemas/` sits
+  below `fetch.py`.
+- **The fixtures were recorded against both open source servers**; content keys are withheld,
+  and v2's unknown publication is a 400.
+- **`lcpencrypt -notify` is taken at `/api/lcp/copies/{book_id}/notify` by HTTP basic auth
+  alone**, checked against the configured LCP credential and counted by the sign in limiter
+  under the sent user name and the address. The content id is asked of the License Server
+  before it is stored; a file with no rights basis is refused a link, by the route and by
+  CHECK; a changed path or a withdrawn basis drops the link.
+
+### The reader apps' feed (ticket 842 phase 4, 2026-12-01)
+
+- **The reader apps' OPDS feed signs in with HTTP Basic and the member's sync password, never
+  the login**, so one revocation signs every reading device out. It is library mode only, 404
+  before credentials, and roots every Book at `Shelf.seen_by` and every loan at `held_by`.
+  Links are paths, so no `Host` header reaches a document. `acquisition_links` is the one place
+  a way to take a file is added (LCP in L5).
+- **The feed's borrow answers GET as well as POST**, because Thorium follows a borrow link typed
+  as a publication with GET. A borrow whose `Sec-Fetch-Site` names another site is 404 by either
+  method, which leaves only browsers without Fetch Metadata where the member typed the feed's
+  Basic credentials.
+
+## The library card number (2026-11-27)
+
+Ticket 827 phase 1: Endpaper issues a patron's card number, and the desk reads it.
+
+### A library card number is issued, eleven digits
+
+Owner, Q56, 2026-11-27. A lead 4, nine digits from `secrets` and a Damm check digit
+(`accession.card_code`). Digits only, for wedges on non US keyboard layouts; eleven, a length
+no copy or book code has, so `classify` tells a card by its shape; random, so nobody requests
+in a neighbour's name by adding one; Damm, so a mistyped card is refused. A typed number stays
+allowed and reads only through the desk's card field. The desk upper cases the card it is sent,
+as `CardNumber` stores it.
+
+### A replaced card's number is withdrawn for good
+
+`withdrawn_card_numbers` has no patron column, so an erasure has nothing to delete there and
+erasing withdraws nothing. The minter and a typed number both refuse a withdrawn one, and the
+desk answers it 409 `card_withdrawn`, not 404, so the counter keeps the card. The backup carries
+the table.
+
+**Editing a patron's card number withdraws the old one** (owner, Q61, 2026-11-27), as a
+replacement does, through `patrons.change_card`: a printed card left free could be typed onto
+somebody else and lend in their name. A typo corrected before printing withdraws a number
+nobody holds, which costs nothing. The patron's own number sent back unchanged is not a change.
+
+### A typed card number that reads as a copy's number or an ISBN is refused
+
+Owner, Q62, 2026-11-27. A 409 `card_copy_shaped` on create and edit, from
+`patrons.card_number_refusal`, the one rule for typed and minted numbers; not a 422, which the
+schema types as an array (`tests/test_errors.py`). Once the desk routes scans by shape, such a
+card would act on a copy or a book rather than name the patron. A patron already carrying one
+is not refused while the number is unchanged.
+
+### The desk holds a card for two minutes after the last scan
+
+Ticket 827 phase 2. A card scanned or read by the camera is held for check out until two
+minutes pass without a scan (`CARD_IDLE_MS` in `DeskPage.tsx`), the mode changes or the next
+card is held. The clock restarts on every scan, so a patron borrowing a stack is not cut off
+halfway. A typed card commits on leaving the card field or on Enter, and typing in the card
+field lets go of the card held, so a half typed number never lends in the previous patron's name.
+
+**A held card shows its last four digits alone.** The card field clears on commit: a whole
+number on the counter's screen lets anyone request in its holder's name.
+
+**"Lend it anyway" is offered only while the refused request's card is still held.** Once the
+card is dropped or replaced, the offer would lend to the next patron.
+
+### A library card is a label over the same geometry
+
+Ticket 827 phase 3. `labels.layout_cards` places a `Card` with `_place`, the profiles, `start_at`
+and `_rendered` unchanged; it is no `LabelKind`, since a label job names copies. A card prints the
+library's name, the patron's name and the number in bars and digits, every text whole and 3 mm
+inside the card's edge, or the card is refused; `Card` has no field for contact details, so none
+can reach a sheet. The valid until line (Q57) is optional and its row is always kept, so switching
+it on never moves the code, though a line wider than the other texts may set a smaller type.
+
+**Built in card stocks.** Two adhesive labels from gLabels, the largest in its Avery files no
+larger than ID-1 (Avery L4785, A4; Avery 5997-Face, Letter), for a sticker on a blank card; two
+business card sheets, the nearest card stock to ID-1 (Avery C32011-10, Avery 5371), printed and
+laminated; and two plain sheets of ID-1 cards to cut, which print with cut marks. Those are named
+`ID-1, A4` and `ID-1, Letter` because a built in name is a stored key shown untranslated.
+
+### The card doors sit with the patron record, the label doors' rules behind them
+
+Ticket 827 phase 4. `POST /api/patrons/cards/plan` and `/pdf` are under the patron router's
+admin gate and share the label doors' stocks, printer profiles, start slot rule and rations
+through `routers.labels.sheet`, so a card job and a label job cannot be held to two rules. A card
+needs the library's name (409 `library_name_missing`), which is the library profile's. The valid
+until line (Q57) is a stored switch, off by default; its caption comes with the request in the
+reader's language, because the server holds no message catalogue, and the date prints in ISO
+8601, which needs none.
+
+### Cards print in library mode only (phase 5)
+
+Ticket 827 phase 5.
+
+- **The register offers cards to print in library mode only.** The library's name, which every
+  card carries, is set only in library mode's profile, so a household is offered no card to
+  print. Replacing a lost card stays in both modes, since the desk reads cards in both.
+- **The card number is optional on registering and required on an edit**: an empty box asks
+  the server to issue one, and an edit may change the number and never clear it.
+
+## The first run asks household or library (2026-11-28)
+
+Ticket 828 phase 1: a first run screen on which the first admin chooses household or library.
+
+- **The first run is pending exactly while `library_mode` is unchosen**, which
+  `settings_store.unchosen` reads as no row or a row holding NULL; there is no new key. Done
+  writes `library_mode` either way. `setup_pending` is on `SettingsOut` and never on the public
+  flags, so a caller with no session is not told the install is fresh.
+- **Revision `a828e1f04c7d` treats an install with any user as a household that already
+  chose**, and gives it `false`, the value it was already reading; an install with none is
+  fresh, and its first admin is asked.
+- **The library kind is never stored**; only the switches it presets are.
+- **The shell asks only an admin off a station.** A station's token may call only
+  `station_route` routes, so `/api/settings` would answer it 401, and a 401 signs the browser
+  out, even a station acting for an admin.
+
+### A library with nothing published greets a signed out browser with doors (phase 2)
+
+Design section 4. **A library with nothing published greets a signed out browser with three
+doors, staff, scanning station and Lectern, in place of the login form**; a household and a
+published library keep the login form, the published one because its page links to the
+catalogue. **The door is which screen opens, never a permission**: only the staff door is
+remembered, and only after a sign in through it worked, and nothing reads it but the first
+screen. While the flags are in flight the login form shows for one paint, chosen over a spinner
+so a household's first paint is unchanged.
+
+### A published catalogue greets a signed out browser (phase 3)
+
+Ticket 828 phase 3, design section 5. On a library whose catalogue is published, a signed out
+browser lands on the catalogue at every path the signed out table names no other screen for;
+`/login` keeps the form and `/device` opens the device doors. The same screen behind the same
+gate at more addresses: no new endpoint, and the public router's routes are pinned by path and
+method. A sign in on `/login` or `/device` goes on to the page the reader came from, or home,
+because the signed in `/login` is the switch account form.
+
+## The library's name and opening hours (2026-11-27)
+
+Ticket 829 phase 1: an admin stores the library's name and its weekly hours with dated
+exceptions (`GET` and `PUT /api/library/profile`).
+
+### Public while library mode is on
+
+Owner, Q53. `GET /api/library/public` answers the name and the hours to anybody while library
+mode is on, and 404 in a household, rationed by the public catalogue's limiter.
+
+### No span runs over midnight
+
+`24:00` is not a time: a library open until midnight closes at `23:59`.
+
+### Exceptions are kept 400 days, at most 120
+
+Owner's design for ticket 831, row P1. An overdue fee skips the days the library was closed
+(`fees.closed_on`), so a loan late across a past holiday must still find it; a year and a little
+covers any loan a fee is charged on (`schemas.library.EXCEPTIONS_KEPT_DAYS`, `EXCEPTIONS_MAX`).
+Every read leaves out what is older; the public read and the editor carry the past ones within
+the window, and the editor's ceiling follows the schema's.
+
+### The welcome screen's images (phase 2)
+
+- **The welcome screen is public behind library mode** (Q53): `GET /api/welcome` and
+  `GET /covers/welcome_<token>.webp` need no session and answer 404 in a household, like the
+  library's name and hours.
+- **`GET /api/welcome` does not carry the name and hours**: the Lectern reads them from
+  `GET /api/library/public`, their one public read, so the profile has one home and no router
+  imports another.
+- **The crop is client side**: the server stores the admin's focus, zoom and fit beside the image
+  and never crops the pixels, so a crop edit sends no bytes.
+- **Every welcome image is re-encoded** to the server's own WebP, so metadata and trailers cannot
+  reach a public screen, and only three decoders are reachable.
+- **The sweep spares files younger than `SWEEP_AFTER_SECONDS`**, so it never takes an upload not
+  yet listed.
+- **The file is cached privately for a day, as immutable**, because a token is spent once. A
+  removed image is 404 at the server at once; a browser's cached copy may persist up to that day,
+  and no shared cache holds one.
+
+### The welcome screen's admin page (phase 3)
+
+- **The page lives at `/settings/welcome`, admin only and offered only in library mode**
+  (`libraryOnly` on `SETTINGS_ROUTES`); the settings index reads the shell's flags query.
+- **The browser shrink lives in `lib/` as a second pixel encoder**, allowed because its input is
+  a picked Blob, it names no camera (a house rule holds both), and its bytes are uploaded
+  deliberately by an admin.
+
+### The welcome screen on a Lectern (phase 4)
+
+- **The welcome screen hangs on the Lectern's one idle timer** (ticket 825's): the reset
+  remounts the Lectern, which starts asleep, so the screen never shows over an uncleared search.
+- **The waking input is swallowed on `document` in the capture phase, with the click that ends a
+  waking touch**, because preventing a pointerdown does not prevent its click. The swallow ends
+  with that gesture (its click, a pointercancel, or the next touch or key), so a swipe that woke
+  the screen cannot eat a later key's click.
+- **A picture takes a turn only once loaded**, so a failure needs no state of its own: one that
+  will not load is left out, and the template shows while none has.
+
+### Legal pages are text a library writes, or a link to where it publishes them (2026-12-01)
+
+Ticket 872. Owner, Q232.
+
+- **An imprint, a privacy notice and an accessibility statement, each a text and a link, and the
+  postal address, are one settings row (`legal_pages`)**, read by anybody in library mode alone
+  through `GET /api/library/legal/public`. A link wins over a text.
+- **The text is markdown or plain and is parsed into data on the client, never into HTML**, so
+  nothing an admin types reaches a stranger as markup; a link must be http(s) on the server and
+  http, https or mailto on the client.
+- **The accessibility statement carries a conformance status**, full, partial or none, unset
+  until an admin chooses, since only an audit can say which.
+- **The legal links are drawn by one `LegalFooter` on every page open to the internet in library
+  mode** (Q232: a privacy notice belongs where data is collected). A Lectern opens each page in a
+  dialog and follows no link, and asks for them again every minute after a failed read, since it
+  never remounts.
+
+## Overdue fees (2026-11-28)
+
+Ticket 831 phase 1: the library's currency and zone, patron categories and the overdue rules
+(`/api/fees`). Nothing is charged yet.
+
+### A currency change is refused while an amount is stored in the current one
+
+`PUT /api/fees/settings` answers 409 `currency_in_use` (`fees.currency_in_use`). Amounts are
+minor units with no code beside them, so EUR to JPY would make a 50 cent rule 50 yen. The currency is
+fixed once any rule, a superseded one included, has stored an amount or a cap, or any fee exists;
+only the block limit can be cleared to free it, in the same request as the change. Rules carry no
+currency of their own, so a currency column per rule was not taken.
+
+### A fee rule is append only, in the ORM too
+
+A `before_update` listener (`models._a_rule_is_only_superseded`) refuses every change but the
+first `superseded_at` stamp. The bulk supersede fires no mapper event and is kept to current rows
+by its own criteria.
+
+### A deleted collection's id is never reissued
+
+Superseded rules keep a collection's id with no foreign key, so `collections` carries
+`sqlite_autoincrement` (revision `c831d5e2a9f4`). An id deleted before the revision ran and
+above every surviving one can still be handed out once.
+
+### A fee rule's collection is asked of `Shelving`, as the admin
+
+An admin has no privilege over another member's private books, so a collection holding only
+those is 404 at a rule key, as at every other id door but the collection delete. The delete's own
+reason (the collection would become undeletable) has no counterpart here: such a collection is
+not listed to the admin, so no rule could be picked for it anyway.
+
+### Fee terms and categories
+
+- **A household drops a patron's fee terms on write and answers them null on read**, rather than
+  refusing them, since the fields do not exist there.
+- **A rule path naming a retired category is 409 `category_retired`**; renaming a retired
+  category is refused the same way, and retiring a retired one answers it unchanged.
+- **`fee_rules.created_by_user_id` is provenance**, so no schema serves it.
+- **The API takes integer minor units.** The frontend's `lib/money.ts` is the one home of reading
+  a typed amount.
+
+### tzdata is a runtime dependency
+
+A late day is a calendar date in the library's zone, and the Alpine image carries no system zone
+files, so without it `ZoneInfo` raises for every zone and fees could never switch on. Pure Python
+data, 348,210 bytes as a wheel.
+
+### The fees screen reads an amount in the locale's own separator (phase 2)
+
+- **A typed amount is parsed with the locale's decimal separator only.** An English comma is
+  refused, not read as a decimal, so a typed 1,500 never becomes 1.50; too many decimals are
+  refused, never rounded.
+- **The lending limit is offered only once a currency is saved**, since its decimals come from
+  the server.
+- **The patron form always sends the draft's fee terms**, the origin values when no picker drew.
+- **The browser reads the currency exponent only through `feeExponent`**, 0 to 3 as the server's
+  `money.EXPONENT_MAX` allows. One outside is treated as no currency, because the schema bounds
+  nothing and the formatters throw or exhaust memory on it.
+
+### A late return charges its fee (phase 3)
+
+- **A fee is frozen at a return and at a renewal.** The freeze runs after `lending.close` at a
+  return and before `lending.renew`; a refused renewal raises before the commit, so its fee is
+  never written. Grace and week rounding restart at a renewal: each due date earns its own grace,
+  and a started week is charged per freeze.
+- **Every return and the desk renewal hold the loan row first** (`lending.hold_open`, a
+  conditional UPDATE then a refresh), so two returns at once charge once, and a return waiting
+  on a renewal charges from the new due date. A conditional UPDATE rather than `FOR UPDATE`, as
+  stocktakes hold theirs, so one spelling serves both engines.
+- **A fee is capped at `FEE_MAX_MINOR`** (1e9, under int32) when frozen, so an uncapped rule over
+  decades never fails a return on the CHECK; the admin's accruing figure is bounded the same way.
+- **With fees off at a renewal the loan's rule stamp is cleared**, since the stamp is the
+  resolution taken then; the no fees mark set while out clears it at the next renewal.
+- **The prune keeps every loan a fee still names**;
+  `_unlink_fees` runs before every loan delete, and a purge keeps the fee without its loan.
+- **Erase clears a fee's `loan_id` as well as its `patron_id`**, so no fee names the person or the
+  book; an erased patron's open loan shows no accruing figure, since the freeze never charges it.
+- **A backup restore report carries no `fees` count**, as it carries none for patrons.
+- **The rule list omits rules on a collection the admin may not be told exists**; a deleted
+  collection's rules stay as history.
+
+### Settling a fee: pay, waive, charge by hand and void (phase 4)
+
+- **A payment is one receipt in one currency, bounded at `FEE_MAX_MINOR`**, so a 32 bit total
+  never overflows; a larger bill is paid in two.
+- **A repeated `request_key` answers its receipt with 200 and writes nothing**; a key another
+  patron's receipt carries is 409 `request_key_taken`. The Fees box makes the key once, when the
+  payment dialog opens, so a double click or a retry is one receipt.
+- **A hand charge needs fees in force**, since there is no currency otherwise, and ignores the
+  patron's no fees mark.
+- **Ledger retention runs inside `circulation.prune` at the loan cutoff, behind the same
+  confirmation**; the confirmed count stays the loans' count, since anonymising deletes no
+  amount. A fee is anonymised when settled in full, charged before the cutoff and with no
+  settlement on or after it, which clears its `loan_id` so the prune may take that loan; a receipt
+  when taken before the cutoff and no fee it paid still names a patron. A void of an anonymised
+  receipt is refused.
+- **The fee log is read off the rows, never stored**; a rule on a withheld collection is left out
+  of it, and a rule line names nobody, since who set a rule is provenance.
+- **A station may read a bill, take a payment and read a receipt**; waiving, charging by hand and
+  voiding carry no station mark, since each is a judgement recorded against a person. Any member
+  in library mode reads a bill and takes a payment too (Q231, under *Every member in a library
+  registers a patron and takes a fee*).
+- **The Fees box reads the bill only when opened and never from cache** (`staleTime: 0`): a search
+  is a page of patrons, and a return freezes a fee without invalidating the bill.
+
+### Fees at the desk (phase 5)
+
+- **The fee block refuses a desk checkout once and nothing else.** At or past `block_at_minor`
+  the checkout answers 409 `fees_due` and lends on `acknowledge_fees_due`, its own flag, so
+  acknowledging a copy not for loan never passes it; a desk renewal is never refused. The limit
+  counts the ledger's unsettled fees and never an open loan's estimate, and holds only while fees
+  are in force: switched off, nothing blocks, though the desk still marks what is owed, since it
+  stays payable.
+- **The desk's card read answers an id and a mark.** `POST /api/loans/desk/card` gives
+  `patron_id` and `fees_due` to whoever may check out (an admin, a station, and in library mode
+  any member, who takes a fee at the desk), so the queue facing screen names nobody
+  and states no sum; the amount is in the bill the panel reads.
+- **The fee block is read without a lock, so a charge racing a checkout may lend once
+  unasked**; accepted, since the next checkout sees the charge. A charge by hand or a return's
+  fee committing between the read and the lend is the window, a single commit wide; locking the
+  patron row at every return and charge would cost more than the soft prompt it protects.
+
+### The yearly card fee (phase 6)
+
+- **A card fee is charged by a gesture at the counter, never by a ticker**, an admin's, a
+  station's, or in library mode any member's (owner, Q267 of ticket 873, 2026-12-03; a station
+  enrolled for a member charges it as the member could), at the amount of the patron's card fee rule then, copied onto the fee with the
+  rule's id. The rule is the patron's category's, else the default's; the no fees mark stops it,
+  and retiring a category supersedes its card fee rule with its overdue rules. One unsettled card
+  fee per patron, checked under the patron lock.
+- **Settled in full, paid or waived, it moves `expires_on` to a year after the later of that date
+  and today** in the library's zone. A null date reads as today, and 29 February moves to 28
+  February.
+- **A void reopening it moves the date back only where `expires_on` still equals the date it
+  wrote**, and the fee forgets the move either way, so paying it again moves it as a first
+  payment. The void is refused with 409 `card_fee_moved_since` while a later card fee of the
+  patron moved the registration on from this one; the later receipt is voided first. **A void
+  that finds the date edited since leaves it and records nothing**: saying so in the fee log
+  needs a stored column and a log event, left for the owner.
+- **A station may charge a card fee for any patron id** (owner, Q187): the amount is the
+  rule's, so the station chooses only the moment.
+- **The record says a card fee is due from `CARD_FEE_DUE_DAYS` (30) before the registration
+  ends**, read in the library's zone, and `null` in a household.
+
+### A patron's own fees (phase 7, the backend, 2026-12-04)
+
+Owner Q269 and Q271.
+
+- **The patron reads their own fees at `GET /api/patron/fees`**, beside `/loans` and `/holds`,
+  not on `/me`, which every patron page reads: the balance, each fee with its title, the late
+  loans' estimates with their terms, receipts with their lines, and refunds, voided ones
+  included. Nothing names who took, waived or gave, a category, a rule or a reason.
+- **A fee is titled through `Shelf.charged_to_patron`**: the copy the patron had in hand,
+  private or since trashed, and a trashed one reads as a removed item. The join to `fees` names
+  the patron again, or it would read another patron's fees on the same copy.
+- **The patron's renew at the fee limit answers 409 `fee_blocked`**, the code a request at the
+  limit answers, not the design row's `fees_due`, which is the desk's: one branch in every
+  patron door client. The renewal freezes a late fee first, writes nothing when refused, and
+  stamps the fee otherwise.
+- **Each door freezes or charges before it closes.** A forgetting patron's late return and lost
+  loan were charged nothing, because closing the loan took the patron off it before the fee was
+  read. The desk return, the return route and a stocktake's returned claim now freeze before
+  `give_back`, and a declare charges the loss before `close_as_lost`; a house rule orders both.
+- **A settled fee on a forgotten loan loses its loan; an unsettled fee and a replacement not yet
+  found keep it** (`lending.forget_settled_fees`), so the patron can still see what they owe,
+  and a copy found later still refunds them. A fee with money due back keeps its patron named
+  until the refund is given (Q269, under *A found copy's payment is refunded*).
+- **A voided receipt of a patron who asked to be forgotten leaves the fee owed, with its amount
+  and date and no title** (owner, Q271): the payment cut the fee's loan, and a void cannot give
+  it back. Accepted, since a void is a rare correction and the amount and date remain.
+- **`valid_until` is on `/me` only where cards print it** (`card_shows_valid_until`).
+
+### A patron's own fees on My card (phase 7, the screens, 2026-12-04)
+
+- **My card asks for the patron's fees afresh on every open** (`refetchOnMount: "always"`): a
+  payment, a waiver, a hand charge or a void is made at the desk, in another browser whose writes
+  reach no patron's cache. The patron's own renewal asks again, since it can freeze a late fee,
+  and signing out removes the answer.
+- **The patron's overdue notice names the fee these loans have built up so far, only when fees
+  are in force and the sum is above 0.** A loan chased recently, a reading room loan and a fee
+  already frozen at a renewal are outside it, so the figure is the listed loans' estimate, not
+  the whole debt. The channel digest never names a fee.
+
+## The catalogue in the building (2026-11-27)
+
+Ticket 825 phase 1: the Lectern's Catalogue mode at `/catalogue`, over `GET /api/visit/books` and
+`GET /api/visit/books/{id}`.
+
+### Gated by library mode, not the publish switch, and public rows for every caller
+
+A library that keeps its catalogue off the internet still has readers in its reading room, so
+`routers/visit.py` answers in library mode whether the catalogue is published or not, and 404 in
+a household. Its rows are `Shelf.seen_by_the_public` for every caller, a member's own session
+included, so a station never browses its member's shelf (Q10, Q19). Locations are shown only
+because library mode is the gate: in a household `books.location` is a room.
+
+**Signed in or a joined station for now.** The owner has ruled the view anonymous in library mode
+(Q32); opening it attaches `ratelimit.public_catalogue_limiter` first, since nothing on the route
+is rate limited while every caller holds a session or a token.
+
+**The catalogue lists a title once** (owner, Q63 of ticket 825). Both the public listing and the
+catalogue in the building show one row per title, chosen among the copies the filters keep
+(`Shelf.one_per_title`): the lowest id the library holds, or the lowest id where it holds none,
+since the row shows its own format and tags and a withdrawn or wishlist copy would otherwise list
+a held ebook as the hardback given away. `total` counts titles. `LibraryBookOut` carries the
+title's `locations`, the places of its held copies, read by the helper `VisitBookOut.locations`
+reads.
+
+### One rule for "is it in": every public copy the library owns, in any format
+
+Owner, Q65. The station's counts, places and copy in filter and public availability read one
+clause, `shelf._a_held_copy` behind `shelf.held_copies_of`: public and `ownership == owned`, a
+printed book, an ebook and an audiobook, disc or file, alike. A copy of `unknown` ownership, a
+`not_owned` record (wishlist or borrowed) and a `withdrawn` copy do not count, and a title with no
+owned copy answers 404 to availability. This reverses the row under *Withdrawn is an ownership*
+that kept `not_owned` and `unknown` counting: availability answers only in library mode, where
+that row's reason (the Goodreads default in personal catalogues) does not arise, and Q32 puts
+both doors before one reader.
+
+**The copy in filter is per title** and reads the same clause as `copies_in`, with no open loan
+on the copy (`lending.out_now`), so it keeps exactly the rows showing a count above nought. The
+copy is held to the public predicate on every shelf, so a private copy cannot keep a title in a
+list. Offered on `/api/visit` only.
+
+### The visit queries stay outside the invalidation catalogue group
+
+They carry no `staleTime`: reopening the Catalogue mode refetches, so a member's bulk write never
+refetches a list nobody is looking at.
+
+## The Lectern (2026-11-28)
+
+Ticket 825 phase 2: a public computer joined as a catalogue terminal for visitors, at `/visit`.
+
+**A Lectern is a `stations` row of kind `visitor`** holding a `scope: visitor` token that names
+no account. It reaches `/api/visit` alone, through `auth.get_visit_caller`, and its pass (90
+days, `stations.expires_at`) is read off the row on every request, as a station's now is. Its
+`sub` is the admin who joined it, so the admin's delete ends it, but the admin's password reset
+does not: the token never acts as the admin. The visit limit is keyed on the device or member,
+never the address, because a building's terminals share one NAT address.
+
+**The Lectern's token sits under its own storage key and is sent only while the page is under
+`/visit`**, and a 401 there ends the pass on screen rather than the session: a staff session
+and a Lectern in one browser never send each other's token, and a public screen never draws
+the login form. The shell decides the Lectern before `useSession` mounts, since `/auth/me`
+would answer the Lectern's token 401.
+
+**Left for later phases.** The idle reset is the one constant `IDLE_RESET_MS`, two minutes,
+where the owner's Q55 has it admin set between 1 and 10 minutes. The anonymous `/api/visit` of
+Q32 and Q36 is its own phase; this one keeps the joined terminal.
+
+## Patron accounts and invites at the desk (2026-11-27)
+
+Ticket 826 phase 1: the desk invites a patron by mail or on a printed slip, and the patron joins
+at `/patron/join` with a username and a password (`POST /api/patron/join`).
+
+### Whether patron accounts are offered is a public feature flag
+
+`patron_accounts_offered` on `GET /api/settings/features` is `patron_access.offered`, the routes'
+own predicate: library mode, HTTPS, and not proxy auth. It is public because every term of it is
+already public (library mode beside it, the auth mode on `GET /auth/config`, the caller's own
+scheme), and the join route's 404 already tells a stranger the same.
+
+### Patron usernames are a namespace apart from members'
+
+Nothing checks across `patron_accounts.username` and `users.username`. A cross check would refuse
+a patron the name `anna` because a member holds it, which tells a stranger with an invite who the
+staff are.
+
+### A patron's invite code is stored as a keyed digest
+
+It is found without a username, so it is stored as an indexed digest, as a station secret is.
+**An HMAC under `SECRET_KEY`, not a bare SHA-256** (`patron_access.code_digest`): the backup
+archive carries the column, and a bare digest of a 60 bit code is searchable offline at GPU speed
+inside its seven day life. The archive never carries the key. A restore under another key ends
+every live code, which the desk issues again. Station secrets have the same shape and want the
+same look.
+
+### The join limiter counts refused codes alone, 300 an hour per address
+
+Owner, Q64. Behind the reverse proxy patron accounts need, the address is one for the whole
+library, so a low ceiling counting successes let any stranger, or a busy invite day, shut joining
+(`ratelimit.PATRON_JOIN_LIMIT`). The keyspace bounds guessing, about 50,000 guesses a week against
+2**60, and a refusal costs one indexed lookup.
+
+### The library web address is typed by an admin
+
+Q49. A mailed link never comes from the `Host` header (*A code, never a mailed link, and the
+reason is the `Host` header*), so an admin types the library's address on Settings, https only.
+The code rides the fragment, `#code=`, which a browser never sends, so no server or proxy log
+keeps it.
+
+### A mailed invite is not shown to the desk
+
+The code exists in the patron's mailbox alone; only a slip's response carries it.
+
+### A printed slip carries the slip alone
+
+`data-print-alone` and a print rule in `index.css` hide everything else, so the record behind the
+dialog (address, loans) never prints on paper the patron takes home.
+
+### The join page takes the code off the address once read
+
+A replace navigation, so the code is in neither the address bar nor the history. Nothing stores it.
+
+### Patron sign in (2026-11-30)
+
+Ticket 826 phase 2.
+
+- **Patron sign in counts live in one keyed table, `patron_sign_in_failures`**, rather than a
+  table per bound. The deployment's hourly count is its `deployment` row, and a per Lectern
+  bound can be a `lectern:<id>` row.
+- **A patron's failed sign ins are bounded per address at 300 an hour, failures alone.** Behind
+  the proxy patron accounts need, every patron shares one address, so a count of every sign in,
+  or the members' 10 a minute, would refuse a library's own patrons; counting failures alone
+  leaves a correct sign in free. The bound limits one address's bcrypt work and guesses over
+  many names. A spray from many addresses meets the common password list and the page at 100
+  failures an hour, which fires before this bound. A stranger can hold sign in shut for
+  everyone behind the proxy with 300 failures an hour, the residual, and the page tells the
+  admins.
+- **The admin page runs on a daemon thread**, because a FastAPI route that raises drops its
+  `BackgroundTasks`.
+
+### A patron's own page at /patron (2026-11-30)
+
+Ticket 826 phase 2, the frontend.
+
+- **A patron's token is held by the mutator in the tab's `sessionStorage`**, attached only
+  under `/api/patron/`, and never shares a request with a member's or a Lectern's token; a 401
+  there ends the patron's session alone.
+- **`useIdleTimer` is a shared page hook, with `armAtOnce`**, because a patron session kept
+  over a reload must still idle out untouched.
+- **The page rechecks `/api/patron/me` on use at most every five minutes**, so the server's
+  idle counts the page's use, and a session the server ended shows signed out at the next
+  touch after that.
+- **The page shows a patron signed out from the press of Sign out**, while the request still
+  carries the token it ends.
+- **A patron's card reads through `Shelf.lent_to_patron`**, whose viewer is a `shelf.Borrower`
+  and never an int. It carries private and trashed copies and mints no Outbound, and
+  `Loans.lent_to_patron` names the patron in the join as well (ticket 826 phase 4).
+- **"Forget my returned loans" lives on the patron**, written by `lending.set_forgetting` for
+  the patron and the desk alike; `lending.close` anonymises a loan at its return. The desk's
+  form sends the switch only when it changed.
+- **A patron renews as the desk does**: under their category's terms
+  (`circulation.borrower_terms`), onto an open day, and with the loan's late fee frozen first,
+  so a renewal from the card cannot erase the late days owed.
+
+### A patron's forgotten password (2026-11-30)
+
+Ticket 826 phase 3.
+
+- **A patron's reset request answers the same whatever matched**: 202 and no body for a name,
+  an unknown name, a shared address and an account without one. The lookup, the codes and the
+  mails all run after the response, in a task with its own session that logs any failure by
+  type, so nothing a match does reaches the answer. A mail not sent issues no code, so the
+  form cannot end a code the patron is holding.
+- **The reset form is limited per address at 300 an hour, not five** (the design said five, as
+  `RECOVERY_REQUEST_LIMIT`): behind the proxy every patron shares one address (Q64's reasoning
+  for the join), so five would let a stranger hold the form shut for the library. Inboxes are
+  bounded in the database instead: one reset mail per account per 15 minutes, and 100 an hour
+  across the install, past which none goes and the admins are paged once.
+- **A reset code from the desk lives a week, one the patron asks for an hour**;
+  `password_set_via` says `desk` or `mail` by the code's lifetime, so a desk code whose admin
+  was deleted still reads as set at the desk.
+- **A stranger's request never ends the desk's slip**: a code the patron asks for deletes no
+  other, and redeeming any reset marks every other unused one used, which keeps the mailbox
+  bound in force.
+- **The purge keeps a spent reset code for 15 minutes**, or the mailbox bound would lapse at
+  the next tick. The prune route also runs the patron access purge, for an install whose
+  ticker is off.
+
+### The patron validation door (2026-12-01)
+
+Ticket 893 phases 1 and 2.
+
+- **The patron validation door serves EZproxy and answers +VALID or +INVALID only** (owner,
+  Q206, Q237). A caller's secret is a SHA-256 of 256 server made bits, shown once.
+- **A check counts under a door key of its own, never the sign in's row**: a card number is
+  public enough that a shared row let a stranger hold a patron's sign in for 30 days.
+- **The door's rest doubles and never holds** (owner, Q235): 10 wrong in a row rest it 15
+  minutes, each further 10 since the last right answer double the rest, up to 24 hours, and a
+  right answer resets it. Measured by a test asking as fast as the door allows: 70 passwords
+  compared the first day at one card, 10 each day after, against the form's 50 per 30 days. A
+  door count that has rested is kept 30 quiet days, since at one day the day long rest would end
+  as the purge forgot the doubling. Every wrong check counts toward the deployment's page.
+- **Limits: 20 a minute per caller and patron address** (EZproxy's `^i`, IPv6 by /64), asked
+  first so a refused source spends nothing of the caller's 300 a minute, which bounds bcrypt
+  work (315 ms a comparison at cost 12). An unknown secret is not limited by address.
+- **An expired card answers no, on the library's date; a fee block does not change the answer**
+  (owner, Q236): a licence is for current members, and fees stop borrowing stock, not reading a
+  licensed database.
+- **A proxy that sends no `ip` has only the caller's window**, so the admin's screen offers the
+  `user.txt` line with `ip=^i` kept and a sentence saying why.
+- **A username equal to another patron's card number is shadowed**: the card number is tried
+  first. `docs/configuration.md` says so; the admin's screen does not, since it is about
+  patrons rather than the door's settings.
+- **The door's settings PUT writes only the switches it is sent**, so a screen owning
+  one switch cannot revert another admin's change to the other from a stale read.
+- **A new caller's secret stays out of the query cache**, and leaves the mutation cache when the
+  admin is done with it or withdraws that caller, so it goes with the section.
+
+### SIP2 card validation (2026-12-01)
+
+Ticket 894 phases 1 and 2.
+
+- **SIP2 answers the HTTP door's one verdict in `BL` and `CQ` alike and sends `AE` empty**
+  (Q206); any command outside the subset closes the connection rather than answering a refusal
+  (Q207); login first, once.
+- **SIP2 spends one caller window, shared by every connection, before the door is asked**, and
+  the door's three valued verdict lets it close a connection whose caller was withdrawn (the
+  lead's ruling).
+- **SIP2 is the validation door's second protocol, not a second door**: one caller list (a
+  login is the caller's name and secret), one verdict, one door key per card, one caller window
+  under `ratelimit.validation_caller_key` and one page. It has its own switch, `sip2_enabled`, so
+  an admin opens only what a vendor needs. The field bounds are the HTTP door's, from
+  `schemas/patron_account.py`.
+- **A connection holds its caller's id and secret digest from the login, and every check
+  reloads the row and closes unless the digest still matches**, so a withdrawn caller loses its
+  connection, and a caller added later under a deleted caller's id, which SQLite reuses, does not
+  inherit it.
+
+### The SIP2 listener over TLS (2026-12-04)
+
+Ticket 894 phase 3.
+
+- **The listener runs in the app's process, started by its lifespan, and is off unless a port,
+  a certificate and a key are all set**: the caller's minute and a source's login window are that
+  process's memory.
+- **It accepts on its own socket and hands each one to TLS before anything reads it**
+  (`loop.connect_accepted_socket`), rather than `start_server` and `StreamWriter.start_tls`.
+  Under uvloop, the loop uvicorn runs, the second loses the ClientHello to the plain reader and
+  every handshake times out; `ssl=` on `start_server` would move the handshake ahead of the
+  connection cap. Its tests run under both loops, and uvloop is a declared dependency.
+- **A slot is taken before the handshake**, 16 in all and 4 from one source, so half open
+  handshakes are bounded and one source with no credentials cannot hold every slot. Any line
+  before a login but a good one closes.
+- **A connection that ends without a login spends its source's window in a limiter of its own**
+  (`ratelimit.sip2_login_limiter`), not `login_limiter`'s: every source that connects adds a key
+  before its handshake, and in a shared table enough of them would fill `MAX_TRACKED_KEYS` and
+  refuse every member's sign in.
+- **An address is one source by `ratelimit.source_of`: IPv6 by its /64, an IPv4 mapped address
+  as its IPv4**, for both validation doors. A /64 is one network, and a guesser holding one has
+  its every address.
+- **The certificate and key are read once, at startup**: a renewal takes a restart, which
+  `docs/configuration.md` says.
+- **A caller deleted between the door's reload and the check's first write rolls back and
+  closes.**
+
+## The circulation desk: loan rule, renewals and retention (2026-11-23)
+
+**The loan rule defaults to 28 days, two renewals and no limit on concurrent loans** (owner,
+2026-11-23). No row in `loan_rules` means `circulation.DEFAULT_RULE`, so a fresh database needs no
+seed.
+
+**A renewal runs from the later of the due date and now, and an overdue loan may be renewed.**
+Refusing it would send the borrower home with a book the desk insists is late.
+
+**A member renews only a loan made to them; an admin renews any** (owner, 2026-11-23). Another
+member's loan answers 403 rather than 404, because the copy is visible to the member asking.
+
+**A renewal of a loan renewed within the last five minutes is refused with a 409,
+`renewed_just_now`** (owner, 2026-11-23). A renewal runs from the later of the due date and now,
+so two desks, two tabs or an API client scanning once each would add two periods and spend two
+renewals; the desk page's own repeat window covers only its screen. Five minutes is longer than
+any double scan and shorter than a patron returning to the counter.
+
+**A scan is narrowed to the copies the action applies to before they are counted** (owner,
+2026-11-23): a return or a renewal looks at the copies out, a checkout at the copies on the
+shelf, and the desk answers `choose` only when two or more are left. The scan field is `scanned`
+rather than `code`, which is reserved for one time recovery codes by
+`TestAOneTimeCodeIsServedOnlyWhereItIsNamed`.
+
+**A library's unchosen retention of returned loans is 90 days** (owner, 2026-11-23); a household
+keeps its history. No loan is deleted until an admin applies a period. A period shorter than the
+one in force that would delete loans asks for their count first, and a period that deletes
+nothing never uses up the confirmation (owner, 2026-11-23).
+
+**Pruning rides the overdue ticker.** `ENABLE_OVERDUE_TICKER=false` stops it, the settings card
+says so through `RetentionOut.scheduled`, and an external job calls `POST
+/api/loans/circulation/prune` instead.
+
+### Loan terms per patron category (2026-11-30)
+
+Ticket 841 phase 1.
+
+- **A category's loan terms are a row in `loan_rules`, mutable rather than append only** (Q139,
+  Q140). A loan copies its due date at issue and rereads the renewals cap at renewal, so no
+  history is needed. A category with no row falls back to the whole default row, never field by
+  field.
+- **The loan limit is checked in `_lend`** (Q145, design section 5), so it holds at every door
+  that lends to a patron, the book page's included, not only the desk.
+- **A household lends under the default terms whatever category a patron carries** (design
+  section 3), because a household can neither see nor edit a category's terms.
+- **A category's loan terms are set on Settings, Lending, beside the default rule** (ticket 841
+  phase 4), not under Library beside the categories, since a household has the default rule
+  too; the fees card's category list links there.
+
+### Loan terms per collection (2026-12-01)
+
+Ticket 848 phase 1.
+
+- **A loan's period and renewals follow the copy's collection before the borrower's category**
+  (owner, Q192): `(cat, coll)`, `(default, coll)`, `(cat, default)`, `(default, default)`. Fees
+  keep category first: a fee is about who pays, a period about the thing borrowed.
+- **Collection only, no format key** (Q193), and **a collection's terms carry period and renewals
+  only** (Q194), enforced by `ck_loan_rules_shelf_sets_no_limits`; limits stay the category's.
+  A collection's terms body with a limit is refused with 422, not dropped (extra fields are
+  forbidden on `ShelfTermsIn`).
+- **`loan_rules.collection_id` has a foreign key with no `ondelete`**: the collection delete
+  deletes its rows (`circulation.collection_gone`), unlike `fee_rules`, which keeps history.
+- **A typed name in library mode renews under the shelf's default**
+  (`circulation.fallback_terms`); a household reads `(default, default)` whatever the shelf.
+- **A terms write that loses a race answers 409 `terms_changed_meanwhile`** rather than
+  retrying: its write lost to one it has not read.
+- **A patron's request limit and hold limit pass `collection_id=None`** and read the category
+  and default terms only (the lead's ruling at the merge).
+- **The terms per collection grid works out each unset cell's terms in the server's precedence
+  order** from `GET /circulation` and the categories' own terms, rather than one request per
+  cell or a server answer per cell (848 phase 2, the lead's ruling).
+
+### A reading room shelf (2026-12-02)
+
+Ticket 848 phase 3.
+
+- **Reading room only is a fifth collection access mark** (owner, Q195): a handling mark like
+  reserved and approval, read at every lend door, a station included; no category or terms row
+  lifts it. **A copy's file is not lent either** (the lead's ruling): a digital loan is 409
+  `reading_room`, so "lent inside the building by any door" holds.
+- **A reading room loan is due at the day's last closing in the library's zone, else 23:59
+  local** (owner, Q196): on a closed day, with no hours, in a household, or for a lend after
+  closing. With no zone stored the hours are not read and it is due 23:59 UTC. It is never moved
+  off a closed day, and never due before its lend: lent in the day's last minute, it is due as
+  issued.
+- **`loans.in_building` is kept on the loan**, so marking the shelf open later never makes it
+  renewable. `lending.renew` refuses it at every renewal door, 409 `reading_room`, and A2's
+  tallies count that refusal under its code like any other.
+- **Overdue for staff only** (owner, Q197): on the overdue list and on the digest, which marks
+  it "Reading room" and carries `in_building` in its payload; never in the patron's mail, and no
+  fee rule is stamped on it.
+- **It counts as issued in the monthly tallies, with no count of its own** (design section 9, known limits).
+  Its return counts late as any loan's does.
+- **A typed due date is a 422 shaped as a validation error** (`type: reading_room_due`), since
+  the schema declares a 422's detail as an array.
+- **The downgrade writes `reading_room` back as `reserved`**, the nearest mark before it.
+
+Ticket 848 phase 4, at the desk, on the card and to the patron.
+
+- **A hold or a request is offered a reading room copy last**: `lending.home_first` orders every
+  door that picks a copy for a patron (placing, Fill, a patron's request), and a return keeps
+  the same rule (`lending._offered_as_it_comes_in`), so a reading room copy is put aside only
+  where no copy that may go home is in. A reading room copy returned while a home copy stands in
+  goes back to its shelf and the hold waits for Fill. Collected, it is a day loan.
+- **The patron who asked is told the copy is to be read in the room**: `in_building` on
+  `PatronRequestOut`, beside `HoldPlacedOut` and `HeldForOut` at the desk. This departs from
+  design section 9, which keeps the public side from learning a title is reading room only.
+  Offering the copy last was chosen over refusing a reading room copy to a request, so a patron
+  whose only copy in is a reading room one is still served; telling them is what keeps that
+  honest, since otherwise they come for a book they cannot take home. Privacy is unchanged: the
+  copy is chosen through `Shelf.seen_by_the_public`, and the flag reaches only the signed in
+  patron who asked, after asking. The anonymous catalogue is told nothing.
+- **The card's lending marks are one toggle over a table**: reserved, approval and reading room
+  are each set by one press and taken back to open by Lend as usual, all hidden on an admins
+  only shelf for one reason.
+- **A reading room copy offers no due date to pick and sends none**, even a date typed before
+  the copy was refiled, since the server refuses a typed one.
+
+### The library's time zone lives on the library profile (2026-12-02)
+
+Owner, Q239 of ticket 848. **It is saved with the opening hours, never with the fees settings.**
+Every profile save carries one, and the editor offers the server's zone while none is stored
+(`TZ`, else the zone `/etc/localtime` links to, else UTC). Fees refuse to switch on while none is
+stored, 422 `time_zone_missing`.
+
+- **The migration `b848e2d4c6f1` fills in the server's zone only where hours are stored and the
+  server names a zone.** It never writes UTC, which would read every opening time in a zone
+  nobody chose.
+- **It compares the stored hours as text rather than parsing them**, so it is no byte door: a
+  row a hand edit left as something other than `{}` or empty gains the zone the editor would
+  offer.
+
+### Members borrow under a named category (2026-11-30)
+
+Ticket 841 phase 2.
+
+- **Members and admins borrow under one named patron category in library mode**, the setting
+  `member_loan_category`, not a column on `users`, so one set of terms covers staff (design
+  section 3, option A). In a household a member's loan follows no terms: no limit, and a typed
+  due date only. Retiring the named category is refused rather than moving members to the
+  default silently, as for a category patrons carry.
+- **An untyped due date is filled from the terms for a member's loan only**; a patron's from
+  the book page stays the lender's choice.
+- **In library mode a loan a member records to a typed name counts against the member**, and
+  is refused at the member's own limit, as the design's member limit; an admin's counts against
+  nobody. Without it a member at their limit lends the next copy to a name of their choosing.
+- **The loan limit's 409 tells a lender that a borrower is at their limit**, a count and never
+  a title; accepted, since the lender needs it.
+- **The limit locks the borrower's row before counting**, the `lending.hold_open` idiom, so two
+  loans for one borrower at the same moment cannot both count one under the limit.
+
+### An admin lends past a loan limit (2026-11-30)
+
+Ticket 841 phase 3.
+
+- **An admin passes a loan limit by sending `acknowledge_limit`; a member's is 403, at the limit
+  or not**, so a member never passes their own (design section 5, Q106's admin only line rather
+  than Q68's desk wide one). The loan keeps the admin in `lent_past_limit_by_user_id`, served as
+  that user (`LoanOut.past_limit_by`) to an admin alone and never inferred from the lender; an
+  erasure keeps it.
+- **A station's `acknowledge_limit` is 403 whoever it was enrolled for**, as
+  `RESERVED_AT_A_STATION` reasons: only an admin's own session passes a limit, since passing one
+  is a person's decision and the trace would name somebody who was not there.
+
+### The request limit (2026-12-04)
+
+Ticket 841 phase 5; owner Q141 and Q145.
+
+- **A fresh install holds every patron to five open requests at every door, and a blank figure
+  means none.** The five the patron's door held to where terms named none is the default rule's
+  editable figure (`circulation.DEFAULT_RULE`), and migration `f841c5a2d9e7` wrote it onto every
+  borrower row that named none, so the bound that a `requested` pickup never lapses holds on
+  every install. The desk had no limit where no rule was stored; it now refuses a sixth too, and
+  only an admin passes it, with a trace, as Q145 rules.
+- **Every request door reads one figure, `circulation.request_limit`, compared once in
+  `lending.at_the_request_limit`.** An admin's approval of a request is never refused and stores
+  the trace the same way.
+- **The figure travels as a type, `lending.RequestLimit`**, which `circulation.request_limit`
+  alone builds and `Placing` requires, so a door cannot place with no figure by omission. Chosen
+  over a text guard on `Placing(` constructions. The patron door counts twice under one lock, at
+  the cost of one query.
+- **A backup taken before the change restores its null as five**
+  (`backup._convert_a_pre_request_limit_archive`), keyed on the manifest's
+  `null_request_limit_is_none`, since no row tells an old null from a new one.
+
+### A due date skips the days the library is closed (2026-11-30)
+
+- **A computed due date moves to the next open day** by `OpeningHours.closed_on`, the rule
+  overdue fees use, at issue, at renewal (a desk's or a member's) and at approval, read in the
+  library's zone (`fees.zone`). **With no zone chosen nothing moves**, as no fee charges without
+  one: a UTC date runs a day ahead of the local one on evenings west of Greenwich. The search is
+  bounded at 366 days, a year and a day, because a dated exception can open a day of a week that
+  is otherwise closed; past it the plain date stands and a warning is logged.
+- **A due date the lender types is kept at issue but moved by the closure action**, since no
+  column says which date was typed.
+- **The closure action moves only loans due from now on**, on a day the stored hours close. A
+  loan already overdue keeps its date, because moving it would cancel a fee it is accruing, and a
+  second call moves nothing. A loan of a member's private copy keeps its date: the loans are read
+  through the Shelf.
+- **The hours form offers the closed dated exceptions ahead that a loan is still due on**, as the
+  server says (`closed_days_due` on the admin's profile read and save), so the offer ends with
+  the move and never shows with no time zone. One field rather than a zone flag beside it, since
+  an empty list already says no zone. A day closed only by the week is never offered: a due date
+  computed since the hours were entered never lands on it.
+
+### A copy put aside for one borrower (2026-11-30)
+
+Ticket 825 phases 2 and 3.
+
+- **"Is it in" is `lending.unavailable_on` for ids in hand and `out_now` inside SQL**: an open
+  loan or a live pickup says no. A ready pickup past `expires_at` reads lapsed before any write
+  stores it, and `store_lapses` stores it on the first write that touches the copy, a merge
+  among them. `lent_now` keeps the loan only question for the restricted mark.
+- **A merge that would put one copy aside twice is refused**, 409 `held_twice`: two live
+  pickups, or one live pickup and an open loan, among the merged copies. Neither may be dropped
+  for the other.
+- **Approval files a pickup, and the loan issues at collection** (Q96 replaces Q91, ticket 825
+  phase 3). The approval refuses whatever the lend would refuse now, but for the loan limit, so a
+  pickup never waits on a copy nobody could lend; collection runs every refusal again. The asked
+  period counts from collection unless the lender types a date. Every lend and approval hold the
+  copy (`hold_book_ceilings`) before reading whether it is out, which closes the loan versus
+  pickup race on Postgres; on SQLite the index backs only pickup against pickup, and a lend
+  racing an approval stays open. An answer to a request writes it only while it is pending.
+- **No release is tagged between phase 3 and phase 5 of ticket 825.** An approved copy is put
+  aside, and the fetch inbox cancels it by hand and stores its lapse, but phases 3 to 5 still ship
+  in one release.
+
+### A signed in patron asks for a title (2026-12-01)
+
+Ticket 825 phase 27.
+
+- **A patron's request names a copy, and the library binds the first copy in by shelf that a
+  patron may borrow** (`circulation.copy_to_put_aside`); approval, reserved, restricted, never
+  lent and file copies are passed over. `may_file` lives in `circulation.py`, where the terms
+  are, since a `requests` module would shadow the PyPI package.
+- **A request is refused on an expired card and at the fee block**, though the desk still lends
+  to an expired registration (`routers/loans.py`): a request takes a copy off the shelf for days,
+  and design 2 section 6 lists both beside the limit. Worded "Please see the desk" (Q145).
+- **Five live requests per patron where the terms name none** (design 2 section 8). Every live
+  pickup for the patron counts, a desk's and an approval's included; one live per title counts
+  only public copies (`_titles_of`), so a desk pickup on a copy not public counts toward the
+  limit and not the title rule. Accepted (review findings 9 and 10).
+- **A signed in patron's 201 against `no_copy_in` says whether a copy is in** even while
+  availability is switched off. Inherent to asking; accepted (review finding 5, rank 2).
+- **A refusal for the limit or for no copy in leaves the button**, since a return or a
+  reshelving can change the answer; asked and already asked remove it.
+- **A patron withdraws only what they filed** (`patron`, `lectern`); a desk's or an approval's
+  pickup is the desk's to close.
+- **20 asks an hour per patron** (`ratelimit.PATRON_REQUEST_LIMIT`), not the typed card's five:
+  at five the sixth ask met a 429 rather than the limit's words.
+
+### The holds queue (2026-12-01)
+
+Ticket 843 phase 1; owner Q179 and Q198 to Q205.
+
+- **A hold is its own table on the instance, not a pickup or a loan request.** Its position is
+  computed, and its expiry is read, not scheduled.
+- **The desk door sits under `/api/holds` with `patron_id` in the body**, to keep every
+  `/api/patrons` route admin only. A station reaches it as it reaches the desk's checkout
+  (*A joined station runs the desk*).
+- **A member or a station names a patron by the id `/api/patron-search` gave them.**
+  `POST /api/holds` answers 404 for an unused id, and a place plus `GET /api/holds` returns the
+  names and card tail Q107 already gives a member, each place traceable by `placed_by_user_id`.
+
+### A copy coming back meets the holds queue (2026-12-02)
+
+Ticket 843 phase 2.
+
+- **`lending.capture` is the one function every door that brings a copy back calls**: the desk
+  return, the loan page's return, and a lost copy found at the desk or on the book page.
+  `TestEveryDoorThatBringsACopyBackCaptures` holds the list. It claims the first hold in line by
+  a conditional write on the hold, never a read then a write, and a return holds its copy before
+  it reads the queue, one row lock per return, so a place racing it on Postgres either is read
+  waiting or reads the copy in. `lending.fill` stores nothing before capture holds the
+  copy, the same lock order.
+- **The skip rule reads only a card's expiry, on the library's date**, and a suspension ends on
+  its day; a patron has no withdrawn state to read.
+- **A renewal takes a required `wanted`**, through `lending.extend` as through `renew`, so no
+  door can leave it out: a loan another patron waits for is not renewed.
+- **A loan to a patron waiting for the title closes their hold as filled, by the lender, with no
+  pickup**, rather than skipping it in the queue, which would leave waiting a hold its patron no
+  longer needs.
+
+### The holds desk screens (2026-12-02)
+
+Ticket 843 phase 4.
+
+- **The book page shows a title's queue in library mode as the server names it** (Q107): the whole
+  card where the server sends `card_number`, the card's tail otherwise, never widened in the
+  browser. Cancelling a place takes a second tap and no reason, since the label says the patron
+  goes for good.
+- **A hold is placed from the patron record**, because the desk door takes `patron_id`. The search
+  lists copies, and two copies of one edition place one hold. An admin alone is offered the
+  limit's override.
+- **The `wanted` renewal refusal is worded at the desk and on My card, naming nobody.**
+- **The desk return's Held result offers Ready on the copy in hand** (`HeldFor`), and carries no
+  card digit.
+
+### The fetch inbox (2026-12-02)
+
+Ticket 825 devices design 2 phase 4; owner Q100 to Q104 and Q109.
+
+- **A fetcher's Not found is its own closed pickup state, `not_found`**, kept apart from
+  `cancelled` so a stocktake can later read which copies were missed (Q102). That reader is not
+  built. Not found passes the pickup to the next copy in by shelf, except an approval's, which an
+  admin approved for that copy alone; where none is passed, a hold the pickup filled waits again
+  at its old place (`circulation.not_found`).
+- **Each inbox verb is one UPDATE conditioned on the state it moves from** (`lending._step`), so
+  of two people pressing at once the second is refused. `fetching` records no fetcher (Q101):
+  the state alone stops a second walk.
+- **The days a ready copy waits are `loan_rules.pickup_hold_days`**, 7 by default, read with the
+  borrower half of the terms (category, then default; never a collection's row) and fixed into
+  `expires_at` when the copy is made ready (Q103). A typed name reads the default row. There is
+  no settings box yet; the rule editor sends the value back as read.
+- **Cancel at the inbox leaves a hold filled** (843 design section 3), and a copy that was on
+  the counter keeps its put back task.
+- **A put back task closes when a loan or a new pickup takes its copy** (Q104): a copy taken
+  again needs no putting back (`lending._taken_from_the_counter`).
+- **A copy put aside for a reader is out** (Q100), so the trash refuses it as it refuses a copy
+  on loan (Q229): 409 `copy_on_loan` single, unchanged in bulk. The bin never closes a pickup.
+- **The inbox names a member's own request by username**, beside a patron's names and a typed
+  name, so the counter can say whose copy it is.
+- **A station reads only a card's last four**, keyed on `joined_station` rather than on the
+  viewer (`routers/loans._reads_whole_cards`): an admin reads the whole card away from a
+  station, and an admin's station does not, as a receipt read at a station names no card
+  (`routers/fees._at_a_counter`).
+- **The inbox and its Desk count are library mode only**; a household is a 404 (Q109). A joined
+  station reaches it at its own route, `/pickups`, outside the shell.
+
+### The fetch inbox meets the holds queue (2026-12-02)
+
+Ticket 843 phase 3; owner Q247.
+
+- **A put back meets the queue before the shelf** (`circulation.put_back`): it holds the copy,
+  closes the task and captures the copy for the first in line through `lending.capture`, so it
+  stays in hand and no new put back task opens. The answer names the patron by the slip's form. A
+  reading room copy is captured only while no copy that may go home is in, as on a return.
+- **To fill is read, not written** (`GET /api/holds/fillable`, `lending.fillable_holds`): each
+  title with a copy in that no return brought, first placed first, counted into the inbox counts
+  as `to_fill`. Its copies are ones the public may see, so it reads no viewer. A row marks a copy
+  on a reading room shelf.
+- **Every answer that puts a copy aside offers Ready on it** (`HeldFor`): the desk return, a put
+  back and a Fill, since the copy is in hand. A reading room copy's answer says it is read in the
+  room.
+- **The holds queue reads only a card's last four at a station**, keyed on `joined_station` by
+  `routers/loans._reads_whole_cards`, as the inbox does.
+- **The channel line is not built** (Q247): one line in the hourly overdue digest while either
+  count is above zero, behind a library setting off by default, is its own later phase.
+
+### A patron waits for a title from the patron door (2026-12-03)
+
+Ticket 843 phase 5; owner Q199 and Q201.
+
+- **The patron door queues where every copy is out** (Q199): an ask puts a copy aside where one
+  is in, and otherwise places a hold, answering the patron's own place as a number and nothing
+  about anybody else (Q201). My card's Waiting list (`GET /api/patron/holds`) names each title
+  with that place.
+- **A waiting hold is a request**, for the request limit and for `already_requested`
+  (`lending.open_requests_of`). **`circulation.may_file` refuses a patron already waiting for
+  the title**, and only that clause refuses them once a copy is back in before the desk fills
+  the queue: the ask would otherwise put the copy aside for them ahead of the queue.
+- **`may_file` refuses a title out to the patron** (`already_has_it`) for every door, over the
+  title's public copies, before the count, so a borrower is never put aside a second copy.
+- **A withdrawal by a copy leaves the queue too**, whoever placed the hold. Leaving a queue from
+  My card takes two taps, since a place given up is not given back.
+- **The Waiting list names the title through `Shelf.held_for_patron`**, which has no privacy arm:
+  the patron named the title through a public copy.
+- **To fill lists and counts at most `INBOX_MAX` titles, the longest waiting first**, while the
+  other inbox counts are uncapped. Past the cap a desk reads 500 with more waiting; accepted.
+
+### A patron pauses a hold and sets when it stops being wanted (2026-12-04)
+
+Ticket 843 phase 6; owner Q202, Q204 and Q270.
+
+- **A patron's hold dates are written as sent**, the pause (`suspended_until`) and the not
+  wanted after day, by one `PUT /api/patron/holds/{id}` that answers the Waiting list. A paused
+  hold keeps its place and is passed over when a copy comes in (Q202). A pause already over is
+  accepted as no pause.
+- **A not wanted after day already past is refused** (409 `date_past`): it would end the hold,
+  and leaving a queue is the DELETE. Today is read in UTC, as the queue reads it, so a patron
+  west of UTC late in the evening who picks their local today is refused and told so; accepted.
+- **A pause running past the not wanted after day is refused** (409 `pause_after_end`), since
+  the hold would be passed over until it lapsed. A pause ending on that day is kept.
+- **A pause may end at most `hold_pause_max_days` after today** (owner, Q270): an admin setting
+  in Lending, 90 days by default, 1 to 365. A longer one is refused 422 `pause_too_long` at
+  both doors, as a validation entry on `suspended_until`, because the API types a 422's
+  `detail` as a list. Positions count a paused hold, so an uncapped pause would leave everyone
+  behind it a place worse for as long as the patron liked.
+- **An admin sets both dates for a patron** at `PUT /api/holds/{id}/dates`, under the same rule
+  and refusals; never a member's own session or a station (design section 4, Q204).
+- **The public ask reads "Join the queue"** only where the copy's availability shows it on
+  loan; elsewhere it is the plain ask, which still queues. The availability answer names no
+  queue to a reader with no session.
+
+## Loan statistics outlive the loans they count (2026-11-23)
+
+**Loan statistics are kept per copy and calendar month, never per day or per patron** (owner,
+2026-11-23): a count per day re-identifies a visit in a small library. `circulation_months` has
+no foreign key to `books`, so its rows survive a purge.
+
+**A private Book's loans leave no count** (owner, 2026-11-23). A loan of a private Book is a
+member's own lending, so the prune and the purge delete it and count nothing. The prune tells
+private from public through `shelf.private_among`, a named reader past the viewer taking ids and
+returning ids, because the ticker has no viewer and a trashed public Book's loans still count. A
+title is stored only for an item that is gone; a live one is named through the public Shelf when
+the statistics are read.
+
+**Privacy is judged when a loan is deleted** (owner, 2026-11-23). No loan records whether its
+Book was private when issued, so the prune and the purge decide by the Book as it stands: a Book
+made private takes its later deleted loans out of the count, and one made public adds them.
+Months counted while it was public stay, unnamed, as "An unnamed copy (#id)" in the items and in
+the totals: the admin saw those loans when they were made, and the line cannot be told from a
+trashed public copy's.
+
+**A month's counts are summed by the database**, `INSERT ... ON CONFLICT DO UPDATE` adding to the
+row, never read and reassigned: a merge's carry and a prune's tally delete disjoint loans and so
+hold no lock in common.
+
+### The library's statistics (2026-12-01)
+
+Analytics A1.
+
+- **The library's shelf has no viewer and may not leave.** Library statistics count
+  `Shelf.of_the_library`: not private, any collection access, so restricted stock counts. It
+  has no viewer, like the public shelf, so `Outbound` is gated on a `_may_leave` flag only the
+  public shelf sets, rather than on the absence of a viewer.
+- **A member's figures leave the restricted shelves out** (owner ruling 2026-11-28, a restricted
+  collection is a privacy boundary): every copy figure narrows by `outside_restricted` unless an
+  admin reads, since a library count beside a member's own shelf gives the restricted stock by
+  subtraction.
+- **The processing backlog is physical stock**: a lending store file, or an ebook or audiobook
+  whose title cites no carrier heading, is a file.
+
+### Library events are counted as they happen (2026-12-01)
+
+Analytics A2, owner Q212 A to Q214 B.
+
+- **`tallies.py` alone writes `tally_months`, `tally_days` and `tally_hours`**, summed by the
+  database in the event's own transaction, with the collection, format, patron category, borrower
+  kind and door in force at the event. A private copy counts nowhere. A key the event lacked holds
+  0 or the empty string, never null, so the upsert finds its row.
+- **A row carries `restricted`, stamped at the event from the copy's shelf**, so a member's figure
+  leaves a restricted shelf out. Money carries no copy and counts whatever copy it was over, so a
+  month's money adds up.
+- **A loan is counted by the verb that makes it**: `lending.issue`, `extend` and `give_back`,
+  and `count_refusal` for a refused renewal, at the desk and on the patron's own card alike. The
+  bare `close` counts nothing: a lost loan closes through it and is no return. A loan is counted
+  at the door it came through, a station's session at the station. **An approval lends nothing**
+  (Q96 of ticket 824): it is counted as approved, with its wait, when it files the pickup, and the
+  loan is counted at the door the pickup is collected at.
+- **Months before `statistics_epoch` are reconstructed** by the revision that made the tables,
+  from `circulation_months` and kept loans. It counts kept loans closed by a trash or a merge as
+  returns, since older trashes closed them, and its returns and loan days cover kept loans only.
+- **A copy is counted added when it comes to be held** (a new owned row, a wanted or unconfirmed
+  one confirmed, a feed confirming one), under its acquisition, else its record's origin;
+  withdrawn when it leaves stock, under its reason; damaged when marked so. A copy records how it
+  came (`acquisition`: bought, donated, exchanged, deposit, other) and, while withdrawn, when and
+  why it left (`withdrawn_at`, `withdrawal_reason`: worn, damaged, outdated, duplicate, lost,
+  other). Leaving withdrawn clears both, so a restored copy carries no stale reason. The CSV
+  import carries no acquisition: it reads no copy column, and its rows arrive unconfirmed.
+- **An ownership edit writes conditionally and stamps the withdrawal from the ownership read**:
+  `lending.edit_ownership` moves the row only while it holds what the edit read, then
+  `Book.change_ownership` sets the date and reason, and the route counts the change.
+- **A copy moved to the trash leaves stock**: a held one counts as withdrawn for `other`, and a
+  restore counts it added again. A purge counts nothing more. This is the lead's default, pending
+  the owner beside Q229.
+- **A copy back in stock, a withdrawal undone or a trash restored, counts as added under
+  `restored`**, never under its acquisition, whose purchase or gift was counted when it came; and
+  only when its departure was counted, at or after `statistics_epoch`. A withdrawal with no date
+  was never counted. A reason given to a copy already withdrawn corrects the row on both doors;
+  the tally keeps the reason given at the withdrawal. No screen asks for a reason yet, so the
+  breakdown by reason reads none until the ownership control and the bulk bar send one.
+- **A fee's events carry amount and currency**, a receipt is counted once whatever its retries,
+  and a void is its own measure, since a tally never goes below zero. A notice is counted per
+  attempt and sender. A request's wait is summed in whole minutes over approvals and declines; a
+  member's cancel adds none.
+
+### Month end snapshots (2026-12-02)
+
+Analytics A3, owner Q228.
+
+- **Month end snapshots have their own writer and ledger.** `snapshots.py` writes `stock_months`,
+  `register_months` and `hours_months` and records each month in `snapshot_months`, so a month is
+  taken once, by the hourly ticker or an admin's `POST /api/statistics/snapshots`, and a month
+  with no cells still reads as taken. It writes no tally. Kept for ever.
+- **A month taken after the day its end fell on, or after a later month was due, is marked
+  reconstructed**: it records a later day's state, read back through the timestamps the rows
+  carry. The catch up counts from the latest ledger month at or before the month just ended, so a
+  month a clock set ahead wrote does not stop the months owed.
+- **Titles are kept only as whole rows**, held and open, since one title in two collections does
+  not sum over cells.
+
+### The statistics tabs (2026-12-02)
+
+Analytics A7, owner Q218.
+
+- **A closed stocktake keeps, by id, the expected copies it saw and the copies a search tick
+  found.** Version 2 of the frozen report stores both, so the statistics have a missing rate's
+  denominator and the search ticks, recounted over the copies their reader may count: a starter's
+  private copy, or one made private later, counts in nobody else's figure. A report closed earlier
+  lacks both and its figures read partial.
+- **Stocktake figures count every member's walks, as counts over copies the reader may count.** A
+  walk naming no such copy, at a location where none stands now, is not listed, since its row would
+  name the location and dates of a private shelf. A report stays its starter's to read; the
+  statistics name no starter and no title.
+- **A system figure is an admin's** (`Privacy.SYSTEM`): a member is offered no system tab. The
+  covers' size is measured at most every ten minutes (`cover_store.BYTES_MEASURED_FOR`), because a
+  stat per cover on slow storage is the cost `cover_store.instance_ids` exists to avoid.
+
+### The collection, use and circulation tabs (2026-12-02)
+
+Analytics A4, owner Q213 and Q214.
+
+- **Per copy loans are the loans kept plus the months deleted loans left.** A deleted loan is
+  counted into `circulation_months` by its month of issue, so no loan counts twice and a period of
+  whole months is exact; a period cutting a month past the retention window reads partial.
+- **A per copy count stops at the month for a member** (Q214 B): a member's most lent list reads
+  the whole months inside the period and is marked partial where the period cuts one, since a
+  copy's loans on one day name a visit.
+- **A loan counts under the collection it was issued from** (Q213 A), read from the `tally_months`
+  issues by the collection stamped at the issue, at month grain for every reader. A copy is held and
+  idle under the collection it stands in now. The table lists only collections the viewer may be
+  told of (`Shelving`), so a deleted collection has no row.
+- **The weeding list's CSV is made in the browser**, from the list already on the page, so the
+  server keeps one JSON route. It follows the export rules: a BOM, `;` and a decimal comma in
+  German, formula leads made inert, ISO dates. A list cut at `analytics.WEEDING_MAX` ends on a row
+  saying how many copies it holds.
+- **The per year loan history is `analytics.loan_history`**; `circulation.py` keeps the writes.
+- **Left out for now**: most lent lists copies, not titles; loan time has a mean and no median,
+  and stock age no median.
+
+### The patron and requests tabs (2026-12-02)
+
+Analytics A5, owner Q215 B and Q216 B.
+
+- **A figure from patron data hides a group under five and the cell that would give it back.**
+  `analytics.suppress` hides a cell counting fewer than `SMALLEST_GROUP`, then the smallest cell
+  shown while one is hidden or the hidden ones add up to fewer than five, and the screen is not
+  told which hid for which reason. Applied once, in `_reader`, to every `Privacy.PATRON` figure,
+  so a new one cannot forget it; a hidden figure is sent as 0. A catchment cell keeps three
+  characters of the postcode.
+- **A cell of none hides beside a lone small one**: `suppress` takes its secondary cells from
+  every cell shown, zeros included, or a shown total less a shown 0 gives the small cell back.
+- **A whole library total is shown as it is** (owner, Q240): the threshold is for groups, so
+  erasures this month of 1 shows. **PAT4's cards renewed is such a total** (owner, Q241), marked
+  in `Reading.totals`, which `suppress` never sees. A hidden figure carries no change line on
+  screen.
+- **Cards by category and by catchment merge their hidden groups into one unnamed part** (owner,
+  Q244): `analytics.HIDDEN_GROUPS`, a key no category or area can take, so no key says where a
+  small group lives. The figure's total hides where fewer than two groups or under five cards
+  hide; other figures keep their totals (Q240).
+- **One narrow case gives a group's size back, and is accepted** (owner, Q245): with one small
+  group hidden and exactly one other category in the register, valid cards (PAT1, shown under
+  Q240) less the parts shown sizes that group. Built as it stands rather than folding a second
+  group in.
+- **A year's active borrowers are `borrower_years`**: one row per patron per year, no copy and
+  no date, written at the issue and deleted with the patron. A whole calendar year reads it, any
+  other period the kept loans. **The patron's export carries them**, as `borrower_years`.
+- **REQ1's wait is a mean**, in whole minutes, as the tallies sum minutes.
+
+### The money tab and the cash up (2026-12-03)
+
+Analytics A6, ticket 904, owner Q248, Q249, Q258 and Q265. Money is an admin's alone
+(`Privacy.MONEY`).
+
+- **What was owed at any instant is read back from the fee ledger** (`fees.outstanding_at`):
+  no fee, receipt or settlement is deleted and a void is stamped, so a past instant reads as it
+  stood, and a month taken late is exact. `balance_months` keeps it per month end for the
+  yearly return and the mail. A month end snapshotted before that table existed has no rows,
+  which does not mean nothing was owed; a reader of such a month asks `fees.outstanding_at`.
+- **A void counts in the period it was made, as a negative line** (owner, Q248), so a closed
+  period never moves: FEE2 shows it as its voided part, FEE7 nets it, and the cash up lists it
+  on its own day.
+- **FEE7 is collected against charged this period** (owner, Q265): the period's payments, net
+  of its voids, over the period's charges. The design's cohort rate, the share of a month's
+  charges since paid, was not taken because it grows each time a later payment settles one of
+  that month's fees, so a closed month would move, which Q248 forbids. The period ratio may
+  read over 100 when a payment settles an earlier month's fee, and its change is written in
+  percentage points.
+- **There is no separate fee income figure** (owner, Q249): a receipt is allocated in full in
+  its own transaction, so FEE8 would repeat FEE2's payments, which the yearly return reads.
+- **The cash up covers the overdue fees' cash up tail** (owner, Q258): one day's receipts in
+  the library's zone, taken and voided, totalled per till and method. A void is totalled at the
+  till its receipt was taken at, since a receipt keeps no station for its void.
+
+## A joined scanning station (2026-11-23)
+
+**A joined station's credential is a scoped token accepted by marked handlers and refused with a
+401 elsewhere.** `get_current_user` accepts a `station` token only where the matched endpoint
+carries `auth.station_route`, so an unmarked route refuses by default, and widening the scope is
+a decorator at the route plus a pinned test that fails. A 401 rather than a 403, because the
+refusal is raised in a dependency every route takes, and `refusals.declare` would declare a 403
+on all of them. The scope is the whole scan page rather than a subset, because the client ends the
+session on any 401 and a station must never meet one in ordinary use.
+
+**The station screen's calls are tied to the marked set by the committed schema.**
+`main._mark_station_operations` writes `x-station: true` on each marked operation in
+`openapi.json`, and a frontend walker over the station and scan pages refuses a generated call
+whose operation is neither marked nor public. That was chosen over driving a live station
+through every page once per release.
+
+**A station acts as a named member**, chosen by the admin who shows its code, so
+`added_by_user_id` keeps who added a Book, at the cost of every volunteer needing an account.
+
+**Showing a code and redeeming one are refused over plain HTTP** (owner, 2026-11-22), as
+`auth.request_is_https` sees it: a LAN override would send the one time secret and the station
+token in the clear, and a phone grants the camera only in a secure context anyway. Under proxy
+authentication a redemption answers 409, `station_under_proxy`, since the proxy owns identity.
+
+**A station token lives 30 days** (owner, 2026-11-22), `auth.STATION_TOKEN_DAYS`. The row is
+checked on every request, so revoking it or a restore stops the station at once whatever the
+lifetime, and the admin's list shows a station as ended once its token has lapsed. The "30 days"
+in `settings.stationsConfirm` copies the constant into both catalogues; pinning it needs either a
+test reading the backend constant or the server supplying the value, and the constant has not
+moved.
+
+**A revoked station keeps its row, marked** by `revoked_at`, so the row a live token names still
+says it was revoked. Codes that lapsed unredeemed are deleted when the next code is shown.
+
+**A station id is never handed out twice.** `stations` declares `sqlite_autoincrement` in both
+its revision and its model. The application only migrates, so in production the revision's flag
+carries; the model's carries every schema `create_all` builds from nothing, and each is held by
+a test of its own.
+
+**The redemption limiter keys on the client address**, because a station has no account to key
+by before it redeems. Behind a reverse proxy that is one key for everybody, as `ratelimit.py`
+says at the limiter.
+
+### A joined station runs the desk, and lends as its member could (2026-11-26)
+
+Owner, Q3: "A joined phone station may acquire, stocktake and run the circulation desk; record
+editing stays a member's." The desk's three routes carry `station_route`, beside the scan
+page's: `POST /api/loans/desk/return`, `POST /api/loans/desk/renew` and
+`POST /api/loans/desk/checkout`. Check out is an admin's in a household and every member's in library mode
+(owner, Q94 of ticket 824), so a station checks out when its member is an admin, or for any
+member in library mode; renew keeps its rule that a member renews only a loan made to them. The station acts as that member, so the desk's answers are the member's: a station
+enrolled for an admin is a 30 day bearer token with lending power. The one exception is the
+member's private Books, below. `GET /api/books/scanned`, which
+opens a record for maintenance, is not marked: a station's token meets a 401 there as on every
+unmarked route. The stocktake's seven routes are marked (*A stocktake walks one shelf location*).
+The holds queue's three, `POST /api/holds`, `GET /api/holds` and
+`POST /api/holds/{hold_id}/cancel`, are marked as the desk's checkout, return and renew are
+(ticket 843).
+The marked set is pinned by
+`STATION_ROUTES` in the stations router's tests, and the station's screen draws only
+`STATION_MODES` (`pages/StationPage/StationPage.tsx`).
+
+### A joined station reads its member's private Books as absent (2026-11-27)
+
+Owner, Q10: "Refuse at the station: the desk refuses a private copy when a station calls it,
+matching the add door; a member's own session still lends it." The reason, a shared device at a
+counter, holds for every route a station reaches, so the rule is not the desk's alone.
+
+**The station token marks the request's Session, and every Shelf built on it leaves the member's
+private Books out** (`shelf.join_station`, written by `auth._station_user` alone; read by
+`Shelf.seen_by` and `Shelf.trashed_by`, and by `auth.enrolled_station`). A keyword at each call
+site was built first and leaked the first time one was missed: the copy count every `BookOut`
+carries, three calls below the route, counted private copies. Forgotten, a keyword fails open
+with a 200; the mark needs no caller to remember it. What it does not cover is a read that does
+not go through a Shelf.
+
+| What a station meets | Why |
+|---|---|
+| **A private Book reads as absent on every station route**: 404 by id, left out of lists, counts, tags, locations, collections, file holders and `already-held` | the member's own session is unchanged; a station is the shared device Q10 names |
+| **Checkout and renewal of a private copy answer the 404 an absent copy gets**, by the same path and statements (the lead's decision, 2026-11-27) | a refusal of its own would let a station probe any id or ISBN for a private copy with nothing written. The cost: a librarian scanning one at a station reads "not found" rather than the reason |
+| **A return takes a private copy only when it is out and no copy the station sees is**, through `Shelf.at_the_desk`, the one way past the mark; a private copy on the shelf is a 404, and of several out the oldest loan closes and only that copy is named | **the lead's reading, for the owner to overturn**: refusing the return strands a book lent from the member's own session at a counter that cannot take it back. `test_the_named_ways_past_a_viewer_have_the_callers_they_claim` counts `at_the_desk`'s one caller |
+| **A scan of an ISBN only a private Book holds adds a second, public Book** (the lead's decision, 2026-11-27), so the member's shelf shows two Books for one ISBN, which the add door otherwise refuses | a 409 naming no id would still confirm that a private holder exists |
+| **Attaching by name a tag only a private Book carries is refused as a hidden entry**, which confirms the name | a vocabulary's names are globally unique, so a name confirms its entry between members too; `disclosure.py` lists it as not closed |
+
+`docs/security.md` states the station's reach.
+
+### A device asks an admin to join it (2026-11-30)
+
+Ticket 828 phase 4.
+
+- **A device asks by showing an eight character code that an admin types, never by a list an
+  admin picks from.** The approval turns the device's own polling secret into a station code, so
+  the short code redeems nothing and the device joins through the existing redemption route.
+- **The kind and the member are the admin's choice**, whatever kind the device asked for.
+- **The admin sees the device's name, the kind it asked for and the address it asked from before
+  joining it.** Finding changes nothing; the approval sends the code again with the admin's
+  choice.
+- **An ask lives ten minutes, twenty wait at once, and one address may ask 120 times an hour**,
+  enough to reach the twenty on its own; `ratelimit.py` says what each bound protects. Wrong
+  codes count against the admin.
+
+### The devices register (2026-12-01)
+
+Ticket 825 phase 12.
+
+- **A device's last seen is stamped by `auth` at most once a minute (`auth.SEEN_EVERY`), and
+  only once its token is accepted**, committed at once; online is within two minutes
+  (`stations.ONLINE_WITHIN`). The register reads last seen against `StationOut.judged_at`, the
+  server's own clock at the answer, and polls the list each minute while open; finer than
+  `SEEN_EVERY` would show nothing new.
+- **A declared printer is loaded with exactly one of a paper size or a label stock** (A4 and A5
+  for now, Q115), the stock checked by name at declaration. A stock deleted later leaves the
+  name, which phase 14's stock match refuses.
+- **Wedge input is reported as evidence by timing alone**: four or more keys within 50 ms of
+  each other, ended by Enter. A station reports on load and after wedge input, at most once a
+  minute, so a shelf read sends one report rather than one per book.
+
+## Each scanning mode is a route (2026-11-26)
+
+Acquisition is the page at /scan, circulation /desk, maintenance /maintain (owner, Q5): the URL carries
+the mode, the strip of links on each scanning page shows it, and navigation is unchanged. No
+setting remembers a mode, since a primary entry that remembers one is a hidden setting.
+`lib/scanRouting.ts::routeScan` is the one table of mode by code kind; a label typed in
+acquisition is refused rather than looked up, since a lookup is how a held copy is catalogued
+twice.
+
+**Maintenance resolves every copy the Shelf shows; the desk resolves lendable ones.** One
+resolution, `circulation.copies`, takes `lendable`. A withdrawn, not owned or digital copy must
+be scannable back into maintenance to be corrected or reinstated; the desk still refuses to lend
+what is not owned and physical. Privacy is unchanged: the Shelf is the narrowing in both.
+
+## Withdrawn is an ownership, damaged a condition (2026-11-26)
+
+Owner, Q2: "New enum values: damaged on condition, withdrawn on ownership." Withdrawn answers
+"is this copy on the shelf", which is what ownership means (*Ownership is a separate axis from
+read status*), and a separate copy status column stays refused (*There is no record status
+column, and the promise of one is withdrawn*). `ck_books_ownership` grows by a revision
+rebuilding `books`, 3c7e1a9d5b20; `condition` has no CHECK and needed none. Its downgrade writes
+withdrawn as `not_owned` and damaged as `poor`.
+
+| What | Why |
+|---|---|
+| **The desk does not resolve a withdrawn copy**, since it reads `owned`; a maintenance scan does, so the copy can be put back | *Each scanning mode is a route* |
+| **A withdrawn copy is not lent at any door** (409, `code: withdrawn`, in `routers/loans._lend`), and **a copy on loan is not withdrawn** (409, `code: copy_on_loan`; the bulk verb counts it unchanged, since one 409 would refuse the whole selection) | the desk never meets a withdrawn copy that is out, which it could not take back |
+| **A new copy cannot arrive withdrawn** (422 from `BookCreate`) | withdrawing takes a copy the library held |
+| **A withdrawn public copy stays listed in the public catalogue**, as a `not_owned` one does, and in SRU, OAI and OPDS | the public Shelf has no ownership arm (*The public shelf has no ownership arm, rather than a sentinel viewer*); the catalogue says what the library catalogued, not what is on the shelf today |
+| **It counts for nothing in public availability**, and a title with no owned public copy answers 404 there; `not_owned` and `unknown` count for nothing either (owner, Q65, *One rule for "is it in"*) | a third answer would break the two that availability gives |
+| **The MARC export writes no holding for a withdrawn item**; its title is still described | a library migrating its catalogue out would otherwise carry discarded stock into the next system as held |
+| **An archive carrying a withdrawn copy does not restore into an image older than 3c7e1a9d5b20**: the narrower CHECK refuses the row. A damaged copy restores there with no condition | both are the older image's rules and cannot be changed from here |
+| **A maintenance visit sets the reader's stored section folds aside** (`useBookSections(..., maintaining)`); a tap during the visit is still stored | the scan came to correct the copy, so the sections it needs must be open |
+| **A stocktake does not expect a withdrawn copy**, and one scanned on the shelf reads unexpected rather than unknown | expected reads `owned`; the scan's resolution takes every ownership, as maintenance does |
+
+### A lost loan and a lost copy (2026-12-01)
+
+Ticket 844 phase 1.
+
+- **A lost loan is closed by `returned_at`, and `lost_at` says which close it was**, so every
+  open reader keeps its one spelling.
+- **Lost moves only through `lending.lose` and `lending.find`, conditional on the ownership
+  read.** The charge and refund phase 3 adds attach there once; an ownership edit, a second mark
+  or a second find that read a stale ownership is a 409 rather than an overwrite. An ownership
+  edit refuses lost either way, save withdrawing, so that money cannot be stranded by an edit.
+  `TestLostMovesOnlyThroughItsVerbs` lists every writer.
+- **Any station may declare a loan lost, whoever enrolled it** (owner, Q233). A member's own
+  session in library mode may not.
+
+### A loan claimed returned (2026-12-02)
+
+Ticket 844 phase 2.
+
+- **A claim keeps the loan open and stops it at the claim** (owner, Q189). Two columns on
+  `loans`, not a state, because the loan's life is still open: the limit counts it and a return
+  ends it. The late days stop in one place, `fees._late_until`, which both `freeze` and
+  `accruing` read, so every close and the admin's figure agree. The chase stops through the one
+  overdue rule (`overdue_clauses` and `is_overdue`). Withdrawing clears both columns; a returned
+  loan keeps its claim, which the patron record counts.
+- **A stocktake returns a claimed loan at close only when it saw that very copy**
+  (`stocktaking.proves_it_is_back`): a label or a search tick names the copy, while an ISBN names
+  a title, and an ISBN scan is given to an expected copy that is out before an unexpected one, so
+  a bounce or a misfiled second copy would otherwise prove a claim nobody checked.
+- **Renewing a loan claimed returned is refused** (owner, Q242), 409 `claimed_returned`, at the
+  desk and on the patron's card alike, before every rule but the loan being open: a renewal says
+  the borrower still has the copy, which the claim denies. Staff withdraw the claim first when
+  the patron does have it. The card still offers Renew and then words the refusal.
+- **Claims are taken from a staff session, never a station** (owner, Q243), though any station
+  may declare a loan lost (Q233).
+
+### A lost copy is charged (2026-12-03)
+
+Ticket 844 phase 3, owner Q183 to Q186, Q190 and Q254 to Q256.
+
+- **A lost loan is charged its replacement at the declare** (`fees.charge_loss`): the copy's
+  price in the library's currency (a price with no currency read as the library's; one the
+  currency's decimals cannot hold, or above what an admin may type, falls through), else the
+  library's default, else nothing, and a processing fee beside every replacement where the
+  library sets one.
+- **The no fees mark stops the computed amounts and never a typed one. Only an admin in their
+  own session types or clears the replacement** (owner, Q254): a station may declare a loan
+  lost (Q233) but makes no judgement of money, so a station or a household's lender sending an
+  amount is a 403.
+- **A found copy cancels its replacement and owes nothing** (Q186): what is left settles as
+  `found`, what was paid is a refund due, computed and never stored (`fees.refund_due`), and a
+  later void settles the part it reopens as `found` too. Processing and overdue fees are never
+  refunded. **A found settlement is tallied as waived, with detail `found`** (owner, Q256), so
+  the money tab shows it as a reason under waived.
+- **The lost amounts keep their stored value when a fee settings write leaves them out**
+  (owner, Q255), because the fee form does not send them yet; once it does, they are written
+  whole like the rest.
+
+### A found copy's payment is refunded (2026-12-03)
+
+Ticket 844, the refund half; owner Q186, Q187, Q233, Q248, Q258 and Q269.
+
+- **A refund is its own ledger row** (`refunds`, `fees.give_refund`): money given back on a
+  found copy's paid replacement, at most what is due back, by an admin or any joined station
+  (Q187, Q233); a member's own session is a 403. A station may give part of what is due, and the
+  rest stays due. Only an admin voids one, once, as a receipt.
+- **A receipt whose payment a refund gave back is not voided until the refund is** (409
+  `refunded`). It is judged per fee, since which refund gave back which payment is not recorded.
+- **A fee with money due back keeps its patron past the retention until the refund is given**
+  (owner, Q269, beside Q186). Q186 tied the refund window to the loan retention; a lapse would
+  keep the patron's money with nobody named to give it back. The lost loan is still pruned at the
+  cutoff, so this is a second clock, accepted.
+- **A refund is money leaving the till** (Q248, Q258): the cash up lists it on the day given and
+  its void on the day voided, totalled at the till it was given at; FEE2 shows it as its
+  `refunded` part and FEE7 nets it. Both read the ledger, so there is no tally measure.
+- **A member's own session reads a paid found line**, because a station reads as its member and
+  could not refund without it.
+
+### A copy on loan is refused the trash and a merge away (2026-11-30)
+
+Ticket 849. Owner, Q229: the trash and a merge refuse a copy that is out, as a withdrawal does.
+Both used to close the patron's loan as returned with no fee, and a restore left it closed.
+
+- `DELETE /api/books/{id}` answers 409 `code: copy_on_loan`; the bulk delete counts the copy
+  unchanged; a merge refuses when any loser is out and lets the keeper be out, so the lent copy
+  is the one kept.
+- `folding._carry_loans` closes nothing, and `uq_loans_one_open_per_book` is the backstop for a
+  fold that would carry a second open loan.
+- **`_trash` is the one writer of `deleted_at` and stamps no copy that is out**; its callers only
+  choose how to say so.
+- A loan of the Book's file still ends at the trash. Not limited to library mode: a household
+  returns, then deletes.
+
+## A stocktake walks one shelf location (2026-11-27)
+
+Ticket 26's third job (`stocktaking.py` decides, `routers/stocktakes.py` reads through the Shelf
+and words it). A stocktake reconciles the copies owned and recorded at one location against the
+codes scanned there, into five lists: missing, on loan, unexpected, seen while out, and unknown.
+**A stocktake writes nothing to `books` but a missing accession number** (owner, Q98 of ticket
+830): a tick numbers an owned copy that has none, and never replaces a number once given;
+correcting is maintenance, and refiling is the bulk location action. A stocktake is its starter's, and another member's answers 404.
+
+**A sighting stores the code it scanned, never a book id**, so a merge, a purge or a restore
+needs no policy for it and `folding.py` has no stocktake arm; the copies a code names are
+resolved when the report is read. A labelled scan claims its copy before any ISBN scan, whatever
+the order they arrived in; an ISBN scan takes the owned copy before a withdrawn, unknown or not
+owned one, since a member's older reading history row under the ISBN would otherwise outrank the
+copy misfiled here.
+
+**Closing freezes the result** (owner, Q4: "Freeze the result."). The five lists are written into
+`stocktakes.frozen_result` as JSON and the sightings are deleted, so "this shelf was checked on
+this date and these were missing" cannot drift as books move. The stored form is its own
+versioned model (`_Frozen` in `routers/stocktakes.py`), apart from the response schema, and
+every field added to it takes a default, because a frozen row outlives every release. Read back,
+one Shelf query withholds a copy its starter can no longer see, another member's copy since made
+private or deleted; the starter's own copy stays listed after a delete, so the date's result
+stays true, except on a stocktake a station started.
+
+**Every write starts with a compare and set on `closed_at`** (`_hold_open`): an UPDATE requiring
+`closed_at IS NULL` takes the row lock on Postgres and the write lock on SQLite, so a push and a
+close run one after the other on either engine, where `SELECT FOR UPDATE` does nothing on
+SQLite. Without it a push answered 200 lands outside the frozen report, and a second close
+freezes an empty walk over the first. On SQLite a close holds the write lock across its whole
+reconcile, up to 5000 scans; that cost is not measured.
+
+**Bounds**: 5000 scans a stocktake, 200 a batch, 10 open stocktakes a member, stations
+included. A batch is idempotent on each scan's `client_id`, which ticket 34's offline queue
+replays.
+
+### A station stocktakes without the member's private copies, for now (2026-11-27)
+
+Owner, Q3, gave a station the stocktake, and its seven routes are marked. Q11 asked whether a
+station's stocktake shows the member's private copies; the owner answered with a request rather
+than a choice: "We need to have some kind of permission and visibility hierarchy in this
+scenario. It is likely that a library has several employees and one or more of them would be
+admin, who should be able to do stocktaking of specific reserved and private book shelves, while
+others, assuming those are not for loaning, display and the like, wouldn't need to keep stock of
+them regularly, as they are barely handled by comparison". That hierarchy is ticket 824.
+
+**What is built is the interim, the narrowest rule, compatible with any hierarchy added after.**
+`stocktakes.at_station` fixes at the start which shelf a stocktake reads: one a station starts
+leaves the member's private copies out (not expected; a scan of one reads unknown), whoever later
+reads or closes it, so the frozen result never depends on who closed it. The station's Session
+mark narrows a station's own requests already; the column is what narrows the same stocktake
+read from the member's session. A station is answered 404 for a stocktake the member's own
+session started, whose report would show those copies.
+
+### The stocktake screen is its own scanning mode (2026-11-27)
+
+Ticket 26's fourth job, `pages/StocktakePage/` at `/stocktake`. The design put it under
+`/maintain`; Q3 gave a station the stocktake and not maintenance, so a route the station's strip
+can offer alone is the shape that holds both rulings. The maintenance page keeps its tablist of
+one tab.
+
+| What | Why |
+|---|---|
+| **"File these here" moves only what the walker ticks** (owner, Q42: "Confirm, ISBN matches unticked"). The confirm lists every unexpected copy; one matched by its own label is ticked, one matched by ISBN alone is not | an ISBN names a title, and the copy the reconcile took may be another copy correctly shelved elsewhere. The report carries `matched_by` as a kind (`StocktakeMatch`), not a flag, so "found by search" (ticket 830) joins as a value |
+| **A station's stocktake draws no way to file what it found.** The control is a slot (`FileHereSlot`) that the member's route fills from `pages/StocktakePage/FileHere`, a barrel the page's own does not re-export | filing is the library's bulk shelf write (`POST /api/books/bulk`), which is not `station_route`, and widening a station to the whole bulk verb set for one button was refused. The station screen's walker (`StationPage.test.tsx`) follows the page's barrel whole, and would charge the station with the bulk route |
+| **Unsent scans wait in the browser**, under one key, `endpaper.stocktake-unsent`, rather than a warning on leaving | a strip link cannot be blocked under `BrowserRouter`, and the offline station is the case that matters; `client_id` makes a resend harmless. Accepted: on a shared device the key outlives a sign out (scan codes only), and two tabs on one walk overwrite each other's queue |
+| **A refusal that will not change stops the walk**: 404, 409 and 422 drop the queue and say how many scans were dropped | resending cannot help. The two 409s, closed and full, are told apart by `detail.code`, never by the English sentence |
+
+## A stocktake finds a copy carrying no code by search (2026-11-29)
+
+Ticket 830 phase 3. `GET /api/stocktakes/{id}/copies` searches the owned copies the stocktake may
+see by title, author or ISBN, each with its number, existing number and shelf, so the walker
+chooses the exact copy. `POST /api/stocktakes/{id}/ticks` ticks it: an owned copy without an
+accession number is numbered there by `Book.take_accession` (owner, Q98), the one write to
+`books` that cannot hurt, since a number once given is never replaced, and the tick is stored as a
+sighting of that number flagged `by_search`, so the sighting stays a code, `folding.py` keeps no
+stocktake arm, and the copy scans on the next walk. A copy that is not owned is refused, not
+being the library's to find; so is one whose id no number holds. `StocktakeMatch.SEARCH` names one
+copy as a label does: it claims after labels and before ISBN scans, "File these here" offers it
+ticked, and the report marks it "found by search". A sighting naming a copy already accounted for
+adds nothing. A tick is sent at once rather than queued with the scans, since a search needs the
+server anyway.
+
+## A stocktake walks a collection (2026-12-03)
+
+Ticket 824 phase 4 (owner, Q257). A walk names a location or a collection, never both
+(`ck_stocktakes_one_shelf`).
+
+- **Starting one asks `Shelving` for the starter**, and a collection id it may not be told of
+  answers the same 400 as one that does not exist. **Every read asks again**, so a shelf made
+  restricted after the start loses its name and its expected copies at once.
+- **Deleting a collection nulls the walk's id and keeps its frozen report**; such a walk reads as
+  a collection since deleted. The downgrade refuses while any walk of a collection is kept, since
+  the revision before needs a location on every row.
+- **The statistics name a collection walk only where `Shelving` tells the reader**, and a member
+  never learns of an admin's walk of a restricted shelf, even one that saw a public copy.
+- **A walk of a collection files through its own route** (Q263), `POST
+  /api/stocktakes/{id}/file`, which hands the copies to the bulk write, so who may file into a
+  marked collection is that write's rule at every door (*Filing into a marked collection is an
+  admin's at every door*). A walk of a location keeps filing through the bulk location write.
+- **The picker marks a location holding reserved or restricted copies for an admin alone**
+  (Q264, against the recommendation): `GET /api/books/locations` counts both for an admin and
+  answers null to anybody else, so a member's response has one shape whatever stands there.
+
+## Every older owned copy is numbered at the upgrade (2026-11-29)
+
+Owner, Q99 of ticket 830: revision `e830f2c6b9a3` numbers every owned copy without an accession
+number, minted from its id as `accession.mint` does, skipping what `take_accession` skips and an
+id whose code another row already holds through a merge, which would fail the upgrade on the
+unique index. The bulk action and a stocktake's tick leave such a copy unnumbered too, the first
+counting it unchanged and the second answering 409 `unnumbered`, so the three agree. The bulk
+"Give accession numbers" action stays for copies set owned later by a path that misses
+`take_accession`. The downgrade gives nothing back.
+
+## A Book is an item; its description is an instance (2026-11-23)
+
+Ticket 145 read FOLIO's Instance, Holdings and Item against the single Book. The owner chose
+to extract one layer (2026-09-05): copies were already whole rows sharing `copy_group`, so the
+item existed and the instance did not. The rules below are the owner's (2026-11-22). The
+split is built in phases on the Alembic head, and the first, which moves the description to
+`instances`, has landed; until each lands, `docs/data-model.md` keeps *Copies* as the schema
+and *Instances and items* as the target. The ISBN phase, which retires
+`copy_group`, supersedes *Deliberate copies and accidental duplicates are told apart by a
+token* and *The copy group is a shared label, not a self-referencing foreign key*.
+
+### Two records, not three
+
+Holdings fields, call number, location and condition, land on the item: a holdings layer pays
+for branches, and this is a two person archive.
+
+### The opaque token is replaced by a distinguished row
+
+`copy_group` was a shared token so that no row was distinguished and no delete path needed a
+rule. An instance is distinguished, which is defensible because a description is not a peer of
+an object, and its rule is written once: destroying the last item destroys the instance in the
+same flush, as *An instance is swept in the flush that empties it* says. Trashing the last item
+does not.
+
+### An instance is swept in the flush that empties it
+
+One before_flush listener in `models.py` covers a purge, an empty trash, a merge and a repoint;
+a do_orm_execute listener covers a bulk DELETE on `books`. The question is
+`shelf.instances_still_held`, which reads past every viewer, because another member's private
+item still holding the instance must keep it. Cost: one SELECT per flush that deletes or
+repoints an item, one DELETE per emptied instance. Trashing is an UPDATE and leaves the
+instance, so a restore from the trash needs nothing. `backup.restore`'s inserts pass no
+listener, so it sweeps itself. Accepted (review 13): a bulk UPDATE of `instance_id` is not
+swept; no writer empties an instance by UPDATE alone.
+
+### Drifted copies collapse to the widest audience's description
+
+Nothing stopped a member editing one copy and not its sibling, and a group may mix a private
+copy with a public one. The collapse makes one instance per group and takes a public row before
+a private one, the widest audience (owner, 2026-11-22), then within one audience a live row
+before a trashed one, then the older before the newer. It fills a gap only from a row of the
+same or a wider audience, and within the winner's audience from a live row before a trashed
+one, and writes every losing value as a private note on the losing item, for its adder or,
+where it has none, the lowest id admin (below).
+Audience comes first because liveness does not move text between audiences: a live private
+winner over a trashed public row would publish the private text through OAI and SRU once that
+row is restored. Trash orders rows within one audience because the public cannot see a trashed
+row, a reason that binds only a public audience and is harmless in a private one; a trashed
+public row wins only when no public row is live, and its text was public before the trash, so
+it may win or fill. Most complete wins was refused: the member who enriches a copy is usually its
+private owner, and the instance would publish their text. Several instances per group was
+refused for a group with a public row, because two instances would share one ISBN and keep the
+partial index. A group whose rows are all private, to several adders, splits into one instance
+per adder, each collapsed by the same rule (owner, 2026-11-23): those rows never share an
+audience, and one instance would show the oldest adder's text to the others and fill its gaps
+from theirs. A null adder counts as its own adder, so an ownerless private row never lends its
+text to a member's. A split group's instances share its ISBN, so no index makes an
+instance's ISBN unique: the add door holds one ISBN to one Book, and a race past it is
+accepted (owner, Q212, *The ISBN's rule is the add door, and a race past it is accepted*). So each winner
+is either public or has the one adder of every row in its group, and a gap is never filled
+from a row less visible than the winner. Refusing the upgrade was refused because it bricks an
+unattended upgrade of the public image. A backup taken before the split restores through the
+migration's own function, as *An archive taken before the split restores through the
+upgrade's own function* says. Measured on this library's own database (2026-11-23): no copy groups, so the
+rule matters to other installs.
+
+### A losing value on a copy with no adder goes to the lowest id admin
+
+Owner, 2026-11-23, Q210. The instance split keeps every value of a copy's description that the
+shared instance does not carry as a private note on that copy. `notes.user_id` is not null, so a
+copy nobody added (a harvested row, one whose adder was removed, or a private row with no adder,
+which only a hand edit or a legacy row reaches) needs a holder: the lowest id admin, who may
+already read the whole archive. Dropped only where the deployment has no admin. Accepted (review
+11): that admin may not see a private item, so the note is kept but unreachable until the item's
+privacy changes. A private such row is visible to no member, so its note is held by an admin who
+could not see the item either; the same in the upgrade and the restore.
+
+### An archive taken before the split restores through the upgrade's own function
+
+Owner, 2026-11-22, Q189: "the same rule restores an old backup"; built 2026-11-24. `backup.py`
+imports `collapse` and `MOVED` from revision b02c2708987e rather than holding a copy: a revision
+imports nothing that later changes under it, and a pre split archive is the state that revision
+upgrades, so the rule it needs is the frozen one. `test_schema` holds the revision to the
+standard library, `sqlalchemy` and `alembic`, since an application import would let the rule
+change under both. A book row gives up exactly `MOVED`, and a test pins `instances` to it: a
+column a later revision moves there would otherwise be stripped off an old archive's books and
+placed nowhere, so that revision chains its own conversion after `collapse`. A separate copy (an
+application module held equal to the revision by a property test) was rejected while Q189 and
+Q211 forbid the restore or the merge a rule of its own. Each book row's text is cleaned first,
+as an instance's is, since the upgrade collapsed values earlier revisions had cleaned. The notes
+holding losing values take ids above the archive's own. Refused, with nothing changed, only
+where the converter cannot read the file: books from both sides of the split, a book row that is
+no object, or a book whose id, title, copy group or adder is not what a backup writes.
+
+### The ISBN's rule is the add door, and a race past it is accepted
+
+Revision e5d608a3183d moved the ISBN to `instances` and dropped `uq_books_isbn_single_copy`
+with `copy_group`, putting a plain lookup index in its place. **Why**: the instances an all
+private copy group of several adders split into share its ISBN (owner, Q209), so a plain unique
+index refuses the upgrade, and a partial one needs a marker on the sharers kept up to date as
+one is purged, which is the retired copy group token by another name. **The owner's ruling,
+2026-11-25 (Q212): "A: accept, record it. No database backstop; the add door and the importers'
+recognition stay the rule; decisions.md records the race, including the import window, and that
+/duplicates is the remedy."** The rule is the add door's (`_free_the_isbn` asking `recognition`
+over the viewer's shelf and trash view) and the importers' recognition (CSV, OPDS, MARC and the harvest, each
+over an index built once at the start of the run). **What it costs**: two adds of one ISBN
+racing past the door both land, as two instances; so does any add or import landing an ISBN
+while a long import runs, since that import's index was built before; and a hand edited archive
+holding two instances of one ISBN restores. Before, the second add answered 500 and an import
+lost its whole file. The answers the door gave then are unchanged, except for a hidden holder (below). **The remedy** is `/duplicates`,
+which offers each such pair for merge where the viewer sees both. Refused: a transaction lock on
+the ISBN at the add door (Postgres only, and the importers would need a per row recheck), and
+the marker column with a partial index.
+
+**Narrowed by the owner's Q222 (2026-11-25, against the recommendation): one ISBN is one Book among
+the Books a member can see.** The door and the importers refuse an ISBN a Book the member can see
+holds, and answer as before: the Book named where it is one, a bare 409 for a tie, `in_trash` for
+the trash view. An ISBN held only by Books the member cannot see refuses nothing: the member gets
+their own separate Book, a duplicate only they see, and no answer, count, error or statement
+count says another exists. Recognition reads nothing past the viewer, so `recognition.Hidden`,
+`shelf.whole_table_for_uniqueness` and the MARC and harvest previews' `blocked` count are gone,
+an import's `skipped` counts titleless rows only, and the harvest creates a record beside a
+member's private Book. The bare 409 now means a tie only. The refusal this replaced told the
+member that some hidden Book held the ISBN, one bit per request, cheapest through the MARC
+preview, which writes nothing; it was kept only while the unique index on `books.isbn` forced it,
+and P2 removed that index. The remedy for the duplicate this allows is the same: `/duplicates`
+offers a pair for merge where the viewer sees both.
+
+### Privacy stays on the item
+
+An instance is visible through its items. Moving `is_private` up would forbid the mixed groups
+that exist, and keeping it on the item leaves `visible_to` reading the columns it always read.
+Anyone who may write one item edits the shared description; needing every item would make a
+member's own copy uneditable once the other member made theirs private. The other direction
+is limited (owner, 2026-11-23): an edit of the shared description from a private item goes
+through only when every item of the instance is private and was added by that member;
+otherwise it is refused, and that member edits only the item's own fields, or the description
+from a public item of their own. Audiences are not ordered: two members' private items are neither wider than the other. Without the limit the private item's
+adder would publish their text on a public sibling, or show it to the member holding another
+private one, the disclosure the collapse refuses most complete wins for, ongoing instead of
+once. The first phase built the refusal at the door, as *A private copy's edit of the shared
+description is refused at the door, after the write* says.
+
+### A private copy's edit of the shared description is refused at the door, after the write
+
+Each member door that writes the description asks `shelf.describes_beyond_its_adder` only when
+its write changed the text, then rolls back and answers 409 with the code `description_shared`,
+which the client words in the reader's language: only the write knows what changed, and a
+refresh that matches the stored record is not refused. The provenance pair is not counted, since
+it only follows a text change; so a refresh whose text matches but whose catalogue differs still
+moves `record_origin` on a public sibling (review 10, accepted: the pair describes a record, not
+a value a member typed). The advice names a public copy "where there is one": when the only
+sibling is another member's private copy, nobody can change the description, a state the upgrade
+and the merge make rare by splitting all private groups per adder.
+
+### A private copy matched by an import keeps its file's description out of a shared instance
+
+Owner, Q207 and Q208. The importers' refusal is a skip: the item's own columns fill, the
+description does not, and the report counts it as `descriptions_withheld`, only where the file
+had a value for a gap the refusal kept (`evidence.would_fill`), so a weekly re-import of the
+same file does not report it once the gaps are filled. Like the 409, the count tells the member
+a copy they may not see shares the description (review 12): a boolean per row, accepted. **The
+identifier backfill leaves such a copy out of its candidates instead of withholding**, since a
+withheld Book stays a candidate and costs a metered Google request on every press
+(`shelf.described_beyond_its_adder`, one caller, counted in test_shelf).
+
+### Item ids stay public, instance ids start from the lowest item's
+
+Every OAI identifier, MARC `001`, accession number, loan statistics row and cover file name is
+a book id, so the item keeps it and `books` keeps its id sequence, which the accession number
+already required. At the migration each instance takes its lowest item's id, and the instance
+sequence starts above every book id then held. That costs nothing now and keeps a later move of
+a protocol to instances from changing the identifier of a single copy record that existed at
+the migration; a record added after it gets no such promise. An id issued after the migration
+names an item or an instance, never both, only if the protocol carries the layer.
+
+**The instance id rule holds at the upgrade only** (review 4): the migration reads
+`max(books.id)`, and a restore raises `instances` only above its highest restored row. Nothing
+raises it further: no URL is keyed by an instance id (Q225), so an instance id equal to another
+title's Book id is harmless.
+
+### A merge still says two rows were one object
+
+It folds their instances too, by a second declared transfer set,
+`folding.INSTANCE_TRANSFERS`, refused at import like `folding.TRANSFERS`. A door that merges instances only stays open for when it is asked for.
+
+### A merge keeps the collapse's audience rule in both directions
+
+Owner, 2026-11-24, Q211. A merge's folded instance takes the description of the widest audience,
+as the upgrade does (Q189): public before private, then live before trashed, then the keeper's,
+then the oldest. A gap fills only from a description of the same or a wider audience, and every
+copy of the losing instance follows. A private copy whose description lost keeps its differing
+values as a private note for its adder, or for the lowest id admin where it has none (Q210);
+that admin is read in the merge's one census SELECT, never by folding. The keeper ranks before
+the oldest so that a merge of two public descriptions keeps the one the member chose (the lead's
+reading). Live before trashed keeps one rule with Q189 and decides nothing in a merge today,
+since both parties are read from the member's live shelf. **A fold of copies all private keeps
+the upgrade's split, which is the lead's reading of Q211 through Q209 ("as at migration") rather
+than Q211's words**: only the keeper's adder's copies follow, a gap fills from the loser only
+where the keeper's description reaches nobody else, and another adder's copy keeps its own
+instance, since moving it would show that adder a description it never chose.
+
+A private loser's ISBN that a fold does not take is kept as a private note on the keeper, once for
+each instance that leaves, for the loser's adder, who is always the merger: the loser is deleted,
+and the ISBN is the key a rescan recognises the book by (Q189: every losing value kept). This holds
+for a fold toward a public description and, by the owner's Q223 (2026-11-25), for a fold of
+private copies only, which had left it out. A copy that stays keeps the ISBN in its own note, so
+nothing is written twice.
+
+### A forgotten join is an error in the suite
+
+A moved column stays reachable as `Book.<name>` through the instance join, so a query naming
+one without the join is a cartesian product the database answers with a wrong count. The
+pytest configuration turns SQLAlchemy's cartesian product warning into an error, that message
+only: the one other `SAWarning` the suite raises is reflection skipping an expression index.
+
+### A changed description stamps its items in one UPDATE, never a SELECT of them
+
+The OAI datestamp of every item of an instance moves when a watched column of the instance
+changes. Selecting the item ids cost one SELECT per gap an import filled; the UPDATE keyed on
+`instance_id` costs none, and an item the session holds is stamped on the object.
+
+### The headings, identifiers and links of an instance are the union of its winner's audience
+
+Owner Q189, Q209, Q210 (revision fa51feae1ebc, P3). When copies came to share their classifications,
+book identifiers, online links and pending headings, every row of an item with the winner's
+privacy was kept at the upgrade, the first item in rank (public, live, oldest id) winning a
+repeated key: a union of one audience's rows tells that audience nothing new. A trashed public
+copy is in the audience, since trash is no privacy boundary (Q189 ruled the same for description
+gaps), so its rows go live on the public instance. A row of a private copy of a public book
+reaches no instance: where the instance lacks its key it becomes a private note on that copy for
+its adder, or the lowest id admin, dropped only with no admin. No ceiling is applied at the
+upgrade or the restore, since the caps bind writers and a dropped catalogue heading would be a
+loss with no note, so an instance may hold more than eight headings. The restore of an older
+archive runs the revision's own `move_children`, so the two cannot disagree.
+
+### A merge carries the headings, identifiers and links by the same rule over a set
+
+A merge carries them by Q189's rule: onto the kept instance only rows of an instance in the
+winner's audience, the winner's first; a kept instance of narrower audience gives its own up. A
+private copy's rows not carried become one private note for its holder (Q210), on the copy, or
+on the kept item for a private loser. Rows are copied, so a losing instance another member keeps
+(Q209) keeps its own. Ceilings hold as for any writer, and pending headings stay with their
+instance.
+
+### The MARC export is one record per instance, numbered by the lowest copy its reader sees (Q224, 2026-11-25)
+
+Owner, Q224 (2026-11-25): "B: 001 is the lowest copy id the requester sees", the recommended
+option. The export writes one record per instance and each item the requester sees as MARC 21's
+embedded holdings rather than one system's local field: its location an `852`, its id and
+accession number an `876`, linked by `$8`; an `876` with no `852` carries no `$8`. `001` is the
+lowest item id the requester sees in the instance, never the instance id. After the upgrade the
+instance and Book counters move apart, so an instance id can equal another title's item id, which
+SRU, OAI and the public URL already publish, and a migrated instance's id can be another member's
+private copy. An item id keeps the rule of *Item ids stay public, instance ids start from the
+lowest item's*, and equals the instance id for every migrated instance whose lowest copy the
+reader sees. Cost: a record's `001` changes when that copy is deleted, and two readers can see
+different numbers for one title. The rejected options were the instance id (both defects stay),
+one record per copy, and instance ids drawn from the Books counter (no fix for the disclosure).
+
+`marc.py` reads no copy column off a Book: the export route builds the holdings from its Shelf
+rows as values, and `record_element`, the SRU door, takes none, so the public record's column
+boundary is unchanged.
+
+### The cover file is the instance's and its URL the copy's (Q225, 2026-11-26)
+
+The cover is part of the shared description, so revision `d2f18f1aa623` moves `cover_url` from
+`books` to `instances` and names each file `<instance id>.<ext>`. Keying the URL by the instance
+too would show a member who sees copy 120 the id of a hidden copy 101, the bit Q224 removed from
+the MARC export.
+
+**Owner's ruling, Q225 (2026-11-26):** "(a): the cover URL and route stay keyed by the copy,
+/covers/<copy id>.<ext>; files stay keyed by instance (owner chose the recommended option)."
+The rejected option was accepting the bit beside Q224.
+
+* **The stored form never leaves the server.** `instances.cover_url` holds
+  `/covers/<instance id>.<ext>[?v=]`; `covers.for_item` renders it per item at every response
+  model that carries one (`BookColumns`, `DuplicateMember`, `QuoteWithBookOut`,
+  `MissingDigitalReferenceOut`), and `PublicBookOut` drops a local cover.
+* **The route resolves the copy through `book_for_cover`** (`Shelf`) and serves its instance's
+  file, so a URL issued before the move names the copy it named.
+* **No counter is raised for the cover**: no URL is keyed by an instance id.
+* **A merge taking an instance versions the keeper's held cover again**, since a copy moved onto
+  the keeper's instance keeps its URL path, and without a new `?v=` a browser shows the losing
+  cover for a week. A merge carries only a file of an instance it takes, read under its hold;
+  a held URL naming any other instance is cleared, since copying it would hand over a cover the
+  caller may not see.
+
+### A cover from a private copy of a shared instance is refused before the file is written
+
+Owner, Q207 and Q208, applied to the cover: an upload or a swap from a private copy of an
+instance somebody else sees answers 409 `description_shared`. It is asked before the file
+write, unlike a text edit, because a 409's rollback does not put back bytes written over the
+instance's name.
+
+### A held cover URL is never a member's input
+
+`BookCreate` refuses one, enrichment ignores one, the merge carries only a file of an instance
+it takes, and the revision and a restore take only a row's own file. A held URL names a file
+that only an upload or a swap puts there; accepted from a member it would name another copy's
+cover.
+
+### The revision and a restore version a cover by its bytes
+
+A cover URL written by `d2f18f1aa623` or by a restore carries `?v=` and the first eight hex
+digits of the file's SHA256, not a random token, so the upgrade and a restore of the same
+library agree. Uploads and swaps keep the random `covers.replaced_url`.
+
+### The revision keeps a losing cover as an image; a merge sweeps it
+
+The revision folds copies nobody chose to fold, so a losing held cover whose bytes differ from
+the winner's becomes a further image of its own item, and a private note says so; equal bytes
+leave nothing. A runtime merge is a member's explicit choice of one description: it carries
+only the cover the fold chose and sweeps a losing instance's file with its instance. The
+revision may leave a Book past `MAX_COVER_IMAGES_PER_BOOK` further images, since dropping a
+member's file to meet a ceiling the revision did not set is a loss; the ceiling refuses the next
+upload instead.
+
+### Each revision commits on its own
+
+`migrations/env.py` passes `transaction_per_migration=True`. A failed revision leaves every
+earlier one in the run committed and stamped, on Postgres as SQLite always did, so a rerun
+starts at the failure. It holds for every revision of the chain, not only `d2f18f1aa623`, whose
+file moves cannot be rolled back with the schema; no pair of revisions relies on rolling back
+together. Pinned by `TestEachRevisionCommitsOnItsOwn` on Postgres.
+
+## A library forks and types its own catalogue sources (2026-11-25)
+
+Tickets 130 and 131 let an admin fork a shipped catalogue and add typed catalogues of their
+own. Revision `6fb3d106f322` builds the rows; the screens and the typed door follow it. The
+rulings are the owner's, Q213 to Q220 of 2026-11-25 and Q226 of 2026-11-26.
+
+### A fork is an overlay that keeps the shipped door
+
+A library's fork of a seeded catalogue source is a row in `catalogue_target_forks` keyed by the
+seeded `CatalogueSource`, holding only its edits and no address. Its effective target is the
+seeded row with the overlay applied at request time (`forks.with_forks`, `sources.Plan.target`),
+so it keeps the seeded address, the measured waivers (the DNB identity check), the same host
+redirect Open Library needs and the Google Books key, and it goes out through
+`fetch.Door.SHIPPED`. A full copy through the typed door was refused (Q213): it would have broken
+those three sources with no address changed, and the typed door exists to bound an address a
+fork cannot change.
+
+The door is derived from the identity type (`targets.Target.door`), never from a column, and
+every catalogue request asks `fetch.admit` for it before a client or an association exists, so a
+typed host cannot ride the shipped door by its own row. *The shipped door holds by structure for
+Z39.50 and by a census for HTTP*, below, says what still can. `sources.Plan` refuses a fork that differs from its seeded row in any field but the
+timeout, so the overlay's no address rule holds at the seam every request reads, not only in
+`forks.with_forks`. A correction to a seeded row in a release reaches every fork of it.
+
+### A fork edits the timeout alone, up to the existing ceiling
+
+Owner, Q214: a fork edits `timeout_seconds` only, anywhere in (0,
+`targets.TIMEOUT_CEILING_SECONDS`], and the screen shows the shipped bound and the measured p90
+beside it. The address, transport, indexes, reader and the seven query shape columns (SRU
+version, query parameter, query language, record schema, title query shape, ISBN attribute,
+record charset) stay the seed's: they decide how a request is formed and what parses its answer.
+Tightening only was refused, because raising a slow distant catalogue's timeout is the main
+reason to edit one, and a search's overall deadline still caps it.
+
+The rule is held by `sources.Plan`'s refusal above; the key's shape by
+`ck_catalogue_target_forks_source`, and the bound by `ck_catalogue_target_forks_timeout`, which
+repeats `ck_catalogue_targets_timeout`'s literal.
+
+**Owner's ruling, Q226 (2026-11-26): "Accept the 0.1 s inclusive floor".** The API takes a
+library's own timeout from 0.1 s inclusive (`SourceForkIn.timeout_seconds`, `ge` at
+`schemas.settings.TIMEOUT_FLOOR_SECONDS`), not anything above zero, because every reader of the
+committed schema models inclusive bounds only. No real catalogue answers in under 0.1 s, so
+nothing useful is lost. `targets.Target` still admits anything above zero, so the API is the
+stricter of the two; teaching the schema readers `exclusiveMinimum` was wider than ticket 130.
+
+### A fork, a revert and a list reset exist in library mode only
+
+The routes under `/api/settings/catalogue-sources/` that fork, revert and reset, and
+`/api/settings/catalogue-history`, answer an admin 404 outside library mode: a household never
+sees a fork, so the routes are absent rather than forbidden. `forks.with_forks` reads no row
+outside library mode, so leaving it asks every source as shipped while the rows wait. A reset
+goes back to the measured default, the shipped order and switches with no forks, and leaves
+registry picks and typed catalogues, which are additions after the shipped list rather than
+changes to it.
+
+**The measured flag is a sibling of the list, not a wrapper**
+(`SettingsOut.catalogue_sources_measured`): wrapping `catalogue_sources` in an object would
+change the one field four screens read, for one boolean.
+
+**The source test admits a typed key by shape and answers 404 for one the resolved plan does not
+hold** (`catalogue_access._typed_in`), so a typed catalogue is tested only as `added.with_added`
+admits it to a request.
+
+**The reset waits out a settings save in flight and redraws the stored order when it is
+refused**, so the screen never shows an order the server did not get. **The history refetches
+when the settings record it is drawn beside is replaced**, not by an invalidation at each write:
+the list save goes through the shared settings hook, which belongs to four routes and knows
+nothing of this one. A registry pick and every typed catalogue write, which leave the settings
+record alone, invalidate it by name.
+
+### One append only history of every source configuration change
+
+Owner, Q215: one table, `catalogue_roster_events`, records every catalogue configuration change
+(forks, the list reset, the seeded plan's order and switches, registry picks and drops, typed
+rows, restores), so an institution can justify its configuration to somebody else.
+`roster_log.record` is its one writer, adding the row in the caller's transaction so a change
+and its record commit together or not at all. No route updates or deletes a row;
+`backup.restore` replaces the table with the archive's rows like every table it carries, so the
+history is as trustworthy as the archive, and `RESTORED` is the action that records a restore.
+The actor is kept by id without a foreign key and by name, so the history outlives the account.
+The table is carried in the backup and absent from `_REQUIRED_TABLES`, so an archive written
+before it restores with none. `action` is nullable so `DegradingEnum`'s degrade lands;
+`actor_name` and `subject` are bounded by `ck_catalogue_roster_events_names`.
+
+**A row is written only for a change**: saving the same list, picking a picked entry, reverting
+an unforked source, forking to the bound the fork holds and resetting from the measured default
+record nothing. **The table has no retention**: only admin actions write it, each side is at most
+8192 bytes (`models.ROSTER_SNAPSHOT_MAX_BYTES`), and a read returns at most 200 rows. A retention
+rule would be a new decision.
+
+### A typed row's switch is a column every seeded row holds on
+
+`catalogue_targets.enabled` is a typed row's switch, and `ck_catalogue_targets_kind` holds it
+true on every seeded row, whose switch stays the stored plan. Owner, Q218: a restored typed row
+arrives with it off, and re-enabling it reruns the address checks.
+
+### A typed catalogue is admitted by address class, never by host
+
+`fetch.Door.TYPED` refuses a name unless every answer is public (`fetch.TYPED_ADDRESSES`,
+`AddressPolicy.every_answer`), pins the connection to a literal it classified, follows no
+redirect, ignores a proxy in the environment and takes the ports of the owner's Q216: 80, 443,
+210 and 1024 up, so a request cannot become a foothold in mail or another protocol.
+`docs/security.md` has the bounds and what they do not cover. **A mixed answer is refused, not
+filtered to its public part**: a name an admin typed that also answers inward is a reason to
+stop, not to pick. `covers.py` keeps `fetch.PUBLIC_ADDRESSES`, which still filters, because its
+hosts ship with the build.
+
+**The address is read as text before it is resolved** (`fetch.typed_address`), and the host the
+text check compares is `httpx.URL.raw_host`, the punycode form, against `urlsplit`'s:
+`httpx.URL.host` is unicode, and comparing it refused every punycode name, the form the add form
+tells an admin to type. `added._where` resolves the same ASCII form. The lookup at write time is
+bounded by `fetch.TIMEOUT_SECONDS`, and a name no lookup can encode, or one that never answers, is
+refused as `unresolvable` rather than answering 500.
+
+### The shipped door holds by structure for Z39.50 and by a census for HTTP
+
+`fetch.admit` returns the only handle to a catalogue client or a Z39.50 address:
+`catalogue_client` and `client_for` are deleted, and `z3950.association` takes an `Admitted` as
+a required keyword, so for Z39.50 no address exists without one. That replaced a text guard over
+every transport call, which review had found blind to some annotation spellings and to nested
+definitions. **For HTTP it is not structural**: `fetch.pinned_client` stays public for
+`covers.py`, and `fetch.get` takes any client. **Which door a caller names is held by a census**,
+`TestThisIsTheOnlyDoorOutwards.test_every_site_naming_the_shipped_door_is_one_somebody_reviewed`,
+which counts the sites naming `Door.SHIPPED` per module, so a new one fails until somebody has
+read it. It does not catch a typed address passed to an existing shipped helper, such as
+`authority._lobid`, `google_books._get` or `fetch.get_once` with a variable door, where it
+reaches a client with no address policy.
+
+That gap was accepted at rank 2 in review. The structural close, an allowlist of shipped hosts on
+`Admitted(Door.SHIPPED)` or a `Target.admitted()` that leaves no door to name, wants a design
+round of its own.
+
+### A typed Z39.50 catalogue waits on a measured probe
+
+Owner, Q217: typed Z39.50 ships only once a probe in a pod measures that YAZ connects to the
+literal it is handed, for IPv4 and IPv6, without resolving again. Until then
+`z3950.TYPED_LITERALS_MEASURED` is False and `added` refuses a Z39.50 row as `z3950_unmeasured`.
+The add form offers SRU alone, so no admin draws a form the server refuses; turning the constant
+on returns the Z39.50 entry to `AddCatalogueForm`'s `PROTOCOLS`, whose fields stayed.
+
+### A restore switches typed rows off inside its own transaction
+
+`backup._arrive_disabled`, called by `backup.restore` before its one commit (the token epoch's
+`set_value`), switches every typed row off and adds one `RESTORED` event naming at most 100 keys
+and counting the rest in `and_more`. The restore, the switch, the settle of an older archive's
+accounts and the history commit or roll back together: a failure before the commit leaves the
+library it replaced, one after it leaves every restored typed row off. The rows are read with
+`populate_existing`, because the restore replaced them through Core and a row the session already
+held would otherwise be switched off in memory alone. `roster_log.record` takes an `Actor`, id and
+name, so the restore names its admin without building a `User`, which the account door census
+counts; the router reads the actor before the accounts table is replaced and passes it in.
+
+### The typed form's bounds are the schema's, and it draws nothing it cannot open
+
+A typed catalogue's timeout takes Q226's floor, `schemas.settings.TIMEOUT_FLOOR_SECONDS`, for the
+fork's reason. `record_schema` carries the table's character pattern, so a value outside it is a
+422 rather than an `IntegrityError` and a 500. The form copies seven bounds from
+`AddedCatalogueIn` to decide whether a draft can be sent, and a test reads each from the committed
+`openapi.json`, so a copy cannot drift. Every 400 and 422 is worded from the catalogue, by the
+code `added.Refusal` names, never in the server's English. **The section draws nothing while its
+list loads or answers 404**, so a deployment without `ALLOW_TYPED_CATALOGUES`, or outside library
+mode, shows no door it cannot open.
+
+### A typed catalogue's record names it, by key, and shows its label
+
+Owner, Q219: a record from a typed catalogue carries which one it came from in
+`instances.record_typed_catalogue`, beside the provenance pair. **A key of `catalogue_targets`,
+not the label**: the label can be edited, and the key follows the row. Removing the catalogue
+nulls the key (`ON DELETE SET NULL`) and keeps the record, which then reads as from a typed
+catalogue since removed. A member sees the label (`BookOut.record_catalogue_label`) and never
+the address; the public page, OAI, SRU and MARC carry the origin alone. A create keeps the key
+only beside the typed origin and only while the row exists (`added.named`), and a restore
+applies the same rule to an archive (`backup._forget_a_typed_catalogue_the_archive_lacks`).
+**No backfill**: a record filed from a typed catalogue before revision e8c4b19a2f6d named no
+origin, so nothing says which one it was.
+
+### A login sealed before the origin binding is no longer opened
+
+**Owner's decision, Q220: stop opening `v1` envelopes; a catalogue login stored before
+2026-09-07 and not opened since must be typed again.** The `v1` scheme sealed a login over its
+source alone. Opening one was safe only where nobody could choose the address beside it, which
+held while every roster address was a module constant. Tickets 130 and 131 make a catalogue row
+forkable and addable, so that premise ends with them; the alternative was keeping `v1` openable
+and adding each new reader of the table to the tripwire walk, which the owner declined.
+
+**Recognised, not opened.** `credentials.KNOWN_VERSIONS` keeps `v1`, so `backup._parse_row` and
+`ck_catalogue_credentials_envelope` still admit an archive taken before the binding;
+`credentials._OPENABLE_VERSIONS` holds `v2` alone, so `unseal` raises `UnboundCredential` and the
+screen asks for the login again rather than calling the row damaged. A login opened once between
+2026-09-07 and this change was re-sealed to `v2` then and is unaffected.
+
+**Deleted, not moved:** the predicate that opened a `v1` envelope at its roster address, the
+check that a source was a roster one, the re-seal on the read path, and the three `ast` walks that
+watched the roster table. `targets.SEEDED` stays a `MappingProxyType` and `targets.py` still
+imports nothing that reaches the database, now for `shipped`: a shipped login goes only to the
+address the roster publishes. This supersedes the passages of *An envelope is bound to the origin
+it may be sent to* that describe that predicate, the read path re-seal and the walks.

@@ -57,6 +57,14 @@ const NOT_A_PREFERENCE = [
   // maintained apart, and a key on one and not the other is a name a preference
   // could claim with the collision refused nowhere.
   "endpaper.edge-reload",
+  // The same for a screen whose code would not load, in `app/chunkLoads.ts`.
+  "endpaper.chunk-reload",
+  // A stocktake's scans waiting to be sent: work in flight, not a choice.
+  "endpaper.stocktake-unsent",
+  // A Lectern's token, the mutator's like the session's: a credential, not a choice.
+  "endpaper.lectern-token",
+  // A patron's token, the mutator's too: a credential, not a choice.
+  "endpaper.patron-token",
 ];
 
 /** Every key declared so far, so a second claim on one is refused. */

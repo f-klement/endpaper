@@ -41,6 +41,7 @@ function member(overrides: Partial<DuplicateMember> = {}): DuplicateMember {
     isbn: "9780441013593",
     cover_url: null,
     may_merge_away: true,
+    on_loan: false,
     ...overrides,
   };
 }
@@ -192,6 +193,51 @@ describe("DuplicatesPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Nothing to merge",
     );
+  });
+
+  it("says in German why a copy on loan was not merged away", async () => {
+    const duplicates = group(["Dune", "Dune (paperback)"]);
+    api.on("/api/books/duplicates", { body: report([duplicates]) });
+    api.on("/api/books/merge", {
+      status: 409,
+      body: { detail: { message: "English", code: "copy_on_loan" } },
+    });
+    renderWithProviders(<DuplicatesPage />, { locale: Locale.de });
+
+    const [first] = await screen.findAllByRole("button", {
+      name: "Diesen behalten",
+    });
+    await userEvent.setup().click(first!);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^Ein Exemplar wurde verliehen/,
+    );
+  });
+
+  it("marks the copy that went out once a merge meets it", async () => {
+    const duplicates = group(["Dune", "Dune (paperback)"]);
+    api.on("/api/books/duplicates", { body: report([duplicates]) });
+    api.on("/api/books/merge", {
+      status: 409,
+      body: { detail: { message: "English", code: "copy_on_loan" } },
+    });
+    renderWithProviders(<DuplicatesPage />);
+    const [first] = await screen.findAllByRole("button", {
+      name: "Keep this one",
+    });
+    const [kept, lent] = duplicates.books;
+    api.on("/api/books/duplicates", {
+      body: report([
+        {
+          ...duplicates,
+          books: [kept!, { ...lent!, may_merge_away: false, on_loan: true }],
+        },
+      ]),
+    });
+
+    await userEvent.setup().click(first!);
+
+    expect(await screen.findByText(/^Out on loan\./)).toBeInTheDocument();
   });
 
   it("names the format, which is the case the feature exists for", async () => {
@@ -394,6 +440,21 @@ describe("DuplicatesPage", () => {
     expect(
       await screen.findByText(/^Nicht selbst hinzugefügt\./),
     ).toBeInTheDocument();
+  });
+
+  it("says an entry out on loan stays out of the merge until it is back", async () => {
+    api.on("/api/books/duplicates", {
+      body: report([
+        {
+          key: "dune|frank herbert",
+          size: 2,
+          books: [member(), member({ may_merge_away: false, on_loan: true })],
+        },
+      ]),
+    });
+    renderWithProviders(<DuplicatesPage />);
+
+    expect(await screen.findByText(/^Out on loan\./)).toBeInTheDocument();
   });
 
   it("says nothing about an entry the member may fold away", async () => {

@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react";
 
+import type { MarcPreviewRow } from "../../../../api/generated/model";
 import { errorText } from "../../../../components/ErrorState";
 import { useTranslation, type MessageKey } from "../../../../i18n";
 import {
@@ -178,6 +179,32 @@ export function ImportError({ error }: { error: unknown }) {
   );
 }
 
+/**
+ * The records a MARC preview read, one line each, so a bad field is visible
+ * before the write: the file's and the harvest's preview both. Nothing when
+ * there are none.
+ */
+export function RecordRows({ rows }: { rows: MarcPreviewRow[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <ul className="text-xs text-paper-600 mt-1 space-y-0.5 dark:text-paper-400">
+      {rows.map((row, index) => (
+        <li key={`${row.title}-${index}`}>{describeRow(row)}</li>
+      ))}
+    </ul>
+  );
+}
+
+/** What a record was read as: its title, author and headings. */
+function describeRow(row: MarcPreviewRow): string {
+  const classifications = row.classifications ?? [];
+  return (
+    row.title +
+    (row.author ? ` · ${row.author}` : "") +
+    (classifications.length > 0 ? ` · ${classifications.join(", ")}` : "")
+  );
+}
+
 /** The box a finished import reports in. */
 export function ResultPanel({ children }: { children: ReactNode }) {
   return (
@@ -217,6 +244,27 @@ export function TitleList({
         ))}
       </ul>
     </div>
+  );
+}
+
+/**
+ * The rows an import matched to the member's private copy and did not write a
+ * description onto, because that description is shared with copies somebody
+ * else can see. Nothing when there were none.
+ *
+ * Said rather than counted silently: the member chose those values in the
+ * file, and without this line a description that stayed as it was reads as an
+ * import that failed.
+ */
+export function DescriptionsWithheld({ count }: { count: number | undefined }) {
+  const { t } = useTranslation();
+  if (!count || count <= 0) return null;
+  return (
+    <p className="text-xs text-paper-600 dark:text-paper-400">
+      {count === 1
+        ? t("import.descriptionsWithheldOne")
+        : t("import.descriptionsWithheld", { count })}
+    </p>
   );
 }
 

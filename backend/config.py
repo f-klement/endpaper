@@ -7,6 +7,7 @@ is DATA_DIR, which is resolved once at import because the directory has to
 exist before the app starts serving from it.
 """
 
+import logging
 import os
 import ssl
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Final
 
 from ldap3 import Server
 
-from enums import AppEnv, AuthMode, SettingKey
+from enums import AppEnv, AuthMode, ImageExtension, LogFormat, SettingKey
 
 # Where the SQLite database and uploaded images live. In the container this is
 # the bind-mounted volume at /app/data; locally it defaults to ./data so the
@@ -23,14 +24,19 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data" if Path("/app").is_dir() else 
 
 COVERS_DIR = DATA_DIR / "covers"
 
-# Image formats accepted for book covers and the login background. SVG is
-# deliberately absent: these files are served back from the app's own origin,
-# and an SVG can carry script, which would make it a stored-XSS vector.
-ALLOWED_IMAGE_EXTENSIONS = frozenset({"jpg", "jpeg", "png", "webp"})
+# Image formats accepted for book covers and the login background; why SVG
+# is absent is on `ImageExtension`. Plain strings rather than members, so a
+# caller formatting one gets its value whatever it reaches for.
+ALLOWED_IMAGE_EXTENSIONS = frozenset(extension.value for extension in ImageExtension)
 
 # Uploads are read fully into memory before being written, so this cap is also
 # what stops a large request exhausting the container's memory.
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+# A welcome screen image's token: 16 lowercase hex digits, random, and the name
+# of its file. Here because the file's name (`cover_store`) and the request
+# that names it (`schemas.welcome`) are two layers that must agree.
+WELCOME_NAME_PATTERN = r"^[0-9a-f]{16}$"
 
 # The placeholder shipped in .env.example and docker-compose.yml. Booting with
 # it in production means every session token is forgeable by anyone who has
@@ -52,6 +58,22 @@ def app_env() -> AppEnv:
     """Deployment posture. Anything that is not exactly "dev" is treated as
     production, so a typo fails safe rather than silently relaxing the checks."""
     return AppEnv.DEV if os.getenv("APP_ENV", "").strip().lower() == "dev" else AppEnv.PROD
+
+
+def log_format() -> LogFormat:
+    """How the log is rendered. Empty means JSON, or text under `APP_ENV=dev`, so the
+    image logs JSON with nothing set and a checkout reads text. Any other value means
+    JSON: a typo falls toward the rendering a collector can parse."""
+    raw = os.getenv("LOG_FORMAT", "").strip().lower()
+    if raw == "":
+        return LogFormat.TEXT if app_env() is AppEnv.DEV else LogFormat.JSON
+    return LogFormat.TEXT if raw == LogFormat.TEXT else LogFormat.JSON
+
+
+def log_level() -> int:
+    """The lowest level logged, by its standard name. An unknown name means INFO."""
+    level = logging.getLevelNamesMapping().get(os.getenv("LOG_LEVEL", "INFO").strip().upper())
+    return logging.INFO if level is None else level
 
 
 def database_url() -> str:
@@ -113,6 +135,12 @@ def overdue_ticker_enabled() -> bool:
     assumes exactly one, and the Dockerfile's single uvicorn is what makes that
     true. See `notifications.ticker`.
 
+    **It carries the loan history prune and the patron access purge too**, so
+    `false` also stops returned loans, spent patron codes, ended patron
+    sessions and quiet failure counts being deleted on a schedule: a deployment
+    that turns it off calls `POST /api/loans/circulation/prune`, which runs
+    both, from the same cron, or keeps them all.
+
     The test suite sets it false. A background task that wakes on a timer in a
     suite that manipulates the clock is a source of failures that depend on how
     long the run took.
@@ -130,6 +158,19 @@ def readwise_ticker_enabled() -> bool:
     `readwise.ticker`.
     """
     return os.getenv("ENABLE_READWISE_TICKER", "true").strip().lower() != "false"
+
+
+def typed_catalogues_allowed() -> bool:
+    """Whether an admin may add a catalogue this build does not ship (`ALLOW_TYPED_CATALOGUES`).
+
+    **Off by default everywhere**, because a typed catalogue is the one source whose
+    address is not in the build: it goes out through `fetch.Door.TYPED`, which bounds it
+    by address class and port, and what a public host does with the request is outside
+    any bound this process holds (`docs/security.md`). Off, the typed routes answer 404
+    and `added.with_added` adds nothing, while the rows stay in the table, so turning it
+    on again restores them. Only `true` turns it on.
+    """
+    return os.getenv("ALLOW_TYPED_CATALOGUES", "false").strip().lower() == "true"
 
 
 def serve_frontend() -> bool:
@@ -395,6 +436,39 @@ def _validate_ldap_transport() -> None:
             "In a container the CA has to be mounted in, and the path is the one "
             "inside the container rather than the one on the host."
         ) from None
+
+
+def lending_store_dir() -> Path | None:
+    """The folder library mode lends files from, or None where none is mounted.
+
+    **The environment's and never a runtime setting**, because a path an admin
+    could type would let any admin session make this server read any file it
+    can open, the database and its secrets included. The operator mounts the
+    store, read only, and so decides at deployment what may ever leave it.
+    """
+    raw = os.getenv("LENDING_STORE_DIR", "").strip()
+    return Path(raw).resolve() if raw else None
+
+
+def sip2_port() -> str:
+    """The TCP port the SIP2 listener takes, as written; empty leaves it off.
+
+    Read with `sip2_cert_file` and `sip2_key_file` by `sip2_listener.configured`,
+    which refuses startup on one without the others. Environment and never a
+    runtime setting, for `lending_store_dir`'s reason: the certificate and key
+    are paths this server would open.
+    """
+    return os.getenv("SIP2_PORT", "").strip()
+
+
+def sip2_cert_file() -> str:
+    """The SIP2 listener's certificate chain, PEM, as a path inside the container."""
+    return os.getenv("SIP2_CERT_FILE", "").strip()
+
+
+def sip2_key_file() -> str:
+    """The SIP2 listener's private key, PEM, as a path inside the container."""
+    return os.getenv("SIP2_KEY_FILE", "").strip()
 
 
 def ensure_data_dirs() -> None:

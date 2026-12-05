@@ -58,6 +58,10 @@ describe("retry policy", () => {
     expect(retry(0, new ApiError("boom", status))).toBe(true);
   });
 
+  it("retries a 429, which a rolling window may let through a second later", () => {
+    expect(retry(0, new ApiError("slow", 429))).toBe(true);
+  });
+
   it("retries a network failure that is not an ApiError", () => {
     expect(retry(0, new TypeError("Failed to fetch"))).toBe(true);
   });

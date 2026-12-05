@@ -11,23 +11,27 @@ import copy
 import dataclasses
 import functools
 import importlib
+import importlib.util
 import inspect
 import json
 import re
 import sys
 import tomllib
+import types
 import unicodedata
 import warnings
 from collections import Counter
-from collections.abc import Container, Iterable, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Final, get_args
+from typing import Annotated, Any, Final, TypeGuard, get_args
 
 import httpx
 import pydantic
 import pytest
 import respx
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from pydantic import AliasChoices, AliasPath, BaseModel
 from sqlalchemy import BigInteger, CheckConstraint
 
@@ -53,6 +57,7 @@ from tests.corpus import (
 )
 from tests.helpers import silence_catalogues
 from tests.ignorefile import ignore_patterns, is_ignored
+from tests.test_no_custody import body_fields
 
 TREE_GUARDS = {
     "TestAOneTimeCodeIsServedOnlyWhereItIsNamed": ("application_modules",),
@@ -60,13 +65,17 @@ TREE_GUARDS = {
     "TestAnAlphanumericPredicateIsAlwaysNarrowedToAscii": ("application_modules",),
     "TestEveryByteDoorIsRegistered": ("shipped_modules",),
     "TestEveryDirectoryDoorWritesThroughOneFunnel": ("application_modules",),
+    "TestEveryDoorThatBringsACopyBackCaptures": ("application_sources",),
     "TestEveryEnumColumnIsConstrainedOrExemptWithAReason": ("every_python_file",),
     "TestEveryIntParameterFromTheOutsideIsBounded": ("application_modules",),
     "TestTheMarkdownWalkReadsWhatTheRepositoryVersions": ("markdown_files",),
     "TestEveryNumericQueryParamIsBoundedBothWays": ("application_modules",),
-    "TestEveryPythonFileCompilesWithoutAWarning": ("every_python_file",),
+    "TestEveryOutgoingWordComesFromTheCatalogue": ("application_sources",),
     "TestEveryRequestBodyRowIdIsBounded": ("application_modules",),
+    "TestEveryPythonFileCompilesWithoutAWarning": ("every_python_file",),
+    "TestEveryReturnAndRenewalFreezes": ("application_sources",),
     "TestEveryTextCeilingComesFromTheColumn": ("application_modules",),
+    "TestLostMovesOnlyThroughItsVerbs": ("application_sources",),
     "TestNoDatabaseFoldIsComparedAgainstAPythonFold": ("application_modules",),
     "TestNoDocstringCarriesTheCharacterItDescribes": (
         "application_modules",
@@ -77,7 +86,7 @@ TREE_GUARDS = {
     "TestNoModuleStartsAProcessTheLinterCannotSee": ("shipped_modules",),
     "TestNothingStripsAnAssertOutOfTheImage": ("shipped_modules",),
     "TestOneDoorParsesAResponseBody": ("application_modules",),
-    "TestOneInstanceIssuesALoan": ("application_sources",),
+    "TestOneDeploymentIssuesALoan": ("application_sources",),
     "TestOneReaderPerAmbiguousSubfield": ("application_modules",),
     "TestOnlyOneHelperTurnsForeignKeysOff": ("suite_modules",),
     "TestOnlyTheCatalogueBuildsAnUnfoldedRecord": (
@@ -228,6 +237,16 @@ def _mentions_int(annotation: ast.AST | None) -> bool:
     if annotation is None:
         return False
     return any(isinstance(child, ast.Name) and child.id == "int" for child in ast.walk(annotation))
+
+
+def _is_model(annotation: object) -> TypeGuard[type[BaseModel]]:
+    """A pydantic model class. `list[Row]` is not one, though `isinstance` of a
+    parametrised builtin against `type` has answered both ways across versions."""
+    return (
+        isinstance(annotation, type)
+        and not isinstance(annotation, types.GenericAlias)
+        and issubclass(annotation, BaseModel)
+    )
 
 
 def _preceding_comment_block(lines: list[str], lineno: int) -> str:
@@ -1003,216 +1022,118 @@ class TestEveryRequestBodyRowIdIsBounded:
     Only int-shaped fields are the question. A `str` bound by `max_length` is a
     different rule, and a `float` cannot overflow the driver.
 
-    Measured on the tree as it stands: **148** models under `schemas/`, **52** of
-    them reachable from a request.
-
-    **What those two numbers count, because a bare number is what rots.** The
-    first is `_schema_models`: every class under `schemas/` that reaches
-    `BaseModel` through any chain of bases, resolved to a fixed point, so a
-    subclass of a model counts and a plain helper class does not. The second is
-    `_body_models`: those of the first that a route handler annotates a
-    parameter with, plus every model reachable from an in-scope model's own
-    field annotations. Neither counts a response model that no handler accepts.
-
-    **To recount them**, change nothing and run
-    `test_the_stated_model_counts_are_the_measured_ones`: it recomputes both and
-    the failure message prints the measured pair. Adding a request body model
-    moves both numbers; adding a response only model moves the first.
-
-    They are read back out of this paragraph by that test, because the previous
-    pair (54 and 22) was stale by the time anybody noticed: it had drifted
-    silently through at least two features before a reviewer recomputed it. It
-    then drifted again during the author authority feature, three times: 69 and
-    28 to 73 and 29 when four models arrived, to 74 when a fifth did, and to 75
-    on 2026-08-28 when `ConfirmedIdentifierOut` did. It drifted a fourth time on the
-    same day, to **77**, when the overdue reminder work added `SenderHealth` and
-    `MyOverdueOut`. It drifted a fifth time, to **81** and **30**, when
-    `users.email` added `MemberEmailOut` and `EmailUpdate` and the public
-    catalogue added two more, and twice more inside the same evening as two
-    other seats landed a model each: to 82, then to **83**. **Three trios in
-    one wave is the condition this paragraph cannot survive on its own**, so
-    the last word before a commit belongs to the command below rather than to
-    this history. It drifted an eighth time on 2026-08-30, to **86**, when the
-    classification facets added `HeadingFacetOut`, `DivisionFacetOut` and
-    `ClassificationFacets`. **The second number has now
-    stood still through six of those eight**, because every model that
-    did not move it is served on a response and accepted by no handler, which
-    is exactly the distinction the two counts exist to keep visible. Every drift
-    was caught by this test rather than by a reader, and a history that stops one
-    drift short is the defect this paragraph exists to prevent. A number in prose that
-    nothing checks is a number that is eventually wrong, and this file exists
-    precisely to stop a defect being found a third time by a person.
-
-    It drifted a ninth time on 2026-08-30, to **90**, when MARC import added
-    `MarcPreviewOut` and `MarcPreviewRow`. **The second number stood still for
-    the seventh of the nine**: both are served on the preview response and no
-    handler accepts either as a body, so neither can carry a row id in from
-    outside. That is the distinction the two counts exist to keep visible, said
-    once more because it is the reason a drift in the first number is not
-    automatically a hole in the rule.
-
-    **And the history stopped one drift short anyway, which is the thing it
-    warns about happening to itself.** The eighth entry above ends at 86 with
-    the three classification facet models; the tree measured **88** at
-    `2c00658`, before this trio wrote a line. Two models landed without an
-    entry. That is not reconstructed here, because guessing which ones would put
-    a made up fact in a paragraph whose whole purpose is that its facts are
-    recomputed: what the entry above should have said is whatever the command
-    below reported at the time. **The last word before a commit belongs to that
-    command**, and this is the second wave in which the prose lost to it.
-
-    Both numbers moved together when `BookIdentifierIn` and `BookIdentifierOut`
-    arrived, which is the case the pair exists to make visible: one of the two
-    is accepted on `POST /api/books` and the other is served, so a drift of one
-    and not the other would have been the tell that something was misclassified.
-    The figures above are whatever the command below reports; this entry names
-    the models and deliberately not a count.
+    Every test here passes on a branch's base wherever the rule held there:
+    the rule's own test reads the whole app, and the others test the guard
+    against probe apps, not a route of the tree.
     """
 
-    def _model_bases(self, node: ast.ClassDef) -> set[str]:
-        return {base.id for base in node.bases if isinstance(base, ast.Name)}
+    @staticmethod
+    def _body_models(routes: Iterable[APIRoute]) -> set[type[BaseModel]]:
+        """The models a route accepts, read off the app rather than its source.
 
-    def _schema_models(self, sources: dict[Path, str]) -> dict[str, ast.ClassDef]:
-        """Every pydantic model under `schemas/`, by name.
-
-        **A subclass of a model is a model**, resolved to a fixed point, and
-        that is not hypothetical tidiness: `CollectionUpdate(CollectionCreate)`
-        is the body of `PATCH /api/collections/{id}` and has `BaseModel` nowhere
-        in its bases, so a literal test for that name leaves it out of the rule
-        entirely. It carries one string today, which is the only reason nothing
-        escaped through it.
-
-        Same shape as the alias chain above and the same fix. It terminates for
-        the same reason: the set only grows.
-        """
-        candidates: dict[str, ast.ClassDef] = {}
-        for path, text in sources.items():
-            if "schemas" not in path.parts:
-                continue
-            for node in ast.walk(ast.parse(text)):
-                if isinstance(node, ast.ClassDef):
-                    candidates[node.name] = node
-
-        models: dict[str, ast.ClassDef] = {}
-        changed = True
-        while changed:
-            changed = False
-            for name, node in candidates.items():
-                if name in models:
-                    continue
-                bases = self._model_bases(node)
-                if "BaseModel" in bases or bases & models.keys():
-                    models[name] = node
-                    changed = True
-        return models
-
-    def _body_models(self, sources: dict[Path, str], models: dict[str, ast.ClassDef]) -> set[str]:
-        """Models a route handler takes as a parameter, transitively.
+        **From each route's body fields at runtime** (`body_fields`, which
+        descends the dependency tree), so a model is reached however a handler
+        spells it. An alias, an alias of one, `import ... as`, a dotted name, a
+        chained assignment and a string annotation are one class once FastAPI
+        has resolved them; a walk over the source matched names, and every
+        spelling it had no arm for was a body it never read.
 
         Transitive through **fields**, because a body model may hold another one
         and a field on the inner model is as reachable from a request as a field
         on the outer; and through **bases**, because a subclass body inherits
         every field its parent declares and those arrive in the same JSON.
-        Nothing in the tree nests one today; the worklist is three lines and the
-        alternative is a rule that silently stops applying the first time
-        somebody does.
         """
-        reached: set[str] = set()
-        pending: list[str] = []
-
-        for _path, text in sources.items():
-            for node in ast.walk(ast.parse(text)):
-                if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                    continue
-                if not _is_route_handler(node):
-                    continue
-                for argument in node.args.args + node.args.kwonlyargs:
-                    for child in ast.walk(argument.annotation) if argument.annotation else ():
-                        if isinstance(child, ast.Name) and child.id in models:
-                            pending.append(child.id)
-
+        reached: set[type[BaseModel]] = set()
+        pending: list[Any] = [field.field_info.annotation for route in routes for field in body_fields(route)]
         while pending:
-            name = pending.pop()
-            if name in reached:
-                continue
-            reached.add(name)
-            pending.extend(self._model_bases(models[name]) & models.keys())
-            for statement in models[name].body:
-                if not isinstance(statement, ast.AnnAssign) or statement.annotation is None:
+            for model in _types_inside(pending.pop(), _is_model):
+                if model in reached:
                     continue
-                for child in ast.walk(statement.annotation):
-                    if isinstance(child, ast.Name) and child.id in models:
-                        pending.append(child.id)
+                reached.add(model)
+                pending.extend(base for base in model.__mro__[1:] if base is not BaseModel)
+                pending.extend(field.annotation for field in model.model_fields.values())
         return reached
 
-    def _offenders(self, sources: dict[Path, str]) -> list[str]:
-        """The rule itself, over source text rather than over the tree.
+    @staticmethod
+    def _class_statement(model: type[BaseModel], tree: ast.Module) -> ast.ClassDef | None:
+        """The statement declaring `model` in its module, by its qualified name."""
+        body: list[ast.stmt] = tree.body
+        found: ast.ClassDef | None = None
+        for name in model.__qualname__.split("."):
+            found = next(
+                (node for node in body if isinstance(node, ast.ClassDef) and node.name == name), None
+            )
+            if found is None:
+                return None
+            body = found.body
+        return found
+
+    @staticmethod
+    def _unbounded(node: ast.ClassDef, lines: list[str]) -> list[ast.AnnAssign]:
+        """The int fields a class statement declares with no bound and no opt out."""
+        found: list[ast.AnnAssign] = []
+        for statement in node.body:
+            if not isinstance(statement, ast.AnnAssign) or not _mentions_int(statement.annotation):
+                continue
+            annotation, assigned = statement.annotation, statement.value
+            named = {child.id for child in ast.walk(annotation) if isinstance(child, ast.Name)}
+            if "RowIdField" in named:
+                continue
+            if any(_is_bounding_call(child) for child in ast.walk(annotation)) or (
+                assigned is not None and _is_bounding_call(assigned)
+            ):
+                continue
+            if "unbounded ok:" not in _preceding_comment_block(lines, statement.lineno):
+                found.append(statement)
+        return found
+
+    def _offenders(self, in_scope: Iterable[type[BaseModel]], root: Path = BACKEND) -> list[str]:
+        """The rule itself, over the models a set of routes accepts.
 
         Separated for the reason the parameter rule was: the guards below have
         to drive **this**, not its collectors. Asserting that a collector holds
         a name is how the first hole survived a test that passed.
-        """
-        models = self._schema_models(sources)
-        in_scope = self._body_models(sources, models)
-        offenders: list[str] = []
 
-        for path, text in sources.items():
-            if "schemas" not in path.parts:
+        Which models is the app's answer; whether a field is bounded is still
+        read off its source, since `# unbounded ok:` is a comment and a
+        comment exists nowhere else. A model declared outside `root` is
+        FastAPI's own (the body it builds for a handler taking two) and holds
+        only fields of models reached anyway. One the source cannot place is
+        reported rather than passed, since a rule that skips what it cannot
+        read is a rule with a door in it.
+        """
+        offenders: list[str] = []
+        for model in in_scope:
+            path = Path(inspect.getsourcefile(model) or "")
+            if not path.is_relative_to(root):
                 continue
-            lines = text.splitlines()
-            for node in ast.walk(ast.parse(text)):
-                if not isinstance(node, ast.ClassDef) or node.name not in in_scope:
-                    continue
-                for statement in node.body:
-                    if not isinstance(statement, ast.AnnAssign):
-                        continue
-                    annotation = statement.annotation
-                    if not _mentions_int(annotation):
-                        continue
-                    named = {child.id for child in ast.walk(annotation) if isinstance(child, ast.Name)}
-                    if "RowIdField" in named:
-                        continue
-                    assigned = statement.value
-                    if any(_is_bounding_call(child) for child in ast.walk(annotation)) or (
-                        assigned is not None and _is_bounding_call(assigned)
-                    ):
-                        continue
-                    if "unbounded ok:" in _preceding_comment_block(lines, statement.lineno):
-                        continue
-                    field = statement.target
-                    label = field.id if isinstance(field, ast.Name) else "?"
-                    offenders.append(f"{path.relative_to(BACKEND)}:{statement.lineno} ({node.name}.{label})")
+            text = path.read_text()
+            node = self._class_statement(model, ast.parse(text))
+            where = path.relative_to(root)
+            if node is None:
+                offenders.append(f"{where} ({model.__qualname__}: no class statement found)")
+                continue
+            for statement in self._unbounded(node, text.splitlines()):
+                label = statement.target.id if isinstance(statement.target, ast.Name) else "?"
+                offenders.append(f"{where}:{statement.lineno} ({node.name}.{label})")
         return sorted(offenders)
 
-    def test_the_stated_model_counts_are_the_measured_ones(self) -> None:
-        """The docstring's two numbers, recomputed.
+    @staticmethod
+    def _application_bodies() -> set[type[BaseModel]]:
+        """The models the app's routes accept, those declared in an application module.
 
-        The same habit as `test_serialisation.py`'s
-        `test_the_number_in_the_docstring_is_the_number_it_costs`, which reads
-        its count back out of the docstring rather than trusting it.
-        Growing either number is fine; growing it without updating the sentence
-        a reader believes is not.
+        **Through `application_modules()`**, so `TREE_GUARDS` declares this rule and
+        `--tree-guards` runs it on a branch changing an application module. Without
+        the walk, a branch adding an unbounded row id to a body is found only by the
+        merged gate.
         """
-        sources = {path: path.read_text() for path in application_modules()}
-        models = self._schema_models(sources)
-        in_scope = self._body_models(sources, models)
-
-        stated = re.search(
-            r"\*\*(\d+)\*\* models under `schemas/`, \*\*(\d+)\*\* of\s+them reachable",
-            self.__doc__ or "",
-        )
-        assert stated is not None, "the class docstring no longer states both counts"
-        assert (int(stated.group(1)), int(stated.group(2))) == (
-            len(models),
-            len(in_scope),
-        ), (
-            f"the docstring says {stated.group(1)} models and "
-            f"{stated.group(2)} reachable; the tree has "
-            f"{len(models)} and {len(in_scope)}"
-        )
+        main = importlib.import_module("main")
+        reached = TestEveryRequestBodyRowIdIsBounded._body_models(main.iter_api_routes(main.app.routes))
+        modules = {path.resolve() for path in application_modules()}
+        return {model for model in reached if Path(inspect.getsourcefile(model) or "").resolve() in modules}
 
     def test_every_int_a_request_body_carries_is_bounded(self) -> None:
-        offenders = self._offenders({path: path.read_text() for path in application_modules()})
+        offenders = self._offenders(self._application_bodies())
 
         assert not offenders, (
             "These request-body ints are unbounded, so a value past SQLite's INTEGER "
@@ -1222,69 +1143,108 @@ class TestEveryRequestBodyRowIdIsBounded:
             "le otherwise, or add an `# unbounded ok:` comment saying why not."
         )
 
-    #: A router module and a schemas module, because a model is declared in one
-    #: and accepted in the other, which is what the two fixed points are for.
-    ROUTER = BACKEND / "probe_router.py"
-    SCHEMAS = BACKEND / "schemas" / "probe_schemas.py"
+    @pytest.fixture
+    def probe(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., list[str]]:
+        """The rule over an app with one route, `POST /thing`, taking `body`.
 
-    def _probe(self, models: str, body: str = "Body") -> list[str]:
-        return self._offenders(
-            {
-                self.SCHEMAS: models + "\n",
-                self.ROUTER: (f"@router.post('/thing')\ndef probe(payload: {body}) -> None: ...\n"),
-            }
-        )
+        `models` is written as `schemas/probe_schemas.py` under a directory of
+        its own and imported from there, so a reported line is a line of it.
+        The names a schema module imports are handed to the module rather than
+        written into it, which would move every line a probe asserts. The
+        handler is declared in the same module, so `body` is any expression
+        over its names: a bare model, an alias, a string.
+        """
 
-    def test_the_guard_would_notice_an_unbounded_body_int(self) -> None:
+        def run(models: str, body: str = "Body") -> list[str]:
+            path = tmp_path / "schemas" / "probe_schemas.py"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(models + "\n")
+            spec = importlib.util.spec_from_file_location("probe_schemas", path)
+            assert spec is not None
+            assert spec.loader is not None
+            module = importlib.util.module_from_spec(spec)
+            module.__dict__.update(Annotated=Annotated, BaseModel=BaseModel, Field=pydantic.Field)
+            # `inspect.getsourcefile` finds a class's file through its module's entry here.
+            monkeypatch.setitem(sys.modules, "probe_schemas", module)
+            spec.loader.exec_module(module)
+            exec(f"def probe(payload: {body}) -> None: ...", module.__dict__)
+            probe_app = FastAPI()
+            probe_app.post("/thing")(module.probe)
+            routes = importlib.import_module("main").iter_api_routes(probe_app.routes)
+            return self._offenders(self._body_models(routes), tmp_path)
+
+        return run
+
+    def test_the_guard_would_notice_an_unbounded_body_int(self, probe: Callable[..., list[str]]) -> None:
         """A guard that cannot fail is not a guard. This is the shape three
         endpoints had when they answered 500 to `2**63`."""
-        assert self._probe("class Body(BaseModel):\n    book_id: int") == [
+        assert probe("class Body(BaseModel):\n    book_id: int") == [
             "schemas/probe_schemas.py:2 (Body.book_id)"
         ]
 
-    def test_the_guard_would_notice_one_inherited_from_a_model_subclass(self) -> None:
-        """The case the fixed point exists for. `Body(Parent)` names no
-        `BaseModel`, so a literal test for that base leaves the body out of
-        scope altogether and every field it declares goes unchecked. This is
-        `CollectionUpdate(CollectionCreate)`, which is a real request body.
+    def test_the_guard_would_notice_one_inherited_from_a_model_subclass(
+        self, probe: Callable[..., list[str]]
+    ) -> None:
+        """`Body(Parent)` names no `BaseModel`, so a test for that base leaves
+        the body out of scope altogether and every field it declares goes
+        unchecked. This is `CollectionUpdate(CollectionCreate)`, which is a real
+        request body.
         """
-        assert self._probe("class Parent(BaseModel):\n    pass\n\nclass Body(Parent):\n    book_id: int") == [
+        assert probe("class Parent(BaseModel):\n    pass\n\nclass Body(Parent):\n    book_id: int") == [
             "schemas/probe_schemas.py:5 (Body.book_id)"
         ]
 
-    def test_the_guard_checks_the_fields_a_body_inherits(self) -> None:
+    def test_the_guard_checks_the_fields_a_body_inherits(self, probe: Callable[..., list[str]]) -> None:
         """The other direction of the same edge: a subclass body arrives
         carrying its parent's fields, so the parent is in scope too even though
         no handler names it."""
-        assert self._probe("class Parent(BaseModel):\n    book_id: int\n\nclass Body(Parent):\n    pass") == [
+        assert probe("class Parent(BaseModel):\n    book_id: int\n\nclass Body(Parent):\n    pass") == [
             "schemas/probe_schemas.py:2 (Parent.book_id)"
         ]
 
-    def test_the_guard_accepts_a_bounded_body_int(self) -> None:
-        """Or the rule above could be satisfied by reporting every field."""
-        assert self._probe("class Body(BaseModel):\n    book_id: int = Field(ge=1, le=9)") == []
+    #: A list of `Row` under another name, each spelling a handler may use:
+    #: `PUT /api/labels/stocks` takes `LabelStocksIn`, an `Annotated[list[...]]`
+    #: alias, and a walk matching names stopped at each of these.
+    ALIASED: Final[dict[str, tuple[str, str]]] = {
+        "an alias": ("Rows = Annotated[list[Row], Field(max_length=5)]", "Rows"),
+        "an alias of an alias": ("Rows = Annotated[list[Row], Field(max_length=5)]\nMore = Rows", "More"),
+        "a chained assignment": ("Rows = More = Annotated[list[Row], Field(max_length=5)]", "More"),
+        "a string annotation": ("Rows = Annotated[list[Row], Field(max_length=5)]", '"Rows"'),
+    }
 
-    def test_the_guard_leaves_a_response_model_alone(self) -> None:
+    @pytest.mark.parametrize(("alias", "body"), ALIASED.values(), ids=ALIASED.keys())
+    def test_the_guard_reads_a_body_named_through(
+        self, probe: Callable[..., list[str]], alias: str, body: str
+    ) -> None:
+        assert probe(f"class Row(BaseModel):\n    book_id: int\n\n{alias}", body=body) == [
+            "schemas/probe_schemas.py:2 (Row.book_id)"
+        ]
+
+    def test_the_guard_accepts_a_bounded_body_int(self, probe: Callable[..., list[str]]) -> None:
+        """Or the rule above could be satisfied by reporting every field."""
+        assert probe("class Body(BaseModel):\n    book_id: int = Field(ge=1, le=9)") == []
+
+    def test_the_guard_leaves_a_response_model_alone(self, probe: Callable[..., list[str]]) -> None:
         """No handler takes it as a parameter, so its ints come from the
         database rather than from a caller. Scoping this wrongly would bury the
         rule in `BookOut.id` and every count in the app."""
-        assert self._probe("class Body(BaseModel):\n    pass\n\nclass Out(BaseModel):\n    id: int") == []
+        assert probe("class Body(BaseModel):\n    pass\n\nclass Out(BaseModel):\n    id: int") == []
 
     def test_the_guard_sees_the_models_a_route_takes(self) -> None:
         """The scope is the load-bearing half: too narrow and the rule inspects
         nothing, which is a green test that checks the empty set."""
-        sources = {path: path.read_text() for path in application_modules()}
-        models = self._schema_models(sources)
-        in_scope = self._body_models(sources, models)
+        in_scope = {model.__name__ for model in self._application_bodies()}
 
         assert {
             "BulkRequest",
             "MergeRequest",
             "LoanCreate",
             "BookCreate",
-            # Subclass of `CollectionCreate`, and absent from this set until the
-            # base-class fixed point landed.
+            # Subclass of `CollectionCreate`: reached through the base.
             "CollectionUpdate",
+            # Named by a handler through an `Annotated[list[...]]` alias.
+            "LabelStockIn",
+            "PrinterProfileIn",
         } <= in_scope
         # And not the response models, which is what keeps the rule readable.
         assert "BookOut" not in in_scope
@@ -2695,7 +2655,9 @@ class TestProvenanceColumnsAreNeverRead:
         assert declared == [
             ("created_by_user_id", "AuthorAlias"),
             ("created_by_user_id", "AuthorIdentifier"),
+            ("created_by_user_id", "CardFeeRule"),
             ("created_by_user_id", "Collection"),
+            ("created_by_user_id", "FeeRule"),
         ]
 
         # **The half that decides every ALLOW, and nothing named a member of
@@ -3647,22 +3609,16 @@ class TestOnlyOneHelperTurnsForeignKeysOff:
 #: still data loss nobody can see, which is why the degrade logs rather than
 #: passing silently.
 #:
-#: **Meant to, and none of these three does**, which is stated here rather than
-#: left as a promise the list makes and the code does not keep. Measured
-#: 2026-09-06: a restored `classifications.scheme` of `udc`, which
-#: `test_backup.py` restores and asserts a 200 on, makes `PublicBookOut` raise,
-#: so it 500s the unauthenticated public catalogue. Nothing here degrades that.
+#: **Meant to, and neither of these two does**, which is stated here rather than
+#: left as a promise the list makes and the code does not keep.
 #:
-#: **So this list is the whole of what is still owed**, where until 2026-09-16 it
-#: was half of it: `books.format`, `books.condition` and `books.lending` were
-#: parked in a second list with no decision at all, and they are behind
-#: `DegradingEnum` now. What keeps these three honest is that the rule below
-#: reads for the type rather than for a name.
+#: **So this list is the whole of what is still owed.** `books.format`,
+#: `books.condition` and `books.lending` are behind `DegradingEnum`, and what
+#: keeps these two honest is that the rule below reads for the type rather than
+#: for a name. `classifications.scheme` left the list by becoming a foreign key
+#: into `classification_schemes`, so it is no longer enum typed.
 #:
-#: **What each of them needs before it can move is not the same thing**, and a
-#: single reason given for three entries is this file's own named tell:
-#:
-#: - All three columns are `nullable=False`, and the three above are nullable.
+#: - Both columns are `nullable=False`, and the three above are nullable.
 #:   `DegradingEnum` takes a `default`, so the move is available, but it is a
 #:   column declaration plus a default rather than a one line change, and the
 #:   rule below refuses a non-nullable column with no default for exactly this
@@ -3671,35 +3627,31 @@ class TestOnlyOneHelperTurnsForeignKeysOff:
 #: - `user_books.status` and `tags.category` have an obvious default each,
 #:   `UNREAD` and `CUSTOM`, and `models.py` already declares the first of them
 #:   on the column.
-#: - `classifications.scheme` has none, and that is a fact about the domain
-#:   rather than an omission: a scheme is what gives a number its reading, so
-#:   relabelling one is worse than dropping it. Degrading that column means
-#:   leaving the row out of the answer, which is a different shape from a
-#:   default and is not what `DegradingEnum` does.
 GROWING_ENUM_COLUMNS: dict[str, str] = {
     "user_books.status": (
         "ReadStatus has already grown once: WANT_TO_READ was added later and "
         "kept distinct from UNREAD because a Goodreads export carries the "
         "distinction."
     ),
-    "classifications.scheme": (
-        "ClassificationScheme grows whenever a catalogue source is added, which "
-        "is an open issue rather than a hypothetical."
-    ),
     "tags.category": ("TagCategory is the seeded vocabulary's shape, and the bilingual tag work touches it."),
 }
 
 
-def _enum_types(annotation: object) -> list[type[StrEnum]]:
-    """Every `StrEnum` anywhere inside an annotation, at any depth.
+def _types_inside(annotation: object, wanted: Callable[[object], bool]) -> list[Any]:
+    """Every type `wanted` accepts anywhere inside an annotation, at any depth.
 
     Recursive rather than one level, so `Mapped[X]`, `Mapped[X | None]` and
     anything a later column is written as are all one rule. Reading at a fixed
     depth is what let every nullable column through.
     """
-    if isinstance(annotation, type) and issubclass(annotation, StrEnum):
+    if wanted(annotation):
         return [annotation]
-    return [found for arg in get_args(annotation) for found in _enum_types(arg)]
+    return [found for arg in get_args(annotation) for found in _types_inside(arg, wanted)]
+
+
+def _enum_types(annotation: object) -> list[type[StrEnum]]:
+    """Every `StrEnum` anywhere inside an annotation, at any depth."""
+    return _types_inside(annotation, lambda found: isinstance(found, type) and issubclass(found, StrEnum))
 
 
 def _enum_columns() -> dict[str, str]:
@@ -4170,6 +4122,9 @@ class TestEveryEnumColumnIsConstrainedOrExemptWithAReason:
         caught by the review this exists to shorten rather than by this test.
         Closing that means comparing helper bodies for equivalence, which is a
         different and much larger instrument.
+
+        It reads this file, not application code, so it passes on a branch's
+        base whenever the helpers in this file keep one caller.
         """
         tree = ast.parse(Path(__file__).read_text())
         parents = {
@@ -4202,7 +4157,7 @@ class TestEveryEnumColumnIsConstrainedOrExemptWithAReason:
             f"An annotation walk belongs in one helper and {sorted(walks)} each "
             "call `get_args`. The one that was here first is the only one that "
             "recurses; a second walk added beside it read at a fixed depth and "
-            "let every nullable column through, which is the miss `_enum_types` "
+            "let every nullable column through, which is the miss `_types_inside` "
             "was written to fix. Call it instead of re-spelling it."
         )
         assert len(matchers) == 1, (
@@ -4252,12 +4207,10 @@ class TestEveryEnumColumnIsConstrainedOrExemptWithAReason:
         This is the only list left. The second one, which held columns with no
         decision at all, is closed: its three are behind `models.DegradingEnum`
         and the rule reads the type rather than a name. An entry here is a
-        column that can have neither half yet, and `ClassificationScheme` is why
-        that is not an empty category.
+        column that can have neither half yet.
         """
         assert set(GROWING_ENUM_COLUMNS) == {
             "user_books.status",
-            "classifications.scheme",
             "tags.category",
         }
 
@@ -4544,7 +4497,7 @@ class TestOnlyTheCatalogueBuildsAnUnfoldedRecord:
 
 
 class TestAnAddressIsServedOnlyWhereItIsNamed:
-    """A member's address reaches the three schemas that exist for it, and no other.
+    """An address reaches the schemas that exist for it, and no other.
 
     The rule is issue #80's, settled by the owner: an admin may read and write
     any address, a member may read and write their own, and **it is used and
@@ -4558,6 +4511,14 @@ class TestAnAddressIsServedOnlyWhereItIsNamed:
     see a book, with a 200 and nothing in any log. That is the shape the
     appearance columns were kept off `UserOut` to avoid, and it was kept off by
     a comment.
+
+    **A patron's address is the same rule's admin half**, not a widening: a
+    patron is a borrower with no account, and only an admin may read or write
+    the record (`routers/patrons.py`, gated on `router`). A member in library
+    mode reads the name, the card's last four and the expiry through `desk`,
+    and never an address. The patron
+    schemas are named below by name, so a model that nests one, such as a loan
+    naming its patron, is still a carrier and still fails here.
 
     Two passes, in the two places the field could arrive.
 
@@ -4634,6 +4595,11 @@ class TestAnAddressIsServedOnlyWhereItIsNamed:
         "MemberEmailOut": "the four routes in routers/users.py",
         "EmailUpdate": "the body those two writes take",
         "UserCreate": "the body the two routes that create an account take, #103",
+        "PatronOut": "a patron's record, served only by the admin only routers/patrons.py",
+        "PatronRegister": "the body a member registers a patron from at the desk (Q231), never read back",
+        "PatronCreate": "the body that router registers a patron from",
+        "PatronUpdate": "the body that router changes a patron with",
+        "PatronExportOut": "the admin's export of one patron, for a right of access request (Q133)",
     }
 
     #: The modules allowed to read `.email`, and why each must.
@@ -4670,6 +4636,36 @@ class TestAnAddressIsServedOnlyWhereItIsNamed:
     #: `ast` pass can see and is stated here rather than implied.
     ADDRESS_READERS_BY_RECEIVER = {
         "routers/auth.py": ({"payload"}, "registration sets one on the account it creates, #103"),
+        # The column, in the admin's search. Off `Patron` only: a `user.email`
+        # added to the same module is still reported.
+        "patrons.py": ({"Patron"}, "the admin's patron search matches a patron's own address"),
+        # A patron's own overdue notice goes to the address on their record
+        # (#24). Off the one local, `patron`: a `user.email` here is reported,
+        # because a member is chased in the app and never by mail.
+        "notifications.py": ({"patron"}, "a patron's own overdue notice is sent to their address"),
+        # A patron's invite, reset and changed password notice go to the address
+        # on their record (owner, Q28, Q29), off the one parameter, `patron`, as
+        # the overdue notice reads it; and the forgotten password form matches
+        # an address typed against the column, off `Patron`.
+        "patron_access.py": ({"patron", "Patron"}, "a patron's own codes and notices go to their address"),
+        # Whether the desk may offer an invite by mail: the record has an
+        # address. Read, never served beyond `PatronOut`, which already carries it.
+        "routers/patrons.py": (
+            {"patron", "record"},
+            "the desk offers a mailed invite only to a patron with an address",
+        ),
+        # The borrower's own verified address, handed to `mailer.checked_config`
+        # as the one recipient of their file loan mail (owner, Q150), as
+        # `accounts.py` sends a confirmation code. Off the one local, `member`,
+        # in `link_mail`: an address read off any other receiver is reported.
+        "digital_loans.py": ({"member"}, "a borrower's file loan mail goes to their own address"),
+        # The month end register counts patrons who have an address, off the
+        # column, `Patron`, inside an aggregate: the address is never selected,
+        # only whether it is present.
+        "snapshots.py": ({"Patron"}, "the month end register counts patrons with an address"),
+        # PAT9 counts the valid cards with an address the same way, inside an
+        # aggregate, never selecting it.
+        "analytics.py": ({"Patron"}, "the statistics count the valid cards with an address"),
     }
 
     #: The name an address goes by on the wire.
@@ -4930,7 +4926,7 @@ class TestEveryTargetResolvesToADoorAndAReader:
         """Not a restatement of the derivation: it names the roster's answer.
 
         A derivation compared against itself is vacuous, so this writes out what
-        the twenty rows actually say. A row whose capability changes has to change
+        the twenty one rows actually say. A row whose capability changes has to change
         this line too, which is the argument the old test made for writing
         `SEARCH_SOURCES` out rather than deriving it, kept in the one place where
         it still costs nothing.
@@ -4954,6 +4950,7 @@ class TestEveryTargetResolvesToADoorAndAReader:
             "sbn",
             "porbase",
             "oszk",
+            "snk",
         }
         assert {source.value for source in sources.SEARCH_SOURCES} == {
             "dnb",
@@ -5095,7 +5092,7 @@ class TestNoModuleHardCodesASourceOrder:
       neither is ever two or more sources and neither is reported.
       `test_dropping_an_exemption_surfaces_only_its_own_literal` is what said
       so: with the entry kept, dropping it surfaced nothing.
-    * `targets.SEEDED`, the twenty catalogue rows. **A mapping consulted by key**,
+    * `targets.SEEDED`, the catalogue rows. **A mapping consulted by key**,
       the narrower claim `SERVES_GROUPS` makes: `metadata` reaches it with
       `SEEDED[name]`, and the four derivations in `sources.py` build
       `frozenset`s, which have no order to read. The order a household gets is
@@ -5492,7 +5489,7 @@ class TestEveryOutboundEntryPointTakesTheProviderList:
     #: that only checks what it finds passes happily on a file whose subject has
     #: been deleted, which has happened twice in this suite.
     #:
-    #: **Two spellings, because a door takes one or the other.** Four take a
+    #: **Two spellings, because a door takes one or the other.** Five take a
     #: `metadata.Access`, which carries the plan along with the key and the
     #: logins; the two that send no login take the plan alone. Which is which is
     #: `tests/test_metadata.py::TestNoDoorTakesTheKeyAndThePlanApart`, with the
@@ -5505,6 +5502,10 @@ class TestEveryOutboundEntryPointTakesTheProviderList:
         "title_search": "access",
         "editions": "plan",
         "candidates": "access",
+        # It reads the key and the login off the access and asks the one target
+        # its caller names, so the plan arrives and is not consulted: the
+        # admin's test of a switched off source. Its docstring has the reason.
+        "probe": "access",
     }
 
     def _public_coroutines(self) -> dict[str, set[str]]:
@@ -5654,8 +5655,8 @@ class TestAnAlphanumericPredicateIsAlwaysNarrowedToAscii:
     `GET /api/books/lookup?isbn=978` and ten of them left the router as an
     unhandled `ValueError`. An Arabic-Indic zero, `U+0660`, is `isdigit()` and
     `int()` **accepts** it, so a checksum over it can pass and `POST /api/books`
-    stored a non ASCII string that `uq_books_isbn_single_copy` could not see as
-    the same book. `dependencies.row_ids` had the first shape on a query string.
+    stored a non ASCII string that the add door could not see as the same
+    book. `dependencies.row_ids` had the first shape on a query string.
 
     **A helper was the obvious fix and is the weaker one.** A
     `is_ascii_digits()` that four modules import is bypassed by anybody writing
@@ -5872,13 +5873,10 @@ class TestOneReaderPerAmbiguousSubfield:
 
     **Identity is the path, not `path.stem`.** That is the same defect one level
     down and it came through the rewrite untouched from the first version.
-    `application_modules()` already holds **eleven** colliding stems, `auth`,
-    `backup`, `covers`, `imports`, `kosync`, `opds`, `public`, `readwise`,
-    `settings`, `sru` and `stats`, each
-    a module at the root and one under `routers/` or `schemas/`. Neither
-    `metadata` nor `marc` collides today, which is why nothing failed; a reader
-    added to `routers/metadata.py` would have been indistinguishable from the
-    allowlisted one.
+    Many stems in `application_modules()` name two or three modules among the
+    root, `routers/` and `schemas/`, so a reader added to `routers/metadata.py`
+    would have been indistinguishable from the allowlisted one.
+    `test_two_files_of_one_stem_are_two_sites` holds it.
 
     Everything else the audit compared came out stronger rather than weaker, and
     the cases are worth naming because two of them were blind spots the first
@@ -5906,8 +5904,7 @@ class TestOneReaderPerAmbiguousSubfield:
     #: The only two places in the backend that may spell the subfield code.
     #:
     #: One reader and one writer, as `(path below backend/, function)`. A path
-    #: rather than a module name: see the docstring on the eight colliding
-    #: stems.
+    #: rather than a module name: see the docstring on colliding stems.
     SITES = (
         ("marc.py", "_subject_fields"),
         ("marc_fields.py", "subject_vocabulary"),
@@ -5983,44 +5980,14 @@ class TestOneReaderPerAmbiguousSubfield:
         assert set(found) == {("metadata.py", "_subject_vocabulary")}
 
     def test_two_files_of_one_stem_are_two_sites(self):
-        """`path.stem` was the identity and eleven stems already collide.
+        """`path.stem` was the identity, and many stems name two modules.
 
-        `metadata` is not one of them today, so nothing failed; a reader added
-        to `routers/metadata.py` would have been indistinguishable from the
-        allowlisted one. Asserted on the collision this file would actually see.
+        A reader added to `routers/metadata.py` would have been
+        indistinguishable from the allowlisted one.
         """
         reader = 'def _subject_vocabulary(e):\n    return e.get("2")\n'
 
         assert self._sites_in(reader, "metadata.py") != self._sites_in(reader, "routers/metadata.py")
-
-    def test_the_stems_that_already_collide_are_still_only_these(self):
-        """A count in prose does not recount itself, so this recounts it.
-
-        The docstring names eleven, and it named seven until `sru.py` arrived
-        beside `routers/sru.py`, eight until `opds.py`, nine until `kosync.py`
-        and ten until `readwise.py` did. If a twelfth
-        appears the number above is stale, and this says so at the rule rather
-        than leaving the next reader to trust it.
-        """
-        stems: dict[str, list[str]] = {}
-        for path in application_modules():
-            stems.setdefault(path.stem, []).append(str(path.relative_to(BACKEND)))
-        colliding = {stem for stem, paths in stems.items() if len(paths) > 1}
-
-        assert colliding == {
-            "auth",
-            "backup",
-            "covers",
-            "imports",
-            "kosync",
-            "opds",
-            "public",
-            "readwise",
-            "settings",
-            "sru",
-            "stats",
-        }
-        assert not colliding & {"marc", "metadata"}
 
     def test_both_named_sites_still_spell_it_exactly_once(self):
         """A rule whose subject was deleted passes by having nothing to find.
@@ -6127,7 +6094,7 @@ class TestEveryPythonFileCompilesWithoutAWarning:
 
     CPython has an invalid escape sequence scheduled to become a `SyntaxError`.
     Until then a bare `\d` in a non raw string was a warning nobody saw:
-    `pyproject.toml` configured no `filterwarnings` and the suite stayed green.
+    `pyproject.toml` filtered no `SyntaxWarning` and the suite stayed green.
     When it lands the file stops importing. **The blast radius is this file**,
     which carries the shelf guard, the source order guard and the digit rule, so
     one escape in one docstring here retires every house rule at once, and
@@ -6869,6 +6836,11 @@ class TestAOneTimeCodeIsServedOnlyWhereItIsNamed:
         "ResetCodeOut": "the approval response, which is where a code exists once",
         "ResetRedeem": "the body that spends one",
         "VerificationRedeem": "the body that returns the mailed one",
+        "PatronJoin": "the body a patron spends the desk's invite with",
+        "DeviceAskOut": "the ask response, which is where a device's code exists once",
+        "DeviceCode": "the body an admin looks a waiting device up by",
+        "DeviceApprove": "the body an admin approves a waiting device with",
+        "PatronReset": "the body a patron spends a reset code with",
     }
 
     CODE_FIELD = "code"
@@ -6928,12 +6900,21 @@ def _loans_only_columns() -> frozenset[str]:
     Stating it the other way round, as a list of the seven that are unique,
     is what goes stale the day a second table grows a `due_at`: the rule would
     then report every write to that table as a loan.
+
+    **`loan_requests` and `pickups` are the two tables not counted as elsewhere**,
+    because each is a loan in waiting: a request's borrower and due date are
+    copied onto the `Loan` an admin's approval writes, and a pickup's borrower
+    onto the `Loan` its collection writes (`lending.collect`). Counted, they took
+    `due_at` and the three borrower columns out of this set, and the rule went blind to
+    `lending.renew` moving a deadline and to any write naming a borrower. Not
+    counted, a write to a request's borrower reads as a loan write and is
+    argued in `WRITES_A_LOAN`, which is the direction a false report costs.
     """
     loans = Base.metadata.tables["loans"]
     elsewhere = {
         column.name
         for table in Base.metadata.tables.values()
-        if table.name != "loans"
+        if table.name not in {"loans", "loan_requests", "pickups"}
         for column in table.columns
     }
     return frozenset({column.name for column in loans.columns} - elsewhere)
@@ -7059,24 +7040,24 @@ def _issuers(source: str) -> list[str]:
     return found
 
 
-class TestOneInstanceIssuesALoan:
-    """Authority follows the physical object: the instance holding a copy is the
+class TestOneDeploymentIssuesALoan:
+    """Authority follows the physical object: the deployment holding a copy is the
     only one that may issue a loan of it.
 
     **Why a rule rather than a comment.** `uq_loans_one_open_per_book` is a
     cross row invariant, so two writers of the same loan is not a conflict that
     a merge rule fixes: it is a book out with two people at once. With one
     authority per object there is no consensus to reach, no reconciliation and
-    no window in which two instances both issue. A loan written by a non owning
-    instance is what a peer, an importer or a mobile client adds without
+    no window in which two deployments both issue. A loan written by a non owning
+    deployment is what a peer, an importer or a mobile client adds without
     noticing, which is why this is a test and not a sentence.
 
     **What is testable today, said plainly, because the rest is not.** There is
-    one instance, so "the owning instance issued it" reduces to two claims a
-    rule can check: that the issuer of every loan is a member this instance
+    one deployment, so "the owning deployment issued it" reduces to two claims a
+    rule can check: that the issuer of every loan is a member this deployment
     resolved from a session, never a value that arrived in a payload; and that
     the set of places writing the table is a set somebody argued. The transport
-    that would carry a loan between instances does not exist, so nothing here
+    that would carry a loan between deployments does not exist, so nothing here
     checks a wire.
 
     **What this cannot see:**
@@ -7108,31 +7089,117 @@ class TestOneInstanceIssuesALoan:
     #: change this table exists to catch.
     WRITES_A_LOAN: Final = {
         "routers/loans.py: constructs a Loan": (
-            "the lending desk: a member of this instance lends a book this "
-            "instance holds, and is the issuer by being the caller"
+            "the lending desk: a member of this deployment lends a book this "
+            "deployment holds, and is the issuer by being the caller"
         ),
         "routers/loans.py: builds a row shaped like a loan": (
             "the same statement, seen by the arm that reads columns rather "
             "than the class name. Both keys, deliberately: a construction that "
-            "loses the name is still a loan"
+            "loses the name is still a loan. Three more calls here carry "
+            "borrower columns and issue nothing: `_file_request`'s "
+            "`LoanRequest`, a member's request an admin answers, and the "
+            "`LoanCreate` the desk's checkout and an approval each build. "
+            "Neither model has `loaned_by_user_id`, and both `LoanCreate`s go "
+            "to `_lend`, whose `Loan` names the caller as its issuer, which "
+            "the issuer arm holds"
         ),
         "serialisation.py: builds a row shaped like a loan": (
-            "not a write at all: `LoanOut`, which renders a loan and shares "
-            "its column names. Left reported rather than exempted, because an "
+            "not a write at all: `LoanOut` and `FeeLoanOut`, which render a "
+            "loan and share its column names. Left reported rather than exempted, because an "
             "exemption for a module is what a real write would then arrive "
             "under"
         ),
         "lending.py: writes loans.returned_at": (
-            "`lending.close`, the one place a loan comes back. Three modules "
-            "wrote this column until 2026-09-17 and each carried its own "
-            "naive UTC stamp; the desk closing a loan, the merge and the trash "
-            "now all call one function, which is what `TestOnlyTheLendingDesk"
-            "NamesReturnedAt` holds"
+            "`lending.close`, the one place a loan comes back, so the naive "
+            "UTC stamp has one owner; every return calls it, which is what "
+            "`TestOnlyTheLendingDeskNamesReturnedAt` holds"
+        ),
+        "lending.py: builds a row shaped like a loan": (
+            "`lending.hold_open`, which sets `returned_at` to the NULL the row "
+            "already holds, only to take the row lock before a return or a "
+            "renewal freezes a fee. It changes no value and issues no loan. And "
+            "`lending.set_forgetting` turned on: one `UPDATE` taking the patron "
+            "off every loan of theirs already back, with the stamp. It touches "
+            "no open loan and issues none"
+        ),
+        "lending.py: writes loans.lost_at": (
+            "`lending.close_as_lost`, the desk declaring an open loan's copy "
+            "lost (ticket 844). It closes the loan through `close`, so it ends "
+            "a loan and issues none, and stamps the same instant to tell the "
+            "close from a return"
+        ),
+        "lending.py: writes loans.lost_by_user_id": (
+            "the same declare naming who made it: `routers/loans.py` passes "
+            "the caller's id, a member this deployment resolved from the "
+            "session, never a value from the payload"
+        ),
+        "lending.py: writes loans.claimed_returned_at": (
+            "`lending.claim` and `lending.withdraw_claim`, an admin recording or taking "
+            "back a borrower's word that an open loan came back (ticket 844). Neither "
+            "ends nor issues a loan: the claim pauses the chase and the late days"
+        ),
+        "lending.py: writes loans.claimed_by_user_id": (
+            "the same claim naming who recorded it: `routers/loans.py` passes the "
+            "admin's id from the session, never a value from the payload"
+        ),
+        "lending.py: writes loans.due_at": (
+            "`lending.renew`, the desk extending an open loan by the loan "
+            "rule's period, and `lending.reschedule`, moving it off a day the "
+            "library closed. Each moves the deadline and nothing about who has "
+            "the book or who lent it"
+        ),
+        "lending.py: writes loans.renewals": (
+            "the same renewal counting itself, so the loan rule's limit is "
+            "read off the row rather than off a history the desk may prune"
+        ),
+        "lending.py: writes loans.renewed_at": (
+            "the same renewal stamping when it happened, so a second renewal "
+            "within the repeat window is refused (owner, 2026-11-23)"
+        ),
+        "lending.py: writes loans.loaned_to_patron_id": (
+            "`lending.close` taking a patron who asked to be forgotten off the "
+            "loan at its return (ticket 826). It clears a borrower from a loan "
+            "already back and issues none"
+        ),
+        "lending.py: writes loans.borrower_anonymised_at": (
+            "the same forgetting stamping when it happened, as `patrons.erase` "
+            "stamps, so `ck_loans_one_borrower` admits a loan naming nobody"
         ),
         "notifications.py: writes loans.notified_at": (
             "when a reminder last went out, which is delivery state rather "
             "than the loan: it says nothing about who has the book or when it "
             "is due, and it is stamped only after a send that succeeded"
+        ),
+        "notifications.py: writes loans.patron_notified_at": (
+            "the same delivery state for the patron's own notice, its own "
+            "column so a failure on one audience never silences the other "
+            "(owner, 2026-11-22)"
+        ),
+        "notifications.py: builds a row shaped like a loan": (
+            "not a loan at all: `run_ready_notices` stamps `pickups.patron_notified_at`, "
+            "the ready notice's delivery state, in one `UPDATE` over the delivered ids so "
+            "a pickup deleted during the send cannot lose the other stamps (ticket 845). "
+            "The column shares the loan's name and the arm reads names. "
+            "`run_lapsing_notices` stamps `pickups.lapsing_notified_at` the same way, and "
+            "`run_due_soon_notices` stamps `loans.due_soon_notified_at`, the due soon "
+            "notice's delivery state on an open loan: a write to a loan, never a new one"
+        ),
+        "routers/patron.py: builds a row shaped like a loan": (
+            "not a write at all: `PatronRequestOut`, the answer to a patron's "
+            "own request, saying whether the copy put aside is a reading room "
+            "copy (`in_building`, ticket 848). A request puts a copy aside and "
+            "issues no loan; the desk lends it later through `routers/loans.py`. "
+            "Reported rather than exempted, for the reason the "
+            "`serialisation.py` entry gives"
+        ),
+        "routers/patrons.py: builds a row shaped like a loan": (
+            "not a write at all: `PatronLoanOut`, one loan on a patron's record, "
+            "which shares the loan's column names. Reported rather than exempted, "
+            "for the reason the `serialisation.py` entry gives"
+        ),
+        "patrons.py: builds a row shaped like a loan": (
+            "`patrons.erase`, the one erasure: it takes a patron off their loans "
+            "and stamps the marker, keeping the dates. It issues no loan"
         ),
         "schemas/loan.py: writes loans.loaned_to_name": (
             "not the table at all: the request model normalising a blank name "
@@ -7152,16 +7219,16 @@ class TestOneInstanceIssuesALoan:
         assert found == set(self.WRITES_A_LOAN), (
             f"Added: {sorted(found - set(self.WRITES_A_LOAN))}. Gone: "
             f"{sorted(set(self.WRITES_A_LOAN) - found)}. A loan is issued by "
-            "the instance holding the book, so every place that writes one "
+            "the deployment holding the book, so every place that writes one "
             "carries an argument about whose authority it is acting on. Add "
             "the line, or route the write through the desk in "
             "`routers/loans.py`."
         )
 
-    def test_the_issuer_of_a_loan_is_always_this_instances_caller(self):
+    def test_the_issuer_of_a_loan_is_always_this_deployments_caller(self):
         """The arm that survives a second store existing.
 
-        `loaned_by_user_id` is the claim "this instance lent this book". A
+        `loaned_by_user_id` is the claim "this deployment lent this book". A
         writer that takes it from its input is asserting somebody else's
         authority, which is exactly what a sync handler, an importer or a
         client outbox does by default. Nothing about the shape of such a
@@ -7170,8 +7237,8 @@ class TestOneInstanceIssuesALoan:
         found = {source_of for _, source in application_sources().items() for source_of in _issuers(source)}
         assert found == {"current_user.id"}, (
             f"These decide who lent a book: {sorted(found)}. Only the member "
-            "this instance resolved from the session may be the issuer: a "
-            "value from a payload is another instance's authority, and "
+            "this deployment resolved from the session may be the issuer: a "
+            "value from a payload is another deployment's authority, and "
             "`uq_loans_one_open_per_book` is a cross row invariant that no "
             "merge rule repairs."
         )
@@ -7234,6 +7301,10 @@ class TestOneInstanceIssuesALoan:
         loans = {column.name for column in Base.metadata.tables["loans"].columns}
         assert columns <= loans
         assert "loaned_by_user_id" in columns
+        # A request copies these onto the loan its approval writes, so the rule
+        # must keep reading them; one leaving the set because a third table
+        # grew it is the census losing a borrower with every other arm green.
+        assert {"loaned_to_user_id", "loaned_to_name", "loaned_to_patron_id", "due_at"} <= columns
         assert not columns & {"id", "book_id"}, (
             "A key is shared with every other table, so a rule reading "
             "attribute names cannot attribute one to `loans`."
@@ -7267,7 +7338,7 @@ class TestOneInstanceIssuesALoan:
         assert declaring == {"LoanOut"}, (
             f"{sorted(declaring)} declare who issued a loan. `LoanOut` is a "
             "response and may say so; a model a caller can send is a way to "
-            "claim another instance's authority for a row this one writes."
+            "claim another deployment's authority for a row this one writes."
         )
 
 
@@ -8650,7 +8721,19 @@ class TestOneDoorParsesAResponseBody:
         the distinction the companion rule turns on. It imports `fetch` for
         `pinned_client` and the address policy, keeps its own read loop, and
         parses nothing: an image is bytes. So it belongs in this set and has
-        nothing to be exempted from in the rule above.
+        nothing to be exempted from in the rule above. **`targets.py` is here
+        for one constant**, `fetch.TIMEOUT_SECONDS`, half of the ceiling on a
+        row's own bound, and fetches and parses nothing. **`vocabulary_copy.py`
+        is here for `fetch.download`**, which writes a release to disk; the file
+        is parsed by `vocabulary_dumps.py`, never as a response body.
+        **`credentials.py` is here for `fetch.HOUSEHOLD_ADDRESSES`**, which its
+        `household_admits` applies to an address an admin typed; it fetches and
+        parses nothing. **`added.py` is here for `fetch.admit` and the typed
+        address rules**, which it asks before a typed row is written; it fetches
+        and parses nothing. **`z3950.py` is here for `fetch.Admitted`**, the
+        address an association connects to; what it parses is a Z39.50 record,
+        never an HTTP response body. **`lcp.py` is here for `fetch.send`**, and
+        parses its answers through `fetch.Fetched.json`.
         """
         fetchers = {
             path.name for path in application_modules() if _imports_fetch(ast.parse(path.read_text()))
@@ -8660,9 +8743,17 @@ class TestOneDoorParsesAResponseBody:
             "metadata.py",
             "authority.py",
             "google_books.py",
+            "harvester.py",
             "opds.py",
             "covers.py",
             "readwise.py",
+            "targets.py",
+            "vocabulary_copy.py",
+            "credentials.py",
+            "added.py",
+            "z3950.py",
+            "lcp.py",
+            "open_access.py",
         }
 
 
@@ -8754,11 +8845,11 @@ class TestEveryTextCeilingComesFromTheColumn:
         schema field of those names carries a `max_length`, which is what a
         silent drop looks like until it is not.
         """
-        from models import Book
+        from models import BOOK_COLUMNS
 
         return {
             column.name: length
-            for column in Book.__table__.columns
+            for column in BOOK_COLUMNS.values()
             if (length := getattr(column.type, "length", None))
         }
 
@@ -9129,7 +9220,7 @@ class TestEveryTextCeilingComesFromTheColumn:
         **A name is not always the column's fact, and the message says so**, in
         the one place a reader acts on. `isbn` at twenty sites in `metadata.py`
         and `title` in `z3950.py` are search terms, whose bound belongs to the
-        request budget those modules own rather than to `books.isbn`. What this
+        request budget those modules own rather than to `instances.isbn`. What this
         rule refuses of them is a bare number, and what it asks for is a name,
         which for a search term is the budget's name. `DELIBERATELY_DIFFERENT`
         is the width rule's escape hatch and is not consulted here: a ceiling
@@ -9594,7 +9685,7 @@ _PARSERS_THE_LINTER_SEES = frozenset({"fromstring", "parse", "iterparse", "XMLPa
 #: The modules allowed to turn outside XML into a tree, each refusing a document
 #: type declaration first and capped on the bytes it reads. Every one says why in
 #: its own docstring.
-_MODULES_THAT_PARSE_XML = ("authority.py", "marc.py", "metadata.py", "opds.py")
+_MODULES_THAT_PARSE_XML = ("authority.py", "harvester.py", "marc.py", "metadata.py", "opds.py")
 
 
 #: The module whose parse entry points this rule is about.
@@ -9908,7 +9999,10 @@ def _parse_sites(source: str) -> list[tuple[str, tuple[str, ...]]]:
 _BYTE_DOORS: Final[dict[str, str]] = {
     "marc.py::_parsed": "tests/test_marc.py::TestAnUploadIsReadOrRefusedByName",
     "metadata.py::_parsed": ("tests/test_metadata.py::TestACatalogueAnswerIsReadOrRefusedByName"),
-    "authority.py::_naf_read": "tests/test_authority.py::TestANafAnswerIsReadOrRefusedByName",
+    "harvester.py::_parsed": "tests/test_harvester.py::TestAResponseIsReadOrRefusedByName",
+    # The NAF's and the BNP's one parse; the BNP's path has its own property,
+    # `tests/test_authority.py::TestABnpAnswerIsReadOrRefusedByName`.
+    "authority.py::_tree": "tests/test_authority.py::TestANafAnswerIsReadOrRefusedByName",
     "opds.py::read_page": "tests/test_opds.py::TestAPageIsReadOrRefusedByName",
     "backup.py::read_manifest": "tests/test_backup.py::TestAnArchiveIsReadOrRefusedByName",
     "backup.py::_manifest_bytes": "tests/test_backup.py::TestAnArchiveIsReadOrRefusedByName",
@@ -9917,6 +10011,18 @@ _BYTE_DOORS: Final[dict[str, str]] = {
         "after the commit, where one it cannot read is declined alone"
     ),
     "backup.py::build_archive": "writes an archive, reads none",
+    "marking.py::_opened": (
+        "second round: a file the operator put in the lending store, which "
+        "`check` and `stream` open; not a zip, a method the container format "
+        "does not allow, a size past `_MAX_ENTRY` or `_MAX_BOOK` and a damaged "
+        "entry are `Unmarkable`, each a named case"
+    ),
+    "marking.py::_epub_stream": "writes the marked copy into its spool; reads its source through `_opened`",
+    "backup.py::_read_lines": (
+        "second round: a `_LINES` entry of the archive `read_manifest` read, a "
+        "line bounded by `_LINE_MAX`; a line that is not JSON, not an object or "
+        "too long is a `RestoreError`, each a named case"
+    ),
     "fetch.py::Fetched.json": (
         "second round: generated at this seam with the JSON lookups behind "
         "`metadata.NOT_DECODERS`; `RecursionError` is converted and a lone "
@@ -9932,9 +10038,26 @@ _BYTE_DOORS: Final[dict[str, str]] = {
         "lone surrogate is refused or dropped by `kosync.read_push`, each a "
         "named case"
     ),
+    "vocabularies.py::_raw_entries": (
+        "second round: a data file the operator supplies or a converter wrote, "
+        "read only once its SHA-256 matches the one recorded; refusals are named "
+        "cases. `load_declaration` reads YAML through `yaml.safe_load`, which "
+        "this census does not resolve"
+    ),
+    "vocabulary_dumps.py::_nodes_of_line": (
+        "second round: a publisher's release, a line bounded by `MAX_VALUE`; "
+        "`_json_document` decodes the other serialisation through `raw_decode`, "
+        "which this census does not resolve, under the same bound. A malformed "
+        "or cut release is `ConversionFailed`, each a named case"
+    ),
     "settings_store.py::get_json": (
         "second round: a stored row, which a restore can carry, degraded to an "
         "empty object on `ValueError` and `RecursionError`, each a named case"
+    ),
+    "routers/settings.py::_snapshot_out": (
+        "second round: a history side, which a restore can carry, bounded at "
+        "8192 bytes by its column and degraded to None on `ValueError`, "
+        "`RecursionError` and a value not an object, each a named case"
     ),
 }
 
@@ -10472,6 +10595,392 @@ def _names_returned_at(source: str) -> list[int]:
     )
 
 
+#: What ends or renews a loan: `close`, `close_as_lost` and `renew`, and the two verbs over
+#: them that count the event (`give_back`, `extend`), so a caller of either is
+#: read as a caller of what it wraps.
+_ENDS_OR_RENEWS: Final = frozenset({"close", "close_as_lost", "renew", "give_back", "extend"})
+#: Every one of them comes after the freeze: a renewal moves the due date past the late days
+#: owed, and a return takes a patron who asked to be forgotten off the loan, which `fees.freeze`
+#: then charges nobody.
+_AFTER_THE_FREEZE: Final = frozenset(f"lending.{name}" for name in _ENDS_OR_RENEWS)
+#: What reads the borrower and so comes before every one of them: the freeze, and the lost
+#: loan's replacement, which names the patron it charges.
+_READS_THE_BORROWER: Final = frozenset({"fees.freeze", "fees.charge_loss"})
+#: What brings a copy back to the shelf, or puts it aside for the queue, read beside them by
+#: `TestEveryDoorThatBringsACopyBackCaptures`.
+_BRINGS_BACK: Final = frozenset({"find", "capture"})
+
+
+def _lending_calls(source: str, own: bool = False) -> dict[str, list[tuple[str, int]]]:
+    """Each function's calls of `_ENDS_OR_RENEWS` and `_BRINGS_BACK` out of
+    `lending` and of `_READS_THE_BORROWER`, as `(name, line)`, keyed by the innermost function holding
+    them. An import of one of `_ENDS_OR_RENEWS` out of `lending` is keyed `<import>`, so a
+    bare `close(loan, now)` is reported rather than missed.
+    `own` is for `lending.py` itself, where that bare call is the module's
+    own spelling and is counted as the qualified one."""
+    found: dict[str, list[tuple[str, int]]] = {}
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "lending":
+            for alias in node.names:
+                if alias.name in _ENDS_OR_RENEWS:
+                    found.setdefault("<import>", []).append((f"lending.{alias.name}", node.lineno))
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        inner = {
+            id(call)
+            for nested in ast.walk(function)
+            if nested is not function and isinstance(nested, ast.FunctionDef | ast.AsyncFunctionDef)
+            for call in ast.walk(nested)
+        }
+        for call in ast.walk(function):
+            if id(call) in inner or not isinstance(call, ast.Call):
+                continue
+            callee = call.func
+            name = ""
+            if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name):
+                name = f"{callee.value.id}.{callee.attr}"
+            elif own and isinstance(callee, ast.Name):
+                name = f"lending.{callee.id}"
+            if name in _READS_THE_BORROWER or name.removeprefix("lending.") in _ENDS_OR_RENEWS | _BRINGS_BACK:
+                found.setdefault(function.name, []).append((name, call.lineno))
+    return found
+
+
+class TestEveryReturnAndRenewalFreezes:
+    """Every function closing or renewing a loan either freezes what the loan
+    owes first or is an argued exception (ticket 831), so a fifth site that
+    ends a loan is a decision rather than a free return.
+
+    **What it cannot see**: a call through another name for the module
+    (`import lending as desk`), or a function that closes in one place and
+    freezes through a helper of its own. Each needs a deliberate spelling.
+    """
+
+    #: Every function that closes or renews a loan, and what it does about the fee.
+    #:
+    #: **Asserted by equality**, so a new caller is a decision rather than an edit.
+    CALLERS: Final = {
+        "routers/loans.py: desk_return": "freezes: the patron brought the book back",
+        "routers/loans.py: return_loan": "freezes: the same return, from the loan's own page",
+        "routers/loans.py: desk_renew": (
+            "freezes before renewing: the renewal moves the due date past the late days owed"
+        ),
+        "routers/patron.py: patron_renew": "freezes before renewing, as the desk does",
+        "routers/stocktakes.py: _return_a_claim": (
+            "freezes: a claimed copy seen at a stocktake comes back, its late days counted to "
+            "the claim (owner, Q189 of ticket 844)"
+        ),
+        "routers/loans.py: declare_lost": (
+            "freezes: the late days up to the declare are owed and kept (owner, Q185 of ticket 844), "
+            "and the replacement is charged before the close, while the loan names its patron"
+        ),
+        "lending.py: close_as_lost": (
+            "charges nothing itself: the lost close, whose one caller above freezes first"
+        ),
+        "lending.py: give_back": (
+            "leaves the freeze to its callers: it closes and counts a return, and each caller of "
+            "it is a row here that freezes before it, while the loan still names a patron who "
+            "asked to be forgotten, so the fee is written with the return"
+        ),
+        "lending.py: extend": (
+            "leaves the freeze to its callers: it renews and counts a renewal, and its callers, "
+            "`desk_renew` and `patron_renew`, freeze before calling it"
+        ),
+    }
+
+    @staticmethod
+    def _callers() -> dict[str, list[tuple[str, int]]]:
+        return {
+            f"{module}: {function}": calls
+            for module, source in application_sources().items()
+            for function, calls in _lending_calls(source, own=module == "lending.py").items()
+            if any(name.removeprefix("lending.") in _ENDS_OR_RENEWS for name, _ in calls)
+        }
+
+    def test_the_functions_that_end_or_renew_a_loan_are_the_argued_ones(self):
+        found = set(self._callers())
+        assert found == set(self.CALLERS), (
+            f"Added: {sorted(found - set(self.CALLERS))}. Gone: {sorted(set(self.CALLERS) - found)}. "
+            "A loan that ends or is renewed without `fees.freeze` is a late return charged "
+            "nothing: add the call, or argue the exception here."
+        )
+
+    def test_each_one_that_freezes_freezes_before_it_returns_or_renews(self):
+        for key, calls in self._callers().items():
+            if not self.CALLERS.get(key, "").startswith("freezes"):
+                continue
+            frozen = [line for name, line in calls if name == "fees.freeze"]
+            ended = [line for name, line in calls if name in _AFTER_THE_FREEZE]
+            assert frozen, f"{key} is argued to freeze and calls no `fees.freeze`"
+            assert all(min(frozen) < line for line in ended), (
+                f"{key} returns or renews before it freezes: a renewal erases the late days owed, "
+                "and a return of a patron who asked to be forgotten is charged nothing"
+            )
+
+    def test_each_one_that_charges_a_loss_charges_it_before_it_closes(self):
+        """A lost loan's replacement names the patron, whom the close takes off a forgetting
+        patron's loan; a charge after it finds nobody and the declare charges nothing."""
+        callers = self._callers()
+        charging = sorted(key for key, calls in callers.items() if "fees.charge_loss" in dict(calls))
+        assert charging == ["routers/loans.py: declare_lost"]
+        for key in charging:
+            charged = max(line for name, line in callers[key] if name == "fees.charge_loss")
+            ended = min(line for name, line in callers[key] if name in _AFTER_THE_FREEZE)
+            assert charged < ended, f"{key} charges a loss after it closes the loan, so it charges nobody"
+
+    def test_a_loss_charged_after_the_close_is_read_in_order(self):
+        """What the test above reads: the charge's line follows the close's."""
+        source = (
+            "import fees, lending\n\ndef f(db, loan, now):\n"
+            "    lending.close_as_lost(loan, now, 1)\n    fees.charge_loss(db, loan, None, 1, now)\n"
+        )
+        assert sorted(_lending_calls(source)["f"], key=lambda call: call[1]) == [
+            ("lending.close_as_lost", 4),
+            ("fees.charge_loss", 5),
+        ]
+
+    def test_a_close_imported_by_name_is_reported(self):
+        """The import arm, which no live module exercises."""
+        source = "from lending import close\n\ndef f(loan, now):\n    close(loan, now)\n"
+        assert "<import>" in _lending_calls(source)
+
+    def test_an_unlisted_function_that_closes_a_loan_is_reported(self):
+        """What the equality above reads: a new caller is found, so it fails there."""
+        source = "import lending\n\ndef lose(loan, now):\n    lending.close(loan, now)\n"
+        assert list(_lending_calls(source)) == ["lose"]
+
+    def test_an_unlisted_function_that_closes_a_loan_as_lost_is_reported(self):
+        """A lost close ends a loan as a return does, so a new caller of it is a decision too."""
+        source = "import lending\n\ndef lose(loan, now):\n    lending.close_as_lost(loan, now, 1)\n"
+        assert list(_lending_calls(source)) == ["lose"]
+
+    def test_a_bare_close_inside_the_lending_module_is_reported(self):
+        """The module's own spelling, which needs no import to reach `close`."""
+        source = "def lose(loan, now):\n    close(loan, now)\n"
+        assert _lending_calls(source, own=True) == {"lose": [("lending.close", 2)]}
+
+
+class TestEveryDoorThatBringsACopyBackCaptures:
+    """Every function that returns a loan (`lending.close`, or `lending.give_back`
+    over it) or finds a lost copy (`lending.find`) calls `lending.capture` once, so a copy back on the
+    shelf meets its title's queue (ticket 843, design section 2), or is an
+    argued exception. A new door that brings a copy back is a decision.
+
+    **What it cannot see**: a capture reached through a helper of the door's
+    own, or the module under another name. Each needs a deliberate spelling.
+    """
+
+    #: The functions that close a loan or find a copy and capture nothing, and why.
+    EXCEPTIONS: Final = {
+        "lending.py: close_as_lost": "the copy is lost, not back: nothing comes in for the queue",
+        "lending.py: give_back": (
+            "the verb under the return doors: it has no library day to capture with, and each "
+            "of its callers captures after it"
+        ),
+    }
+
+    @staticmethod
+    def _doors() -> dict[str, list[str]]:
+        return {
+            f"{module}: {function}": [name for name, _ in calls]
+            for module, source in application_sources().items()
+            for function, calls in _lending_calls(source, own=module == "lending.py").items()
+            if any(name in {"lending.close", "lending.give_back", "lending.find"} for name, _ in calls)
+        }
+
+    def test_each_door_that_returns_or_finds_a_copy_captures_once(self):
+        doors = self._doors()
+        assert set(self.EXCEPTIONS) <= set(doors), f"an argued exception is gone: {sorted(doors)}"
+        wrong = {
+            door: names.count("lending.capture")
+            for door, names in doors.items()
+            if door not in self.EXCEPTIONS and names.count("lending.capture") != 1
+        }
+        assert wrong == {}, (
+            f"{wrong} bring a copy back and call `lending.capture` that many times: a copy a "
+            "patron waits for stays on the shelf. Capture once, or argue the exception here."
+        )
+
+    def test_a_return_with_no_capture_is_reported(self):
+        """What the test above reads: a door that closes and does not capture."""
+        source = "import lending\n\ndef give_back(loan, now):\n    lending.close(loan, now)\n"
+        assert _lending_calls(source) == {"give_back": [("lending.close", 4)]}
+
+
+def _innermost_nodes(tree: ast.AST) -> Iterator[tuple[str, ast.AST]]:
+    """Every node with the name of the innermost function holding it, or `<module>`."""
+
+    def walk(node: ast.AST, owner: str) -> Iterator[tuple[str, ast.AST]]:
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) else owner
+            yield inner, child
+            yield from walk(child, inner)
+
+    return walk(tree, "<module>")
+
+
+def _writes_ownership(node: ast.AST) -> bool:
+    """Whether `node` writes a copy's ownership: an attribute assignment, a
+    `setattr` naming it, a `.values(ownership=...)` or any `ownership=` keyword
+    holding `OwnershipStatus.LOST`."""
+    if isinstance(node, ast.Attribute) and node.attr == "ownership":
+        return isinstance(node.ctx, ast.Store)
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Name) and node.func.id == "setattr":
+        return any(isinstance(arg, ast.Constant) and arg.value == "ownership" for arg in node.args)
+    values = isinstance(node.func, ast.Attribute) and node.func.attr == "values"
+    return any(
+        keyword.arg == "ownership" and (values or ast.unparse(keyword.value) == "OwnershipStatus.LOST")
+        for keyword in node.keywords
+    )
+
+
+def _ownership_writers(source: str) -> set[str]:
+    """The functions in `source` that write a copy's ownership (`_writes_ownership`)."""
+    return {owner for owner, node in _innermost_nodes(ast.parse(source)) if _writes_ownership(node)}
+
+
+#: The lending module's moves of a copy's ownership, each conditional on the read.
+_OWNERSHIP_MOVES: Final = frozenset({"lose", "find", "edit_ownership"})
+
+
+def _ownership_movers(source: str) -> set[str]:
+    """The functions in `source` that call `lending.lose`, `lending.find` or `lending.edit_ownership`."""
+    return {
+        f"{owner}: {node.func.attr}"
+        for owner, node in _innermost_nodes(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "lending"
+        and node.func.attr in _OWNERSHIP_MOVES
+    }
+
+
+def _fees_calls(source: str) -> dict[str, set[str]]:
+    """The loss verbs of `fees` each function in `source` calls: `charge_loss` and `found`.
+
+    Reads only a call on the module, `fees.<verb>(...)`; a verb imported by name,
+    or a helper wrapping the call, reads as no call, which takes a deliberate act."""
+    calls: dict[str, set[str]] = {}
+    for owner, node in _innermost_nodes(ast.parse(source)):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "fees"
+            and node.func.attr in {"charge_loss", "found"}
+        ):
+            calls.setdefault(owner, set()).add(node.func.attr)
+    return calls
+
+
+class TestLostMovesOnlyThroughItsVerbs:
+    """A copy becomes lost or leaves lost only through `lending.lose` and
+    `lending.find` (ticket 844), so the charge and the refund phase 3 attaches
+    there reach every site that loses or finds a copy, and a fifth site is a
+    decision rather than a stranded charge.
+
+    **What it cannot see**: a write through another name for the module, a
+    Core update spelled as a dict, or an ownership taken from a variable that
+    holds lost. Each needs a deliberate spelling.
+    """
+
+    #: Every function that writes ownership itself, and why it cannot set or clear lost.
+    WRITERS: Final = {
+        "lending.py: _move": "the one conditional writer, under lose, find and edit_ownership",
+        "folding.py: _take_the_losers_label": "lifts only an unknown or a not owned keeper to owned",
+        "importing.py: _fill_opds_gaps": "confirms only an unknown copy as owned",
+    }
+
+    #: Every caller of the lending module's moves, by the move it makes.
+    MOVERS: Final = {
+        "routers/loans.py: declare_lost: lose",
+        "routers/loans.py: _find: find",
+        "routers/books.py: mark_lost: lose",
+        "routers/books.py: mark_found: find",
+        "routers/books.py: _edit_ownership: edit_ownership",
+    }
+
+    def test_the_functions_that_write_ownership_are_the_argued_ones(self):
+        found = {
+            f"{module}: {function}"
+            for module, source in application_sources().items()
+            for function in _ownership_writers(source)
+        }
+        assert found == set(self.WRITERS), (
+            f"Added: {sorted(found - set(self.WRITERS))}. Gone: {sorted(set(self.WRITERS) - found)}. "
+            "An ownership written outside `lending._move` can set or clear lost past its verbs, or "
+            "overwrite a move that committed after it read: move it through `lending`, or argue it here."
+        )
+
+    def test_the_callers_of_lose_find_and_edit_are_the_listed_ones(self):
+        found = {
+            f"{module}: {mover}"
+            for module, source in application_sources().items()
+            for mover in _ownership_movers(source)
+        }
+        assert found == self.MOVERS, (
+            f"Added: {sorted(found - self.MOVERS)}. Gone: {sorted(self.MOVERS - found)}. "
+            "A new site that loses or finds a copy must carry the charge or the refund the others do."
+        )
+
+    #: Every mover and the fees verb it must call beside its move, or why it calls none.
+    CHARGES: Final = {
+        "routers/loans.py: declare_lost": "charge_loss",
+        "routers/loans.py: _find": "found",
+        "routers/books.py: mark_found": "found",
+        "routers/books.py: mark_lost": None,  # a copy with no loan: no patron had it to charge
+        "routers/books.py: _edit_ownership": None,  # refuses lost, and a lost copy may only be withdrawn
+    }
+
+    def test_each_mover_calls_its_fees_verb(self):
+        """A declare charges the replacement and a find settles it (ticket 844 phase 3);
+        a mover that drops the call strands a charge on a found copy or charges nothing."""
+        called = {
+            f"{module}: {function}": verbs
+            for module, source in application_sources().items()
+            for function, verbs in _fees_calls(source).items()
+        }
+        movers = {mover.rsplit(": ", 1)[0] for mover in self.MOVERS}
+        assert movers == set(self.CHARGES)
+        wrong = {
+            mover: sorted(called.get(mover, set()))
+            for mover, verb in self.CHARGES.items()
+            if called.get(mover, set()) != ({verb} if verb else set())
+        }
+        assert not wrong, (
+            f"These movers call other fees verbs than CHARGES names: {wrong}. "
+            "A declare charges, a find settles, and a site that does neither argues why here."
+        )
+
+    def test_a_fees_verb_is_read_from_a_call_on_the_module(self):
+        """What the equality above reads: `fees.found(...)` counts, a bare `found(...)` does not."""
+        source = "def mover(db, book):\n    fees.found(db, book)\n    found(db)\n"
+        assert _fees_calls(source) == {"mover": {"found"}}
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "book.ownership = OwnershipStatus.OWNED",
+            "setattr(book, 'ownership', wanted)",
+            "db.execute(update(Book).values(ownership=wanted))",
+            "db.add(Book(ownership=OwnershipStatus.LOST))",
+        ],
+    )
+    def test_each_spelling_of_a_write_is_reported(self, line):
+        """What the equality above reads: a fifth writer is found, so it fails there."""
+        assert _ownership_writers(f"def fifth(book, db, wanted):\n    {line}\n") == {"fifth"}
+
+    def test_a_copy_created_with_another_ownership_is_not_a_write(self):
+        """An import or an add that starts a row unknown or owned moves nothing to or from lost."""
+        source = "def add(db):\n    db.add(Book(ownership=OwnershipStatus.UNKNOWN))\n"
+        assert _ownership_writers(source) == set()
+
+
 class TestOnlyTheLendingDeskNamesReturnedAt:
     """An open loan is `returned_at IS NULL`, and `lending.py` is where that is
     written down.
@@ -10483,7 +10992,7 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
     disagreement already cost once, when the one open loan rule lived in three
     places and one of them was wrong.
 
-    **This rule and `TestOneInstanceIssuesALoan` cover different cases, and
+    **This rule and `TestOneDeploymentIssuesALoan` cover different cases, and
     neither subsumes the other.** That one is keyed on module **and kind**, so
     it catches a new *writer*, including a Core insert that names no class and
     a write to a column this rule says nothing about. This one is one attribute
@@ -10523,17 +11032,33 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
             "the desk itself: `Loans.open`, `Loans.open_on`, `is_open`, "
             "`close` and `days_out` are the filter, the Python form, the write "
             "and the clock, and they are here together because they are one "
-            "rule read five ways"
+            "rule read five ways. `_came_back_before` is the sixth: retention's "
+            "cutoff, which is a comparison on the date rather than the open "
+            "filter. `_COUNTED` is the seventh: the return date a deleted loan "
+            "hands its monthly count, read to tell a late return. `open_loan_on` is "
+            "the eighth: the open filter again, as a clause over a copy, which "
+            "`lent_now` asks as an EXISTS for a refusal in `shelf.py` that asks "
+            "inside SQL and FEE6 joins on. `hold_open` "
+            "is the ninth: the open filter in the UPDATE that locks one loan, "
+            "because the statement taking the lock is the one that must refuse "
+            "a loan that came back while it waited. `back_since`, `NEWEST_BACK_FIRST` "
+            "and `_forget_returned_to` are a patron's card: the history's cutoff and "
+            "order, and the switch that forgets the loans already back. "
+            "`unavailable_on` is the open filter beside a live pickup, whether a "
+            "copy is in, for ids in hand. `oldest_back` is the statistics' oldest "
+            "return retention has kept (SYS4), over the whole table as the cutoff is"
         ),
         "notifications.py": (
-            "`overdue_clauses`, which is not a spelling of this filter but the "
+            "`_open_loan_clauses`, the part of `overdue_clauses` that does not "
+            "read the date, which is not a spelling of this filter but the "
             "definition of the shared overdue door: one spelling for every "
             "caller, and a `Book.deleted_at` clause the Python form cannot "
-            "carry. `Loans.overdue` calls it rather than restating it, so the "
-            "column is named there once and nowhere else in the module"
+            "carry. `Loans.overdue` and the due soon notice call it rather than "
+            "restating it, so the column is named there once and nowhere else in the module"
         ),
         "serialisation.py": (
-            "`loan_summary` renders the column into `LoanOut`. A payload field "
+            "`loan_summary` renders the column into `LoanOut`, `fee_loan` "
+            "into `FeeLoanOut` and `record_loan` into `RecordLoanOut`. A payload field "
             "is not a query: there is no scope to get wrong and no second "
             "statement of the rule, and routing a read of a column through a "
             "function that only returns it would be a name with nothing in it"
@@ -10557,20 +11082,34 @@ class TestOnlyTheLendingDeskNamesReturnedAt:
         one whose allowlist has grown to cover the tree.
 
         **Exact, not a floor.** It was `>= 4` against a measured 7, which is a
-        weaker inequality than the thing it stands for: three of the desk's
-        seven sites could go with the guard still green, and a smaller count is
+        weaker inequality than the thing it stands for: every site past the
+        fourth could go with the guard still green, and a smaller count is
         exactly how a stated bound stops guarding without ever failing. Moving
-        it is allowed when the change is deliberate and re-measured.
+        it is allowed when the change is deliberate and re-measured: eight since
+        `_came_back_before`, retention's cutoff, which compares the date once and
+        leaves the open filter to `Loans.open`, and nine since `_COUNTED`, the
+        columns a deleted loan's `RETURNING` hands its monthly count, and ten since
+        `lent_now`, the open filter as a clause over a copy, and eleven
+        since `hold_open`, the open filter on the row a return locks, and twelve
+        since `unavailable_on`, the open filter beside a live pickup. Sixteen
+        since a patron's card: `back_since` names it twice, as a cutoff and as
+        "back at all", `NEWEST_BACK_FIRST` orders the history by it, and
+        `_forget_returned_to` takes a forgetting patron off the loans back.
+        Seventeen since `oldest_back`, the oldest return kept, for the statistics:
+        a new site, not a respelling. Every site above filters or orders by the
+        column; this one reads its value, `min(returned_at)`, and no existing
+        site hands a value out. Reaching it through `NEWEST_BACK_FIRST` or
+        `_COUNTED` would hide the name from this count rather than remove it.
 
         **It is also the only tripwire on a new use inside `lending.py`.** Both
         allowlists here are keyed on the module, so a function added beside
         `close` is indistinguishable from `close` to every rule in this file.
         Measured 2026-09-17 by both critic seats, from opposite ends: a
-        `reopen(loan)` writing `returned_at = None` takes the count to 8 and
-        this is what fails, and a mutation of `is_open` takes it to 6 and this
-        is what fails."""
+        `reopen(loan)` writing `returned_at = None` took the count one past
+        the figure and this is what failed, and a mutation of `is_open` took it
+        one under and this is what failed."""
         found = _names_returned_at(application_sources()["lending.py"])
-        assert len(found) == 7, found
+        assert len(found) == 17, found
         assert set(self.NAMES_RETURNED_AT) < set(application_sources())
 
     @pytest.mark.parametrize(
@@ -10938,3 +11477,90 @@ class TestEveryDirectoryDoorWritesThroughOneFunnel:
         quiet.write_text("from models import User\n\n\ndef read(db):\n    return db.query(User)\n")
 
         assert _user_construction_sites([quiet]) == {}
+
+
+#: The types a send takes, `mail_text.Said`, and the fields a text is filled with.
+_TEXT_TYPES: Final = frozenset({"Said", "Datum", "Link"})
+
+
+def _text_type_sites(sources: dict[str, str]) -> list[str]:
+    """Each place outside `mail_text.py` that makes a text type, and each word written into a `datum`."""
+    found: list[str] = []
+    for path, source in sources.items():
+        for call in (node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)):
+            found += [f"{path}:{call.lineno}: {why}" for why in _text_type_faults(path, call)]
+    return sorted(found)
+
+
+def _text_type_faults(path: str, call: ast.Call) -> list[str]:
+    name = _called_name(call.func)
+    if name in _TEXT_TYPES and path != "mail_text.py":
+        return [f"builds {name}"]
+    if name == "cast" and call.args and _names_a_text_type(call.args[0]):
+        return ["casts to a text type"]
+    if name == "datum":
+        return [f"writes {node.value!r} into a datum" for node in _lettered_constants(call)]
+    return []
+
+
+def _called_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _names_a_text_type(node: ast.expr) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and any(name in node.value for name in _TEXT_TYPES)
+    return _called_name(node) in _TEXT_TYPES
+
+
+def _lettered_constants(call: ast.Call) -> list[ast.Constant]:
+    """String constants with a letter in `call`'s arguments, a format spec such as `%B` included."""
+    return [
+        node
+        for argument in [*call.args, *(keyword.value for keyword in call.keywords)]
+        for node in ast.walk(argument)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        if any(char.isalpha() for char in node.value)
+    ]
+
+
+class TestEveryOutgoingWordComesFromTheCatalogue:
+    """A mail, a Telegram message or a page carries no word the code wrote itself (ticket 920, owner Q279).
+
+    Held by types: every send takes a `mail_text.Said`, and a text's fields take
+    `Said`, `Datum`, `Link` or a number, so mypy refuses a `str` written in code on
+    its way out, joined, formatted or appended. This arm holds the types' one
+    door: none is built or cast to outside `mail_text.py`, and a `datum`, the way
+    a record's value enters, is handed no string constant with a letter. It lets
+    through a value typed `Any`, such as a digest's `dict` entry, a word bound to
+    a name before it reaches `datum`, and a `# type: ignore` at a send.
+    """
+
+    def test_the_application_builds_its_texts_only_through_mail_text(self):
+        assert _text_type_sites(application_sources()) == []
+
+    def test_a_text_type_built_outside_mail_text_is_found(self):
+        source = "import mail_text\n\ndef subject():\n    return mail_text.Said('Your loan')\n"
+
+        assert _text_type_sites({"loans.py": source}) == ["loans.py:4: builds Said"]
+
+    def test_a_cast_to_a_text_type_is_found(self):
+        source = "from typing import cast\n\ndef subject(text):\n    return cast('mail_text.Said', text)\n"
+
+        assert _text_type_sites({"loans.py": source}) == ["loans.py:4: casts to a text type"]
+
+    def test_a_word_written_into_a_datum_is_found_and_a_record_value_is_not(self):
+        source = (
+            "import mail_text\n\n"
+            "def fields(book, until):\n"
+            "    return mail_text.datum(book.title), mail_text.datum(f'{until:%d %B}')\n"
+        )
+
+        assert _text_type_sites({"loans.py": source}) == ["loans.py:4: writes '%d %B' into a datum"]
+
+    def test_mail_text_builds_its_own_types(self):
+        source = "def say(template):\n    return Said(template)\n"
+
+        assert _text_type_sites({"mail_text.py": source}) == []

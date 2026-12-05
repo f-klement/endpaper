@@ -5,10 +5,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   NetworkError,
+  clearPatronToken,
   clearSession,
   customFetch,
   downloadFile,
   getToken,
+  onLecternPassEnded,
+  patronToken,
+  setLecternToken,
+  setPatronToken,
   setSession,
 } from "../../src/api/mutator";
 import { committedSchema, responseOf } from "../committedSchema";
@@ -178,6 +183,18 @@ describe("responses", () => {
 });
 
 describe("errors", () => {
+  it("carries a 429's Retry-After in seconds", async () => {
+    mockApi().on("/api/labels/plan", {
+      status: 429,
+      body: { detail: "Too many attempts. Please wait and try again." },
+      headers: { "retry-after": "42" },
+    });
+    await expect(customFetch("/api/labels/plan")).rejects.toMatchObject({
+      status: 429,
+      retryAfter: 42,
+    });
+  });
+
   it("throws ApiError carrying the status", async () => {
     mockApi().on("/api/books", {
       status: 409,
@@ -263,6 +280,29 @@ describe("errors", () => {
     await expect(customFetch("/api/books")).rejects.toMatchObject({
       message: "Too many files.",
       code: "file_ceiling",
+    });
+  });
+
+  it("keeps the count an object detail carries beside its code", async () => {
+    mockApi().on("/api/books", {
+      status: 409,
+      body: { detail: { message: "In use.", code: "scheme_in_use", count: 2 } },
+    });
+    await expect(customFetch("/api/books")).rejects.toMatchObject({
+      code: "scheme_in_use",
+      count: 2,
+    });
+  });
+
+  it("drops a count that is not a whole number", async () => {
+    mockApi().on("/api/books", {
+      status: 409,
+      body: {
+        detail: { message: "In use.", code: "scheme_in_use", count: "2" },
+      },
+    });
+    await expect(customFetch("/api/books")).rejects.toMatchObject({
+      count: undefined,
     });
   });
 
@@ -712,6 +752,65 @@ function declaredDownloadTypes(): string[] {
   return [...types].sort();
 }
 
+function onPath(pathname: string) {
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    value: { href: pathname, pathname },
+  });
+}
+
+function sentToken(api: ReturnType<typeof mockApi>): string | null {
+  const headers = api.fetch.mock.calls[0]![1].headers as Headers;
+  return headers.get("Authorization");
+}
+
+describe("the Lectern's token", () => {
+  // The join first: it drops a session already held, so a staff token here
+  // is one signed in after it.
+  beforeEach(() => {
+    setLecternToken("lectern");
+    localStorage.setItem("token", "staff");
+  });
+
+  it("joining as a Lectern drops a session held in this browser", () => {
+    setSession("admin", makeUser({ username: "root", is_admin: true }));
+    setLecternToken("lectern");
+    expect(getToken()).toBeNull();
+    expect(localStorage.getItem("user")).toBeNull();
+    expect(localStorage.getItem("endpaper.lectern-token")).toBe("lectern");
+  });
+
+  it("is sent under /visit and the session's token is not", async () => {
+    onPath("/visit");
+    const api = mockApi().on("/api/visit/books", { body: [] });
+    await customFetch("/api/visit/books");
+    expect(sentToken(api)).toBe("Bearer lectern");
+  });
+
+  it("is not sent outside /visit, where the session's token is", async () => {
+    onPath("/visitors");
+    const api = mockApi().on("/api/books", { body: [] });
+    await customFetch("/api/books");
+    expect(sentToken(api)).toBe("Bearer staff");
+  });
+
+  it("is dropped by a 401 under /visit, which ends the pass and not the session", async () => {
+    onPath("/visit");
+    const ended = vi.fn<() => void>();
+    const unsubscribe = onLecternPassEnded(ended);
+    mockApi().on("/api/visit/books", { status: 401, body: {} });
+    try {
+      await expect(customFetch("/api/visit/books")).rejects.toThrow(ApiError);
+    } finally {
+      unsubscribe();
+    }
+    expect(localStorage.getItem("endpaper.lectern-token")).toBeNull();
+    expect(ended).toHaveBeenCalledOnce();
+    expect(getToken()).toBe("staff");
+    expect(window.location.href).toBe("/visit");
+  });
+});
+
 describe("downloadFile", () => {
   const objectUrl = "blob:mock-url";
 
@@ -834,5 +933,106 @@ describe("downloadFile", () => {
       body: { detail: "boom" },
     });
     await expect(downloadFile("/api/books/export")).rejects.toThrow("boom");
+  });
+
+  it("posts a body as JSON when given one", async () => {
+    const api = mockApi().on("/api/labels/pdf", {
+      body: "%PDF",
+      headers: { "content-type": "application/pdf" },
+    });
+    captureAnchor();
+
+    await downloadFile("/api/labels/pdf", "labels.pdf", { book_ids: [7] });
+
+    expect(api.lastCall("/api/labels/pdf", "POST")?.body).toEqual({
+      book_ids: [7],
+    });
+  });
+});
+
+function bearer(api: ReturnType<typeof mockApi>) {
+  return (api.fetch.mock.calls.at(-1)![1].headers as Headers).get(
+    "Authorization",
+  );
+}
+
+describe("a patron's token", () => {
+  beforeEach(() => {
+    clearPatronToken();
+  });
+
+  it("goes to the patron's routes in place of a member's token", async () => {
+    setSession("member-jwt", makeUser());
+    setPatronToken("patron-jwt");
+    const api = mockApi().on("/api/patron/me", { body: {} });
+
+    await customFetch("/api/patron/me");
+
+    expect(bearer(api)).toBe("Bearer patron-jwt");
+  });
+
+  it("never carries a member's token to the patron's routes", async () => {
+    setSession("member-jwt", makeUser());
+    const api = mockApi().on("/api/patron/join", { body: {} });
+
+    await customFetch("/api/patron/join", { method: "POST" });
+
+    expect(bearer(api)).toBeNull();
+  });
+
+  it("never goes to a member's route, the admin's patron register included", async () => {
+    setPatronToken("patron-jwt");
+    const api = mockApi().on("/api/patrons/7", { body: {} });
+
+    await customFetch("/api/patrons/7");
+
+    expect(bearer(api)).toBeNull();
+  });
+
+  it("is kept in the tab's storage and never in localStorage", () => {
+    setPatronToken("patron-jwt");
+
+    expect(sessionStorage.getItem("endpaper.patron-token")).toBe("patron-jwt");
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("is held for the page when the tab's storage refuses it", () => {
+    whileStorageRefuses(
+      "setItem",
+      () => setPatronToken("patron-jwt"),
+      sessionStorage,
+    );
+
+    expect(patronToken()).toBe("patron-jwt");
+    clearPatronToken();
+    expect(patronToken()).toBeNull();
+  });
+
+  it("ends on a 401 from a patron route, and leaves the member signed in", async () => {
+    setSession("member-jwt", makeUser());
+    setPatronToken("patron-jwt");
+    mockApi().on("/api/patron/me", { status: 401, body: {} });
+
+    await expect(customFetch("/api/patron/me")).rejects.toMatchObject({
+      status: 401,
+    });
+
+    expect(patronToken()).toBeNull();
+    expect(getToken()).toBe("member-jwt");
+    expect(window.location.href).toBe("/");
+  });
+
+  it("survives a refused sign in, which is a wrong password and not an expiry", async () => {
+    setPatronToken("patron-jwt");
+    mockApi().on("/api/patron/sign-in", {
+      status: 401,
+      body: { detail: "Username or password not recognised." },
+    });
+
+    await expect(
+      customFetch("/api/patron/sign-in", { method: "POST" }),
+    ).rejects.toMatchObject({ status: 401 });
+
+    expect(patronToken()).toBe("patron-jwt");
   });
 });

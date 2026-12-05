@@ -636,7 +636,7 @@ class TestLookupByVolumeId:
         """A volume id is a fact about a book. Nothing else may ride along.
 
         The request carries the id, the key, and the two headers
-        `fetch.catalogue_client` sets for every catalogue. No cookie, no
+        the shipped door's client sets for every catalogue. No cookie, no
         `Authorization`, no member name and no `Referer`.
         """
         route = google.get(VOLUME_URL).mock(return_value=httpx.Response(200, json=VOLUME))

@@ -1,5 +1,5 @@
 /**
- * The eight settings routes, as data.
+ * The ten settings routes, as data.
  *
  * Settings is an index, not a page: each entry is a heading, one sentence
  * saying what the route holds, and a link to it. The table is here rather than
@@ -11,11 +11,11 @@
  * single long page, so each sentence names what is actually behind the link
  * rather than restating its title.
  *
- * **Four routes hold nothing for a member who is not an admin**, and the index
+ * **Six routes hold nothing for a member who is not an admin**, and the index
  * says so by leaving them out rather than by advertising a screen that answers
  * "only an admin can change these". The long page this replaced refused in
- * place, once, beside the cards it was refusing; eight links with no such mark
- * would turn one refusal into four, each of them a tap away and each announced
+ * place, once, beside the cards it was refusing; ten links with no such mark
+ * would turn one refusal into six, each of them a tap away and each announced
  * with a sentence promising content.
  *
  * The routes stay mounted regardless, so a deep link still lands and still
@@ -26,6 +26,9 @@
  * Your account arrived later, with `users.email` (issue #80): a member's own
  * address belongs to none of the others, since Appearance is what the app
  * looks like and Data and accounts is admin only.
+ *
+ * The welcome screen is also marked for library mode, which only a library
+ * has: it sets up a Lectern, and its routes answer 404 in a household.
  *
  * **The four numbers above are asserted, not remembered.** Two of them were
  * stale within one evening, because two changes each added a route and each
@@ -53,6 +56,8 @@ export interface SettingsRoute {
   summary: MessageKey;
   /** Left off the index for a member. Never a permission: see above. */
   adminOnly?: true;
+  /** Left off the index outside library mode. Never a permission either. */
+  libraryOnly?: true;
 }
 
 export const SETTINGS_ROUTES: SettingsRoute[] = [
@@ -95,6 +100,16 @@ export const SETTINGS_ROUTES: SettingsRoute[] = [
     adminOnly: true,
   },
   {
+    // Beside the public catalogue: both are about readers who are not members,
+    // and this one is what the Lectern in the hall shows them.
+    path: "/settings/welcome",
+    icon: "lamp",
+    title: "settings.welcome.title",
+    summary: "settings.welcome.summary",
+    adminOnly: true,
+    libraryOnly: true,
+  },
+  {
     path: "/settings/lending",
     icon: "handshake",
     title: "settings.lending.title",
@@ -106,6 +121,16 @@ export const SETTINGS_ROUTES: SettingsRoute[] = [
     icon: "inbox",
     title: "settings.data.title",
     summary: "settings.data.summary",
+    adminOnly: true,
+  },
+  {
+    // Beside Data and accounts, which held the stations list until the
+    // register outgrew a card: both are an admin deciding who and what may
+    // reach the library. Not library only, since a household joins a phone too.
+    path: "/settings/devices",
+    icon: "camera",
+    title: "settings.devices.title",
+    summary: "settings.devices.summary",
     adminOnly: true,
   },
   {

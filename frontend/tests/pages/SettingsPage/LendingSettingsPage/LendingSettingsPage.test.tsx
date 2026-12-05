@@ -8,7 +8,8 @@
  * configured to carry it.
  */
 
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -54,6 +55,31 @@ describe("LendingSettingsPage", () => {
     expect(
       screen.getByRole("heading", { name: "Mail and chat reminders" }),
     ).toBeInTheDocument();
+  });
+
+  it("saves the longest pause of a hold in library mode", async () => {
+    api.on("/api/settings/features", {
+      body: {
+        goodreads_lookup_enabled: false,
+        default_locale: "en",
+        library_mode: true,
+      },
+    });
+    api.on(/\/api\/settings$/, {
+      body: { ...SETTINGS, hold_pause_max_days: 90 },
+    });
+    const user = userEvent.setup();
+    render();
+
+    fireEvent.change(
+      await screen.findByLabelText("Longest pause of a hold, in days"),
+      { target: { value: "30" } },
+    );
+    await user.click(screen.getByRole("button", { name: "Save days" }));
+
+    expect(api.lastCall(/\/api\/settings$/, "PUT")?.body).toEqual({
+      hold_pause_max_days: 30,
+    });
   });
 
   it("says plainly that it is admin only rather than showing an error", async () => {

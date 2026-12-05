@@ -92,7 +92,7 @@ import pkgutil
 import re
 import textwrap
 import typing
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import date, datetime
 from enum import Enum
 from typing import Annotated, Any, Final, Literal
@@ -103,7 +103,7 @@ from fastapi import APIRouter
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
-from sqlalchemy import Column, Integer, MetaData, Table
+from sqlalchemy import Column, Integer
 
 import catalogue
 import models
@@ -120,7 +120,7 @@ from categories import (
     split_categories,
 )
 from enums import ReadStatus
-from models import CLASSIFICATION_NUMBER_MAX, Book
+from models import BOOK_COLUMNS, CLASSIFICATION_NUMBER_MAX, Book, Instance
 from schemas.book import (
     MERGE_BOOKS_MAX,
     BookCreate,
@@ -543,7 +543,7 @@ def _column_widths() -> dict[str, int]:
     `BookOut` and `PublicBookOut` are response models.
     """
     widths: dict[str, int] = {}
-    for column in Book.__table__.columns:
+    for column in BOOK_COLUMNS.values():
         length = getattr(column.type, "length", None)
         if isinstance(length, int):
             widths[column.name] = length
@@ -561,7 +561,7 @@ def _column_fields(
             if str not in _kinds(field.annotation):
                 continue
             column = _COLUMN_FOR_FIELD.get(field_name, field_name)
-            if column not in {c.name for c in Book.__table__.columns}:
+            if column not in BOOK_COLUMNS:
                 continue
             rows.append((name, field_name, column, _stated_ceiling(field)))
     return rows
@@ -592,7 +592,7 @@ def _column_numbers(
             if str in kinds:
                 continue
             column = _COLUMN_FOR_FIELD.get(field_name, field_name)
-            if column not in {c.name for c in Book.__table__.columns}:
+            if column not in BOOK_COLUMNS:
                 continue
             rows.append((name, field_name, column, _stated_range(field)))
     return rows
@@ -819,7 +819,7 @@ class TestEveryFieldARequestBodyCarriesIsBounded:
         """A rename map is the one enumeration here, so it is checked rather
         than trusted: a key that is itself a column name would silently
         redirect a field that needed no redirecting."""
-        columns = {column.name for column in Book.__table__.columns}
+        columns = set(BOOK_COLUMNS)
         fields = {field_name for model in bodies.values() for field_name in model.model_fields}
         for field_name, column in _COLUMN_FOR_FIELD.items():
             assert field_name in fields, f"{field_name} is on no request body"
@@ -1242,17 +1242,19 @@ class TestAColumnRewrittenOnWriteIsBoundedAfterTheRewrite:
         than containment, because a name in the table that no validator backs is
         a probe measuring a rewrite nobody performs.
 
-        Widened by one hook, `Book._a_blank_is_null`: it replaces a blank with
+        Widened by one hook, `Instance._a_blank_is_null`: it replaces a blank with
         null and returns anything else as it came, so the stored form is never
         longer than the value bounded. Excluded by the function rather than by
         its column names, so a lengthening validator on any column stays in.
         """
         # SQLAlchemy annotates the stored method as `str`; at run time it is the
         # function, which is what the identity check reads.
+        # Both mappers: a Book's described columns are validated on its instance.
         rewriting = {
             column
-            for column, (validator, _) in Book.__mapper__.validators.items()
-            if typing.cast(object, validator) is not Book._a_blank_is_null
+            for model in (Book, Instance)
+            for column, (validator, _) in model.__mapper__.validators.items()
+            if typing.cast(object, validator) is not Instance._a_blank_is_null
         }
         assert set(catalogue._AS_STORED) == rewriting, (
             "`Book`'s validators and `catalogue._AS_STORED` disagree. A new "
@@ -1375,10 +1377,10 @@ class TestAColumnRewrittenOnWriteIsBoundedAfterTheRewrite:
         assert refused == []
 
 
-def _writes_a_row_from_its_body(endpoint: Any) -> bool:
+def _writes_a_row_from_its_body(endpoint: Any, body: frozenset[str]) -> bool:
     """Whether this handler puts what the caller sent onto a row.
 
-    Two shapes, and the second is the one the first version of this missed.
+    Three shapes, and the second is the one the first version of this missed.
     The loop, `model_dump(exclude_unset=True)` and `setattr`, which is what a
     partial update is. And the single assignment, `book.ownership =
     payload.ownership`, which is what every one field route does: no dump, same
@@ -1390,11 +1392,17 @@ def _writes_a_row_from_its_body(endpoint: Any) -> bool:
     update bodies would have to be extended by whoever adds the next one, which
     is the enumeration this file replaced three times already.
 
-    **What it still cannot see is a write one call further down**, because
-    `inspect.getsource` reads the endpoint and not what the endpoint calls. That
-    direction over reports rather than under reports where it does reach: an
-    assignment to any attribute counts, so a handler that writes one field of
-    its own puts its whole body under the rule.
+    **And a field of the body handed to a function that writes it**, followed
+    by the value through the calls: `inspect.getsource` reads the endpoint and
+    not what it calls, and `set_ownership` writes `payload.ownership` through
+    `lending.edit_ownership`, a conditional UPDATE, so without this arm
+    `OwnershipUpdate` left the rule unnoticed. A write further down that takes
+    the whole body rather than a field of it is still unseen, and so is one
+    through a method rather than a module function.
+
+    The first two over report rather than under report: an assignment to any
+    attribute counts, so a handler that writes one field of its own puts its
+    whole body under the rule.
     """
     tree = ast.parse(textwrap.dedent(inspect.getsource(endpoint)))
     return any(
@@ -1411,15 +1419,89 @@ def _writes_a_row_from_its_body(endpoint: Any) -> bool:
         or (
             isinstance(node, ast.Assign) and any(isinstance(target, ast.Attribute) for target in node.targets)
         )
+        or (
+            isinstance(node, ast.Call)
+            and _hands_on_to_a_write(
+                endpoint, node, lambda value: _is_a_field_of(value, body), _CALLS_FOLLOWED
+            )
+        )
         for node in ast.walk(tree)
     )
+
+
+#: How many calls deep a body field is followed. `set_ownership` needs three:
+#: `_edit_ownership`, `lending.edit_ownership`, `lending._move`.
+_CALLS_FOLLOWED = 4
+
+
+def _is_a_field_of(value: ast.expr, names: frozenset[str]) -> bool:
+    """Whether this expression is `<name>.<field>` for one of these names."""
+    return isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id in names
+
+
+def _hands_on_to_a_write(
+    caller: Any, call: ast.Call, carried: Callable[[ast.expr], bool], depth: int
+) -> bool:
+    """Whether this call hands a carried value to a function that writes it onto a row.
+
+    **Follows the value, not every call**: a field handed to a check that only
+    reads it, `_refuse_unknown_schemes(payload.classifications, db)`, is not a
+    write, and counting it put `BookMatch` under the rule, whose `title` nothing
+    writes.
+    """
+    callee = _resolve(caller, call.func)
+    if callee is None or depth == 0:
+        return False
+    parameters = list(inspect.signature(callee).parameters)
+    handed = frozenset(
+        [name for name, argument in zip(parameters, call.args, strict=False) if carried(argument)]
+        + [keyword.arg for keyword in call.keywords if keyword.arg in parameters and carried(keyword.value)]
+    )
+    return bool(handed) and _writes_what_it_was_handed(callee, handed, depth - 1)
+
+
+def _writes_what_it_was_handed(function: Any, names: frozenset[str], depth: int) -> bool:
+    """Whether `function` puts one of these parameters onto a row: an attribute
+    assigned from it, an UPDATE's `.values(column=it)`, or a call further down."""
+
+    def carried(value: ast.expr) -> bool:
+        return isinstance(value, ast.Name) and value.id in names
+
+    return any(
+        (isinstance(node, ast.Assign) and carried(node.value) and isinstance(node.targets[0], ast.Attribute))
+        or (
+            isinstance(node, ast.Call)
+            and (
+                (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "values"
+                    and any(carried(keyword.value) for keyword in node.keywords)
+                )
+                or _hands_on_to_a_write(function, node, carried, depth)
+            )
+        )
+        for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(function))))
+    )
+
+
+def _resolve(caller: Any, func: ast.expr) -> Any:
+    """The plain function a call names in the caller's module, `f` or `module.f`, else None."""
+    namespace = inspect.unwrap(caller).__globals__
+    if isinstance(func, ast.Name):
+        found = namespace.get(func.id)
+    elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        found = getattr(namespace.get(func.value.id), func.attr, None)
+    else:
+        found = None
+    return found if inspect.isfunction(found) else None
 
 
 def _bodies_written_onto_a_row() -> dict[str, type[BaseModel]]:
     """The request bodies a route writes onto a row."""
     found: dict[str, type[BaseModel]] = {}
     for route in _api_routes():
-        if not _writes_a_row_from_its_body(route.endpoint):
+        body = frozenset(parameter.name for parameter in route.dependant.body_params)
+        if not _writes_a_row_from_its_body(route.endpoint, body):
             continue
         found.update(
             _models_from([parameter.field_info.annotation for parameter in route.dependant.body_params])
@@ -1436,7 +1518,7 @@ def _fields_over_a_column_that_refuses_null(
     field may accept one, and it is only a body whose route writes that field
     onto that column that turns the two into `UPDATE books SET title=NULL`.
     """
-    refuses_null = {column.name for column in Book.__table__.columns if not column.nullable}
+    refuses_null = {name for name, column in BOOK_COLUMNS.items() if not column.nullable}
     return sorted(
         (name, field_name, column)
         for name, model in models.items()
@@ -1495,10 +1577,12 @@ class TestNoBodyWrittenOntoARowCanClearAColumnThatRefusesNull:
     **Derived from the table at one end and from the write at the other**, so
     neither half is a list: a field added over a NOT NULL column joins the rule,
     and so does the body of the next route that writes one onto a row. **Three
-    pairs, and the floor below is what pins that**: two of the three are reached
-    only by the assignment arm, so without it the arm could be deleted and every
-    assertion here would still pass on the one pair the dump arm finds. Found by
-    the design seat, on the round that added the arm.
+    pairs, and the floor below is what pins that**: each arm of the walk is the
+    only one reaching one of them, `BookDetailsUpdate` by the dump,
+    `PrivacyUpdate` by the assignment and `OwnershipUpdate` by the write a call
+    further down, so without the floor any arm but the dump could be deleted and
+    every assertion here would still pass. Found by the design seat, on the
+    round that added the assignment arm.
 
     `BookMatch.title` is the other field in the tree naming a NOT NULL column
     and admitting null, and it is not here because nothing writes it:
@@ -1517,7 +1601,8 @@ class TestNoBodyWrittenOntoARowCanClearAColumnThatRefusesNull:
         """A rule over an empty set passes and reads exactly like one that
         holds, and so does a rule over a set that quietly shrank. Three ways
         this one can: a walk that finds no partial update route, a column set
-        read off the wrong table, and an arm of the walk deleted."""
+        read off the wrong table, and an arm of the walk deleted, or blinded by
+        a write moving one call further down."""
         written = _bodies_written_onto_a_row()
 
         assert "BookDetailsUpdate" in written, (
@@ -1532,9 +1617,10 @@ class TestNoBodyWrittenOntoARowCanClearAColumnThatRefusesNull:
         assert len(pairs) >= 3, (
             f"only {len(pairs)} field of a body written onto a row names a NOT "
             "NULL column. A floor rather than a count, because the number moves "
-            "with every route added: what it refuses is the assignment arm of "
-            "`_writes_a_row_from_its_body` going away, which takes two of the "
-            f"three with it and leaves every other assertion here green. {pairs}"
+            "with every route added: what it refuses is an arm of "
+            "`_writes_a_row_from_its_body` going away or losing sight of its "
+            "write, which takes one of the three with it and leaves every other "
+            f"assertion here green. {pairs}"
         )
 
     def test_every_such_field_refuses_an_explicit_null(self) -> None:
@@ -1947,23 +2033,17 @@ def _load_schemas_book() -> None:
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
-def _book_whose_table_has(names: list[str]) -> type:
-    """A stand in for `Book` carrying exactly these column names.
+def _columns_named(names: list[str]) -> dict[str, Column[Any]]:
+    """A stand in for `models.BOOK_COLUMNS` carrying exactly these names.
 
     Built here and never mapped, so the real metadata is untouched. Only the
     names are read, so every column is an `Integer`.
     """
-    metadata = MetaData()
-    table = Table(
-        "books",
-        metadata,
-        *(Column(name, Integer, primary_key=name == "id") for name in names),
-    )
-    return type("BookStandIn", (), {"__table__": table})
+    return {name: Column(name, Integer) for name in names}
 
 
 def _book_columns() -> list[str]:
-    return [column.name for column in Book.__table__.columns]
+    return list(BOOK_COLUMNS)
 
 
 class TestEveryCreateFieldEitherReachesTheConstructorOrIsPopped:
@@ -2388,7 +2468,7 @@ class TestTheSchemaModuleRefusesToImport:
         on somebody's library, and the field it fires for is the one whose author
         never ran the route."""
         monkeypatch.setattr(
-            models, "Book", _book_whose_table_has([c for c in _book_columns() if c != "location"])
+            models, "BOOK_COLUMNS", _columns_named([c for c in _book_columns() if c != "location"])
         )
         with pytest.raises(RuntimeError, match="location"):
             _load_schemas_book()
@@ -2398,8 +2478,8 @@ class TestTheSchemaModuleRefusesToImport:
         reshape cell is a claim about a write nobody can perform."""
         monkeypatch.setattr(
             models,
-            "Book",
-            _book_whose_table_has([c for c in _book_columns() if c != "categories"]),
+            "BOOK_COLUMNS",
+            _columns_named([c for c in _book_columns() if c != "categories"]),
         )
         with pytest.raises(RuntimeError, match="categories"):
             _load_schemas_book()
@@ -2415,8 +2495,8 @@ class TestTheSchemaModuleRefusesToImport:
         """
         monkeypatch.setattr(
             models,
-            "Book",
-            _book_whose_table_has([c for c in _book_columns() if c != "purchase_price_minor"]),
+            "BOOK_COLUMNS",
+            _columns_named([c for c in _book_columns() if c != "purchase_price_minor"]),
         )
         with pytest.raises(RuntimeError, match="update route") as refusal:
             _load_schemas_book()
@@ -2431,8 +2511,8 @@ class TestTheSchemaModuleRefusesToImport:
         them."""
         monkeypatch.setattr(
             models,
-            "Book",
-            _book_whose_table_has([c for c in _book_columns() if c != "isbn"]),
+            "BOOK_COLUMNS",
+            _columns_named([c for c in _book_columns() if c != "isbn"]),
         )
         with pytest.raises(RuntimeError, match="constructor") as refusal:
             _load_schemas_book()
@@ -2444,7 +2524,7 @@ class TestTheSchemaModuleRefusesToImport:
         to name the pop and the write together, because the fault that costs most
         is a pop with no write, which raises nothing at all."""
         monkeypatch.setattr(
-            models, "Book", _book_whose_table_has([c for c in _book_columns() if c != "location"])
+            models, "BOOK_COLUMNS", _columns_named([c for c in _book_columns() if c != "location"])
         )
         with pytest.raises(RuntimeError, match="`BookCreate` and the create route disagree") as refusal:
             _load_schemas_book()
@@ -2468,7 +2548,7 @@ class TestADuplicateGroupCannotBeBuiltWithOneMember:
     def _member(self, book_id: int):
         from schemas import DuplicateMember
 
-        return DuplicateMember(id=book_id, title="Dune", may_merge_away=True)
+        return DuplicateMember(id=book_id, title="Dune", may_merge_away=True, on_loan=False)
 
     def test_two_members_is_a_group(self):
         from schemas import DuplicateGroup
@@ -2609,7 +2689,8 @@ class TestTheSizeAgreesWithTheMembership:
         from schemas import DuplicateMember
 
         return [
-            DuplicateMember(id=index, title="Dune", may_merge_away=True) for index in range(1, how_many + 1)
+            DuplicateMember(id=index, title="Dune", may_merge_away=True, on_loan=False)
+            for index in range(1, how_many + 1)
         ]
 
     @pytest.mark.parametrize("shown", UNCAPPED_SIZES)
@@ -2693,7 +2774,7 @@ class TestABlankIsStoredAsNull:
         for field in models.BLANK_IS_NULL:
             assert field in BookCreate.model_fields
             assert field in schemas_book.BookDetailsUpdate.model_fields
-            assert Book.__table__.c[field].nullable
+            assert BOOK_COLUMNS[field].nullable
 
 
 class TestTheNamesAreTheCreditLine:
@@ -2788,3 +2869,14 @@ class TestTheNamesAreTheCreditLine:
 
         assert len(BookCreate(title="t", authors=names).author or "") <= models.AUTHOR_LINE_MAX
         assert len(CREDIT_SEPARATOR.join([*names, "x"])) > models.AUTHOR_LINE_MAX
+
+
+class TestADuplicateCardShowsTheCopysCover:
+    def test_a_held_cover_is_shown_under_the_copy_and_not_its_instance(self):
+        """The stored form names the instance; the route reads the id as a
+        copy's (owner, Q225)."""
+        member = schemas_book.DuplicateMember(
+            id=2, title="Dune", cover_url="/covers/9.jpg?v=0a1b2c3d", may_merge_away=True, on_loan=False
+        )
+
+        assert member.cover_url == "/covers/2.jpg?v=0a1b2c3d"

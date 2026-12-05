@@ -12,11 +12,13 @@ import {
   mirror,
   patternDataUri,
   randomPattern,
+  refuseLooseIce,
   ribbon,
   swirl,
   wallpaperColours,
   wallpaperWeights,
   type Branch,
+  type Crack,
   type Layer,
   type LayerWeight,
   type Pattern,
@@ -63,10 +65,10 @@ const DARK_INK = { ink: "#71d8c1", bloom: "#fda4af", page: "#100e0c" };
  * highest alpha anything in the shipped set is drawn at.
  *
  * **Which palette that is has to be recounted whenever one is added**, and this
- * fixture is the only thing naming it. Recounted over all ten by solving
- * `wallpaperWeights` against every palette's own tokens in both modes: Solarized
- * dark still wins at 0.2082, the next being Gruvbox dark at 0.2046 and
- * Everforest dark at 0.1993, so the three that landed with it did not move it.
+ * fixture is the only thing naming it. Recounted over the whole catalogue by
+ * solving `wallpaperWeights` against every palette's own tokens in both modes:
+ * Solarized dark still wins at 0.2082, the next being Gruvbox dark at 0.2046
+ * and Everforest dark at 0.1993.
  */
 const DIMMEST_INK = { ink: "#68cac1", bloom: "#e599b5", page: "#002b36" };
 
@@ -110,6 +112,26 @@ function tileWeight(pattern: Pattern): number {
   );
 }
 
+// The same weight read off the rasterised ink rather than the geometry: the
+// mean of each layer's field times its target. `inkField` is memoised and the
+// tint and peak tests read the same fields, so this adds no rasterising.
+function rasterisedWeight(pattern: Pattern): number {
+  return pattern.layers.reduce((total, layer) => {
+    const field = inkField(pattern, layer);
+    let ink = 0;
+    for (const value of field) ink += value;
+    return total + (ink / field.length) * TARGETS[layer.weight];
+  }, 0);
+}
+
+// Every test that rasterises a tile needs a stated timeout: under the v8
+// coverage provider the work is about six times slower, which puts it past
+// vitest's 5s default. The fields are memoised, so whichever of these runs
+// first pays for rasterising every tile once and the rest read the cache;
+// that is the ink budget, in file order. Failing only under `test:coverage`
+// is the kind of flake that costs a round.
+const SLOW = { timeout: 30_000 };
+
 describe("PATTERNS", () => {
   it("has several to choose between", () => {
     // One would make "a different one each visit" a lie.
@@ -150,6 +172,10 @@ describe("PATTERNS", () => {
       shippo: "493a1bad0ff1884c",
       meander: "1f88c2de614857e3",
       curl: "b2e47fbc57545bf0",
+      sternblume: "f47f2497a6015323",
+      cintemani: "8dd4196264431deb",
+      fleur: "c50d9641920b618d",
+      ice: "1e8f1765d41560a3",
     });
   });
 
@@ -158,18 +184,18 @@ describe("PATTERNS", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it("offers both families", () => {
-    // Sixteen patterns under one heading would be a list. The split is what the
+  it("offers all three families", () => {
+    // Every pattern under one heading would be a list. The split is what the
     // picker groups by, and it is what scopes the density rule below: a repeat
     // is judged partly on how densely it is grown, and a plait grown densely is
     // not a plait.
     const families = new Set(PATTERNS.map((pattern) => pattern.family));
-    expect(families).toEqual(new Set(["morris", "papers"]));
+    expect(families).toEqual(new Set(["morris", "papers", "ornament"]));
   });
 
   it("leaves every colour to the theme", () => {
     // A hard-coded colour would look wrong in one mode or the other, and across
-    // ten palettes it would look wrong in nine of them. The hrefs come out
+    // the palettes it would look wrong in all but one. The hrefs come out
     // first because a reference is not a colour.
     for (const pattern of PATTERNS) {
       const written = [pattern.defs, ...pattern.layers.map((l) => l.body)]
@@ -184,8 +210,8 @@ describe("PATTERNS", () => {
 
   it("draws its ground first and any bloom last", () => {
     // The gap between the weights is what reads as depth. A pattern may leave a
-    // weight out, and most do: Acanthus has no flower in it, and three of the
-    // sixteen carry the underfoliage plane. It may not reorder them or use one
+    // weight out, and most do: Acanthus has no flower in it, and only three
+    // patterns carry the underfoliage plane. It may not reorder them or use one
     // twice.
     const order: LayerWeight[] = ["ground", "under", "foliage", "bloom"];
     for (const pattern of PATTERNS) {
@@ -256,7 +282,7 @@ describe("PATTERNS", () => {
     }
   });
 
-  it("keeps every tile inside the ink budget", () => {
+  it("keeps every tile inside the ink budget", SLOW, () => {
     // What "must stay wallpaper" actually means, measured: the fraction of the
     // page the tile inks, weighted by how strongly each layer is drawn.
     //
@@ -264,11 +290,12 @@ describe("PATTERNS", () => {
     // the layer weights are perceptual and the alphas are solved from them:
     //
     //   shippo 0.00772     jasmine 0.00778   meander 0.00783
-    //   nonpareil 0.00784  pimpernel 0.00788 curl 0.00804
-    //   seigaiha 0.00805   asanoha 0.00806   acanthus 0.00815
-    //   khatam 0.00818     trellis 0.00820   plait 0.00822
+    //   nonpareil 0.00784  pimpernel 0.00788 cintemani 0.00803
+    //   curl 0.00804       seigaiha 0.00805  asanoha 0.00806
+    //   ice 0.00806        acanthus 0.00815  khatam 0.00818
+    //   trellis 0.00820    plait 0.00822     sternblume 0.00826
     //   lily 0.00855       willow 0.00868    marigold 0.00869
-    //   strawberry 0.00879
+    //   fleur 0.00878      strawberry 0.00879
     //
     // The band is the agreed 0.0070 to 0.0092 and it binds at both ends. Five
     // tiles had to move to reach it and all five moved the way the band
@@ -290,15 +317,20 @@ describe("PATTERNS", () => {
     // `MARIGOLD_BAR`, and the two notes below on what the admission measures
     // could not see.
     //
-    // The spread across the sixteen is 1.138x, against 2.65x for the five that
-    // shipped before.
+    // The spread across the sixteen Morris repeats and papers was 1.138x,
+    // against 2.65x for the five that shipped before, and Sternblume and the
+    // other traditions land inside it. Fleur de Lys came in at 0.01092, over
+    // the band, and its leaves came down from 0.6 to 0.5 and its fleurs from
+    // 1.05 to 0.9.
     //
     // That spread is a property of this measure as well as of the tiles.
     // `coverage` is analytic and double counts overlapping ink while missing
     // stroke caps, so against the same tiles rasterised it reads Golden Lily
-    // 17.7% heavy and Nonpareil 12.7% light, and the spread is 1.235x rather
-    // than 1.138x. Every tile is inside the band under either, which is what
-    // this asserts; the spread is the claim to qualify. See `coverage`.
+    // 17.7% heavy and Nonpareil 12.7% light, and the spread of the sixteen is
+    // 1.235x rather than 1.138x. Every tile is inside the band under either, and
+    // both are asserted, because Çintemani once passed this analytically (0.00868)
+    // while reading 0.00962 rasterised, over the ceiling. The spread is the claim
+    // to qualify. See `coverage`.
     //
     // Light only, and now that is not an approximation. The dark targets are
     // the light ones scaled, and the alpha that reaches them is solved per
@@ -307,6 +339,8 @@ describe("PATTERNS", () => {
     for (const pattern of PATTERNS) {
       expect(tileWeight(pattern)).toBeGreaterThan(0.007);
       expect(tileWeight(pattern)).toBeLessThan(0.0092);
+      expect(rasterisedWeight(pattern)).toBeGreaterThan(0.007);
+      expect(rasterisedWeight(pattern)).toBeLessThan(0.0092);
     }
   });
 });
@@ -318,12 +352,6 @@ describe("the admission rule", () => {
   // interlaced strapwork collapses into an even grey, which is what refused a
   // girih and made the khatam ship at an 80px pitch and a 2.6px strap.
 
-  // Both of these rasterise every tile at four samples per pixel per axis, and
-  // both need a stated timeout: under the v8 coverage provider the work is
-  // about six times slower, which puts them past vitest's 5s default. Failing
-  // only under `test:coverage` is the kind of flake that costs a round.
-  const SLOW = { timeout: 30_000 };
-
   it("shows structure at the scale the eye resolves it", SLOW, () => {
     // The floor is measured, not chosen. A field of parallel lines at exactly
     // the 12px mark pitch the rule names measures 0.196 through this filter; at
@@ -332,12 +360,13 @@ describe("the admission rule", () => {
     // Both numbers are pinned as a test of their own, below, rather than left
     // as a claim in this comment.
     //
-    // Measured on the sixteen:
+    // Measured:
     //
     //   nonpareil 0.354  curl 0.435       plait 0.477     seigaiha 0.506
     //   meander 0.546    shippo 0.589     asanoha 0.605   khatam 0.664
-    //   willow 1.128     jasmine 1.329    trellis 1.431   marigold 1.526
-    //   strawberry 1.530 acanthus 1.575   lily 1.658      pimpernel 1.696
+    //   cintemani 0.888  willow 1.128     ice 1.246       fleur 1.278
+    //   jasmine 1.329    trellis 1.431    marigold 1.526  strawberry 1.530
+    //   sternblume 1.547 acanthus 1.575   lily 1.658      pimpernel 1.696
     //
     // The tightest is still Nonpareil at 1.81x the floor, which is right: it is
     // the pattern that is closest to being nothing but a tint, and it earns its
@@ -347,14 +376,15 @@ describe("the admission rule", () => {
     // **A high score here is not a good tile, and this measure can be gamed by
     // a defect.** It is the RMS contrast of the blurred ink against its own
     // mean, so a large empty region raises it: Marigold scored the highest of
-    // the sixteen, 1.749, while carrying a 68px empty column band, and reads
-    // 1.526 now that the band is gone. The blur is 3.46px, so nothing at that
-    // scale is visible to it at all. Peak coverage does not see it either, it
-    // asking only that some mark somewhere reaches full weight.
+    // the sixteen then shipped, 1.749, while carrying a 68px empty column
+    // band, and reads 1.526 now that the band is gone. The blur is 3.46px, so
+    // nothing at that scale is visible to it at all. Peak coverage does not see
+    // it either, it asking only that some mark somewhere reaches full weight.
     //
     // That class is asserted, above, by the widest empty row or column on the
-    // wrapped tile. Scoped to `morris` and at zero, because a threshold in
-    // pixels turned out not to be derivable: see `widestEmptyRun`.
+    // wrapped tile. Scoped to `morris`, Fleur de Lys and Cracked Ice and at
+    // zero, because a threshold in pixels turned out not to be derivable: see
+    // `widestEmptyRun`.
     for (const pattern of PATTERNS) {
       const contrast = tintContrast(tileField(pattern), pattern.size);
       expect({ id: pattern.id, contrast: contrast > 0.196 }).toEqual({
@@ -383,28 +413,29 @@ describe("the admission rule", () => {
     }
   });
 
-  it("leaves no part of a Morris repeat empty", SLOW, () => {
+  it("leaves no part of a grown repeat empty", SLOW, () => {
     // The third way a tile fails, and the two measures above cannot see it: a
     // region of the repeat with nothing in it. Marigold shipped a round with 68
     // empty columns of its 300px tile, one contiguous run on the torus, having
     // been built with one mirror axis where a turnover has two.
     //
-    // **The tint measure scored that tile the highest of the sixteen.** It is
-    // contrast against the tile's own mean, so a void raises it: 1.749 with the
-    // band, 1.526 without. The instrument rewarded the defect.
+    // **The tint measure scored that tile the highest of the sixteen then
+    // shipped.** It is contrast against the tile's own mean, so a void raises
+    // it: 1.749 with the band, 1.526 without. The instrument rewarded the
+    // defect.
     //
     // Asserted at zero and scoped to `morris`, which is what removes the free
     // parameter. A threshold in pixels is not available: the 12px acuity pitch
     // is the only calibrated length here and it governs the gap between
     // adjacent marks, so a field of parallel lines at a 16px pitch measures
     // 0.488, two and a half times the admission floor, and still leaves a 12px
-    // run. Every gap of this kind in the shipped set is a paper's mark pitch,
-    // Meander and Curl at 11, and no Morris repeat has one at all. See
-    // `widestEmptyRun`.
+    // run. Every gap of this kind in the shipped set is a lattice's spacing,
+    // Meander and Curl at 11, Sternblume 25 between its rows and Cintemani 2,
+    // and no Morris repeat has one at all. See `widestEmptyRun`.
     //
     // **The margin is four pixels, and it is stated so that a first failure is
-    // diagnosed rather than deleted.** The emptiest line of any repeat is
-    // Acanthus's row 54, carrying 4 inked pixels of 300 and 2.88 px2 of ink,
+    // diagnosed rather than deleted.** The emptiest line of any Morris repeat
+    // is Acanthus's row 54, carrying 4 inked pixels of 300 and 2.88 px2 of ink,
     // with Pimpernel's row 0 also at 4, of 3.50 px2; the other six run 6 to 11.
     // So the two tightest sit four pixels from failing, and what they would
     // fail with is a **one pixel empty row**, which nobody can see and which is
@@ -412,10 +443,22 @@ describe("the admission rule", () => {
     // here, and meeting one is a reason to widen a stem by a hair, not to
     // conclude the rule is too strict and remove the thing that would have
     // caught the next 68.
-    const repeats = PATTERNS.filter((pattern) => pattern.family === "morris");
-    // Not vacuous: a mistyped family would leave nothing to iterate and this
-    // would pass on an empty loop, which is how a scoped guard goes quiet.
-    expect(repeats.length).toBeGreaterThan(0);
+    //
+    // Fleur de Lys and Cracked Ice are held to it by id. Fleur de Lys is grown
+    // on the same stems as a Morris repeat, and Cracked Ice is the one
+    // irregular net, so a hand edit to its data is the likeliest void in the
+    // set; both measure zero. Cintemani is not, because open ground between
+    // powdered spots is the design.
+    const byId = ["fleur", "ice"];
+    const repeats = PATTERNS.filter(
+      (pattern) => pattern.family === "morris" || byId.includes(pattern.id),
+    );
+    // Not vacuous: a mistyped family or a renamed id would drop tiles from the
+    // loop and pass, which is how a scoped guard goes quiet.
+    expect(repeats.some((pattern) => pattern.family === "morris")).toBe(true);
+    expect(repeats.map((pattern) => pattern.id)).toEqual(
+      expect.arrayContaining(byId),
+    );
     for (const pattern of repeats) {
       expect({
         id: pattern.id,
@@ -595,6 +638,52 @@ describe("the primitives", () => {
     // its seam, so the nine offsets do not rescue it.
     expect(() => swirl(CURLS.slice(0, 2), 60, 3, 240)).toThrow(/80px apart/);
     expect(() => swirl([[40, 40]], 130, 3, 240)).toThrow(/240px apart/);
+  });
+
+  describe("refuseLooseIce", () => {
+    // Verticals at x = 0, 60 and 180 (which is -60 on the torus), each running
+    // the whole tile, so each end lands on its own copy one tile away.
+    const posts = [0, 60, 180].map((x): Crack => [
+      [x, 0],
+      [x, 240],
+    ]);
+
+    it("accepts a net whose ends meet its own copies across the seam", () => {
+      expect(() => refuseLooseIce(posts, [])).not.toThrow();
+    });
+
+    it("accepts a secondary crack that ends on a primary rather than crossing it", () => {
+      const junction: Crack = [
+        [0, 100],
+        [60, 140],
+      ];
+      expect(() => refuseLooseIce(posts, [junction])).not.toThrow();
+    });
+
+    it("refuses a crack whose end stops in mid air", () => {
+      // Its own ends do not count as support: a crack always touches itself.
+      const stub: Crack = [
+        [0, 0],
+        [0, 100],
+      ];
+      expect(() => refuseLooseIce([stub], [])).toThrow(/mid air at 0,0/);
+    });
+
+    it("refuses a crack within 15 degrees of horizontal", () => {
+      const nearLevel: Crack = [
+        [0, 0],
+        [240, 10],
+      ];
+      expect(() => refuseLooseIce([nearLevel], [])).toThrow(/too near level/);
+    });
+
+    it("refuses a secondary crack that crosses a primary", () => {
+      const across: Crack = [
+        [-60, 100],
+        [60, 140],
+      ];
+      expect(() => refuseLooseIce(posts, [across])).toThrow(/crosses/);
+    });
   });
 
   it("measures that overlap on the torus, not against nine written copies", () => {
@@ -832,7 +921,7 @@ describe("wallpaperWeights", () => {
   });
 
   it("asks a dimmer palette for more alpha and gets the same weight", () => {
-    // Measured across all ten shipped palettes, the alpha the dark ground needs
+    // Measured across every shipped palette, the alpha the dark ground needs
     // runs 0.0720 (Ayu) to 0.1093 (Rose Pine), a 1.52x spread, and in
     // continuous colour every one of them lands on 0.0610, the target itself.
     // At one alpha the weight was the thing that varied, by 1.32x, which is the
@@ -910,13 +999,13 @@ describe("patternDataUri", () => {
     // Not the weight ceiling: that is `TARGETS`, and it is the same perceptual
     // number for every palette. This is the guard on what an ink may spend
     // reaching it, and it binds only where an ink is so close to its own page
-    // that no reasonable alpha gets there. The highest solve across the
-    // twenty shipped palette-modes is still Solarized dark's bloom at 0.2082,
-    // recounted against all ten palettes rather than carried over from seven.
+    // that no reasonable alpha gets there. The highest solve across every
+    // shipped palette mode is still Solarized dark's bloom at 0.2082,
+    // recounted over the whole catalogue rather than carried over.
     //
     // It replaced a flat 0.15, which was right while the alpha was the
-    // instrument and is wrong now: seven of the ten palettes need more than
-    // 0.15 in dark to reach the weight Endpaper reaches at 0.1322.
+    // instrument and is wrong now: the weight Endpaper reaches at 0.1322 in
+    // dark costs Solarized 0.2082.
     //
     // Three cases, not two. On Endpaper alone this asserts 0.1322 against a
     // ceiling of 0.30 and would pass however wrong the ceiling was, so the

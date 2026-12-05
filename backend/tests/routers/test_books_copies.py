@@ -1,18 +1,21 @@
 """Owning two paperbacks of one title, and saying so.
 
 The whole feature is one distinction: a **copy** is deliberate and a
-**duplicate** is an accident. Two rows sharing a `copy_group` are the first,
+**duplicate** is an accident. Two items of one instance are the first,
 two rows that merely name the same book are the second, and every test here is
 about keeping the app able to tell them apart.
 """
 
 import pytest
-from sqlalchemy import text
+import respx
+from sqlalchemy import select, text, update
 
 import cover_store
 import covers
-from models import Book
-from tests.helpers import JPEG_BYTES
+from models import Book, Classification, Instance, Note, OnlineLink
+from routers.books import DESCRIPTION_SHARED, IN_TRASH
+from tests.helpers import DNB, JPEG_BYTES, silence_catalogues, sru_response
+from tests.routers.test_books_authors import DNB_RECORD_WITH_GND, GERMAN_ISBN, count_selects
 
 
 def add_copy(client, headers, book_id, **fields):
@@ -23,7 +26,35 @@ def copies(client, headers, book_id):
     return client.get(f"/api/books/{book_id}/copies", headers=headers)
 
 
+def _items_of(db, book_id):
+    """The ids of every item of the Book's instance, trashed ones included."""
+    db.expire_all()
+    instance_id = db.get(Book, book_id).instance_id
+    return sorted(db.scalars(select(Book.id).where(Book.instance_id == instance_id)))
+
+
 class TestAddingACopy:
+    def test_the_copy_is_an_item_of_the_same_instance(self, client, admin, make_book, db):
+        """One description, not two equal ones: the copy names the book's instance."""
+        book = make_book(admin["headers"], title="Dune")
+
+        copy = add_copy(client, admin["headers"], book["id"]).json()
+
+        held = dict(
+            db.execute(select(Book.id, Book.instance_id).where(Book.id.in_([book["id"], copy["id"]]))).all()
+        )
+        assert held[copy["id"]] == held[book["id"]]
+
+    def test_an_edit_of_the_title_on_the_copy_is_an_edit_of_the_book(self, client, admin, make_book):
+        book = make_book(admin["headers"], title="Dune")
+        copy = add_copy(client, admin["headers"], book["id"]).json()
+
+        client.patch(f"/api/books/{copy['id']}", json={"title": "Dune Messiah"}, headers=admin["headers"])
+
+        assert (
+            client.get(f"/api/books/{book['id']}", headers=admin["headers"]).json()["title"] == "Dune Messiah"
+        )
+
     def test_a_second_copy_is_a_second_book(self, client, admin, make_book):
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
 
@@ -92,13 +123,13 @@ class TestAddingACopy:
         book = make_book(admin["headers"], title="Dune")
         assert book["copy_count"] == 1
 
-    def test_a_third_copy_joins_the_same_group(self, client, admin, make_book, db):
+    def test_a_third_copy_is_an_item_of_the_same_instance(self, client, admin, make_book, db):
         book = make_book(admin["headers"], title="Dune")
         second = add_copy(client, admin["headers"], book["id"]).json()
         third = add_copy(client, admin["headers"], second["id"]).json()
 
-        tokens = {db.get(Book, row_id).copy_group for row_id in (book["id"], second["id"], third["id"])}
-        assert len(tokens) == 1
+        instances = {db.get(Book, row_id).instance_id for row_id in (book["id"], second["id"], third["id"])}
+        assert len(instances) == 1
         assert third["copy_count"] == 3
 
     def test_a_copy_of_an_invisible_book_is_404(self, client, admin, member, make_book):
@@ -110,70 +141,179 @@ class TestAddingACopy:
         assert res.status_code == 404
 
 
-class TestACopyHoldsItsOwnCover:
-    """A stored cover is a file named by the book's id, so two rows naming one
-    file would mean purging either copy blanked the other's cover."""
+class TestAPrivateCopyEditsTheSharedDescriptionOnlyForItsAdder:
+    """The owner's rule (2026-11-23): an edit of the shared description from a
+    private item goes through only when every item of the instance is private
+    and was added by that member; otherwise 409 and nothing written
+    (`docs/data-model.md`, *Instances and items*)."""
 
-    def _held_here(self, db, covers_dir, book_id: int) -> None:
-        (covers_dir / f"{book_id}.jpg").write_bytes(JPEG_BYTES)
-        db.get(Book, book_id).cover_url = covers.local_url(book_id, "jpg")
+    def _pair(self, client, member, make_book):
+        book = make_book(member["headers"], title="Dune")
+        copy = add_copy(client, member["headers"], book["id"]).json()
+        return book["id"], copy["id"]
+
+    def _set(self, db, book_id, **values):
+        db.execute(update(Book).where(Book.id == book_id).values(**values))
         db.commit()
 
-    def test_a_cover_held_here_is_copied_to_a_file_of_the_copy_s_own(
+    def _retitle(self, client, member, book_id):
+        return client.patch(
+            f"/api/books/{book_id}", json={"title": "Dune Messiah"}, headers=member["headers"]
+        )
+
+    def _title(self, db, book_id):
+        db.expire_all()
+        return db.scalar(select(Book.title).select_from(Book).join(Book.instance).where(Book.id == book_id))
+
+    def test_an_edit_from_a_public_item_reaches_its_private_sibling(self, client, member, make_book, db):
+        book, copy = self._pair(client, member, make_book)
+        self._set(db, copy, is_private=True)
+
+        res = self._retitle(client, member, book)
+
+        assert res.status_code == 200, res.text
+        assert self._title(db, copy) == "Dune Messiah"
+
+    def test_a_sole_private_item_edits_its_description(self, client, member, make_book, db):
+        book = make_book(member["headers"], title="Dune", is_private=True)
+
+        res = self._retitle(client, member, book["id"])
+
+        assert res.status_code == 200, res.text
+        assert self._title(db, book["id"]) == "Dune Messiah"
+
+    def test_private_items_of_one_adder_share_the_edit(self, client, member, make_book, db):
+        book, copy = self._pair(client, member, make_book)
+        self._set(db, book, is_private=True)
+        self._set(db, copy, is_private=True)
+
+        res = self._retitle(client, member, copy)
+
+        assert res.status_code == 200, res.text
+        assert self._title(db, book) == "Dune Messiah"
+
+    def test_a_private_item_with_a_public_sibling_is_refused(self, client, member, make_book, db):
+        book, copy = self._pair(client, member, make_book)
+        self._set(db, copy, is_private=True)
+
+        res = self._retitle(client, member, copy)
+
+        assert res.status_code == 409, res.text
+        assert self._title(db, book) == "Dune"
+
+    def test_the_refusal_names_its_code_for_the_client_to_word(self, client, member, make_book, db):
+        _, copy = self._pair(client, member, make_book)
+        self._set(db, copy, is_private=True)
+
+        res = self._retitle(client, member, copy)
+
+        assert res.json()["detail"]["code"] == DESCRIPTION_SHARED
+
+    def test_a_private_item_with_another_adders_private_sibling_is_refused(
+        self, client, admin, member, make_book, db
+    ):
+        book, copy = self._pair(client, member, make_book)
+        self._set(db, book, is_private=True, added_by_user_id=admin["user"]["id"])
+        self._set(db, copy, is_private=True)
+
+        res = self._retitle(client, member, copy)
+
+        assert res.status_code == 409, res.text
+        assert self._title(db, book) == "Dune"
+
+    def test_a_private_item_with_a_private_sibling_nobody_added_is_refused(
+        self, client, member, make_book, db
+    ):
+        """A null adder counts as its own adder, never as the editor."""
+        book, copy = self._pair(client, member, make_book)
+        self._set(db, book, is_private=True, added_by_user_id=None)
+        self._set(db, copy, is_private=True)
+
+        res = self._retitle(client, member, copy)
+
+        assert res.status_code == 409, res.text
+        assert self._title(db, book) == "Dune"
+
+    def test_a_refused_item_still_edits_its_own_fields(self, client, member, make_book, db):
+        _book, copy = self._pair(client, member, make_book)
+        self._set(db, copy, is_private=True)
+
+        res = client.patch(f"/api/books/{copy}", json={"location": "Attic"}, headers=member["headers"])
+
+        assert res.status_code == 200, res.text
+        assert res.json()["location"] == "Attic"
+
+    def test_a_picked_edition_on_a_refused_item_writes_nothing(self, client, member, make_book, db):
+        """The enrich apply door asks the same question, and its rollback takes
+        the whole request, the description included."""
+        book, copy = self._pair(client, member, make_book)
+        self._set(db, copy, is_private=True)
+
+        res = client.post(
+            f"/api/books/{copy}/enrich/apply",
+            json={"source": "dnb", "title": "Dune", "author": "Frank Herbert", "publisher": "Ace"},
+            headers=member["headers"],
+        )
+
+        assert res.status_code == 409, res.text
+        db.expire_all()
+        assert db.get(Book, book).publisher is None
+
+    def _fetched(self, client, member, make_book, db, ask):
+        """A private copy with a public sibling, and a catalogue answering a
+        different title for their ISBN."""
+        book = make_book(member["headers"], title="Dune", isbn=GERMAN_ISBN)
+        copy = add_copy(client, member["headers"], book["id"]).json()["id"]
+        self._set(db, copy, is_private=True)
+        with respx.mock(assert_all_called=False) as mock:
+            mock.get(url__startswith=DNB).mock(return_value=sru_response(DNB_RECORD_WITH_GND))
+            silence_catalogues(mock)
+            res = ask(copy)
+        return book["id"], res
+
+    def test_a_refresh_of_a_refused_item_writes_nothing(self, client, member, make_book, db):
+        book, res = self._fetched(
+            client,
+            member,
+            make_book,
+            db,
+            lambda copy: client.put(f"/api/books/{copy}/refresh", headers=member["headers"]),
+        )
+
+        assert res.status_code == 409, res.text
+        assert self._title(db, book) == "Dune"
+
+    def test_an_enrich_of_a_refused_item_writes_nothing(self, client, member, make_book, db):
+        book, res = self._fetched(
+            client,
+            member,
+            make_book,
+            db,
+            lambda copy: client.post(f"/api/books/{copy}/enrich", headers=member["headers"]),
+        )
+
+        assert res.status_code == 409, res.text
+        assert self._title(db, book) == "Dune"
+
+
+class TestACopySharesItsInstancesCover:
+    """A stored cover is the file named by the instance, and a copy is an item
+    of the same instance, so it shows that file under its own id (Q225) and
+    writes none of its own."""
+
+    def test_a_copy_shows_the_cover_held_here_and_writes_no_file(
         self, client, admin, make_book, db, covers_dir
     ):
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
-        self._held_here(db, covers_dir, book["id"])
+        instance = db.get(Book, book["id"]).instance_id
+        (covers_dir / f"{instance}.jpg").write_bytes(JPEG_BYTES)
+        db.get(Book, book["id"]).cover_url = covers.local_url(instance, "jpg")
+        db.commit()
 
         copy = add_copy(client, admin["headers"], book["id"]).json()
 
-        assert copy["cover_url"].startswith(f"/covers/{copy['id']}.jpg")
-        assert (covers_dir / f"{copy['id']}.jpg").read_bytes() == JPEG_BYTES
-        assert (covers_dir / f"{book['id']}.jpg").read_bytes() == JPEG_BYTES
-
-    def test_a_cover_that_cannot_be_copied_leaves_the_copy_without_one(
-        self, client, admin, make_book, db, covers_dir, monkeypatch
-    ):
-        """Rather than pointing it at the first copy's file, which is the
-        sharing this exists to prevent. A full volume is the ordinary cause."""
-        book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
-        self._held_here(db, covers_dir, book["id"])
-
-        def full(book_id, from_book_id):
-            raise OSError(28, "No space left on device")
-
-        monkeypatch.setattr(cover_store, "copy", full)
-
-        res = add_copy(client, admin["headers"], book["id"])
-
-        assert res.status_code == 201
-        assert res.json()["cover_url"] is None
-
-    def test_a_remote_cover_is_resolved_and_held_for_the_copy_as_for_any_add(
-        self, client, admin, make_book, covers_dir, monkeypatch
-    ):
-        book = make_book(
-            admin["headers"],
-            title="Dune",
-            isbn="9780441013593",
-            cover_url="https://covers.openlibrary.org/b/isbn/9780441013593-L.jpg",
-        )
-
-        def store_a_cover(book_id, isbn, supplied, budget=None):
-            (covers_dir / f"{book_id}.jpg").write_bytes(JPEG_BYTES)
-            return covers.local_url(book_id, "jpg")
-
-        # Over the top of the suite wide "no cover to be had" stub.
-        monkeypatch.setattr(covers, "resolve_and_store", store_a_cover)
-
-        copy = add_copy(client, admin["headers"], book["id"]).json()
-
-        assert copy["cover_url"].startswith(f"/covers/{copy['id']}.jpg")
-        assert (covers_dir / f"{copy['id']}.jpg").is_file()
-        # Read back, because the answer above is built from the object in hand
-        # and would carry the cover whether or not the row was committed.
-        stored = client.get(f"/api/books/{copy['id']}", headers=admin["headers"]).json()
-        assert stored["cover_url"].startswith(f"/covers/{copy['id']}.jpg")
+        assert copy["cover_url"] == f"/covers/{copy['id']}.jpg"
+        assert cover_store.files() == [covers_dir / f"{instance}.jpg"]
 
 
 class TestPrivacy:
@@ -261,9 +401,9 @@ class TestTheIsbnRule:
         assert res.json()["detail"]["book_id"] == book["id"]
 
     def test_rescanning_still_conflicts_once_copies_exist(self, client, admin, make_book):
-        """A group suspends the index, not the check. Two copies must not become
+        """Copies are no exemption from the check. Two copies must not become
         three because somebody walked past the shelf again. The 409 names the
-        group's lowest id, the original, so the client offers one Book to open."""
+        instance's lowest id, the original, so the client offers one Book to open."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         add_copy(client, admin["headers"], book["id"])
 
@@ -287,7 +427,7 @@ class TestTheIsbnRule:
     def test_a_trashed_copy_does_not_block_re_adding(self, client, admin, make_book, db):
         """The holder lookup prefers a live row, so a trashed copy is only purged
         out of the way when every copy is trashed. Without the ordering this
-        added a stray third row beside the group."""
+        added a stray third row beside the instance."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         second = add_copy(client, admin["headers"], book["id"]).json()
         client.delete(f"/api/books/{second['id']}", headers=admin["headers"])
@@ -302,10 +442,9 @@ class TestTheIsbnRule:
         assert db.get(Book, second["id"]) is not None
 
     def test_re_adding_when_every_copy_is_trashed(self, client, admin, make_book, db):
-        """Two trashed copies used to answer **500**: one row was purged, the
-        group shrank to one, the survivor's token was cleared, and that trashed
-        survivor re-entered the partial index as the insert reclaimed the
-        ISBN."""
+        """Every trashed holder is purged, so the add lands as the one Book
+        holding the ISBN, alone on its instance. Leaving one trashed copy
+        behind once answered 500."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         second = add_copy(client, admin["headers"], book["id"]).json()
         for row in (book, second):
@@ -318,14 +457,14 @@ class TestTheIsbnRule:
         )
 
         assert res.status_code == 201, res.text
-        live = db.query(Book).filter(Book.isbn == "9780441013593").all()
-        assert [(row.id, row.copy_group) for row in live] == [(res.json()["id"], None)]
+        live = db.scalars(select(Book.id).join(Book.instance).where(Book.isbn == "9780441013593")).all()
+        assert live == [res.json()["id"]]
+        assert res.json()["copy_count"] == 1
 
     def test_re_adding_when_three_copies_are_trashed(self, client, admin, make_book, db):
-        """The case a guard on `_normalise_copy_group` does not reach. With two
-        members left the group never shrinks to one, so nothing was normalised
-        and the insert simply succeeded beside rows that still held the ISBN:
-        **201**, and a stray fourth row."""
+        """More than one trashed holder is still every trashed holder. A purge
+        of one once left two holding the ISBN beside the new row: **201**, and
+        a stray fourth row."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         rows = [book]
         for _ in range(2):
@@ -340,19 +479,17 @@ class TestTheIsbnRule:
         )
 
         assert res.status_code == 201, res.text
-        remaining = db.query(Book).filter(Book.isbn == "9780441013593").all()
-        assert [(row.id, row.copy_group) for row in remaining] == [(res.json()["id"], None)]
+        remaining = db.scalars(select(Book.id).join(Book.instance).where(Book.isbn == "9780441013593")).all()
+        assert remaining == [res.json()["id"]]
+        assert res.json()["copy_count"] == 1
 
     def test_a_copy_nobody_may_purge_keeps_the_409(self, client, admin, member, make_book, db):
         """One member's trashed copy of a shared book is theirs. The whole
-        group stays where it is rather than being partly destroyed."""
+        instance stays where it is rather than being partly destroyed. The copy
+        is public, so it is in the admin's trash view: a private one would not
+        be, and would refuse nothing (owner, Q222)."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         theirs = add_copy(client, member["headers"], book["id"]).json()
-        client.patch(
-            f"/api/books/{theirs['id']}/privacy",
-            json={"is_private": True},
-            headers=member["headers"],
-        )
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
         client.delete(f"/api/books/{theirs['id']}", headers=member["headers"])
 
@@ -362,17 +499,17 @@ class TestTheIsbnRule:
             headers=admin["headers"],
         )
 
-        assert res.status_code == 409
-        # Nothing destroyed, and the id withheld: naming it would confirm that
-        # a particular member owns a particular book.
-        assert res.json()["detail"] == "Book with this ISBN already in catalog"
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, IN_TRASH)
+        assert "book_id" not in res.json()["detail"]
         assert db.get(Book, book["id"]) is not None
         assert db.get(Book, theirs["id"]) is not None
 
-    def test_a_refused_add_keeps_the_cover_file(self, client, admin, member, make_book, db, covers_dir):
-        """The second half of the same bug: `_purge` unlinked the cover before
-        the DELETE, so a 409 part way through a group left a book on the shelf
-        whose `cover_url` named a file that no longer existed."""
+    def test_another_members_trashed_private_copy_lets_the_add_through_and_survives_it(
+        self, client, admin, member, make_book, db, covers_dir
+    ):
+        """The private half of the rule above (owner, Q222): outside the admin's
+        trash view, the copy refuses nothing, and the add destroys neither the
+        member's Book nor its cover file."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         theirs = add_copy(client, member["headers"], book["id"]).json()
         client.patch(
@@ -382,15 +519,76 @@ class TestTheIsbnRule:
         )
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
         client.delete(f"/api/books/{theirs['id']}", headers=member["headers"])
-        cover = covers_dir / f"{book['id']}.jpg"
+        cover = covers_dir / f"{theirs['id']}.jpg"
         cover.write_bytes(b"not really a jpeg")
 
-        client.post(
+        res = client.post(
             "/api/books/scan",
             json={"title": "Dune", "isbn": "9780441013593"},
             headers=admin["headers"],
         )
 
+        assert res.status_code == 201, res.text
+        assert db.get(Book, theirs["id"]) is not None
+        assert cover.exists()
+
+    def test_an_isbn_only_another_members_trashed_private_copy_holds_adds_as_if_nobody_held_it(
+        self, client, admin, member, make_book, db
+    ):
+        """Owner, Q222, at the add door: the hidden copy changes neither the
+        answer nor the statements that make it. The SELECTs are compared with an
+        add of an ISBN nobody holds, because `_free_the_isbn` re-reads its
+        holders through the caller's trash view: a recognition read past that
+        view answers `InTrash` for the hidden copy, the re-read drops it, and
+        the 201 alone looks right while the extra read says a holder exists."""
+        theirs = make_book(member["headers"], title="Dune", isbn="9780441013593", is_private=True)
+        client.delete(f"/api/books/{theirs['id']}", headers=member["headers"])
+        # A first add, so a per caller read on the first request is in neither
+        # list below.
+        make_book(admin["headers"], title="Eric", isbn="9780575046368")
+
+        answers = {}
+
+        def scan(title, isbn):
+            answers[isbn] = client.post(
+                "/api/books/scan", json={"title": title, "isbn": isbn}, headers=admin["headers"]
+            )
+
+        control_selects = count_selects(lambda: scan("Small Gods", "9780552152976"))
+        selects = count_selects(lambda: scan("Dune", "9780441013593"))
+        control, res = answers["9780552152976"], answers["9780441013593"]
+
+        assert (res.status_code, control.status_code) == (201, 201), res.text
+        assert res.json().keys() == control.json().keys()
+        assert (res.json()["copy_count"], res.json()["added_by"]["id"]) == (1, admin["user"]["id"])
+        assert selects == control_selects
+        db.expire_all()
+        hidden = db.get(Book, theirs["id"])
+        assert (hidden.deleted_at is not None, hidden.is_private, hidden.added_by_user_id) == (
+            True,
+            True,
+            member["user"]["id"],
+        )
+        assert hidden.instance_id != db.get(Book, res.json()["id"]).instance_id
+
+    def test_a_refused_add_keeps_the_cover_file(self, client, admin, member, make_book, db, covers_dir):
+        """The second half of the same bug: `_purge` unlinked the cover before
+        the DELETE, so a 409 part way through a group left a book on the shelf
+        whose `cover_url` named a file that no longer existed."""
+        book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
+        theirs = add_copy(client, member["headers"], book["id"]).json()
+        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+        client.delete(f"/api/books/{theirs['id']}", headers=member["headers"])
+        cover = covers_dir / f"{book['id']}.jpg"
+        cover.write_bytes(b"not really a jpeg")
+
+        res = client.post(
+            "/api/books/scan",
+            json={"title": "Dune", "isbn": "9780441013593"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 409
         assert cover.exists()
 
     @pytest.mark.sqlite_only(reason="empties sqlite_sequence so that SQLite reuses a deleted rowid")
@@ -517,8 +715,8 @@ class TestDuplicatesLeaveCopiesAlone:
 
 class TestMerging:
     def test_merging_two_copies_leaves_one_ordinary_book(self, client, admin, make_book, db):
-        """A member saying they were never two objects. The survivor must not
-        keep a group token, or its ISBN stays out of the unique index."""
+        """A member saying they were never two objects: the survivor is the one
+        item left on its instance."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         copy = add_copy(client, admin["headers"], book["id"]).json()
 
@@ -529,10 +727,10 @@ class TestMerging:
         )
 
         assert res.status_code == 200, res.text
-        assert db.get(Book, book["id"]).copy_group is None
+        assert _items_of(db, book["id"]) == [book["id"]]
         assert res.json()["copy_count"] == 1
 
-    def test_merging_a_stray_into_a_copy_leaves_the_group_alone(self, client, admin, make_book, db):
+    def test_merging_a_stray_into_a_copy_keeps_the_copies_on_one_instance(self, client, admin, make_book, db):
         book = make_book(admin["headers"], title="Dune", author="Frank Herbert")
         copy = add_copy(client, admin["headers"], book["id"]).json()
         stray = make_book(admin["headers"], title="dune", author="frank herbert")
@@ -543,30 +741,11 @@ class TestMerging:
             headers=admin["headers"],
         )
 
-        assert db.get(Book, copy["id"]).copy_group is not None
-        assert db.get(Book, book["id"]).copy_group is not None
+        assert _items_of(db, copy["id"]) == sorted([book["id"], copy["id"]])
 
-    def test_the_survivor_does_not_absorb_a_group(self, client, admin, make_book, db):
-        """Absorbing `copy_group` would make the keeper a copy of the loser's
-        siblings, which its own owner never agreed to."""
-        book = make_book(admin["headers"], title="Dune", author="Frank Herbert")
-        copy = add_copy(client, admin["headers"], book["id"]).json()
-        stray = make_book(admin["headers"], title="dune", author="frank herbert")
-
-        client.post(
-            "/api/books/merge",
-            json={"book_ids": [stray["id"], copy["id"]], "keep_id": stray["id"]},
-            headers=admin["headers"],
-        )
-
-        assert db.get(Book, stray["id"]).copy_group is None
-
-    def test_a_survivor_that_would_clash_keeps_its_group(self, client, admin, make_book, db):
-        """The guard in `_normalise_copy_group`, which nothing in the app can
-        reach on its own and a hand-edited database can. Merging a copy into a
-        stray hands the stray the group's ISBN, so clearing the last member's
-        token would leave two ungrouped rows holding it and the delete would
-        raise from inside somebody's merge."""
+    def test_a_keeper_with_no_isbn_takes_the_losers_and_its_copy_follows(self, client, admin, make_book, db):
+        """The ISBN is the instance's, so the loser's copy follows it onto the
+        keeper's instance and the keeper's gap fills from the same audience."""
         book = make_book(admin["headers"], title="Dune", author="Frank Herbert", isbn="9780441013593")
         copy = add_copy(client, admin["headers"], book["id"]).json()
         stray = make_book(admin["headers"], title="dune", author="frank herbert")
@@ -578,8 +757,463 @@ class TestMerging:
         )
 
         assert res.status_code == 200, res.text
+        db.expire_all()
         assert db.get(Book, stray["id"]).isbn == "9780441013593"
-        assert db.get(Book, book["id"]).copy_group is not None
+        assert _items_of(db, stray["id"]) == sorted([book["id"], stray["id"]])
+
+
+class TestMergingAcrossInstances:
+    """A merge says two rows were one object, so every copy of the losing
+    instance follows the loser onto one description, chosen by the collapse
+    rule (owner, Q211): public before private, then live before trashed, then
+    the keeper's, then the oldest. A gap fills only from a description of the
+    same audience, and a private copy whose description lost keeps its values
+    as a private note. Copies all private keep Q209's split."""
+
+    def _merge(self, client, headers, keep, lose):
+        res = client.post(
+            "/api/books/merge", json={"book_ids": [keep, lose], "keep_id": keep}, headers=headers
+        )
+        assert res.status_code == 200, res.text
+
+    def _instance_of(self, db, book_id):
+        db.expire_all()
+        return db.get(Book, book_id).instance_id
+
+    def _set(self, db, *book_ids, **values):
+        db.execute(update(Book).where(Book.id.in_(book_ids)).values(**values))
+        db.commit()
+
+    def _notes_on(self, db, book_id):
+        db.expire_all()
+        return db.query(Note).filter(Note.book_id == book_id).all()
+
+    def test_the_losers_copies_become_items_of_the_keepers_instance(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], title="Dune")
+        copy = add_copy(client, admin["headers"], book["id"]).json()
+        stray = make_book(admin["headers"], title="dune")
+        losing = self._instance_of(db, copy["id"])
+
+        self._merge(client, admin["headers"], stray["id"], copy["id"])
+
+        assert self._instance_of(db, book["id"]) == self._instance_of(db, stray["id"])
+        assert db.get(Instance, losing) is None
+
+    def test_a_private_keeper_takes_a_public_losers_description(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="My Dune", is_private=True)
+        loser = make_book(admin["headers"], title="Dune")
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).title == "Dune"
+
+    def test_a_private_keepers_own_text_becomes_a_private_note_for_its_adder(
+        self, client, admin, make_book, db
+    ):
+        keeper = make_book(admin["headers"], title="My Dune", is_private=True)
+        loser = make_book(admin["headers"], title="Dune")
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        [note] = self._notes_on(db, keeper["id"])
+        assert (note.user_id, note.is_private) == (admin["user"]["id"], True)
+        assert "Title: My Dune" in note.content
+
+    def test_a_private_keeper_takes_a_public_losers_isbn_and_notes_its_own(
+        self, client, admin, make_book, db
+    ):
+        """The ISBN is the instance's description, so Q211's collapse takes it
+        like the title: the public one, and the keeper's own kept privately."""
+        keeper = make_book(admin["headers"], title="Dune", isbn="9780441013593", is_private=True)
+        loser = make_book(admin["headers"], title="Dune", isbn="9780306406157")
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).isbn == "9780306406157"
+        [note] = self._notes_on(db, keeper["id"])
+        assert (note.user_id, note.is_private) == (admin["user"]["id"], True)
+        assert "ISBN: 9780441013593" in note.content
+
+    def test_a_private_losers_isbn_does_not_fill_a_public_keeper(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune", isbn="9780441013593", is_private=True)
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).isbn is None
+
+    def test_a_private_losers_isbn_becomes_a_private_note_on_the_keeper_for_its_adder(
+        self, client, member, make_book, db
+    ):
+        """The loser's item is deleted, and the ISBN is the key a rescan
+        recognises a book by, so its adder keeps it (owner, Q189 and Q210)."""
+        keeper = make_book(member["headers"], title="Dune")
+        loser = make_book(member["headers"], title="Dune", isbn="9780441013593", is_private=True)
+
+        self._merge(client, member["headers"], keeper["id"], loser["id"])
+
+        [note] = self._notes_on(db, keeper["id"])
+        assert (note.user_id, note.is_private) == (member["user"]["id"], True)
+        assert note.content.splitlines()[1:] == ["ISBN: 9780441013593"]
+
+    def test_a_private_losers_differing_isbn_becomes_a_note_when_the_keeper_is_private_too(
+        self, client, member, make_book, db
+    ):
+        """Owner, Q223: a fold of private copies keeps the loser's ISBN for its
+        adder, as a fold toward a public keeper does."""
+        keeper = make_book(member["headers"], title="Dune", isbn="9780306406157", is_private=True)
+        loser = make_book(member["headers"], title="Dune", isbn="9780441013593", is_private=True)
+
+        self._merge(client, member["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).isbn == "9780306406157"
+        [note] = self._notes_on(db, keeper["id"])
+        assert (note.user_id, note.is_private) == (member["user"]["id"], True)
+        assert note.content.splitlines()[1:] == ["ISBN: 9780441013593"]
+
+    def test_a_private_losers_isbn_filling_a_private_keepers_gap_leaves_no_note(
+        self, client, member, make_book, db
+    ):
+        keeper = make_book(member["headers"], title="Dune", is_private=True)
+        loser = make_book(member["headers"], title="Dune", isbn="9780441013593", is_private=True)
+
+        self._merge(client, member["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).isbn == "9780441013593"
+        assert self._notes_on(db, keeper["id"]) == []
+
+    def test_a_private_losers_isbn_the_keeper_carries_leaves_no_note(self, client, member, make_book, db):
+        keeper = make_book(member["headers"], title="Dune", isbn="9780441013593")
+        loser = make_book(member["headers"], title="Dune", is_private=True)
+        # The door refuses a second holder, so the loser's ISBN is written past it.
+        db.execute(
+            update(Instance)
+            .where(Instance.id == self._instance_of(db, loser["id"]))
+            .values(isbn="9780441013593")
+        )
+        db.commit()
+
+        self._merge(client, member["headers"], keeper["id"], loser["id"])
+
+        assert self._notes_on(db, keeper["id"]) == []
+
+    def test_two_private_copies_of_one_loser_leave_one_isbn_note(self, client, member, make_book, db):
+        """Every item of one instance carries its one ISBN, so the note is one
+        per instance, not one per item that leaves."""
+        keeper = make_book(member["headers"], title="Dune")
+        loser = make_book(member["headers"], title="Dune", isbn="9780441013593", is_private=True)
+        copy = add_copy(client, member["headers"], loser["id"]).json()
+
+        res = client.post(
+            "/api/books/merge",
+            json={"book_ids": [keeper["id"], loser["id"], copy["id"]], "keep_id": keeper["id"]},
+            headers=member["headers"],
+        )
+        assert res.status_code == 200, res.text
+
+        [note] = self._notes_on(db, keeper["id"])
+        assert note.content.splitlines()[1:] == ["ISBN: 9780441013593"]
+
+    def test_a_staying_private_copys_isbn_leaves_no_note_on_the_keeper(
+        self, client, admin, member, make_book, db
+    ):
+        """The copy that stays keeps the ISBN in its own note, on its own item."""
+        keeper = make_book(admin["headers"], title="Dune", isbn="9780441013593")
+        loser = make_book(admin["headers"], title="Dune", isbn="9780306406157")
+        copy = add_copy(client, admin["headers"], loser["id"]).json()
+        self._set(db, copy["id"], is_private=True, added_by_user_id=member["user"]["id"])
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._notes_on(db, keeper["id"]) == []
+        [note] = self._notes_on(db, copy["id"])
+        assert "ISBN: 9780306406157" in note.content
+
+    def test_a_public_losers_isbn_leaves_no_note_on_the_keeper(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune", isbn="9780441013593")
+        loser = make_book(admin["headers"], title="Dune", isbn="9780306406157")
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._notes_on(db, keeper["id"]) == []
+
+    def test_a_public_copy_of_the_loser_follows_onto_the_public_description(
+        self, client, admin, make_book, db
+    ):
+        book = make_book(admin["headers"], title="Dune")
+        copy = add_copy(client, admin["headers"], book["id"]).json()
+        stray = make_book(admin["headers"], title="My Dune", is_private=True)
+
+        self._merge(client, admin["headers"], stray["id"], book["id"])
+
+        assert self._instance_of(db, copy["id"]) == self._instance_of(db, stray["id"])
+        assert db.get(Book, copy["id"]).title == "Dune"
+
+    def test_a_public_keeper_keeps_its_description_over_an_older_public_loser(
+        self, client, admin, make_book, db
+    ):
+        """The keeper's ranks before the oldest: the member chose it."""
+        loser = make_book(admin["headers"], title="Dune")
+        keeper = make_book(admin["headers"], title="Dune: Deluxe")
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).title == "Dune: Deluxe"
+
+    def test_a_private_losers_text_does_not_fill_a_public_keeper(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune", publisher="Secret Press", is_private=True)
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert db.get(Book, keeper["id"]).publisher is None
+
+    def test_a_public_losers_text_fills_a_public_keepers_gap(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune", publisher="Ace")
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).publisher == "Ace"
+
+    def test_a_private_losers_text_fills_a_private_keeper_of_its_adder(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune", is_private=True)
+        loser = make_book(admin["headers"], title="Dune", publisher="Ace", is_private=True)
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).publisher == "Ace"
+
+    def test_a_private_losers_text_does_not_fill_a_private_keeper_with_a_public_copy(
+        self, client, admin, make_book, db
+    ):
+        """The keeper is private, but its description is also its public copy's."""
+        keeper = make_book(admin["headers"], title="Dune")
+        public_copy = add_copy(client, admin["headers"], keeper["id"]).json()
+        self._set(db, keeper["id"], is_private=True)
+        loser = make_book(admin["headers"], title="Dune", publisher="Secret Press", is_private=True)
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, public_copy["id"]).publisher is None
+
+    def test_a_private_copy_of_the_loser_keeps_its_lost_text_as_its_adders_note(
+        self, client, admin, member, make_book, db
+    ):
+        keeper = make_book(admin["headers"], title="Dune", publisher="Chilton")
+        loser = make_book(admin["headers"], title="Dune", publisher="Ace")
+        copy = add_copy(client, admin["headers"], loser["id"]).json()
+        self._set(db, copy["id"], is_private=True, added_by_user_id=member["user"]["id"])
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        [note] = self._notes_on(db, copy["id"])
+        assert (note.user_id, note.is_private) == (member["user"]["id"], True)
+        assert "Publisher: Ace" in note.content
+        assert db.get(Book, copy["id"]).publisher == "Chilton"
+
+    def test_a_note_holds_only_the_values_that_differ(self, client, admin, member, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune", publisher="Chilton")
+        loser = make_book(admin["headers"], title="Dune", publisher="Ace")
+        copy = add_copy(client, admin["headers"], loser["id"]).json()
+        self._set(db, copy["id"], is_private=True, added_by_user_id=member["user"]["id"])
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        [note] = self._notes_on(db, copy["id"])
+        assert "Title:" not in note.content
+
+    def test_a_private_copy_with_no_adder_leaves_its_note_to_the_lowest_id_admin(
+        self, client, admin, member, make_book, db
+    ):
+        """Owner, Q210: the lowest id admin holds it, as at the upgrade."""
+        keeper = make_book(admin["headers"], title="Dune", publisher="Chilton")
+        loser = make_book(admin["headers"], title="Dune", publisher="Ace")
+        copy = add_copy(client, admin["headers"], loser["id"]).json()
+        self._set(db, copy["id"], is_private=True, added_by_user_id=None)
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        [note] = self._notes_on(db, copy["id"])
+        assert note.user_id == admin["user"]["id"]
+
+    def test_a_copy_that_follows_onto_the_same_text_gets_no_note(self, client, admin, member, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune")
+        copy = add_copy(client, admin["headers"], loser["id"]).json()
+        self._set(db, copy["id"], is_private=True, added_by_user_id=member["user"]["id"])
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._notes_on(db, copy["id"]) == []
+
+    def test_another_adders_private_copy_keeps_its_instance_when_every_copy_is_private(
+        self, client, admin, member, make_book, db
+    ):
+        """Q209's split: two private copies of two members never shared an audience."""
+        keeper = make_book(admin["headers"], title="Dune", is_private=True)
+        loser = make_book(admin["headers"], title="Dune")
+        copy = add_copy(client, admin["headers"], loser["id"]).json()
+        self._set(db, loser["id"], is_private=True)
+        self._set(db, copy["id"], is_private=True, added_by_user_id=member["user"]["id"])
+        losing = self._instance_of(db, copy["id"])
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._instance_of(db, copy["id"]) == losing
+
+    def test_the_keepers_adders_private_copy_follows_when_every_copy_is_private(
+        self, client, admin, make_book, db
+    ):
+        keeper = make_book(admin["headers"], title="Dune", is_private=True)
+        loser = make_book(admin["headers"], title="Dune", is_private=True)
+        copy = add_copy(client, admin["headers"], loser["id"]).json()
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._instance_of(db, copy["id"]) == self._instance_of(db, keeper["id"])
+
+
+class TestMergingTheRowsThatDescribeTheEdition:
+    """The headings, identifiers and links are the instance's, so a merge
+    carries them by the collapse rule (owner, Q189 and Q211): onto the kept
+    instance only from an instance of the winner's audience, and a row of a
+    narrower one is kept as a private note for its holder, never published."""
+
+    def _merge(self, client, headers, keep, lose):
+        res = client.post(
+            "/api/books/merge", json={"book_ids": [keep, lose], "keep_id": keep}, headers=headers
+        )
+        assert res.status_code == 200, res.text
+
+    def _instance_of(self, db, book_id):
+        db.expire_all()
+        return db.get(Book, book_id).instance_id
+
+    def _notes_on(self, db, book_id):
+        db.expire_all()
+        return db.query(Note).filter(Note.book_id == book_id).all()
+
+    def _headings_of(self, db, book_id):
+        db.expire_all()
+        return sorted(row.number for row in db.get(Book, book_id).classifications)
+
+    @staticmethod
+    def _ddc(*numbers):
+        return [{"scheme": "ddc", "number": number} for number in numbers]
+
+    def test_a_public_losers_headings_join_a_public_keepers(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune", classifications=self._ddc("813"))
+        loser = make_book(admin["headers"], title="Dune", classifications=self._ddc("004"))
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._headings_of(db, keeper["id"]) == ["004", "813"]
+
+    def test_a_private_losers_heading_does_not_reach_a_public_keeper(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune", is_private=True, classifications=self._ddc("004"))
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._headings_of(db, keeper["id"]) == []
+
+    def test_a_private_losers_heading_becomes_a_private_note_on_the_keeper_for_its_adder(
+        self, client, member, make_book, db
+    ):
+        keeper = make_book(member["headers"], title="Dune")
+        loser = make_book(member["headers"], title="Dune", is_private=True, classifications=self._ddc("004"))
+
+        self._merge(client, member["headers"], keeper["id"], loser["id"])
+
+        [note] = self._notes_on(db, keeper["id"])
+        assert (note.user_id, note.is_private) == (member["user"]["id"], True)
+        assert note.content.splitlines()[1:] == ["Heading: ddc 004"]
+
+    def test_a_private_losers_identifier_is_noted_rather_than_carried(self, client, member, make_book, db):
+        keeper = make_book(member["headers"], title="Dune")
+        loser = make_book(
+            member["headers"],
+            title="Dune",
+            is_private=True,
+            identifiers=[{"scheme": "asin", "value": "B00J4YQKHY"}],
+        )
+
+        self._merge(client, member["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).identifiers == []
+        [note] = self._notes_on(db, keeper["id"])
+        assert note.content.splitlines()[1:] == ["Identifier: asin B00J4YQKHY"]
+
+    def test_a_private_losers_link_does_not_reach_a_public_keeper(self, client, admin, make_book, db):
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune", is_private=True)
+        db.add(OnlineLink(instance_id=self._instance_of(db, loser["id"]), url="https://example.org/secret"))
+        db.commit()
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        db.expire_all()
+        assert db.get(Book, keeper["id"]).online_links == []
+
+    def test_a_private_keepers_headings_give_way_to_the_public_losers(self, client, admin, make_book, db):
+        """The kept instance takes the public description, and its own private
+        rows would otherwise be published on it."""
+        keeper = make_book(admin["headers"], title="Dune", is_private=True, classifications=self._ddc("813"))
+        loser = make_book(admin["headers"], title="Dune", classifications=self._ddc("004"))
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._headings_of(db, keeper["id"]) == ["004"]
+
+    def test_a_private_keepers_lost_heading_becomes_its_adders_note(self, client, member, make_book, db):
+        keeper = make_book(member["headers"], title="Dune", is_private=True, classifications=self._ddc("813"))
+        loser = make_book(member["headers"], title="Dune", classifications=self._ddc("004"))
+
+        self._merge(client, member["headers"], keeper["id"], loser["id"])
+
+        [note] = self._notes_on(db, keeper["id"])
+        assert (note.user_id, note.is_private) == (member["user"]["id"], True)
+        assert note.content.splitlines()[1:] == ["Heading: ddc 813"]
+
+    def test_a_heading_both_instances_hold_is_kept_once(self, client, admin, make_book, db):
+        """`uq_classifications_instance_scheme_number` refuses a second row."""
+        keeper = make_book(admin["headers"], title="Dune", classifications=self._ddc("813"))
+        loser = make_book(admin["headers"], title="Dune", classifications=self._ddc("813"))
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert self._headings_of(db, keeper["id"]) == ["813"]
+
+    def test_merging_two_copies_of_one_instance_leaves_its_headings_as_they_were(
+        self, client, admin, make_book, db
+    ):
+        keeper = make_book(admin["headers"], title="Dune", classifications=self._ddc("813"))
+        copy = add_copy(client, admin["headers"], keeper["id"]).json()
+
+        self._merge(client, admin["headers"], keeper["id"], copy["id"])
+
+        assert self._headings_of(db, keeper["id"]) == ["813"]
+
+    def test_the_losing_instances_headings_go_when_its_last_item_does(self, client, admin, make_book, db):
+        """Copied rather than repointed, so the sweep's cascade takes the originals."""
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune", classifications=self._ddc("004"))
+        losing = self._instance_of(db, loser["id"])
+
+        self._merge(client, admin["headers"], keeper["id"], loser["id"])
+
+        assert db.query(Classification).filter(Classification.instance_id == losing).all() == []
 
 
 class TestPurging:
@@ -589,27 +1223,26 @@ class TestPurging:
         client.delete(f"/api/books/{copy['id']}", headers=admin["headers"])
         client.delete(f"/api/books/{copy['id']}/permanent", headers=admin["headers"])
 
-        assert db.get(Book, book["id"]).copy_group is None
+        assert _items_of(db, book["id"]) == [book["id"]]
 
-    def test_trashing_a_copy_keeps_the_group(self, client, admin, make_book, db):
-        """A trashed copy can be restored, and clearing the token underneath it
-        would leave two ungrouped rows with one ISBN: the restore would fail on
-        a button that has nothing to do with copies."""
+    def test_trashing_a_copy_keeps_it_on_the_instance(self, client, admin, make_book, db):
+        """A trashed copy can be restored, and it comes back as a copy: the
+        restore is a button that has nothing to do with copies."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
         copy = add_copy(client, admin["headers"], book["id"]).json()
 
         client.delete(f"/api/books/{copy['id']}", headers=admin["headers"])
 
-        assert db.get(Book, book["id"]).copy_group is not None
+        assert _items_of(db, book["id"]) == sorted([book["id"], copy["id"]])
         restored = client.post(f"/api/books/{copy['id']}/restore", headers=admin["headers"])
         assert restored.status_code == 200, restored.text
+        assert restored.json()["copy_count"] == 2
 
-    def test_purging_one_of_three_keeps_the_group(self, client, admin, make_book, db):
+    def test_purging_one_of_three_keeps_the_other_two_on_the_instance(self, client, admin, make_book, db):
         book = make_book(admin["headers"], title="Dune")
         second = add_copy(client, admin["headers"], book["id"]).json()
         third = add_copy(client, admin["headers"], book["id"]).json()
         client.delete(f"/api/books/{third['id']}", headers=admin["headers"])
         client.delete(f"/api/books/{third['id']}/permanent", headers=admin["headers"])
 
-        assert db.get(Book, book["id"]).copy_group is not None
-        assert db.get(Book, second["id"]).copy_group is not None
+        assert _items_of(db, book["id"]) == sorted([book["id"], second["id"]])

@@ -352,6 +352,22 @@ describe("LibraryImport", () => {
       expect(screen.queryByText(/marked as deleted/)).not.toBeInTheDocument();
     });
 
+    it("says how many descriptions it left because they are shared with copies others see", () => {
+      renderImport({ result: outcome({ descriptions_withheld: 3 }) });
+      expect(
+        screen.getByText(
+          "3 descriptions were left as they were: each belongs to a private copy of yours whose description is shared with copies other members can see. Change them from a public copy, where there is one.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("says nothing about withheld descriptions when it withheld none", () => {
+      renderImport({ result: outcome({ descriptions_withheld: 0 }) });
+      expect(
+        screen.queryByText(/left as (they|it) was/),
+      ).not.toBeInTheDocument();
+    });
+
     it("says how many rows had no title", () => {
       renderImport({ result: outcome({ skipped: 4 }) });
       expect(

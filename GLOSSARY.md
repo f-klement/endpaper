@@ -46,11 +46,24 @@ a Loan to one names them as typed text.
 _Avoid_: Customer, borrower as a noun for the record, Kunde
 
 **Book**:
-One object recorded in the Library. It is not a title or a work.
+One object recorded in the Library. It is not a title or a work. Each Book is an Item.
 _Avoid_: Title, work
 
+**Item**:
+The object a Book records, with what only its holder knows: location, condition, price,
+Accession number, Loans and Reading records. In the code an Item is a `Book` row, and the
+interface keeps saying book.
+_Avoid_: Holding, volume
+
+**Instance**:
+The bibliographic description every Copy of one title shares: title, author, publisher and the
+rest of what a Catalogue record supplies. In the code an Instance is an `Instance` row, which
+every Item of it names ([instances and items](docs/data-model.md#instances-and-items)). Never a
+running Endpaper, which is a deployment.
+_Avoid_: Work, edition, title record
+
 **Copy**:
-Another Book object deliberately recorded as the same edition or printing.
+Another Item of the same Instance: a Book deliberately recorded as the same edition or printing.
 _Avoid_: Duplicate
 
 **Collection**:
@@ -89,9 +102,9 @@ _Avoid_: Canonical book
 
 **Recognition**:
 Answering which Book already in the Library a record, row or file describes, as one Member
-sees it: one Book, none, several the tie rule will not choose between, only Books in their
-trash, or a Book they cannot see. `backend/recognition.py` answers it for every import and
-for an add.
+sees it: one Book, none, several the tie rule will not choose between, or only Books in their
+trash. A Book they cannot see answers none.
+`backend/recognition.py` answers it for every import and for an add.
 _Avoid_: Matching, deduplication
 
 **Tag**:
@@ -115,8 +128,9 @@ _Avoid_: Location, shelfmark as a synonym for location
 **Accession number**:
 An Institution's own identifier for one Copy, distinct from an ISBN, which names a title.
 Digits only and fixed length, because a barcode scanner in keyboard mode emits characters that
-the host keyboard layout decides, and only digits survive every layout. Endpaper does not assign
-one.
+the host keyboard layout decides, and only digits survive every layout. Endpaper mints one from
+the Copy's row when a Member asks: nine digits starting `2`, the last a check digit
+(`backend/accession.py`). The other lead digits are left for numbers a library already has.
 _Avoid_: Barcode, copy id
 
 ## A Member's files

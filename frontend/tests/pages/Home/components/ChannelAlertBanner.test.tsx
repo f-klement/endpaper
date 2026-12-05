@@ -14,7 +14,7 @@ describe("ChannelAlertBanner", () => {
     renderLocalised(<ChannelAlertBanner senders={[OverdueSender.telegram]} />);
 
     expect(
-      screen.getByText(/reminders are not getting through on Telegram/i),
+      screen.getByText(/not getting through on Telegram/i),
     ).toBeInTheDocument();
   });
 
@@ -26,6 +26,17 @@ describe("ChannelAlertBanner", () => {
     );
 
     expect(screen.getByText(/Email, Webhook/)).toBeInTheDocument();
+  });
+
+  it("calls a broken patron notice neither overdue nor a reminder", () => {
+    // The ready, lapsing and due soon mails feed this banner too (ticket 845),
+    // and none of them is about an overdue loan.
+    renderLocalised(
+      <ChannelAlertBanner senders={[OverdueSender.pickup_ready]} />,
+    );
+
+    const line = screen.getByText(/Ready to collect email/);
+    expect(line).not.toHaveTextContent(/overdue|reminder/i);
   });
 
   it("renders nothing when every channel is working", () => {

@@ -69,7 +69,7 @@ _HEADING: Final = re.compile(r"^(\S+)(?:\s++(.*))?$")
 #: 463 live 082 `$a` values, 53 of them (11.4%) carry one. Refusing those would
 #: throw away an eighth of what that catalogue supplies, and keeping them raw
 #: leaves two spellings of one heading that
-#: `uq_classifications_book_scheme_number` cannot collapse.
+#: `uq_classifications_instance_scheme_number` cannot collapse.
 SEGMENTATION_PRIME: Final = "/"
 
 

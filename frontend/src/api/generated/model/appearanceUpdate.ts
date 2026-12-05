@@ -11,7 +11,7 @@ import type { ThemeMode } from "./themeMode.ts";
  * A whole appearance, replaced.
  *
  * A PUT rather than a PATCH, because for all three fields null is a value a
- * member can actually choose ("follow the system", "the house palette", "a
+ * member can actually choose ("follow the system", "the default palette", "a
  * different wallpaper every time"). Under PATCH semantics an explicit null
  * and an absent key are the same JSON, so clearing a preference and leaving
  * it alone would be indistinguishable without inspecting `model_fields_set`.

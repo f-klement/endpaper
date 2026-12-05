@@ -1,0 +1,78 @@
+import { ErrorState, Spinner } from "../../../components";
+import type { PasswordSetVia } from "../../../api/generated/model";
+import { useTranslation, type MessageKey } from "../../../i18n";
+import { longMonthDate } from "../../../lib/date";
+import { PATRON_HOME_IDLE_MS, type UsePatronResult } from "../hooks";
+import MyFees from "./MyFees";
+import MyLoans from "./MyLoans";
+
+/** How the password was last set, so a reset the patron did not ask for shows. */
+const SET_VIA_TEXT: Record<PasswordSetVia, MessageKey> = {
+  invite: "patron.passwordSetInvite",
+  mail: "patron.passwordSetMail",
+  desk: "patron.passwordSetDesk",
+  self: "patron.passwordSetSelf",
+};
+
+/**
+ * A signed in patron: their first name, when their password was last set, until
+ * when their card is valid where the library says so, their own loans and fees,
+ * and Sign out. **Nothing of their contact details**, which
+ * `/api/patron/me` does not send either: the Lectern's panel will draw the same.
+ */
+export default function PatronCard({ patron }: { patron: UsePatronResult }) {
+  const { t, locale } = useTranslation();
+  const { me } = patron;
+
+  return (
+    <div className="space-y-4">
+      {me === undefined ? (
+        <Answering patron={patron} />
+      ) : (
+        <>
+          <h2 className="text-lg font-semibold text-paper-900 dark:text-paper-100">
+            {me.first_name === ""
+              ? t("patron.helloNoName")
+              : t("patron.hello", { name: me.first_name })}
+          </h2>
+          <p className="text-sm text-paper-700 dark:text-paper-300">
+            {t(SET_VIA_TEXT[me.password_set_via], {
+              date: longMonthDate(me.password_set_at, locale),
+            })}
+          </p>
+          {me.valid_until != null && (
+            <p className="text-sm text-paper-700 dark:text-paper-300">
+              {t("patron.validUntil", {
+                date: longMonthDate(me.valid_until, locale),
+              })}
+            </p>
+          )}
+          <MyLoans signedIn={patron.signedIn} />
+          <MyFees signedIn={patron.signedIn} />
+        </>
+      )}
+      <p className="text-xs text-paper-600 dark:text-paper-400">
+        {t("patron.idle", { count: PATRON_HOME_IDLE_MS / 60_000 })}
+      </p>
+      <button
+        type="button"
+        onClick={patron.signOut}
+        disabled={patron.isSigningOut}
+        className="w-full py-2.5 rounded-lg border border-paper-200 text-sm font-semibold text-paper-800 hover:bg-paper-50 dark:border-paper-700 dark:text-paper-100 dark:hover:bg-paper-800"
+      >
+        {patron.isSigningOut ? t("patron.signingOut") : t("patron.signOut")}
+      </button>
+    </div>
+  );
+}
+
+/** While `/api/patron/me` is out, or what it said when it failed short of a 401. */
+function Answering({ patron }: { patron: UsePatronResult }) {
+  const { t } = useTranslation();
+  if (patron.meError != null) {
+    return (
+      <ErrorState error={patron.meError} fallback={t("patron.couldNotLoad")} />
+    );
+  }
+  return <Spinner label={t("common.loading")} />;
+}

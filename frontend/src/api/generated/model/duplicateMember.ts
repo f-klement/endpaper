@@ -21,8 +21,8 @@ import type { BookFormat } from "./bookFormat.ts";
  * client regeneration. The fields it would want are small scalars and adding
  * one is two lines.
  *
- * `copy_group` is read by the collapse and is deliberately absent: a group
- * token on a payload is a fact about another member's copies.
+ * `instance_id` is read by the collapse and is deliberately absent: it is a
+ * fact about another member's copies.
  */
 export interface DuplicateMember {
   cover_url?: string | null;
@@ -30,6 +30,7 @@ export interface DuplicateMember {
   id: number;
   isbn?: string | null;
   may_merge_away: boolean;
+  on_loan: boolean;
   publisher?: string | null;
   title: string;
   year?: number | null;

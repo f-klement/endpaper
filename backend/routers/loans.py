@@ -1,23 +1,96 @@
 """Lending: lending a book, returning it, and the overdue lists and reminders."""
 
+import contextlib
+from collections.abc import Callable, Container, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Final
+from typing import Annotated, Any, Final, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy import CursorResult, func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Query as RowQuery
+from sqlalchemy.orm import Session, joinedload
 
+import accession
+import analytics
+import circulation
+import config
+import fees
 import lending
 import notifications
+import patron_access
+import patrons
+import serialisation
 import settings_store
-from auth import require_admin
-from dependencies import CurrentUser, DbSession, Paging, RowId
-from enums import LendingWillingness, SettingKey
+import tallies
+from auth import get_current_user, require_admin, station_route
+from database import hold_book_ceilings
+from dependencies import CurrentUser, DbSession, Paging, RowId, library_mode_only
+from enums import (
+    HoldSource,
+    InboxSort,
+    InboxTab,
+    LendingWillingness,
+    LoanDoor,
+    LoanRequestStatus,
+    OwnershipStatus,
+    PickupSource,
+    ReplacementSource,
+    SettingKey,
+)
 from lending import Loans
-from models import Book, Loan, User
+from models import Book, Collection, Hold, Loan, LoanRequest, LoanRule, Patron, PatronCategory, Pickup, User
 from refusals import refuses
-from schemas import LoanCreate, LoanOut, MyOverdueOut, OverdueNotifyResult, Page
-from shelf import Shelf
+from routers.fees import CATEGORY_RETIRED, CategoryById
+from schemas import (
+    CategoryTermsOut,
+    CirculationItemOut,
+    CirculationMonthOut,
+    CirculationOut,
+    CirculationStatisticsOut,
+    CirculationYearOut,
+    ClosedDaysIn,
+    ClosedDaysOut,
+    DeskCardIn,
+    DeskCardOut,
+    DeskCheckoutIn,
+    DeskResultOut,
+    DeskScanIn,
+    FillableHoldOut,
+    HeldForOut,
+    HoldCreate,
+    HoldOut,
+    HoldPlacedOut,
+    HoldQueueEntryOut,
+    LoanCreate,
+    LoanOut,
+    LoanRequestApproval,
+    LoanRequestOut,
+    LoanRuleIn,
+    MemberCategory,
+    MyOverdueOut,
+    OverdueNotifyResult,
+    Page,
+    PatronHoldDates,
+    PickupInboxCountsOut,
+    PickupInboxEntryOut,
+    PickupOut,
+    PruneOut,
+    RetentionIn,
+    RetentionOut,
+    ShelfTermsIn,
+    ShelfTermsOut,
+    TermsKeyOut,
+    UserOut,
+)
+from schemas.common import MAX_ROW_ID
+from schemas.loan import DeclareLostIn, ReplacementOut
+from shelf import Shelf, joined_station
+from shelving import Shelving
 
 router = APIRouter(prefix="/api/loans", tags=["loans"])
 
@@ -45,7 +118,7 @@ def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _to_out_many(loans: list[Loan], now: datetime) -> list[LoanOut]:
+def _to_out_many(loans: list[Loan], now: datetime, db: Session, viewer: User) -> list[LoanOut]:
     """Serialise a page of loans.
 
     **This used to run every book on the page through `books_to_out` a second
@@ -62,11 +135,25 @@ def _to_out_many(loans: list[Loan], now: datetime) -> list[LoanOut]:
 
     `now` is the caller's, so a page is serialised against the same instant its
     query was filtered with. See `_now`.
+
+    `viewer` decides whether a patron is named: `patrons.named_on_loans`, one
+    statement for the page and none for a member.
+    It decides `accruing_minor` the same way, through `fees.accruing`, and
+    `past_limit_by` through `_traced_by`.
     """
-    return [_to_out(loan, now) for loan in loans]
+    named = patrons.named_on_loans(db, viewer, loans)
+    owed = fees.accruing(db, viewer, loans, now)
+    traced = _traced_by(db, viewer, loans)
+    return [_to_out(loan, now, named, owed, traced) for loan in loans]
 
 
-def _to_out(loan: Loan, now: datetime) -> LoanOut:
+def _to_out(
+    loan: Loan,
+    now: datetime,
+    named: Mapping[int, Patron],
+    owed: Mapping[int, int],
+    traced: Mapping[int, User],
+) -> LoanOut:
     """Serialise a loan, computing the three clock facts rather than reading them.
 
     A stored flag would be wrong from the moment the deadline passed until
@@ -86,10 +173,27 @@ def _to_out(loan: Loan, now: datetime) -> LoanOut:
     out.is_overdue = lending.is_overdue(loan, now)
     out.days_overdue = lending.days_overdue(loan, now)
     out.days_out = lending.days_out(loan, now)
+    out.patron = serialisation.loan_patron(loan, named)
+    out.accruing_minor = owed.get(loan.id)
+    trace = None if loan.lent_past_limit_by_user_id is None else traced.get(loan.lent_past_limit_by_user_id)
+    out.past_limit_by = None if trace is None else UserOut.model_validate(trace)
     return out
 
 
-def _loan_with_relations(loan_id: int, db: Session, viewer_id: int, now: datetime) -> LoanOut:
+def _traced_by(db: Session, viewer: User, loans: list[Loan]) -> dict[int, User]:
+    """The admins who lent any of `loans` past a limit, by id: one statement, none for a member.
+
+    Who passed a limit is an admin's to read, as the patron is (`LoanOut`), so
+    a member gets an empty map and every row serves null. A page with no trace
+    on it issues nothing, so the statement counts of the loan pages hold.
+    """
+    ids = {loan.lent_past_limit_by_user_id for loan in loans if loan.lent_past_limit_by_user_id is not None}
+    if not viewer.is_admin or not ids:
+        return {}
+    return {user.id: user for user in db.query(User).filter(User.id.in_(ids))}
+
+
+def _loan_with_relations(loan_id: int, db: Session, viewer: User, now: datetime) -> LoanOut:
     """One loan, scoped to the caller and loaded through the one plan.
 
     **The scope is new and the answers are not.** This was `db.query(Loan)`
@@ -114,10 +218,16 @@ def _loan_with_relations(loan_id: int, db: Session, viewer_id: int, now: datetim
     hand written trio they had before it, which is the divergence no guard on
     the other side could see.
     """
-    loan = Loans.seen_by(db, viewer_id).rendered().with_id(loan_id)
+    loan = Loans.seen_by(db, viewer.id).rendered().with_id(loan_id)
     if loan is None:
         raise HTTPException(status_code=404, detail="Loan not found")
-    return _to_out(loan, now)
+    return _to_out(
+        loan,
+        now,
+        patrons.named_on_loans(db, viewer, [loan]),
+        fees.accruing(db, viewer, [loan], now),
+        _traced_by(db, viewer, [loan]),
+    )
 
 
 @router.get("", response_model=Page[LoanOut])
@@ -173,7 +283,7 @@ def list_loans(
     )
 
     return Page[LoanOut](
-        items=_to_out_many(rows, now),
+        items=_to_out_many(rows, now, db, current_user),
         total=total,
         page=paging.page,
         page_size=paging.page_size,
@@ -196,9 +306,86 @@ NOT_LENDABLE: Final = "not_lendable"
 DIGITAL_COPY: Final = "digital_copy"
 
 
-@router.post("", response_model=LoanOut, status_code=status.HTTP_201_CREATED)
-@refuses(404)
-def create_loan(payload: LoanCreate, db: DbSession, current_user: CurrentUser) -> LoanOut:
+#: The `detail.code` on the 409 a withdrawn copy answers with, at every lending
+#: door: `OwnershipStatus.WITHDRAWN` is off the shelf and not lent.
+WITHDRAWN: Final = "withdrawn"
+
+#: The same for a lost copy (`OwnershipStatus.LOST`, ticket 844): it is not on
+#: the shelf, and a desk return finds it rather than a lend.
+LOST: Final = "lost"
+
+#: What each copy off the shelf is refused a loan with, at every lending door.
+_OFF_THE_SHELF: Final = {
+    OwnershipStatus.WITHDRAWN: ("A withdrawn copy is not lent.", WITHDRAWN),
+    OwnershipStatus.LOST: ("A lost copy is not lent. Scan it back in at the desk once it is found.", LOST),
+}
+
+
+#: The `detail.code` on the 409 a station's desk answers a reserved copy with.
+#: Refused outright, with no acknowledgement to send: a station is a shared
+#: device, and the once refusal a session gets is a member's own judgement,
+#: which a scanner in somebody else's hands cannot make for them.
+RESERVED_AT_A_STATION: Final = "reserved_at_a_station"
+
+
+#: The `detail.code` on the 409 a copy on a restricted shelf answers with, at
+#: every lending door and to an admin as much as anybody: the shelf is the
+#: library's own and is never lent (`lending.is_restricted`). Outright, with
+#: no acknowledgement to send, since none would make the loan right.
+RESTRICTED: Final = "restricted"
+
+
+#: The `detail.code` on the 409 a member meets lending a copy they already
+#: asked an admin to lend, while that request waits.
+LOAN_ALREADY_REQUESTED: Final = "loan_already_requested"
+
+
+#: The `detail.code` on the 409 an approval, a decline or a cancel meets on a
+#: request already closed: each closes a pending request and nothing else.
+REQUEST_CLOSED: Final = "request_closed"
+
+
+#: The `detail.code` on the 409 a station's desk answers a copy on an approval
+#: shelf with, though the station acts for an admin: the approval is the
+#: admin's own judgement, which a scanner in somebody else's hands cannot
+#: make for them, as `RESERVED_AT_A_STATION` says.
+APPROVAL_AT_A_STATION: Final = "approval_at_a_station"
+
+
+#: The `detail.code` on the 409 a copy put aside for another borrower's pickup
+#: answers with, at every lending door (owner, Q106 of ticket 825): the
+#: request is honoured, so a walk in reader cannot take a copy fetched for
+#: somebody else. The message names nobody: who it is held for is not the
+#: lender's to learn here.
+HELD_FOR_ANOTHER: Final = "held_for_another"
+
+
+#: The `detail.code` on the 409 a copy still out on an open loan answers with,
+#: at every lending door: the desk words it rather than showing the general
+#: error. A copy put aside for a pickup is never out, so it answers
+#: `HELD_FOR_ANOTHER` instead.
+ALREADY_OUT: Final = "already_out"
+
+
+#: The `type` of the 422 a lend of a reading room copy with a typed due date
+#: answers with (`_reading_room_due`): the copy is lent for the day, and a
+#: later date would send it home under the shelf's mark (ticket 848).
+READING_ROOM_DUE: Final = "reading_room_due"
+
+
+@router.post(
+    "",
+    response_model=LoanOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_202_ACCEPTED: {
+            "model": LoanRequestOut,
+            "description": "A member's lend of a copy on an approval shelf, filed for an admin to answer.",
+        }
+    },
+)
+@refuses(403, 404)
+def create_loan(payload: LoanCreate, db: DbSession, current_user: CurrentUser) -> LoanOut | JSONResponse:
     """Record that a book has gone out.
 
     **A book marked `lending = never` is refused once, not forbidden.** Neither
@@ -216,18 +403,109 @@ def create_loan(payload: LoanCreate, db: DbSession, current_user: CurrentUser) -
     between two people rather than a rule, and `happy` is a yes.
 
     The flag is not stored: see `LoanCreate.acknowledge_not_lendable`.
+
+    **A member's lend of a copy on an approval shelf answers 202** with the
+    `LoanRequestOut` it filed, and lends nothing until an admin approves it.
     """
     book = Shelf.seen_by(db, current_user.id).where(Book.id == payload.book_id).first()
     if book is None:
         raise HTTPException(status_code=404, detail="Book not found")
 
-    # Only a member has to exist. An external borrower is a name, and which of
-    # the two a payload may carry is `models.names_exactly_one_borrower`,
-    # applied by `LoanCreate` before this runs and by `ck_loans_one_borrower`
-    # after it.
-    if payload.loaned_to_user_id is not None and db.get(User, payload.loaned_to_user_id) is None:
-        raise HTTPException(status_code=404, detail="User not found")
+    _refuse_an_unknown_borrower(payload, db, current_user)
+    _refuse_a_members_lend_at_the_fee_limit(payload, db, current_user)
+    now = _now()
+    lent = _lend(book, payload, db, current_user, now, LoanDoor.BOOK_PAGE)
+    if isinstance(lent, LoanRequest):
+        filed = _requests_out(db, current_user, [lent], now)[0]
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=jsonable_encoder(filed))
+    return _loan_with_relations(lent.id, db, current_user, now)
 
+
+def _lend(
+    book: Book, payload: LoanCreate, db: Session, current_user: User, now: datetime, door: LoanDoor
+) -> Loan | LoanRequest:
+    """Issue a loan of `book`, resolved through the Shelf, to the borrower `payload` names.
+
+    The one construction of a `Loan`, for `create_loan`, the desk's checkout
+    and the collection of a pickup alike, so the refusals of `_refuse_to_lend`
+    hold at every door. Commits. The loan is counted as issued at `door`, or
+    at a station where the session is one's (`_door`); a pickup's collection
+    is counted at the door it is collected at.
+
+    **A member's lend of a copy on an approval shelf files a `LoanRequest`
+    instead** and returns it, once every refusal has passed, so a request never
+    waits on a copy that is out or withdrawn. Its approval puts the copy aside
+    (`approve_loan_request`), and the borrower's collection comes back here
+    with the pickup holding it, which asks no admin a second time.
+
+    **A copy on a reading room shelf is lent for the day** (owner, Q195 of
+    ticket 848): the loan is marked `in_building` and due at the day's closing
+    (`_due_for`), at every door, a station's included.
+    """
+    terms, held, passed = _refuse_to_lend(book, payload, db, current_user, now)
+    if _asks_an_admin(book, held, current_user):
+        return _file_request(book, payload, db, current_user, now)
+
+    loan = Loan(
+        book_id=book.id,
+        loaned_to_user_id=payload.loaned_to_user_id,
+        loaned_to_name=payload.loaned_to_name,
+        loaned_to_patron_id=payload.loaned_to_patron_id,
+        loaned_by_user_id=current_user.id,
+        due_at=_due_for(book, held, payload, terms, db, now),
+        lent_past_limit_by_user_id=current_user.id if passed else None,
+        in_building=lending.is_reading_room(book),
+    )
+    fees.stamp(db, loan, book)
+    _issue(db, loan, book, _door(db, door), now)
+    lending.lent_to_a_waiting_patron(db, book, payload.loaned_to_patron_id, now, current_user.id)
+    _collect(held, loan, db, current_user, now)
+    db.commit()
+    db.refresh(loan)
+    return loan
+
+
+def _issue(db: Session, loan: Loan, book: Book, door: LoanDoor, now: datetime) -> None:
+    """`lending.issue`, or roll back and answer the 409 `ALREADY_OUT` a race loses.
+
+    Two checkouts of one copy at once both pass `_refuse_to_lend`; on SQLite,
+    which takes no hold, the loser meets `uq_loans_one_open_per_book` at the
+    flush. Without this it answers 500. Any other `IntegrityError` is re raised,
+    which is why the open loan is read again after the rollback.
+    """
+    try:
+        lending.issue(db, loan, door, now)
+    except IntegrityError:
+        db.rollback()
+        if not Loans.open_on(db, [book.id]):
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Book is already loaned out", "code": ALREADY_OUT},
+        ) from None
+
+
+def _refuse_to_lend(
+    book: Book, payload: LoanCreate, db: Session, current_user: User, now: datetime
+) -> tuple[circulation.Rule | None, Pickup | None, bool]:
+    """Every refusal a lend of `book` to this borrower meets, and the terms and pickup it lends under,
+    and whether an admin lent past the borrower's limit (`_refuse_past_the_limit`).
+
+    For `_lend`, and for `approve_loan_request`, which puts the copy aside
+    only where it could be lent now, so a pickup never waits on a copy that is
+    out or withdrawn. **The copy is held** (`database.hold_book_ceilings`)
+    before whether it is out is read, at both doors, so a loan and a pickup
+    filed at once see each other on Postgres rather than both passing. Not on
+    SQLite, where the hold takes no lock: `lending.file_pickup` says what
+    stays open there.
+    """
+    _refuse_an_acknowledge_not_an_admins_own(payload, db, current_user)
+    terms = circulation.borrower_terms(
+        db, payload.loaned_to_patron_id, payload.loaned_to_user_id, collection_id=book.collection_id
+    )
+    # First, as the desk always refused it: a borrower at the limit gets the
+    # same answer whichever copy is scanned.
+    passed = _refuse_past_the_limit(payload, terms, db, current_user)
     # Refused outright, unlike `lending = never`: there is nothing to return,
     # so a loan would stay open for ever. Only a **new** loan is refused; one
     # recorded before this rule still closes through `return_loan`.
@@ -240,45 +518,340 @@ def create_loan(payload: LoanCreate, db: DbSession, current_user: CurrentUser) -
             },
         )
 
+    # Before the willingness check, which would otherwise ask for an
+    # acknowledgement that cannot make the loan possible.
+    _refuse_off_the_shelf(book)
+
+    # A copy on a restricted shelf: refused outright, by anybody and before
+    # the once refusal, for `RESTRICTED`'s reason.
+    _refuse_restricted(book)
+
+    # A copy on an approval shelf, at a station: refused outright, before the
+    # once refusal, as a reserved one is.
+    _refuse_approval_at_a_station(book, db)
+
+    # A copy on a reserved shelf, at a station: refused outright, before the
+    # once refusal, which would otherwise ask for an acknowledgement a station
+    # may not give.
+    _refuse_reserved_at_a_station(book, db)
+
+    # After the borrower's row is locked by the limit, as at every lend, so
+    # the two locks are always taken in one order.
+    if not hold_book_ceilings(db, book.id):
+        raise HTTPException(status_code=404, detail="Book not found")
+
+    # A copy put aside for a pickup lends to its own borrower alone. Before the
+    # once refusal, which would otherwise ask for an acknowledgement that
+    # cannot make this loan possible.
+    held = _held_for(book, payload, db, now)
+
     # A book the library said it does not lend. Refused once, then allowed:
     # see `_refuse_unless_acknowledged`.
     _refuse_unless_acknowledged(book, payload)
 
     # `Loans.open_on`, which has no viewer and needs none: the book was
-    # resolved through the Shelf three statements above, so whether this
-    # caller may see it is already answered. The refusal is friendlier than
+    # resolved through the Shelf by every caller, so whether this caller may
+    # see it is already answered. The refusal is friendlier than
     # `uq_loans_one_open_per_book` and never instead of it: the index is what
     # holds the rule when two requests race.
-    if Loans.open_on(db, [payload.book_id]):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Book is already loaned out")
-
-    loan = Loan(
-        book_id=payload.book_id,
-        loaned_to_user_id=payload.loaned_to_user_id,
-        loaned_to_name=payload.loaned_to_name,
-        loaned_by_user_id=current_user.id,
-        due_at=payload.due_at,
-    )
-    db.add(loan)
-    db.commit()
-    db.refresh(loan)
-    return _loan_with_relations(loan.id, db, current_user.id, _now())
+    if Loans.open_on(db, [book.id]):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Book is already loaned out", "code": ALREADY_OUT},
+        )
+    return terms, held, passed
 
 
-def _refuse_unless_acknowledged(book: Book, payload: LoanCreate) -> None:
-    """Refuse a loan of a book marked `lending = never` with a 409, unless the
-    request acknowledges the mark. Why once and not for ever is
-    `create_loan`'s docstring."""
-    if book.lending == LendingWillingness.NEVER and not payload.acknowledge_not_lendable:
+def _asks_an_admin(book: Book, held: Pickup | None, current_user: User) -> bool:
+    """Whether this lend files a request: a member's, of an approval copy, not put aside by an approval.
+
+    A pickup an approval filed carries the admin's answer to the borrower's
+    collection (owner, Q96 of ticket 824), so the member at the desk lends it
+    rather than asking again.
+    """
+    if not lending.needs_approval(book) or current_user.is_admin:
+        return False
+    return held is None or held.source != PickupSource.APPROVAL
+
+
+def _due_for(
+    book: Book,
+    held: Pickup | None,
+    payload: LoanCreate,
+    terms: circulation.Rule | None,
+    db: Session,
+    now: datetime,
+) -> datetime | None:
+    """When this loan of `book` is due: the day's closing for a reading room
+    copy, else as an approved pickup asked, else `_due`."""
+    if lending.is_reading_room(book):
+        return _reading_room_due(payload, db, now)
+    return _due_on_collection(book, held, payload, terms, db, now) or _due(payload, terms, now, db)
+
+
+def _reading_room_due(payload: LoanCreate, db: Session, now: datetime) -> datetime:
+    """The day's closing (`circulation.reading_room_due`), or a 422 `READING_ROOM_DUE` for a typed date.
+
+    **Refused rather than ignored**: the lender asked for a date the loan
+    would not carry. Shaped as the validation error it is, since the schema
+    declares a 422's `detail` as an array (`tests/test_errors.py`).
+    """
+    if payload.due_at is not None:
+        raise RequestValidationError(
+            [
+                {
+                    "type": READING_ROOM_DUE,
+                    "loc": ("body", "due_at"),
+                    "msg": "A reading room copy is lent for the day and takes no due date.",
+                }
+            ]
+        )
+    return circulation.reading_room_due(db, now)
+
+
+def _due_on_collection(
+    book: Book,
+    held: Pickup | None,
+    payload: LoanCreate,
+    terms: circulation.Rule | None,
+    db: Session,
+    now: datetime,
+) -> datetime | None:
+    """When the loan collecting an approved pickup with no date typed is due: the period asked, from now.
+
+    None for any other lend, which takes `_due`, and for a typed date, which
+    stays the lender's there as at every other lend. The request's period is
+    counted from the collection, as it was from the approval when approval
+    lent at once: a copy collected a week after the asked date would
+    otherwise go out overdue. No period asked takes the borrower's `terms`,
+    else `circulation.fallback_terms` for the copy (a member in a household).
+    """
+    if held is None or held.loan_request_id is None or payload.due_at is not None:
+        return None
+    asked = db.get(LoanRequest, held.loan_request_id)
+    if asked is None:
+        return None
+    return _approved_due_at(asked, now, terms or circulation.fallback_terms(db, book.collection_id), db)
+
+
+def _held_for(book: Book, payload: LoanCreate, db: Session, now: datetime) -> Pickup | None:
+    """The live pickup holding `book` for this payload's borrower; a 409 if it is held for another.
+
+    **Refused for an admin too**, until the desk carries the override the
+    owner gave admins (Q106: lend it anyway, cancelling the pickup with a
+    trace). No viewer, for `Loans.open_on`'s reason: `book` came through the
+    Shelf. The refusal names neither the borrower nor the kind of door.
+    """
+    held = lending.live_pickups_on(db, [book.id], now).get(book.id)
+    if held is None:
+        return None
+    borrower = (payload.loaned_to_user_id, payload.loaned_to_patron_id, payload.loaned_to_name)
+    if not lending.holds_for(held, *borrower):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This copy is held for another reader.", "code": HELD_FOR_ANOTHER},
+        )
+    return held
+
+
+def _collect(held: Pickup | None, loan: Loan, db: Session, current_user: User, now: datetime) -> None:
+    """Close the pickup this loan collects, if any, in the loan's own transaction."""
+    if held is None:
+        return
+    db.flush()
+    lending.collect(held, loan, now, current_user.id)
+
+
+def _door(db: Session, door: LoanDoor) -> LoanDoor:
+    """The door a loan is counted at: a station's session is the station's, whichever route it took."""
+    return LoanDoor.STATION if joined_station(db) is not None else door
+
+
+def _due(payload: LoanCreate, terms: circulation.Rule | None, now: datetime, db: Session) -> datetime | None:
+    """The typed due date, which stays the lender's; else, for a member or an
+    admin in library mode, the period of the terms they borrow under.
+
+    A patron's untyped date stays empty: the desk fills its own, and on the
+    book page leaving it empty is the lender's choice, as it was before members
+    borrowed under terms (design section 3 names members only).
+    """
+    if payload.due_at is not None or terms is None or payload.loaned_to_user_id is None:
+        return payload.due_at
+    return circulation.due_at(db, now, terms)
+
+
+def _refuse_an_unknown_borrower(payload: LoanCreate, db: Session, current_user: User) -> None:
+    """A 404 for a member or a patron that does not exist, and a 403 for a patron
+    named by a member in a household.
+
+    An external borrower is a name and has nothing to exist. Which of the three
+    a payload may carry is `models.names_exactly_one_borrower`, applied by
+    `LoanCreate` before this runs and by `ck_loans_one_borrower` after it.
+
+    **The gate comes before the lookup**, as on `routers/patrons.py`, so a
+    household member naming a patron id is answered 403 whether it exists or
+    not and learns nothing about which ids are taken.
+
+    **A member lends to a patron by id in library mode** (Q231), as Q94 opened
+    the desk: the member finds the patron by name (`routers/patrons.py`'s
+    `desk`) or registers them, and the loan names the id found. A household
+    gains nothing: `_may_lend_to_patrons`.
+
+    **An expired registration still lends.** Nothing in `models.Patron` makes
+    `expires_on` a bar to lending, and refusing the person at the desk over a
+    date is a circulation policy, which this application does not have. The
+    loan form shows the expiry beside the patron instead.
+    """
+    if payload.loaned_to_user_id is not None and db.get(User, payload.loaned_to_user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if payload.loaned_to_patron_id is None:
+        return
+    if not _may_lend_to_patrons(db, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an admin may lend to a patron outside library mode.",
+        )
+    if db.get(Patron, payload.loaned_to_patron_id) is None:
+        raise HTTPException(status_code=404, detail="Patron not found")
+
+
+def _refuse_off_the_shelf(book: Book) -> None:
+    """A 409 for a withdrawn or a lost copy, each with its own code (`_OFF_THE_SHELF`)."""
+    refused = _OFF_THE_SHELF.get(book.ownership)
+    if refused is not None:
+        message, code = refused
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"message": message, "code": code})
+
+
+def _refuse_a_members_lend_at_the_fee_limit(payload: LoanCreate, db: Session, current_user: User) -> None:
+    """A 409 `fees_due` for a member naming a patron whose balance is at the fee limit.
+
+    **Refused outright here, where the desk refuses once** (`_refuse_fees_due`):
+    the book page has no acknowledgement step, so a member who means to lend
+    anyway does it at the desk's checkout, which asks. Without this, opening
+    lending by id to members (Q231) would pass the library's limit with no
+    stop at all. An admin's lend by id stays the admin's judgement and is not
+    asked, as before Q231.
+    """
+    if payload.loaned_to_patron_id is None or current_user.is_admin:
+        return
+    if fees.at_the_limit(db, payload.loaned_to_patron_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "message": (
-                    "This book is marked as never lent. Send acknowledge_not_lendable to lend it anyway."
+                    "This patron owes fees at the library's limit. Lend at the desk, which asks first."
                 ),
+                "code": FEES_DUE,
+            },
+        )
+
+
+def _may_lend_to_patrons(db: Session, lender: User) -> bool:
+    """Whether `lender` may name a patron by id: an admin in any mode, any
+    member in library mode (Q231)."""
+    return lender.is_admin or settings_store.library_mode(db)
+
+
+def _refuse_restricted(book: Book) -> None:
+    """Refuse a loan of a copy on a restricted shelf with a 409 no acknowledgement passes."""
+    if lending.is_restricted(book):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This copy is on a restricted shelf and is not lent.", "code": RESTRICTED},
+        )
+
+
+def _refuse_approval_at_a_station(book: Book, db: Session) -> None:
+    """Refuse a station's loan of a copy on an approval shelf, even for an admin's station.
+
+    A station acts for its member but is a shared device: `APPROVAL_AT_A_STATION`.
+    """
+    if lending.needs_approval(book) and joined_station(db) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "This copy is lent only with an admin's approval and not at a station.",
+                "code": APPROVAL_AT_A_STATION,
+            },
+        )
+
+
+def _file_request(
+    book: Book, payload: LoanCreate, db: Session, current_user: User, now: datetime
+) -> LoanRequest:
+    """File a member's lend of an approval copy as a request an admin answers. Commits.
+
+    One pending request per member per copy (`LOAN_ALREADY_REQUESTED`); several
+    members may each ask, and approving one leaves the copy out for the rest.
+    """
+    waiting = db.scalar(
+        select(LoanRequest.id).where(
+            LoanRequest.book_id == book.id,
+            LoanRequest.requested_by_user_id == current_user.id,
+            LoanRequest.status == LoanRequestStatus.PENDING,
+        )
+    )
+    if waiting is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "You have already asked an admin to lend this copy.",
+                "code": LOAN_ALREADY_REQUESTED,
+            },
+        )
+    request = LoanRequest(
+        book_id=book.id,
+        requested_by_user_id=current_user.id,
+        loaned_to_user_id=payload.loaned_to_user_id,
+        loaned_to_name=payload.loaned_to_name,
+        loaned_to_patron_id=payload.loaned_to_patron_id,
+        due_at=payload.due_at,
+    )
+    db.add(request)
+    tallies.count_copy(db, tallies.Measure.REQUEST_FILED, book, now)
+    db.commit()
+    return request
+
+
+def _refuse_reserved_at_a_station(book: Book, db: Session) -> None:
+    """Refuse a station's loan of a copy on a reserved shelf with a 409 no acknowledgement passes.
+
+    `RESERVED_AT_A_STATION` says why a station and not a session. The same
+    copy at a member's own session is refused once, by `_refuse_unless_acknowledged`.
+    """
+    if joined_station(db) is not None and lending.is_reserved(book):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "This copy is on a reserved shelf and is not lent at a station.",
+                "code": RESERVED_AT_A_STATION,
+            },
+        )
+
+
+def _refuse_unless_acknowledged(book: Book, payload: LoanCreate) -> None:
+    """Refuse a loan of a book not for loan with a 409, unless the request
+    acknowledges the mark. Why once and not for ever is `create_loan`'s
+    docstring.
+
+    Not for loan is a copy marked `lending = never`, or one filed in a
+    reserved collection: the library's mark on the shelf asks the same
+    question the copy's own mark does, with the same `NOT_LENDABLE`, so a
+    client that already confirms the one confirms the other."""
+    if _not_for_loan(book) and not payload.acknowledge_not_lendable:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": ("This book is not for loan. Send acknowledge_not_lendable to lend it anyway."),
                 "code": NOT_LENDABLE,
             },
         )
+
+
+def _not_for_loan(book: Book) -> bool:
+    """Whether a lend of `book` asks for an acknowledgement first: `_refuse_unless_acknowledged`."""
+    return book.lending == LendingWillingness.NEVER or lending.is_reserved(book)
 
 
 @router.get("/overdue", response_model=Page[LoanOut])
@@ -346,7 +919,7 @@ def list_overdue(db: DbSession, current_user: CurrentUser, paging: Paging) -> Pa
     loans = query.options(*lending.RENDERED).offset(paging.offset).limit(paging.limit).all()
 
     return Page[LoanOut](
-        items=_to_out_many(loans, now),
+        items=_to_out_many(loans, now, db, current_user),
         total=total,
         page=paging.page,
         page_size=paging.page_size,
@@ -416,31 +989,1955 @@ async def notify_overdue(
 
     This is what makes the feature testable by a person, and it is the endpoint
     an external cron would call instead of the in-process ticker. Running it by
-    hand stamps `notified_at` exactly as a tick does, so a manual run also
-    quiets the next scheduled one for the interval.
+    hand stamps `notified_at` and `patron_notified_at` exactly as a tick does,
+    so a manual run also quiets the next scheduled one for the interval.
     """
     return OverdueNotifyResult(**await notifications.run_digest(db))
+
+
+# The circulation desk. Every route below is declared **before**
+# `/{loan_id}/return`, for the route order reason `notify_overdue` gives.
+
+#: The `detail.code` on a desk 409, so the counter screen can say which refusal it was.
+NOT_OUT: Final = "not_out"
+LOAN_LIMIT: Final = "loan_limit"
+FEES_DUE: Final = "fees_due"
+CARD_WITHDRAWN: Final = "card_withdrawn"
+RETENTION_UNCONFIRMED: Final = "retention_unconfirmed"
+
+AdminUser = Annotated[User, Depends(require_admin)]
+
+
+def _scanned(payload: DeskScanIn, db: Session, viewer: User) -> list[Book]:
+    """The copies a desk checkout or renewal names: the one picked by id, or every one its code matches.
+
+    **Through the Shelf either way**, so a copy this viewer may not see is a
+    404 like any other id. A pick takes the scan's owned filter too, so a
+    wishlist Book is not on the desk's shelf whichever way it is named. An
+    unreadable code is a 400 and names nothing.
+
+    **A joined station's Shelf leaves the member's private copies out** (owner,
+    Q10 of ticket 26), in the query, so the copies cap never cuts a public copy
+    for a private one, and a private copy is the 404 an absent one is, by the
+    same path and the same statements. A refusal of its own would let a
+    station probe any id or ISBN for a private copy with nothing written.
+    """
+    return _or_not_found(_found(payload, Shelf.seen_by(db, viewer.id)))
+
+
+def _returnable(payload: DeskScanIn, db: Session, viewer: User) -> list[Book]:
+    """The copies a desk return names, which at a station may be a private copy that is out.
+
+    **A station takes the return of a private copy** (owner, Q10 of ticket 26):
+    the loan is one the member already made, and refusing it would strand the
+    book out. **Only one that is out, and only when no copy the station sees
+    is**, so the return reads nothing else past the station: a private copy on
+    the shelf is a 404 as an absent one is, rather than a 409 that would let any
+    id or ISBN be probed for one. **And only one**, `_longest_out`, so a scan
+    naming two private copies out closes one rather than answering a pick that
+    names both. **A copy on loan before a lost one** (ticket 844): a lost copy
+    the station sees is found only when no copy the scan names is out, past
+    the station included, so a scan of a member's private copy out is not
+    taken for its lost public sibling. A private lost copy stays the 404 an
+    absent one is, since the fallback past the station reads only copies out.
+    """
+    found = _found(payload, Shelf.seen_by(db, viewer.id), returning=True)
+    if joined_station(db) is None or _on_loan(found, db):
+        return _or_not_found(found)
+    lent = _longest_out(_found(payload, Shelf.at_the_desk(db, viewer.id)), db)
+    return lent or _or_not_found(found)
+
+
+def _on_loan(books: list[Book], db: Session) -> list[Book]:
+    """Those of `books` with an open loan, in one statement."""
+    held = Loans.open_on(db, [book.id for book in books])
+    return [book for book in books if book.id in held]
+
+
+def _returns(book: Book, held: Container[int]) -> bool:
+    """Whether a return applies to this copy: on loan (its id in `held`), or lost, which it finds."""
+    return book.id in held or book.ownership == OwnershipStatus.LOST
+
+
+def _longest_out(books: list[Book], db: Session) -> list[Book]:
+    """The one of `books` whose open loan is the oldest, or none when none is out.
+
+    **One copy at most**, because this answers a station past its Shelf: a
+    pick would list every private copy the scan names, which the member's
+    station has no business reading. Two copies of one ISBN are the same book
+    to an ISBN scan, so either loan is a fair reading of it, and the oldest is
+    the one most likely back. Only the copy it closes is named, the cost Q10
+    accepted for a single one; a wrong guess closes the member's own loan,
+    which they see and can lend again, and a label names exactly one copy, so
+    a desk that must close a particular loan scans the label.
+    """
+    held = Loans.open_on(db, [book.id for book in books])
+    lent = [book for book in books if book.id in held]
+    return sorted(lent, key=lambda book: (held[book.id].loaned_at, book.id))[:1]
+
+
+def _or_not_found(found: list[Book]) -> list[Book]:
+    """`found`, or a 404 when it is empty."""
+    if not found:
+        raise HTTPException(status_code=404, detail="Book not found")
+    return found
+
+
+def _found(payload: DeskScanIn, shelf: Shelf, *, returning: bool = False) -> list[Book]:
+    """The copies on `shelf` a desk request names, before deciding which refusal an empty answer is.
+
+    `returning` is a desk return's, which names a lost copy too (`circulation.desk_ownerships`).
+    """
+    if payload.book_id is not None:
+        owned = shelf.where(Book.ownership.in_(circulation.desk_ownerships(returning=returning)))
+        book = owned.where(Book.id == payload.book_id).first()
+        return [] if book is None else [book]
+    try:
+        scan = circulation.copies(shelf, payload.scanned or "", returning=returning)
+    except circulation.UnreadableCode as unreadable:
+        raise HTTPException(
+            status_code=400,
+            detail="That code is no accession number, ISBN or existing number a copy could carry.",
+        ) from unreadable
+    return scan.copies
+
+
+def _applicable(
+    books: list[Book], db: Session, *, out: bool, renewer: User | None = None, lending_to: int | None = None
+) -> list[Book]:
+    """The scanned copies this action applies to: those out when `out`, those on the shelf when not.
+
+    **Narrowed before counting** (owner, 2026-11-23), so a title held twice
+    with one copy out is returned in one scan rather than a pick. When none
+    applies, the first copy stands, so the action's own refusal answers, `not
+    out` or already out, rather than a pick among copies none of which fits.
+    One statement (two for a checkout), and none for a single copy, which
+    needs no narrowing.
+
+    A `renewer` narrows further to the copies that member may renew, those out
+    to them unless they are an admin, as `_refuse_another_members_loan` rules:
+    without it a member holding one of two copies out would be asked to pick,
+    and picking the other copy would be refused.
+
+    A checkout, not `out`, narrows on "is it in" as well, for the patron
+    `lending_to`: `_not_held_for_another`. A second statement, so a scan
+    naming a copy put aside for another never offers it, which `_lend` would
+    refuse once picked.
+
+    A lost copy counts as out, after a copy on loan: `_narrowed` says how.
+    """
+    if len(books) < 2:
+        return books
+    held = Loans.open_on(db, [book.id for book in books])
+    narrowed = _narrowed(books, held, out=out)
+    if renewer is not None and not renewer.is_admin:
+        narrowed = [book for book in narrowed if held[book.id].loaned_to_user_id == renewer.id]
+    if not out:
+        narrowed = _not_held_for_another(narrowed, db, lending_to)
+    return narrowed or books[:1]
+
+
+def _not_held_for_another(books: list[Book], db: Session, patron_id: int | None) -> list[Book]:
+    """The copies a checkout to this patron may take: the one held for them, else those held for nobody.
+
+    Theirs first, so a borrower collecting by an ISBN scan collects their own
+    pickup rather than taking a free copy and leaving it live on the counter.
+    """
+    pickups = lending.live_pickups_on(db, [book.id for book in books], _now())
+    mine = {held for held, pickup in pickups.items() if lending.holds_for(pickup, None, patron_id, None)}
+    return [book for book in books if book.id in mine] or [book for book in books if book.id not in pickups]
+
+
+def _narrowed(books: list[Book], held: Container[int], *, out: bool) -> list[Book]:
+    """The copies of `books` an action applies to, before the renewer's narrowing.
+
+    **Out prefers a copy on loan** (ticket 844): a copy on the shelf and its
+    lost sibling, one ISBN, would otherwise find the lost one on a scan meant
+    for the other. With none on loan, the lost ones when the scan names nothing
+    else, and otherwise every copy, so the desk answers `choose` rather than
+    guessing. With none on loan and none lost, nothing, and the first copy's
+    own `not out` answers.
+    """
+    if not out:
+        return [book for book in books if not _returns(book, held)]
+    on_loan = [book for book in books if book.id in held]
+    lost = [book for book in books if _returns(book, held)]
+    return on_loan or (books if lost and len(lost) < len(books) else lost)
+
+
+def _choose(books: list[Book], db: Session, now: datetime) -> DeskResultOut:
+    """Several copies the action applies to matched, so nothing was done: the desk picks and resends."""
+    return DeskResultOut(outcome="choose", copies=serialisation.desk_copies(books, db, now))
+
+
+def _open_loan_on(book: Book, db: Session) -> Loan:
+    """The open loan on this copy, held until the commit, or a 409 saying it
+    is not out.
+
+    **Held** (`lending.hold_open`) because both callers may freeze a fee: a
+    second scan of one return, or a return racing a renewal, would otherwise
+    charge the same late days twice. A loan that came back while this read it
+    is not out, so it answers the same 409."""
+    loan = Loans.open_on(db, [book.id]).get(book.id)
+    if loan is not None:
+        with contextlib.suppress(lending.AlreadyClosed):
+            lending.hold_open(db, loan)
+            return loan
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"message": "This copy is not out.", "code": NOT_OUT},
+    )
+
+
+def _find(book: Book, db: Session, now: datetime, by: User) -> DeskResultOut:
+    """Put a lost copy back on the shelf, from a desk return scan, and say it was found.
+
+    Its replacement is settled as found (`fees.found`). No amount and no name
+    in the answer: the desk shows no money, so `refund_due` says only that the
+    admin's Fees box holds a refund to give. A second find of one
+    copy, racing this one, matches no lost row (`lending.find`) and is the 409
+    `not_out` a rescan of a copy on the shelf answers. A found copy a patron
+    waits for is put aside for them, as a return is (`lending.capture`).
+    """
+    try:
+        lending.find(db, book)
+    except lending.OwnershipMoved as moved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This copy is not out.", "code": NOT_OUT},
+        ) from moved
+    refund_due = fees.found(db, book, by, now)
+    held = lending.capture(db, book, now, library_today=circulation.library_today(db, now))
+    db.commit()
+    return _came_in("found", book, held, db, now, refund_due=refund_due)
+
+
+def _came_in(
+    outcome: Literal["done", "found"],
+    book: Book,
+    held: Pickup | None,
+    db: Session,
+    now: datetime,
+    *,
+    refund_due: bool = False,
+) -> DeskResultOut:
+    """The desk's answer to a copy that came back: `held` where capture put it aside for a patron."""
+    copies = serialisation.desk_copies([book], db, now)
+    if held is None:
+        return DeskResultOut(outcome=outcome, copies=copies, refund_due=refund_due)
+    return DeskResultOut(outcome="held", copies=copies, held=_held_for_out(held, db), refund_due=refund_due)
+
+
+def _held_for_out(pickup: Pickup, db: Session) -> HeldForOut:
+    """Who a captured copy is held for, in the slip's form: SURNAME and initial, no card digit (Q113)."""
+    # One row: capture filed the pickup for this patron in this transaction.
+    patron = db.scalars(select(Patron).where(Patron.id == pickup.loaned_to_patron_id)).one()
+    given = (patron.given_names or "").strip()
+    return HeldForOut(
+        pickup_id=pickup.id,
+        surname=patron.surname,
+        initial=given[:1] or None,
+        in_building=lending.is_reading_room(pickup.book),
+    )
+
+
+@router.post("/desk/return", response_model=DeskResultOut)
+@refuses(404)
+@station_route
+def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -> DeskResultOut:
+    """Close the open loan on the scanned copy: a return is one gesture.
+
+    A shelf action, as `return_loan` is, so any member may do it, and it
+    needs no patron: a library returns books before it registers anybody. A
+    scan naming several copies that are out closes none of them (ticket 25).
+
+    **A station takes the return of a private copy that is out**, which
+    checkout and renewal refuse it: the loan is one the member already made,
+    and refusing its return would strand the book out. `_returnable` says when.
+
+    **A lost copy scanned is found** (ticket 844): back on the shelf as owned,
+    answered `found`, and its lost loan stays lost. Any member and a station may
+    record it, as a return, of a copy the scanner sees: at a station a private
+    lost copy is the 404 an absent one is, as `_returnable` says. A copy on
+    loan is preferred to a lost one the same scan names (`_narrowed`).
+
+    **A copy a patron waits for is held** (ticket 843): put aside for the
+    first in its title's queue (`lending.capture`) and answered `held`, naming
+    them by the slip's form, so the desk taps Ready with the book in hand
+    (owner, Q200).
+    """
+    now = _now()
+    books = _applicable(_returnable(payload, db, current_user), db, out=True)
+    if len(books) > 1:
+        return _choose(books, db, now)
+    if books[0].ownership == OwnershipStatus.LOST:
+        return _find(books[0], db, now, current_user)
+    loan = _open_loan_on(books[0], db)
+    # Frozen before the return: `give_back` takes a patron who asked to be
+    # forgotten off the loan, and `fees.freeze` charges nobody on a loan that
+    # names none, so after it their late return would owe nothing.
+    fees.freeze(db, loan, now)
+    lending.give_back(db, loan, now)
+    held = lending.capture(db, books[0], now, library_today=circulation.library_today(db, now))
+    db.commit()
+    return _came_in("done", books[0], held, db, now)
+
+
+@router.post("/desk/renew", response_model=DeskResultOut)
+@refuses(403, 404)
+@station_route
+def desk_renew(
+    payload: DeskScanIn,
+    db: DbSession,
+    current_user: CurrentUser,
+) -> DeskResultOut:
+    """Give the scanned copy's open loan another loan period, as the borrower's terms allow.
+
+    The terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),
+    so a category, a shelf or their terms changed while the loan is out apply
+    from this renewal (owner, Q70 A); a typed name, and a member in a
+    household, renew under `circulation.fallback_terms`.
+
+    **A member renews only a loan made to them; an admin renews any** (owner,
+    2026-11-23). Membership may be open to anybody, and a patron's loan is one
+    only an admin could have issued, so another member may not change what the
+    patron owes. What the rule refuses, and why an overdue loan may be
+    renewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;
+    another member's loan is a 403. A station reads a private copy as absent,
+    as `_scanned` says.
+    """
+    now = _now()
+    scanned = _scanned(payload, db, current_user)
+    books = _applicable(scanned, db, out=True, renewer=current_user)
+    if len(books) > 1:
+        return _choose(books, db, now)
+    loan = _open_loan_on(books[0], db)
+    _refuse_another_members_loan(loan, current_user)
+    # A reading room loan is refused by `lending.renew` itself, 409
+    # `lending.READING_ROOM`, at this door and the patron's alike.
+    shelf = books[0].collection_id
+    terms = circulation.borrower_terms(
+        db, loan.loaned_to_patron_id, loan.loaned_to_user_id, collection_id=shelf
+    )
+    current = terms or circulation.fallback_terms(db, shelf)
+    # Frozen first: the renewal moves the due date past the late days owed. A
+    # refusal below raises before the commit, so the fee is written only with
+    # the renewal.
+    fees.freeze(db, loan, now)
+    try:
+        lending.extend(
+            db,
+            loan,
+            now,
+            current.loan_period_days,
+            current.renewals_allowed,
+            lambda due: circulation.on_an_open_day(db, due),
+            wanted=lending.wanted(db, books[0], now, library_today=circulation.library_today(db, now)),
+        )
+    except lending.RenewalRefused as refused:
+        _count_the_refusal(db, loan, refused, now)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
+        ) from refused
+    fees.stamp(db, loan, books[0])
+    db.commit()
+    return DeskResultOut(outcome="done", copies=serialisation.desk_copies(books, db, now))
+
+
+def _count_the_refusal(db: Session, loan: Loan, refused: lending.RenewalRefused, now: datetime) -> None:
+    """Keep the count of a refused renewal, and nothing else the attempt wrote. Commits.
+
+    The fee `desk_renew` froze first is rolled back with the renewal, as the
+    refusal always did; the count alone is committed, since the route raises
+    and the request's session would otherwise throw it away.
+    """
+    db.rollback()
+    lending.count_refusal(db, loan, refused, now)
+    db.commit()
+
+
+def _refuse_another_members_loan(loan: Loan, member: User) -> None:
+    """A 403 unless this member is an admin or the borrower the loan was made to.
+
+    403 rather than 404: the copy is one the member may see, and the desk has
+    already said it is out, so the refusal discloses nothing more. Its `detail`
+    is a string, as `schemas.common.Refusal` declares a 403's, so it carries no
+    `code`: this is the route's only 403, and the desk words it by status.
+    """
+    if not member.is_admin and loan.loaned_to_user_id != member.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="A member renews only a loan made to them."
+        )
+
+
+def _desk_due(
+    book: Book, requested: bool, current: circulation.Rule | None, db: Session, now: datetime
+) -> datetime | None:
+    """The due date the desk's checkout hands `_lend`: the patron's period from
+    now, or none for a request (due from its collection), for no terms, and
+    for a reading room copy, which `_lend` makes due at the day's closing and
+    which a typed date would have refused."""
+    if requested or current is None or lending.is_reading_room(book):
+        return None
+    return circulation.due_at(db, now, current)
+
+
+def _desk_lender(current_user: CurrentUser, db: DbSession) -> User:
+    """Who may check out at the desk: an admin, and in library mode every member.
+
+    **Library mode opens it to staff** (owner, Q94 of ticket 824), who serve the
+    counter without an admin account, and so to a station enrolled for any
+    member. In a household naming a patron stays an admin's, as on
+    `create_loan`.
+    """
+    if not current_user.is_admin and not settings_store.library_mode(db):
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current_user
+
+
+@router.post(
+    "/desk/checkout",
+    response_model=DeskResultOut,
+    responses={
+        status.HTTP_202_ACCEPTED: {
+            "model": DeskResultOut,
+            "description": (
+                "A member's checkout of a copy on an approval shelf, filed for an admin to answer."
+            ),
+        }
+    },
+)
+@refuses(403, 404)
+@station_route
+def desk_checkout(
+    payload: DeskCheckoutIn,
+    db: DbSession,
+    response: Response,
+    current_user: Annotated[User, Depends(_desk_lender)],
+) -> DeskResultOut:
+    """Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.
+
+    **An admin's, and in library mode every member's** (`_desk_lender`). The
+    card resolves to an id and no name, so the screen the queue reads shows
+    nobody. A member's checkout of a copy on an approval shelf answers 202
+    with `outcome: requested`, unless an approval put it aside for this patron,
+    when it lends due as the request asked (`_due_on_collection`). The
+    loan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for
+    loan and already out refusals hold here exactly as at `POST /api/loans`,
+    and so does the admin's `acknowledge_limit`, refused 403 from a station
+    whoever it was enrolled for. A station
+    reads a private copy as absent, as `_scanned` says, and refuses a copy on
+    a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
+    and `_refuse_approval_at_a_station` say. A
+    balance at the fee limit is a 409 `fees_due` until the same request comes
+    again with `acknowledge_fees_due`, as `_refuse_fees_due` says.
+    """
+    now = _now()
+    scanned = _scanned(payload, db, current_user)
+    # The card before the narrowing, which keeps the copy put aside for this
+    # patron and drops one put aside for another.
+    patron_id = _card_holder(payload.card_number, db)
+    books = _applicable(scanned, db, out=False, lending_to=patron_id)
+    if len(books) > 1:
+        return _choose(books, db, now)
+    current = circulation.borrower_terms(db, patron_id, None, collection_id=books[0].collection_id)
+    # A request, or a collection of one approved, is due from its collection,
+    # not from this scan.
+    requested = lending.needs_approval(books[0]) and not current_user.is_admin
+    _refuse_fees_due(patron_id, payload.acknowledge_fees_due, db)
+    loan = LoanCreate(
+        book_id=books[0].id,
+        loaned_to_patron_id=patron_id,
+        due_at=_desk_due(books[0], requested, current, db, now),
+        acknowledge_not_lendable=payload is not None and payload.acknowledge_not_lendable,
+        acknowledge_limit=payload.acknowledge_limit,
+    )
+    lent = _lend(books[0], loan, db, current_user, now, LoanDoor.DESK)
+    copies = serialisation.desk_copies(books, db, now)
+    if isinstance(lent, LoanRequest):
+        response.status_code = status.HTTP_202_ACCEPTED
+        filed = _requests_out(db, current_user, [lent], now)[0]
+        return DeskResultOut(outcome="requested", copies=copies, request=filed)
+    return DeskResultOut(outcome="done", copies=copies)
+
+
+@router.post("/desk/card", response_model=DeskCardOut)
+@refuses(403, 404)
+@station_route
+def desk_card(
+    payload: DeskCardIn, db: DbSession, current_user: Annotated[User, Depends(_desk_lender)]
+) -> DeskCardOut:
+    """Read a scanned card: whose it is, as an id, and whether they owe fees.
+
+    **Whoever may check out** (`_desk_lender`): an admin, and in library mode
+    every member, who takes a fee at the desk (Q231) and so needs the mark that
+    opens the payment panel; a station may, since a station takes payments. A
+    member already reads the id at the desk search and the balance on the
+    bill. The card is in the body and never a path or a query, so the number
+    stays out of the access log. The answer names nobody and states no amount
+    (`DeskCardOut`). **403** for a member in a household, **404** for an
+    unknown card, **409** `card_withdrawn` for a replaced one, as at checkout.
+    """
+    patron_id = _card_holder(payload.card_number, db)
+    return DeskCardOut(patron_id=patron_id, fees_due=fees.owes(db, patron_id))
+
+
+def _card_holder(card_number: str, db: Session) -> int:
+    """The patron a scanned card names, or a 404, or a 409 for a replaced card.
+
+    The wedge's noise is not part of the number, and the number is upper cased
+    as it was stored (`schemas.patron.CardNumber`), so a card typed `a12` at the
+    desk finds `A12`. A withdrawn number is told apart from an unknown one
+    because the counter should keep a lost card rather than hand it back.
+    """
+    number = accession.without_wedge_noise(card_number).upper()
+    patron_id = patrons.card_holder(db, number)
+    if patron_id is None and patrons.card_number_withdrawn(db, number):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "This card was replaced: keep it and ask for the current one.",
+                "code": CARD_WITHDRAWN,
+            },
+        )
+    if patron_id is None:
+        raise HTTPException(status_code=404, detail="Patron not found")
+    return patron_id
+
+
+def _refuse_an_acknowledge_not_an_admins_own(payload: LoanCreate, db: Session, current_user: User) -> None:
+    """A 403 for `acknowledge_limit` from anybody but an admin in their own session, at the limit or not.
+
+    Before the count, so the answer does not say whether the borrower is at
+    their limit. Admin only, not anybody at the desk, because desk
+    operators are members who borrow under limits themselves, and a member
+    who could acknowledge would pass their own (design section 5).
+
+    **A joined station is refused whoever it was enrolled for.** Passing a
+    limit is a person's decision (Q145), and the trace names them; at a
+    station `current_user` is the member it was enrolled for, not whoever
+    holds the scanner, so a pass there would name an admin who was not
+    present. As `RESERVED_AT_A_STATION` reasons.
+    """
+    if payload.acknowledge_limit and (not current_user.is_admin or joined_station(db) is not None):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an admin, in their own session, may lend past a loan limit.",
+        )
+
+
+def _refuse_past_the_limit(
+    payload: LoanCreate, terms: circulation.Rule | None, db: Session, current_user: User
+) -> bool:
+    """A 409 once this borrower holds as many loans as their terms allow,
+    unless an admin acknowledged it; whether that acknowledgement passed it.
+
+    No terms (a member in a household) and no limit refuse nothing. A member
+    lending to themselves is refused as any member is, and cannot acknowledge:
+    `_refuse_an_acknowledge_not_an_admins_own`. An acknowledgement within the limit passes
+    nothing, so the loan carries no trace.
+
+    **The override counts under the same lock as the refusal**, `_held_open`'s,
+    so whether the loan was past the limit is read after any racing loan for
+    the borrower committed, and the trace is never missed.
+
+    **A loan a member records to a typed name counts against the member**, in
+    library mode, and is refused at the member's own limit: a typed name has
+    no terms, so without it a member at their limit lends the next copy to a
+    name of their choosing, their own included. An admin's typed name loans
+    are the desk's and count against nobody.
+    """
+    if payload.loaned_to_name is not None:
+        if current_user.is_admin:
+            return False
+        # The limit alone is read, and no shelf sets one (Q194).
+        terms = circulation.borrower_terms(db, None, current_user.id, collection_id=None)
+    limit = None if terms is None else terms.max_concurrent_loans
+    if limit is None or _held_open(db, payload, current_user) < limit:
+        return False
+    # The admin check again, though `_lend` refused a member's first: without
+    # it, a later edit that moves that refusal lets a member pass their own limit.
+    if not (payload.acknowledge_limit and current_user.is_admin):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "This borrower holds as many loans as their loan terms allow.",
+                "code": LOAN_LIMIT,
+            },
+        )
+    return True
+
+
+def _held_open(db: Session, payload: LoanCreate, current_user: User) -> int:
+    """The open loans the limit counts, read after the borrower's row is locked.
+
+    **The lock is what holds the limit when two loans race.** Without it two
+    requests for one borrower, each for a different copy, both count one under
+    the limit under READ COMMITTED and both commit. An UPDATE that writes a
+    column its own value takes the row lock on Postgres and the write lock on
+    SQLite, as `lending.hold_open` does for a loan, so the second request
+    counts after the first has committed. The borrower is the patron, the
+    member, or, for a typed name, the member recording it.
+    """
+    if payload.loaned_to_patron_id is not None:
+        db.execute(
+            update(Patron)
+            .where(Patron.id == payload.loaned_to_patron_id)
+            .values(enrolled_at=Patron.enrolled_at)
+            .execution_options(synchronize_session=False)
+        )
+        return lending.open_loans_held_by(db, patron_id=payload.loaned_to_patron_id)
+    user_id = current_user.id if payload.loaned_to_user_id is None else payload.loaned_to_user_id
+    db.execute(
+        update(User)
+        .where(User.id == user_id)
+        .values(created_at=User.created_at)
+        .execution_options(synchronize_session=False)
+    )
+    borrower = db.get(User, user_id)
+    recorded = borrower is not None and not borrower.is_admin
+    return lending.open_loans_held_by(db, user_id=user_id, recorded=recorded)
+
+
+def _refuse_fees_due(patron_id: int, acknowledged: bool, db: Session) -> None:
+    """A 409 `fees_due` while this patron's balance is at the fee limit, unless acknowledged.
+
+    **Refused once, then allowed**, the `not_lendable` pattern (owner, ticket
+    831 Q68): a library that set a limit wants the desk to stop and ask, and a
+    librarian who has asked may still lend. The message carries no amount,
+    since the counter screen shows it to the queue. Only checkout asks; a
+    member's lend by id is refused outright instead
+    (`_refuse_a_members_lend_at_the_fee_limit`), and a renewal at the desk is
+    never refused for fees (`fees` module docstring).
+    """
+    if not acknowledged and fees.at_the_limit(db, patron_id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": (
+                    "This patron owes fees at the library's limit. Send acknowledge_fees_due to lend anyway."
+                ),
+                "code": FEES_DUE,
+            },
+        )
+
+
+# ── Requests to lend a copy on an approval shelf ──────────────────────────────
+#
+# A member's lend of a copy on an approval shelf files a `LoanRequest`
+# (`_file_request`). Its requester and every admin read it, and only on a Book
+# the Shelf already lets them see; an admin approves or declines it and its
+# requester may cancel it, each closing a pending request and nothing else.
+
+#: The most requests one listing returns, newest first. A queue is answered as
+#: it comes, so a long one is a backlog and not a page anybody reads to the end.
+REQUESTS_LISTED: Final = 200
+
+
+def _requests(db: Session, viewer: User) -> RowQuery[LoanRequest]:
+    """The requests this viewer is party to: their own, or every one for an admin.
+
+    Not yet narrowed to the Shelf: `_requests_out` drops the ones on a Book
+    the viewer cannot see, so a request outlives its copy turning private
+    without disclosing it.
+    """
+    query = db.query(LoanRequest).options(
+        joinedload(LoanRequest.requested_by),
+        joinedload(LoanRequest.loaned_to),
+        joinedload(LoanRequest.decided_by),
+    )
+    if not viewer.is_admin:
+        query = query.filter(LoanRequest.requested_by_user_id == viewer.id)
+    return query
+
+
+def _requests_out(db: Session, viewer: User, rows: list[LoanRequest], now: datetime) -> list[LoanRequestOut]:
+    """Serialise requests, dropping any on a Book the Shelf does not show this viewer.
+
+    Two statements for the page, a third for an admin when a patron is named
+    and a fourth when one is approved: the titles through the Shelf, the
+    patrons through `patrons.named_on_loans`, which names nobody to a member,
+    and where each approved one's pickup stands at `now`.
+    """
+    ids = {row.book_id for row in rows}
+    shelf = Shelf.seen_by(db, viewer.id).where(Book.id.in_(ids))
+    titles = dict(shelf.select(Book.id, Book.title)) if ids else {}
+    named = patrons.named_on_loans(db, viewer, rows)
+    approved = [row.id for row in rows if row.status == LoanRequestStatus.APPROVED and row.book_id in titles]
+    fetched = lending.pickups_filed_by(db, approved, now)
+    out = []
+    for row in rows:
+        if row.book_id not in titles:
+            continue
+        item = LoanRequestOut.model_validate(row)
+        item.book_title = titles[row.book_id]
+        item.patron = serialisation.loan_patron(row, named)
+        item.pickup = fetched.get(row.id)
+        out.append(item)
+    return out
+
+
+def _pending_request(request_id: int, db: Session, viewer: User, now: datetime) -> LoanRequest:
+    """One request this viewer may act on, still pending: a 404 otherwise, or a 409 once closed."""
+    found = _requests(db, viewer).filter(LoanRequest.id == request_id).first()
+    if found is None or not _requests_out(db, viewer, [found], now):
+        raise HTTPException(status_code=404, detail="Request not found")
+    if found.status != LoanRequestStatus.PENDING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This request has already been closed.", "code": REQUEST_CLOSED},
+        )
+    return found
+
+
+def _close(
+    found: LoanRequest, outcome: LoanRequestStatus, db: Session, viewer: User, now: datetime
+) -> LoanRequestOut:
+    _decide(found, outcome, db, viewer, now)
+    _count_the_close(db, found, outcome, now)
+    db.commit()
+    return _requests_out(db, viewer, [found], now)[0]
+
+
+def _decide(found: LoanRequest, outcome: LoanRequestStatus, db: Session, viewer: User, now: datetime) -> None:
+    """Close `found` as `outcome`, or roll back and answer 409 `request_closed` if another answer closed it.
+
+    **An UPDATE that still requires `pending`**, as `lending.hold_open` does
+    for a loan. Two answers racing, an approval and a decline or the
+    requester's cancel, both read it pending in `_pending_request`; written
+    by key alone the later commit won, and a declined request kept the live
+    pickup its approval filed, which any member then lends without an admin.
+    The write takes the row lock on Postgres and the write lock on SQLite, so
+    the later answer finds it closed. Expired, so the caller reads it afresh.
+    """
+    decided = db.execute(
+        update(LoanRequest)
+        .where(LoanRequest.id == found.id, LoanRequest.status == LoanRequestStatus.PENDING)
+        .values(status=outcome, decided_by_user_id=viewer.id, decided_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if cast(CursorResult[Any], decided).rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This request has already been closed.", "code": REQUEST_CLOSED},
+        )
+    db.expire(found)
+
+
+#: What each way a request closes is counted as. An approval is not here: it
+#: is counted in `approve_loan_request`, beside the pickup it files.
+_CLOSED_AS: Final = {
+    LoanRequestStatus.DECLINED: tallies.Measure.REQUEST_DECLINED,
+    LoanRequestStatus.CANCELLED: tallies.Measure.REQUEST_CANCELLED,
+}
+
+
+def _count_the_close(db: Session, found: LoanRequest, outcome: LoanRequestStatus, at: datetime) -> None:
+    """Count a request closed as `outcome` at its `decided_at`, and an admin's decision's wait.
+
+    A cancel is the member's own, so it adds no minutes to the decisions' wait.
+    """
+    tallies.count_copy(db, _CLOSED_AS[outcome], found.book, at)
+    if outcome == LoanRequestStatus.DECLINED:
+        _count_the_wait(db, found, at)
+
+
+def _count_the_wait(db: Session, found: LoanRequest, at: datetime) -> None:
+    """Add the whole minutes `found` waited for an admin's decision at `at` to `DECISION_MINUTES`."""
+    minutes = max(0, int((at - found.requested_at).total_seconds() // 60))
+    tallies.count(
+        db, tallies.Measure.DECISION_MINUTES, at, tallies.of_copy(found.book), book=found.book, by=minutes
+    )
+
+
+@router.get("/requests", response_model=list[LoanRequestOut])
+def list_loan_requests(
+    db: DbSession,
+    current_user: CurrentUser,
+    book_id: Annotated[int | None, Query(ge=1, le=MAX_ROW_ID)] = None,
+    pending: bool = False,
+) -> list[LoanRequestOut]:
+    """The requests to lend an approval copy the caller is party to, newest first.
+
+    A member reads their own; an admin reads every one. `book_id` narrows to
+    one copy, `pending` to the ones still waiting.
+    """
+    query = _requests(db, current_user)
+    if book_id is not None:
+        query = query.filter(LoanRequest.book_id == book_id)
+    if pending:
+        query = query.filter(LoanRequest.status == LoanRequestStatus.PENDING)
+    rows = query.order_by(LoanRequest.requested_at.desc(), LoanRequest.id.desc()).limit(REQUESTS_LISTED).all()
+    return _requests_out(db, current_user, rows, _now())
+
+
+def _approved_due_at(
+    found: LoanRequest, now: datetime, current: circulation.Rule, db: Session
+) -> datetime | None:
+    """When a request's loan issued at `now` is due: the period asked for, from
+    now and onto an open day, else the loan rule's."""
+    if found.due_at is not None and found.due_at > found.requested_at:
+        return circulation.on_an_open_day(db, now + (found.due_at - found.requested_at))
+    return circulation.due_at(db, now, current)
+
+
+#: The `code` of the 409 an approval answers when its copy went out, or was
+#: put aside for another pickup, while the request waited. The request stays
+#: pending.
+COPY_TAKEN_MEANWHILE: Final = "copy_taken_meanwhile"
+
+
+@router.post("/requests/{request_id}/approve", response_model=LoanRequestOut)
+@refuses(403, 404)
+def approve_loan_request(
+    request_id: RowId,
+    db: DbSession,
+    current_user: AdminUser,
+    payload: LoanRequestApproval | None = None,
+) -> LoanRequestOut:
+    """Approve a pending request, putting its copy aside for the borrower asked for.
+
+    **Approval files a pickup and lends nothing** (owner, Q96 of ticket 824,
+    replacing Q91's loan at once): the copy waits to be fetched, and the loan
+    is issued when the borrower collects it, through `_lend` with every
+    refusal checked again then and, unless the lender types a date, the
+    period asked for counted from that day (`_due_on_collection`).
+
+    **Refused where the lend would be refused now** (`_refuse_to_lend`, as
+    this admin): out, put aside for another, withdrawn, digital, restricted.
+    So a pickup never waits on a copy nobody could lend. The loan limit is
+    the exception: it counts open loans and no pickup, and it counts a typed
+    name against this admin, who counts against nobody, where the member's
+    own lend counted it against the member; collection counts it again.
+    **A `lending = never` copy asks this admin once**, with `not_lendable`,
+    and `payload` carries the acknowledgement: an owner may mark it never
+    while the request waits. **A patron at their request limit is never
+    refused here**: the pickup stores this admin as its trace
+    (`_past_the_request_limit`).
+    """
+    now = _now()
+    found = _pending_request(request_id, db, current_user, now)
+    book = Shelf.seen_by(db, current_user.id).where(Book.id == found.book_id).first()
+    if book is None:
+        raise HTTPException(status_code=404, detail="Request not found")
+    over_limit_by = _past_the_request_limit(found, db, current_user, now)
+    asked = LoanCreate(
+        book_id=book.id,
+        loaned_to_user_id=found.loaned_to_user_id,
+        loaned_to_name=found.loaned_to_name,
+        loaned_to_patron_id=found.loaned_to_patron_id,
+        acknowledge_not_lendable=payload is not None and payload.acknowledge_not_lendable,
+    )
+    _refuse_to_lend(book, asked, db, current_user, now)
+    _decide(found, LoanRequestStatus.APPROVED, db, current_user, now)
+    tallies.count_copy(db, tallies.Measure.REQUEST_APPROVED, book, now)
+    _count_the_wait(db, found, now)
+    _file_the_pickup(found, db, now, over_limit_by)
+    db.commit()
+    return _requests_out(db, current_user, [found], now)[0]
+
+
+def _past_the_request_limit(found: LoanRequest, db: Session, current_user: User, now: datetime) -> int | None:
+    """This admin's id where the patron `found` names is at their request limit, as the trace; else None.
+
+    **Never a refusal**: only an admin approves, and an admin files past the
+    limit with a trace (owner, Q145 of ticket 825), as the desk's override
+    does (`lending.place_hold`). Without it a patron holds a sixth live pickup
+    that no `over_limit_by_user_id` accounts for. A member or a typed name
+    has no request limit.
+
+    **The patron's row is locked before `_refuse_to_lend` holds the copy**,
+    the order `lending.place_hold` takes them in: taken the other way, an
+    approval and a desk's place for this patron deadlock on Postgres. Under
+    the lock an approval and the patron's own ask count each other.
+    """
+    patron_id = found.loaned_to_patron_id
+    if patron_id is None:
+        return None
+    fees.hold_patron(db, patron_id)
+    limit = circulation.request_limit(db, patron_id)
+    return current_user.id if lending.at_the_request_limit(db, patron_id, limit, now) else None
+
+
+def _file_the_pickup(found: LoanRequest, db: Session, now: datetime, over_limit_by: int | None) -> None:
+    """Put the copy aside for `found`, or roll back and answer 409 `COPY_TAKEN_MEANWHILE`.
+
+    The 409 covers both the check under the hold and the index behind it,
+    which a second pickup filed at once on SQLite meets at the flush. Every
+    `IntegrityError` reads as that race: the borrower and the request it
+    names are copied from a request that holds the same constraints.
+    """
+    try:
+        filed = lending.file_pickup(db, found, now, over_limit_by)
+    except IntegrityError:
+        filed = None
+    if filed is None:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "The copy is out or put aside for another pickup.",
+                "code": COPY_TAKEN_MEANWHILE,
+            },
+        )
+
+
+@router.post("/requests/{request_id}/decline", response_model=LoanRequestOut)
+@refuses(403, 404)
+def decline_loan_request(request_id: RowId, db: DbSession, current_user: AdminUser) -> LoanRequestOut:
+    """Decline a pending request. Nothing is lent and the copy is unchanged."""
+    now = _now()
+    request = _pending_request(request_id, db, current_user, now)
+    return _close(request, LoanRequestStatus.DECLINED, db, current_user, now)
+
+
+@router.post("/requests/{request_id}/cancel", response_model=LoanRequestOut)
+@refuses(403, 404)
+def cancel_loan_request(request_id: RowId, db: DbSession, current_user: CurrentUser) -> LoanRequestOut:
+    """Withdraw a pending request, by the member who asked alone.
+
+    404 for another member, who reads only their own requests (`_requests`), so
+    an id probe learns nothing; 403 for an admin, who reads every one.
+    """
+    now = _now()
+    found = _pending_request(request_id, db, current_user, now)
+    if found.requested_by_user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the member who asked cancels a request.")
+    return _close(found, LoanRequestStatus.CANCELLED, db, current_user, now)
+
+
+@router.get("/circulation", response_model=CirculationOut)
+def get_circulation(db: DbSession, current_user: AdminUser) -> CirculationOut:
+    """The default loan terms and the retention in force, with how many loans the
+    retention would delete now."""
+    return _circulation_out(db, _now(), current_user)
+
+
+def _circulation_out(db: Session, now: datetime, admin: User) -> CirculationOut:
+    kept = circulation.retention(db)
+    keyed = _shelf_rows_told(db, admin)
+    return CirculationOut(
+        rule=_rule_out(circulation.terms_for(db, None)),
+        collections=[_own_shelf_terms(row) for row in keyed if row.category_id is None],
+        cells=[_own_shelf_terms(row) for row in keyed if row.category_id is not None],
+        retention=RetentionOut(
+            days=kept.days,
+            chosen=kept.chosen,
+            confirmed=kept.confirmed,
+            removable=circulation.removable(db, kept.days, now),
+            scheduled=config.overdue_ticker_enabled(),
+            library_default_days=circulation.LIBRARY_RETENTION_DAYS,
+        ),
+    )
+
+
+def _rule_out(terms: circulation.Rule) -> LoanRuleIn:
+    return LoanRuleIn(
+        loan_period_days=terms.loan_period_days,
+        renewals_allowed=terms.renewals_allowed,
+        max_concurrent_loans=terms.max_concurrent_loans,
+        max_open_requests=terms.max_open_requests,
+        pickup_hold_days=terms.pickup_hold_days,
+    )
+
+
+def _rule_in(payload: LoanRuleIn) -> circulation.Rule:
+    return circulation.Rule(
+        loan_period_days=payload.loan_period_days,
+        renewals_allowed=payload.renewals_allowed,
+        max_concurrent_loans=payload.max_concurrent_loans,
+        max_open_requests=payload.max_open_requests,
+        pickup_hold_days=payload.pickup_hold_days,
+    )
+
+
+@router.put("/circulation/rule", response_model=CirculationOut)
+def put_loan_rule(payload: LoanRuleIn, db: DbSession, current_user: AdminUser) -> CirculationOut:
+    """Replace the default loan terms, which every borrower whose category has
+    no terms of its own borrows under. Loans already out keep the due date
+    they were issued with."""
+    circulation.set_rule(db, _rule_in(payload))
+    _commit_terms(db)
+    return _circulation_out(db, _now(), current_user)
+
+
+#: The gates on every category terms route: admin only, then library mode
+#: only (`dependencies.library_mode_only`, the fees router's gate too, so a
+#: household is 404 as on every patron category surface). A member is 403 in
+#: either mode. A route's own `dependencies` run before its parameters', so
+#: neither mode answers whether a category exists.
+_TERMS_GATES: Final = [Depends(require_admin), Depends(library_mode_only)]
+
+#: The `code` of the 409 a terms write answers when another write of the same
+#: key, or the collection's delete, landed first.
+TERMS_CHANGED_MEANWHILE: Final = "terms_changed_meanwhile"
+
+
+def _commit_terms(db: Session) -> None:
+    """Commit one key's terms, or roll back and answer 409 `TERMS_CHANGED_MEANWHILE`.
+
+    Two first writes of one key both find no row and both add one
+    (`circulation.set_rule`), and the second meets `uq_loan_rules_one_per_key`
+    at its commit; a collection deleted meanwhile meets the foreign key there.
+    Without this either is a 500. Retrying is the client's: its write lost to
+    one it has not read.
+    """
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "These terms were changed meanwhile. Reload them and try again.",
+                "code": TERMS_CHANGED_MEANWHILE,
+            },
+        ) from None
+
+
+def _category_terms_out(db: Session, category: PatronCategory) -> CategoryTermsOut:
+    own = circulation.own_terms(db, category.id)
+    return CategoryTermsOut(
+        category_id=category.id,
+        own=own is not None,
+        rule=_rule_out(own or circulation.terms_for(db, None)),
+    )
+
+
+@router.get(
+    "/circulation/categories/{category_id}", response_model=CategoryTermsOut, dependencies=_TERMS_GATES
+)
+def get_category_terms(category: CategoryById, db: DbSession) -> CategoryTermsOut:
+    """The terms one category borrows under: its own, or the default it falls back to."""
+    return _category_terms_out(db, category)
+
+
+@router.put(
+    "/circulation/categories/{category_id}", response_model=CategoryTermsOut, dependencies=_TERMS_GATES
+)
+def put_category_terms(category: CategoryById, payload: LoanRuleIn, db: DbSession) -> CategoryTermsOut:
+    """Give a category terms of its own, a whole set, replacing any it had.
+
+    **409** `category_retired` for a retired category, whose patrons have all
+    moved and whose row retirement deleted. A loan already out keeps its due
+    date and takes the new renewals cap at its next renewal.
+    """
+    if category.retired_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This category is retired.", "code": CATEGORY_RETIRED},
+        )
+    circulation.set_rule(db, _rule_in(payload), category.id)
+    _commit_terms(db)
+    return _category_terms_out(db, category)
+
+
+@router.delete(
+    "/circulation/categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_TERMS_GATES
+)
+def delete_category_terms(category: CategoryById, db: DbSession) -> Response:
+    """Return a category to the default terms. A category with none of its own answers 204 too."""
+    circulation.remove_terms(db, category.id)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@refuses(status.HTTP_404_NOT_FOUND)
+def _told_collection(collection_id: RowId, db: DbSession, admin: AdminUser) -> Collection:
+    """The collection a terms path names, or 404.
+
+    **Asked of `Shelving`, never read by id**, as `routers/fees._rule_key`
+    asks: an admin has no privilege over another member's private books, so a
+    bare read would answer 404 or not for a collection holding only those,
+    and that answer is the existence `Shelving` withholds."""
+    found = Shelving.seen_by(db, admin.id).resolve(collection_id)
+    if found is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Collection not found.")
+    return found
+
+
+CollectionById = Annotated[Collection, Depends(_told_collection)]
+
+
+def _shelf_rows_told(db: Session, admin: User) -> list[LoanRule]:
+    """Every row naming a collection, less those on one this admin may not be told exists."""
+    rows = circulation.keyed_by_collection(db)
+    named = {row.collection_id for row in rows if row.collection_id is not None}
+    withheld = Shelving.seen_by(db, admin.id).withheld(named)
+    return [row for row in rows if row.collection_id not in withheld]
+
+
+def _own_shelf_terms(row: LoanRule) -> ShelfTermsOut:
+    key = TermsKeyOut(category_id=row.category_id, collection_id=row.collection_id)
+    return ShelfTermsOut(
+        category_id=row.category_id,
+        collection_id=cast(int, row.collection_id),
+        own=True,
+        source=key,
+        rule=ShelfTermsIn(loan_period_days=row.loan_period_days, renewals_allowed=row.renewals_allowed),
+    )
+
+
+def _shelf_terms_out(db: Session, category_id: int | None, collection: Collection) -> ShelfTermsOut:
+    source, rule = circulation.item_terms(db, category_id, collection.id)
+    return ShelfTermsOut(
+        category_id=category_id,
+        collection_id=collection.id,
+        own=source == (category_id, collection.id),
+        source=None if source is None else TermsKeyOut(category_id=source[0], collection_id=source[1]),
+        rule=ShelfTermsIn(loan_period_days=rule.loan_period_days, renewals_allowed=rule.renewals_allowed),
+    )
+
+
+def _set_shelf_terms(
+    db: Session, category_id: int | None, collection: Collection, payload: ShelfTermsIn
+) -> ShelfTermsOut:
+    # No limits: a row naming a collection carries none (Q194), and the CHECK
+    # `ck_loan_rules_shelf_sets_no_limits` refuses one that does.
+    rule = circulation.Rule(payload.loan_period_days, payload.renewals_allowed, None, None)
+    circulation.set_rule(db, rule, category_id, collection.id)
+    _commit_terms(db)
+    return _shelf_terms_out(db, category_id, collection)
+
+
+_SHELF: Final = "/circulation/collections/{collection_id}"
+
+
+@router.get(_SHELF, response_model=ShelfTermsOut, dependencies=_TERMS_GATES)
+def get_collection_terms(collection: CollectionById, db: DbSession) -> ShelfTermsOut:
+    """The period and renewals a copy on this collection is lent under, for a
+    borrower with no category terms and no cell here: its own, or what it falls back to."""
+    return _shelf_terms_out(db, None, collection)
+
+
+@router.put(_SHELF, response_model=ShelfTermsOut, dependencies=_TERMS_GATES)
+def put_collection_terms(collection: CollectionById, payload: ShelfTermsIn, db: DbSession) -> ShelfTermsOut:
+    """Give a collection a period and renewals of its own, a whole set,
+    outranking every category's (owner, Q192). A loan already out keeps its
+    due date and takes the new renewals cap at its next renewal."""
+    return _set_shelf_terms(db, None, collection, payload)
+
+
+@router.delete(_SHELF, status_code=status.HTTP_204_NO_CONTENT, dependencies=_TERMS_GATES)
+def delete_collection_terms(collection: CollectionById, db: DbSession) -> Response:
+    """Return a collection to what it falls back to. One with none of its own answers 204 too."""
+    circulation.remove_terms(db, None, collection.id)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+_CELL: Final = "/circulation/categories/{category_id}/collections/{collection_id}"
+
+
+@router.get(_CELL, response_model=ShelfTermsOut, dependencies=_TERMS_GATES)
+def get_cell_terms(category: CategoryById, collection: CollectionById, db: DbSession) -> ShelfTermsOut:
+    """The period and renewals a borrower in this category is lent a copy on
+    this collection under: the cell's own, or what it falls back to."""
+    return _shelf_terms_out(db, category.id, collection)
+
+
+@router.put(_CELL, response_model=ShelfTermsOut, dependencies=_TERMS_GATES)
+def put_cell_terms(
+    category: CategoryById, collection: CollectionById, payload: ShelfTermsIn, db: DbSession
+) -> ShelfTermsOut:
+    """Give one category a period and renewals of its own on one collection,
+    the first key a loan asks. **409** `category_retired` for a retired category."""
+    _refuse_a_retired_or_unknown(db, category.id)
+    return _set_shelf_terms(db, category.id, collection, payload)
+
+
+@router.delete(_CELL, status_code=status.HTTP_204_NO_CONTENT, dependencies=_TERMS_GATES)
+def delete_cell_terms(category: CategoryById, collection: CollectionById, db: DbSession) -> Response:
+    """Return a cell to what it falls back to. A cell with none of its own answers 204 too."""
+    circulation.remove_terms(db, category.id, collection.id)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/circulation/member-category", response_model=MemberCategory, dependencies=_TERMS_GATES)
+def get_member_category(db: DbSession) -> MemberCategory:
+    """The category members and admins borrow under in library mode; null for the default terms."""
+    return MemberCategory(category_id=circulation.member_category(db))
+
+
+@router.put("/circulation/member-category", response_model=MemberCategory, dependencies=_TERMS_GATES)
+@refuses(404)
+def put_member_category(payload: MemberCategory, db: DbSession) -> MemberCategory:
+    """Name the category members and admins borrow under in library mode, or
+    null to return them to the default terms. A loan already out keeps its due
+    date and takes the category's renewals cap at its next renewal.
+
+    **404** for an unknown category, **409** `category_retired` for a retired one.
+    While named, the category cannot be retired (`routers/fees.py`).
+    """
+    if payload.category_id is not None:
+        _refuse_a_retired_or_unknown(db, payload.category_id)
+    circulation.name_member_category(db, payload.category_id)
+    return MemberCategory(category_id=circulation.member_category(db))
+
+
+def _refuse_a_retired_or_unknown(db: Session, category_id: int) -> None:
+    category = db.get(PatronCategory, category_id)
+    if category is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Category not found.")
+    if category.retired_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This category is retired.", "code": CATEGORY_RETIRED},
+        )
+
+
+@router.put("/circulation/retention", response_model=CirculationOut)
+def put_retention(payload: RetentionIn, db: DbSession, current_user: AdminUser) -> CirculationOut:
+    """Keep returned loans for `days`, or for ever when null.
+
+    **A period shorter than the one in force that would delete loans is refused
+    with a 409 carrying `code: retention_unconfirmed` and the `count` it would
+    delete**, until it is sent again with that count as `confirm_count`:
+    `circulation.set_retention`. Setting a period deletes nothing by itself;
+    the ticker or `POST /circulation/prune` does.
+    """
+    now = _now()
+    try:
+        circulation.set_retention(db, payload.days, payload.confirm_count, now)
+    except circulation.RetentionUnconfirmed as unconfirmed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": str(unconfirmed), "code": RETENTION_UNCONFIRMED, "count": unconfirmed.count},
+        ) from unconfirmed
+    db.commit()
+    return _circulation_out(db, now, current_user)
+
+
+@router.get("/circulation/statistics", response_model=CirculationStatisticsOut)
+def get_circulation_statistics(
+    db: DbSession, current_user: AdminUser, year: Annotated[int | None, Query(ge=1, le=9999)] = None
+) -> CirculationStatisticsOut:
+    """What deleted loans left behind, by year, by month and by item. Admin only.
+
+    `year` picks the year the months and items are for; absent, the newest
+    counted. `analytics.loan_history` says what is counted and what is not.
+    """
+    found = analytics.loan_history(db, year)
+    return CirculationStatisticsOut(
+        years=[CirculationYearOut(year=counted, **vars(count)) for counted, count in found.years],
+        year=found.year,
+        months=[CirculationMonthOut(month=month, **vars(count)) for month, count in found.months],
+        items=[
+            CirculationItemOut(book_id=book_id, title=title, **vars(count))
+            for book_id, title, count in found.items
+        ],
+    )
+
+
+@router.post("/circulation/prune", response_model=PruneOut)
+def prune_loans(db: DbSession, current_user: AdminUser) -> PruneOut:
+    """Delete now the returned loans the retention no longer keeps, as the ticker would.
+
+    Deletes nothing until an admin has applied a period: a mode's default never
+    deletes. The one prune left where `ENABLE_OVERDUE_TICKER=false` stops the
+    ticker, which carries the scheduled one. **It runs the ticker's patron
+    access purge too** (`patron_access.purge`), so a cron deployment calling it
+    drops spent codes and lets a name's quiet failure count lapse, as the
+    ticker would. `removed` counts loans alone.
+    """
+    at = _now()
+    removed = circulation.prune(db, at)
+    patron_access.purge(db, at)
+    db.commit()
+    return PruneOut(removed=removed)
+
+
+@router.post("/circulation/closed-days", response_model=ClosedDaysOut, dependencies=_TERMS_GATES)
+def move_off_closed_days(payload: ClosedDaysIn, db: DbSession, current_user: AdminUser) -> ClosedDaysOut:
+    """Move the loans out that fall due on days the library is closed on
+    to the next open day, and answer how many moved.
+
+    **Called by the hours form for the closed days ahead**: only a day closed in
+    the hours as stored moves a loan, so a second call moves nothing. An overdue
+    loan keeps its date, and so does a loan of a member's private copy, which the
+    admin does not see. Admin only, and refused to a station; 404 in a household.
+    `circulation.move_off_closed_days` has the rule.
+    """
+    moved = circulation.move_off_closed_days(db, current_user, payload.days, _now())
+    db.commit()
+    return ClosedDaysOut(moved=moved)
 
 
 @router.put("/{loan_id}/return", response_model=LoanOut)
 @refuses(404)
 def return_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> LoanOut:
     """Recording a return is a shelf action, not an ownership one, so any member
-    may do it, for any book they can see."""
+    may do it, for any book they can see.
+
+    A copy a patron waits for is put aside for the first in its title's queue
+    (`lending.capture`, ticket 843). The answer is the loan's: the copy may
+    not be in this member's hand, so the pickup waits to be fetched."""
     loan = Loans.seen_by(db, current_user.id).with_id(loan_id)
     if loan is None:
         raise HTTPException(status_code=404, detail="Loan not found")
 
     now = _now()
-    # `lending.close`, which owns the naive UTC frame this line got wrong once
+    # `lending.give_back` through `lending.close`, which owns the naive UTC frame this line got wrong once
     # and refuses a loan that has already come back rather than moving the date
     # it came back on. Its docstring carries both.
     try:
-        lending.close(loan, now)
+        lending.hold_open(db, loan)
+        # Frozen before the return, for `desk_return`'s reason.
+        fees.freeze(db, loan, now)
+        lending.give_back(db, loan, now)
     except lending.AlreadyClosed as closed:
         raise HTTPException(status_code=400, detail="Loan already returned") from closed
+    lending.capture(db, loan.book, now, library_today=circulation.library_today(db, now))
     db.commit()
     # The same instant the return was stamped with, so `days_out` on the row
     # this answers with counts to the return rather than to a clock read a
     # moment later. One call per request, which `TestOneClockPerRequest` pins.
-    return _loan_with_relations(loan.id, db, current_user.id, now)
+    return _loan_with_relations(loan.id, db, current_user, now)
+
+
+@router.get("/{loan_id}/replacement", response_model=ReplacementOut)
+@refuses(403, 404)
+@station_route
+def lost_charge(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> ReplacementOut:
+    """What declaring this loan lost would charge with no amount typed: the
+    replacement, where its figure comes from, and the processing fee beside it
+    (ticket 844). Read by whoever may declare it (`_refuse_a_declare_by`);
+    nothing is written."""
+    loan = Loans.seen_by(db, current_user.id).with_id(loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    _refuse_a_declare_by(loan, current_user, db)
+    replacement = fees.replacement_for(db, loan)
+    return ReplacementOut(
+        amount_minor=None if replacement is None else replacement.amount_minor,
+        source=None if replacement is None else replacement.source,
+        processing_minor=fees.processing_for(db, loan),
+    )
+
+
+@router.post("/{loan_id}/lost", response_model=LoanOut)
+@refuses(403, 404)
+@station_route
+def declare_lost(
+    loan_id: RowId,
+    db: DbSession,
+    current_user: CurrentUser,
+    payload: Annotated[DeclareLostIn | None, Body()] = None,
+) -> LoanOut:
+    """Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.
+
+    **One transaction, under `lending.hold_open`**, so a return racing the
+    declare runs second and finds the loan closed, and the declare racing a
+    return answers 409 `not_out`. The overdue fee is frozen at the declare
+    first and kept (owner, Q185); nothing accrues after it, since the loan is
+    closed. The copy becomes `lost` until a desk return or the book page finds it.
+
+    **A patron's loan is charged its replacement** and the processing fee
+    beside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,
+    or the one an admin typed or cleared in the body (`DeclareLostIn`). 409
+    `fees_not_in_force` for a typed amount that nobody can owe.
+    **Charged before the close**, as the overdue fee is frozen before it: the
+    close takes a patron who asked to be forgotten off the loan, and a charge
+    after it would find nobody to name.
+
+    An admin's, and any joined station's whoever enrolled it (owner, Q187 and
+    Q233); in a household, also the member's who lent it (owner, Q191).
+    `_refuse_a_declare_by` says so.
+
+    **The copy moves by `lending.lose`**, conditional on the ownership read, so
+    an ownership edit committing between the read and the write answers the
+    same 409 rather than being overwritten.
+    """
+    loan = Loans.seen_by(db, current_user.id).with_id(loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    _refuse_a_declare_by(loan, current_user, db)
+    typed = _typed_replacement(payload, current_user, db)
+    now = _now()
+    try:
+        lending.hold_open(db, loan)
+        fees.freeze(db, loan, now)
+        fees.charge_loss(
+            db, loan, fees.replacement_for(db, loan) if typed is None else typed.chosen, current_user.id, now
+        )
+        lending.close_as_lost(loan, now, current_user.id)
+        lending.lose(db, loan.book)
+    except (lending.AlreadyClosed, lending.OwnershipMoved) as closed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "This loan is closed already, or its copy changed.", "code": NOT_OUT},
+        ) from closed
+    except fees.Conflict as refused:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
+        ) from refused
+    db.commit()
+    return _loan_with_relations(loan.id, db, current_user, now)
+
+
+@dataclass(frozen=True)
+class _Typed:
+    """The replacement an admin chose at a declare: an amount, or None for none."""
+
+    chosen: fees.Replacement | None
+
+
+def _typed_replacement(payload: DeclareLostIn | None, user: User, db: Session) -> _Typed | None:
+    """The replacement the body chose, or None where it chose nothing and the
+    computed amount stands. **Only an admin in their own session chooses**:
+    a typed or cleared amount is a judgement against a person, as a hand
+    charge is, so a station and a household's lender are 403 (owner, Q187
+    gives a station the declare, and 831 kept judgements off stations)."""
+    if payload is None or "amount_minor" not in payload.model_fields_set:
+        return None
+    if not user.is_admin or joined_station(db) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin in their own session sets the amount"
+        )
+    amount = payload.amount_minor
+    return _Typed(None if amount is None else fees.Replacement(amount, ReplacementSource.TYPED))
+
+
+def _refuse_a_declare_by(loan: Loan, user: User, db: Session) -> None:
+    """403 unless `user` may declare this loan lost: an admin, any joined
+    station whatever its member's role (owner, Q233: in a library nearly every
+    desk is a member's station), or in a household the member who lent it. A
+    member in their own browser in library mode stays refused."""
+    if user.is_admin or joined_station(db) is not None or _lent_it_in_a_household(loan, user, db):
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can declare a loan lost")
+
+
+def _lent_it_in_a_household(loan: Loan, user: User, db: Session) -> bool:
+    """Whether `user` lent this loan, in household mode (owner, Q191)."""
+    return not settings_store.library_mode(db) and loan.loaned_by_user_id == user.id
+
+
+#: The `detail.code` of a claim's 409s beside `NOT_OUT` (ticket 844).
+CLAIMED: Final = "claimed"
+NOT_CLAIMED: Final = "not_claimed"
+
+#: Claims returned is an admin's judgement and a library's (owner, Q189 and
+#: Q191): a household has no claim, and a station none (Q243: a staff session
+#: only), so the routes are unmarked for stations and 404 in a household.
+_CLAIM_GATES: Final = [Depends(library_mode_only)]
+
+
+@router.post("/{loan_id}/claim", response_model=LoanOut, dependencies=_CLAIM_GATES)
+@refuses(404)
+def claim_returned(loan_id: RowId, db: DbSession, current_user: AdminUser) -> LoanOut:
+    """Record that the borrower says this open loan came back, which nobody found.
+
+    **The loan stays open** (owner, Q189): it leaves the overdue list, the
+    digest and the patron's mail, and its late days stop at the claim, but it
+    still counts toward the borrower's open loans. A return ends it, counted to
+    the claim date; so do a declare lost and withdrawing the claim.
+
+    409 `not_out` for a loan that came back, `claimed` for one already claimed.
+    Under `lending.hold_open`, so a return racing the claim runs first or second
+    and never beside it.
+    """
+    loan = _claimable(loan_id, db, current_user)
+    now = _now()
+    try:
+        lending.claim(loan, now, current_user.id)
+    except lending.ClaimRefused as refused:
+        raise _claim_conflict("This loan is claimed returned already.", CLAIMED) from refused
+    db.commit()
+    return _loan_with_relations(loan.id, db, current_user, now)
+
+
+@router.delete("/{loan_id}/claim", response_model=LoanOut, dependencies=_CLAIM_GATES)
+@refuses(404)
+def withdraw_claim(loan_id: RowId, db: DbSession, current_user: AdminUser) -> LoanOut:
+    """Take back a claim on an open loan: the chase and the late days resume
+    from the due date, as though it was never made (owner, Q189).
+
+    409 `not_out` for a loan that came back, whose claim is now its record, and
+    `not_claimed` for one with no claim.
+    """
+    loan = _claimable(loan_id, db, current_user)
+    try:
+        lending.withdraw_claim(loan)
+    except lending.ClaimRefused as refused:
+        raise _claim_conflict("This loan carries no claim.", NOT_CLAIMED) from refused
+    db.commit()
+    return _loan_with_relations(loan.id, db, current_user, _now())
+
+
+def _claimable(loan_id: int, db: Session, admin: User) -> Loan:
+    """The loan `admin` may see, held open until the commit: 404 for none, 409
+    `not_out` for one that came back."""
+    loan = Loans.seen_by(db, admin.id).with_id(loan_id)
+    if loan is None:
+        raise HTTPException(status_code=404, detail="Loan not found")
+    try:
+        lending.hold_open(db, loan)
+    except lending.AlreadyClosed as closed:
+        raise _claim_conflict("This loan is closed already.", NOT_OUT) from closed
+    return loan
+
+
+def _claim_conflict(message: str, code: str) -> HTTPException:
+    """A claim's 409, its code beside its message."""
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"message": message, "code": code})
+
+
+# ── Holds: a patron waiting for a title whose copies are all out ──────────────
+#
+# Ticket 843. The desk's doors: place for a patron, read a title's queue,
+# cancel. The patron's own door is 825's request door (phase 27). Under a
+# prefix of their own and gated there, as `routers/patrons.desk` is, so the
+# admin gate on `/api/patrons` stays whole: a member places a hold for the
+# patron in front of them, and that router is the admin's register.
+
+holds = APIRouter(
+    prefix="/api/holds",
+    tags=["holds"],
+    dependencies=[Depends(get_current_user), Depends(library_mode_only)],
+)
+
+
+def _refused(refusal: lending.HoldRefused) -> HTTPException:
+    """The 409 a `HoldRefused` answers with, its code beside its message."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"message": refusal.message, "code": refusal.code},
+    )
+
+
+def _dates_refused(refusal: lending.HoldRefused) -> Exception:
+    """`_refused`, but a pause past the cap (owner, Q270) a 422 validation entry on
+    `suspended_until`, as the patron's door answers it: the schema types a 422
+    `detail` as an array (`routers.fees._refused`), so not a dict."""
+    if refusal.code != lending.PAUSE_TOO_LONG:
+        return _refused(refusal)
+    return RequestValidationError(
+        [{"type": refusal.code, "loc": ("body", "suspended_until"), "msg": refusal.message}]
+    )
+
+
+@holds.post("", response_model=HoldPlacedOut, status_code=status.HTTP_201_CREATED)
+@refuses(403, 404)
+@station_route
+def place_hold(payload: HoldCreate, db: DbSession, current_user: CurrentUser) -> HoldPlacedOut:
+    """Put a patron in the queue for the title of `book_id`, or put a copy that is in aside for them.
+
+    **A member's, an admin's and a station's** (design, section 4). Patrons
+    only (owner, Q198). The copy resolves through the caller's Shelf, so an
+    unseen one is 404 and its title is the one the hold names. 409 with
+    `lending.HoldRefused`'s code for a title no copy of which may be lent,
+    a patron who has it out or put aside or already waits, and a patron at
+    `max_open_requests`, which an admin passes with `override_limit`,
+    leaving their id on the hold.
+    """
+    book = Shelf.seen_by(db, current_user.id).where(Book.id == payload.book_id).first()
+    if book is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+    if db.get(Patron, payload.patron_id) is None:
+        raise HTTPException(status_code=404, detail="Patron not found")
+    if payload.override_limit and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Only an admin places a hold past the limit.")
+    now = _now()
+    placed = _placed(db, book.instance_id, _placing(payload, db, current_user), now)
+    db.commit()
+    if isinstance(placed, Pickup):
+        reading_room = lending.is_reading_room(placed.book)
+        return HoldPlacedOut(outcome="pickup", pickup_id=placed.id, in_building=reading_room)
+    hold = HoldOut.model_validate(placed)
+    hold.position = lending.positions(db, [placed.id], now).get(placed.id)
+    return HoldPlacedOut(outcome="hold", hold=hold)
+
+
+def _placing(payload: HoldCreate, db: Session, current_user: User) -> lending.Placing:
+    """Who the desk places a hold for, under the patron's request limit as it stands now."""
+    return lending.Placing(
+        patron_id=payload.patron_id,
+        source=HoldSource.DESK,
+        pickup_source=PickupSource.DESK,
+        placed_by_user_id=current_user.id,
+        not_wanted_after=payload.not_wanted_after,
+        limit=circulation.request_limit(db, payload.patron_id),
+        override_by=current_user.id if payload.override_limit else None,
+    )
+
+
+def _placed(db: Session, instance_id: int, placing: lending.Placing, now: datetime) -> Hold | Pickup:
+    """`lending.place_hold`, its refusals as 409s.
+
+    **An `IntegrityError` is a place lost to a race**: a second waiting hold
+    for the patron at `uq_holds_one_waiting_per_patron_title`, a copy put
+    aside meanwhile for anybody at `uq_pickups_one_live_per_book`, or a title
+    a merge swept at the hold's foreign key. Rolled back and answered
+    `lost_race` rather than `already_waiting`, which would tell the desk the
+    patron waits where they may hold nothing; asking again reads whichever
+    won.
+    """
+    try:
+        return lending.place_hold(db, instance_id, placing, now)
+    except lending.HoldRefused as refusal:
+        db.rollback()
+        raise _refused(refusal) from refusal
+    except IntegrityError as lost:
+        db.rollback()
+        raise _refused(
+            lending.HoldRefused(lending.LOST_RACE, "Another request changed this title meanwhile. Ask again.")
+        ) from lost
+
+
+@holds.get("", response_model=list[HoldQueueEntryOut])
+@refuses(404)
+@station_route
+def list_queue(
+    book_id: Annotated[int, Query(ge=1, le=MAX_ROW_ID)], db: DbSession, current_user: CurrentUser
+) -> list[HoldQueueEntryOut]:
+    """The queue for the title of `book_id`, first in line first.
+
+    **Names by Q107**: a member reads the surname, the given names and the
+    card's last four, an admin the full card too, and a station the last four
+    whoever it is enrolled for (`_reads_whole_cards`). The copy resolves through
+    the caller's Shelf, so an unseen one is 404. A hold past its date is left
+    out before anything stores it.
+    """
+    book = Shelf.seen_by(db, current_user.id).where(Book.id == book_id).first()
+    if book is None:
+        raise HTTPException(status_code=404, detail="Book not found")
+    waiting = lending.queue(db, book.instance_id, _now())
+    named = _patrons_named(db, {hold.patron_id for hold in waiting})
+    whole = _reads_whole_cards(db, current_user)
+    return [_queue_entry(hold, place, named[hold.patron_id], whole) for place, hold in enumerate(waiting, 1)]
+
+
+def _patrons_named(db: Session, patron_ids: set[int]) -> dict[int, Patron]:
+    """These patrons by id: one statement however many."""
+    return {row.id: row for row in db.scalars(select(Patron).where(Patron.id.in_(patron_ids)))}
+
+
+def _queue_entry(hold: Hold, position: int, patron: Patron, whole_card: bool) -> HoldQueueEntryOut:
+    """One place in the queue, the card whole where `whole_card` and its tail otherwise."""
+    return HoldQueueEntryOut(
+        id=hold.id,
+        position=position,
+        source=hold.source,
+        placed_at=hold.placed_at,
+        not_wanted_after=hold.not_wanted_after,
+        suspended_until=hold.suspended_until,
+        surname=patron.surname,
+        given_names=patron.given_names,
+        card_last_four=patron.card_number[-patrons.CARD_TAIL :],
+        card_number=patron.card_number if whole_card else None,
+    )
+
+
+@holds.post("/{hold_id}/cancel", response_model=HoldOut)
+@refuses(404)
+@station_route
+def cancel_hold(hold_id: RowId, db: DbSession, current_user: CurrentUser) -> HoldOut:
+    """End a waiting hold at the desk: 409 `not_waiting` where it was filled, cancelled or expired.
+
+    **Any member's, as any loan's return is**: the desk serves the patron in
+    front of it. Stamps who closed it.
+    """
+    hold = db.get(Hold, hold_id)
+    if hold is None:
+        raise HTTPException(status_code=404, detail="Hold not found")
+    try:
+        lending.cancel_hold(db, hold, _now(), current_user.id)
+    except lending.HoldRefused as refusal:
+        db.rollback()
+        raise _refused(refusal) from refusal
+    db.commit()
+    return HoldOut.model_validate(hold)
+
+
+@holds.put("/{hold_id}/dates", response_model=HoldOut)
+@refuses(403, 404)
+def set_hold_dates(
+    hold_id: RowId, payload: PatronHoldDates, db: DbSession, current_user: AdminUser
+) -> HoldOut:
+    """Set a waiting hold's pause and not wanted after day for its patron, both as sent; the place is kept.
+
+    **An admin's only** (design, section 4; owner, Q202 and Q204), never a
+    member's or a station's: the patron's own door is `PUT
+    /api/patron/holds/{hold_id}`. The same rule as there, `lending.set_hold_dates`,
+    so the same refusals: 409 `date_past`, `pause_after_end` or `not_waiting`,
+    and 422 `pause_too_long` past the cap (owner, Q270), each code beside its
+    message. Answers the hold with its place in line.
+    """
+    hold = db.get(Hold, hold_id)
+    if hold is None:
+        raise HTTPException(status_code=404, detail="Hold not found")
+    now = _now()
+    try:
+        lending.set_hold_dates(
+            db, hold, now, suspended_until=payload.suspended_until, not_wanted_after=payload.not_wanted_after
+        )
+    except lending.HoldRefused as refusal:
+        db.rollback()
+        raise _dates_refused(refusal) from refusal
+    db.commit()
+    out = HoldOut.model_validate(hold)
+    out.position = lending.positions(db, [hold.id], now).get(hold.id)
+    return out
+
+
+@holds.post("/{hold_id}/fill", response_model=HeldForOut)
+@refuses(404)
+@station_route
+def fill_hold(hold_id: RowId, db: DbSession, current_user: CurrentUser) -> HeldForOut:
+    """Put a copy that is in aside for this hold's title's queue: the To fill list's Fill.
+
+    **For a copy that came in by no return** (design, section 2): a new copy,
+    a restore, an edit (`lending.fillable_holds`). The first in line capture
+    may take is filled, on the lowest copy in. 409 `not_waiting` where the
+    hold no longer waits, so a second Fill files nothing, and `nothing_in`
+    where no copy is in for the queue. Any member's and a station's, as the
+    desk's cancel is; the answer names the patron by the slip's form.
+    """
+    hold = db.get(Hold, hold_id)
+    if hold is None:
+        raise HTTPException(status_code=404, detail="Hold not found")
+    now = _now()
+    try:
+        pickup = lending.fill(db, hold, now, library_today=circulation.library_today(db, now))
+    except lending.HoldRefused as refusal:
+        db.rollback()
+        raise _refused(refusal) from refusal
+    db.commit()
+    return _held_for_out(pickup, db)
+
+
+@holds.get("/fillable", response_model=list[FillableHoldOut])
+@refuses(404)
+@station_route
+def list_fillable(db: DbSession, current_user: CurrentUser) -> list[FillableHoldOut]:
+    """The To fill list: each title with a copy in and a patron waiting, first placed first.
+
+    **For a copy that came in by no return** (`lending.fillable_holds`), so
+    the desk puts it aside by Fill. Names by Q107 as the queue does. The
+    copies are ones the public may see, so no member reads a title here that
+    their own Shelf would hide. At most `lending.INBOX_MAX` titles.
+    """
+    now = _now()
+    fillable = lending.fillable_holds(db, now, library_today=circulation.library_today(db, now))
+    named = _patrons_named(db, {row.hold.patron_id for row in fillable})
+    shelves = _collection_names(db, {row.copy.collection_id for row in fillable})
+    whole = _reads_whole_cards(db, current_user)
+    return [_fillable_entry(row, named[row.hold.patron_id], shelves, whole) for row in fillable]
+
+
+def _collection_names(db: Session, collection_ids: set[int | None]) -> dict[int, str]:
+    """These collections' names by id: one statement however many."""
+    rows = db.execute(select(Collection.id, Collection.name).where(Collection.id.in_(collection_ids)))
+    return {row.id: row.name for row in rows}
+
+
+def _fillable_entry(
+    row: lending.Fillable, patron: Patron, shelves: Mapping[int, str], whole_card: bool
+) -> FillableHoldOut:
+    """One title to fill, the card whole where `whole_card` and its tail otherwise."""
+    copy = row.copy
+    return FillableHoldOut(
+        hold_id=row.hold.id,
+        placed_at=row.hold.placed_at,
+        book_id=copy.id,
+        title=copy.title,
+        author=copy.author,
+        accession=copy.accession,
+        location=copy.location,
+        collection=None if copy.collection_id is None else shelves.get(copy.collection_id),
+        surname=patron.surname,
+        given_names=patron.given_names,
+        card_last_four=patron.card_number[-patrons.CARD_TAIL :],
+        card_number=patron.card_number if whole_card else None,
+        # No statement: `fillable_holds` read each copy's shelf through `home_first`.
+        in_building=lending.is_reading_room(copy),
+    )
+
+
+# ── The fetch inbox: from the shelf to the counter, and back ─────────────────
+#
+# Ticket 825, devices design 2 phase 4. Every member's in library mode and a
+# station's (owner, Q109); a household has no inbox, and is answered 404.
+# The rows read through the caller's Shelf; a pickup on a copy it cannot see
+# is 404 at every verb.
+
+pickups = APIRouter(
+    prefix="/api/pickups",
+    tags=["pickups"],
+    dependencies=[Depends(get_current_user), Depends(library_mode_only)],
+)
+
+
+def _pickup_refused(refusal: lending.PickupRefused) -> HTTPException:
+    """The 409 a `PickupRefused` answers with, its code beside its message."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"message": refusal.message, "code": refusal.code},
+    )
+
+
+@pickups.get("", response_model=list[PickupInboxEntryOut])
+@refuses(404)
+@station_route
+def list_pickups(
+    db: DbSession,
+    current_user: CurrentUser,
+    tab: InboxTab = InboxTab.TO_FETCH,
+    sort: InboxSort | None = None,
+) -> list[PickupInboxEntryOut]:
+    """One fetch inbox list, at most `lending.INBOX_MAX` rows.
+
+    **The walk by default on To fetch and To put back, and the surname on the
+    counter**, the order the copies stand in there; `sort` overrides it.
+    Names by Q107: a member reads the card's last four, an admin the whole card,
+    and a station the last four whoever it is enrolled for.
+    """
+    order = sort or (InboxSort.SURNAME if tab is InboxTab.ON_THE_COUNTER else InboxSort.SHELF)
+    rows = lending.inbox(Shelf.seen_by(db, current_user.id), tab, order, _now())
+    whole = _reads_whole_cards(db, current_user)
+    return [_inbox_entry(row, whole) for row in rows]
+
+
+def _reads_whole_cards(db: Session, viewer: User) -> bool:
+    """Whether the inbox shows a whole card: an admin's own session, never a station.
+
+    **A station is a shared screen at the counter**, so it reads the last four
+    even when enrolled for an admin, as a receipt read at a counter names no
+    card (`routers.fees._at_a_counter`). Keyed on the Session's station mark,
+    as the Shelf reads it, not on the viewer: without it a patron at the
+    counter reads another's whole card, the number that lends at the desk.
+    """
+    return viewer.is_admin and joined_station(db) is None
+
+
+def _inbox_entry(row: lending.InboxRow, whole_card: bool) -> PickupInboxEntryOut:
+    """One row, the card whole where `whole_card` and its tail otherwise."""
+    pickup, patron = row.pickup, row.patron
+    card = None if patron is None else patron.card_number
+    return PickupInboxEntryOut(
+        id=pickup.id,
+        state=pickup.state,
+        source=pickup.source,
+        book_id=row.book_id,
+        title=row.title,
+        author=row.author,
+        accession=row.accession,
+        location=row.location,
+        collection=row.collection,
+        requested_at=pickup.requested_at,
+        ready_at=pickup.ready_at,
+        expires_at=pickup.expires_at,
+        surname=None if patron is None else patron.surname,
+        given_names=None if patron is None else patron.given_names,
+        card_last_four=None if card is None else card[-patrons.CARD_TAIL :],
+        card_number=card if whole_card else None,
+        name=pickup.loaned_to_name,
+        username=row.username,
+    )
+
+
+@pickups.get("/counts", response_model=PickupInboxCountsOut)
+@refuses(404)
+@station_route
+def count_pickups(db: DbSession, current_user: CurrentUser) -> PickupInboxCountsOut:
+    """How many wait on each list: the Desk entry's number and the tabs'.
+
+    To fill counts the titles `list_fillable` lists, read with no viewer as it is.
+    """
+    now = _now()
+    counts = lending.inbox_counts(Shelf.seen_by(db, current_user.id), now)
+    to_fill = lending.count_fillable(db, now, library_today=circulation.library_today(db, now))
+    return PickupInboxCountsOut(**{tab.value: count for tab, count in counts.items()}, to_fill=to_fill)
+
+
+def _seen_pickup(db: Session, pickup_id: int, viewer: User) -> Pickup:
+    """The pickup, where the viewer sees its copy; else 404, as for no pickup at all."""
+    pickup = db.get(Pickup, pickup_id)
+    if pickup is None or Shelf.seen_by(db, viewer.id).where(Book.id == pickup.book_id).first() is None:
+        raise HTTPException(status_code=404, detail="Pickup not found")
+    return pickup
+
+
+def _committed(db: Session, step: Callable[[], Pickup | None]) -> Pickup | None:
+    """Run one inbox verb and commit, answering the pickup it filed; its refusal as a 409 after a rollback."""
+    try:
+        filed = step()
+    except lending.PickupRefused as refusal:
+        db.rollback()
+        raise _pickup_refused(refusal) from refusal
+    db.commit()
+    return filed
+
+
+def _stepped(db: Session, step: Callable[[], Pickup | None], pickup: Pickup) -> PickupOut:
+    """Run one inbox verb and commit; `passed_on_to_book_id` names the copy a pickup it filed is on."""
+    passed = _committed(db, step)
+    out = PickupOut.model_validate(pickup)
+    out.passed_on_to_book_id = None if passed is None else passed.book_id
+    return out
+
+
+@pickups.post("/{pickup_id}/fetch", response_model=PickupOut)
+@refuses(404)
+@station_route
+def fetch_pickup(pickup_id: RowId, db: DbSession, current_user: CurrentUser) -> PickupOut:
+    """Say a member is walking to the shelf for it (Q101). 409 `not_to_fetch` where somebody already is."""
+    pickup = _seen_pickup(db, pickup_id, current_user)
+    return _stepped(db, lambda: lending.fetch(db, pickup), pickup)
+
+
+@pickups.post("/{pickup_id}/ready", response_model=PickupOut)
+@refuses(404)
+@station_route
+def ready_pickup(pickup_id: RowId, db: DbSession, current_user: CurrentUser) -> PickupOut:
+    """Put the copy on the counter until its date, fixed now from its borrower's terms (Q103).
+
+    From to fetch or being fetched; 409 `not_to_fetch` otherwise.
+    """
+    pickup = _seen_pickup(db, pickup_id, current_user)
+    now = _now()
+    until = circulation.ready_until(db, now, circulation.hold_days(db, pickup))
+    return _stepped(db, lambda: lending.make_ready(db, pickup, now, until), pickup)
+
+
+@pickups.post("/{pickup_id}/not-found", response_model=PickupOut)
+@refuses(404)
+@station_route
+def pickup_not_found(pickup_id: RowId, db: DbSession, current_user: CurrentUser) -> PickupOut:
+    """Close it as not found on the shelf, and pass it to the next copy in (Q102).
+
+    `passed_on_to_book_id` names that copy, null where none is in; then a
+    hold it filled waits again. 409 `not_to_fetch` where it is no longer to fetch.
+    """
+    pickup = _seen_pickup(db, pickup_id, current_user)
+    return _stepped(db, lambda: circulation.not_found(db, pickup, _now(), current_user.id), pickup)
+
+
+@pickups.post("/{pickup_id}/cancel", response_model=PickupOut)
+@refuses(404)
+@station_route
+def cancel_pickup(pickup_id: RowId, db: DbSession, current_user: CurrentUser) -> PickupOut:
+    """Cancel a live pickup at the desk; a copy on the counter goes to To put back. 409 `not_live`."""
+    pickup = _seen_pickup(db, pickup_id, current_user)
+    return _stepped(db, lambda: lending.cancel_pickup(db, pickup, _now(), current_user.id), pickup)
+
+
+@pickups.post("/{pickup_id}/put-back", response_model=PickupOut)
+@refuses(404)
+@station_route
+def put_back_pickup(pickup_id: RowId, db: DbSession, current_user: CurrentUser) -> PickupOut:
+    """Say a copy that lapsed or was cancelled on the counter is back on its shelf (Q104).
+
+    **Or kept in hand for the next reader**: where a patron waits for its
+    title, the copy is put aside for them instead (`circulation.put_back`),
+    and `held_for` names them in the slip's form, no card digit (Q113).
+    409 `nothing_to_put_back` where there is no such task, or the copy is out again.
+    """
+    pickup = _seen_pickup(db, pickup_id, current_user)
+    held = _committed(db, lambda: circulation.put_back(db, pickup, _now()))
+    out = PickupOut.model_validate(pickup)
+    out.held_for = None if held is None else _held_for_out(held, db)
+    return out

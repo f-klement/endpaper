@@ -1,16 +1,33 @@
 import { Link } from "react-router-dom";
 
 import { Button, EmptyState, ErrorState } from "../../components";
-import { LoanRow, LoanRowSkeleton, Page, PageHeader } from "../components";
+import type { UserOut } from "../../api/generated/model";
+import {
+  LoanRequestRow,
+  LoanRow,
+  LoanRowSkeleton,
+  Page,
+  PageHeader,
+} from "../components";
 import { useTranslation } from "../../i18n";
-import { useLoans, type UseLoansResult } from "./hooks";
+import {
+  useLoanRequestQueue,
+  useLoans,
+  type UseLoanRequestQueueResult,
+  type UseLoansResult,
+} from "./hooks";
 
 /** Placeholder rows rendered while the list loads. */
 const SKELETON_COUNT = 3;
 
-export default function LoansPage() {
+interface LoansPageProps {
+  currentUser: UserOut;
+}
+
+export default function LoansPage({ currentUser }: LoansPageProps) {
   const { t } = useTranslation();
   const loans = useLoans();
+  const queue = useLoanRequestQueue();
 
   return (
     <Page width="narrow">
@@ -46,6 +63,12 @@ export default function LoansPage() {
         </div>
       )}
 
+      <RequestQueue
+        queue={queue}
+        viewerId={currentUser.id}
+        isAdmin={currentUser.is_admin}
+      />
+
       {loans.error != null && (
         <div className="mb-3">
           <ErrorState
@@ -77,6 +100,50 @@ export default function LoansPage() {
         </div>
       )}
     </Page>
+  );
+}
+
+/**
+ * The requests waiting for an admin, above the loans they would become: every
+ * one for an admin to answer, and a member's own to withdraw. Drawn only
+ * while one waits, so a library with no approval shelf sees nothing new.
+ */
+function RequestQueue({
+  queue,
+  viewerId,
+  isAdmin,
+}: {
+  queue: UseLoanRequestQueueResult;
+  viewerId: number;
+  isAdmin: boolean;
+}) {
+  const { t } = useTranslation();
+  if (queue.error == null && queue.requests.length === 0) return null;
+  return (
+    <section className="mb-4 space-y-2" aria-label={t("loanRequests.title")}>
+      <h2 className="text-sm font-semibold text-paper-700 dark:text-paper-200">
+        {t("loanRequests.title")}
+      </h2>
+      {queue.error != null && (
+        <ErrorState
+          error={queue.error}
+          fallback={t("loanRequests.couldNotLoad")}
+        />
+      )}
+      {queue.requests.map((request) => (
+        <LoanRequestRow
+          key={request.id}
+          request={request}
+          viewerId={viewerId}
+          isAdmin={isAdmin}
+          isBusy={queue.busyIds.has(request.id)}
+          showBook
+          onApprove={queue.approve}
+          onDecline={queue.decline}
+          onCancel={queue.cancel}
+        />
+      ))}
+    </section>
   );
 }
 

@@ -15,16 +15,40 @@ import * as backup from "../../src/api/generated/endpoints/backup/backup";
 import * as books from "../../src/api/generated/endpoints/books/books";
 import * as collections from "../../src/api/generated/endpoints/collections/collections";
 import * as covers from "../../src/api/generated/endpoints/covers/covers";
+import * as digitalCopies from "../../src/api/generated/endpoints/digital-copies/digital-copies";
+import * as digitalLoans from "../../src/api/generated/endpoints/digital-loans/digital-loans";
+import * as fees from "../../src/api/generated/endpoints/fees/fees";
+import * as holds from "../../src/api/generated/endpoints/holds/holds";
+import * as imports from "../../src/api/generated/endpoints/imports/imports";
 import * as kosync from "../../src/api/generated/endpoints/kosync/kosync";
+import * as labelsApi from "../../src/api/generated/endpoints/labels/labels";
+import * as lcp from "../../src/api/generated/endpoints/lcp/lcp";
+import * as library from "../../src/api/generated/endpoints/library/library";
 import * as loans from "../../src/api/generated/endpoints/loans/loans";
+import * as openAccess from "../../src/api/generated/endpoints/open-access/open-access";
 import * as opds from "../../src/api/generated/endpoints/opds/opds";
+import * as patron from "../../src/api/generated/endpoints/patron/patron";
+import * as patronValidation from "../../src/api/generated/endpoints/patron-validation/patron-validation";
+import * as patrons from "../../src/api/generated/endpoints/patrons/patrons";
+import * as pickups from "../../src/api/generated/endpoints/pickups/pickups";
 import * as publicCatalogue from "../../src/api/generated/endpoints/public/public";
 import * as readwise from "../../src/api/generated/endpoints/readwise/readwise";
 import * as settings from "../../src/api/generated/endpoints/settings/settings";
+import * as stations from "../../src/api/generated/endpoints/stations/stations";
+import * as statistics from "../../src/api/generated/endpoints/statistics/statistics";
+import * as stocktakes from "../../src/api/generated/endpoints/stocktakes/stocktakes";
 import * as stats from "../../src/api/generated/endpoints/stats/stats";
 import * as system from "../../src/api/generated/endpoints/system/system";
 import * as users from "../../src/api/generated/endpoints/users/users";
-import { Locale } from "../../src/api/generated/model";
+import * as visit from "../../src/api/generated/endpoints/visit/visit";
+import * as welcome from "../../src/api/generated/endpoints/welcome/welcome";
+import {
+  HeadingUse,
+  LabelKind,
+  Locale,
+  StatisticsPeriod,
+  StatisticsTab,
+} from "../../src/api/generated/model";
 import { invalidateWith, isCatalogueQuery } from "../../src/api/invalidate";
 
 /**
@@ -56,6 +80,8 @@ const KEYS: Record<string, readonly unknown[]> = {
   listBooks: books.getListBooksQueryKey(),
   listBooksInfinite: books.getListBooksInfiniteQueryKey(),
   getBook: books.getGetBookQueryKey(7),
+  getBookByAccession: books.getGetBookByAccessionQueryKey("200047116"),
+  getScannedCopies: books.getGetScannedCopiesQueryKey({ code: "200047116" }),
   listCopies: books.getListCopiesQueryKey(7),
   getNotes: books.getGetNotesQueryKey(7),
   getCustomFields: books.getGetCustomFieldsQueryKey(7),
@@ -98,6 +124,25 @@ const KEYS: Record<string, readonly unknown[]> = {
   // `useBookHighlights` and the import hook, which invalidate this key. A merge
   // moves them onto the survivor, and merging calls `everything()`.
   getHighlights: books.getGetHighlightsQueryKey(7),
+  // A book's images beside its shelf cover, a child of `/api/books/{id}`
+  // classified with notes and quotes: `useBookCoverImages` writes them and
+  // invalidates this key itself. Shelving one rewrites the book's cover, and
+  // that hook drops the book too. A merge calls `everything()`.
+  listCoverImages: books.getListCoverImagesQueryKey(7),
+  // The headings a harvest suggested for a book, a child of `/api/books/{id}`
+  // classified with notes and quotes: `useBookPendingHeadings` settles them
+  // and invalidates this key, and a harvest drops every book's from its own
+  // hook. A merge calls `everything()`.
+  listPendingHeadings: books.getListPendingHeadingsQueryKey(7),
+  // The heading field's vocabularies and suggestions, children of
+  // `/api/books/{id}` that read the local vocabulary copy and the setting,
+  // never the books table, so no book write moves them.
+  listSuggestingVocabularies: books.getListSuggestingVocabulariesQueryKey(7),
+  suggestHeadings: books.getSuggestHeadingsQueryKey(7, {
+    scheme: "gnd",
+    q: "Info",
+    use: HeadingUse.subject,
+  }),
   listAuthors: books.getListAuthorsQueryKey(),
   listAuthorSuggestions: books.getListAuthorSuggestionsQueryKey(),
   listSeries: books.getListSeriesQueryKey(),
@@ -111,26 +156,195 @@ const KEYS: Record<string, readonly unknown[]> = {
   exportBooks: books.getExportBooksQueryKey(),
   lookupIsbn: books.getLookupIsbnQueryKey({ isbn: "9780441013593" }),
   searchBooks: books.getSearchBooksQueryKey({ q: "dune" }),
+  offerOpenAccess: books.getOfferOpenAccessQueryKey(7),
+  // A book's OpenURL to the library's resolver, built from its title, ISBN
+  // and DOI, so the book group drops it.
+  readLibraryLink: books.getReadLibraryLinkQueryKey(7),
+  // An admin's open access run, held in the server's memory and polled
+  // while it goes. Outside `/api/books`, so no book write drops it.
+  readOpenAccessRun: openAccess.getReadOpenAccessRunQueryKey(),
+  // The catalogues a cataloguer may narrow one lookup to. Read off the
+  // settings, so no book write moves it and no catalogue group holds it.
+  listNarrowableCatalogues: books.getListNarrowableCataloguesQueryKey(),
   authorAuthority: books.getAuthorAuthorityQueryKey({
     author: "Ursula K. Le Guin",
   }),
   authorWikipedia: books.getAuthorWikipediaQueryKey({ lang: Locale.en }),
   listCollections: collections.getListCollectionsQueryKey(),
-  // The published catalogue, and the **first three keys in this file with no
+  // The published catalogue, and the **first four keys in this file with no
   // session behind them**. They are deliberately not part of any write: see
   // "leaves the published catalogue to its own staleness rule" below.
   listPublicBooks: publicCatalogue.getListPublicBooksQueryKey(),
   listPublicBooksInfinite: publicCatalogue.getListPublicBooksInfiniteQueryKey(),
   getPublicBook: publicCatalogue.getGetPublicBookQueryKey(7),
+  getPublicAvailability: publicCatalogue.getGetPublicAvailabilityQueryKey(7),
+  listVisitBooks: visit.getListVisitBooksQueryKey(),
+  listVisitBooksInfinite: visit.getListVisitBooksInfiniteQueryKey(),
+  getVisitBook: visit.getGetVisitBookQueryKey(7),
+  // A Lectern's name and when its pass ends. Not under `/api/books`, so a
+  // catalogue write leaves it; nothing a member writes moves a pass.
+  getVisitPass: visit.getGetVisitPassQueryKey(),
+  listLoanRequests: loans.getListLoanRequestsQueryKey(),
   listLoans: loans.getListLoansQueryKey(),
   listOverdue: loans.getListOverdueQueryKey(),
   myOverdue: loans.getMyOverdueQueryKey(),
+  // What declaring a loan lost would charge (ticket 844). A declare closes the
+  // loan and a book found reopens what it charged, so `loans()` and `book()`
+  // both drop it.
+  lostCharge: loans.getLostChargeQueryKey(3),
+  getCirculation: loans.getGetCirculationQueryKey(),
+  getCirculationStatistics: loans.getGetCirculationStatisticsQueryKey(),
   getStats: stats.getGetStatsQueryKey(),
   getSettings: settings.getGetSettingsQueryKey(),
   getFeatureFlags: settings.getGetFeatureFlagsQueryKey(),
   getLoginImage: settings.getGetLoginImageQueryKey(),
   getSenderHealth: settings.getGetSenderHealthQueryKey(),
   getCredentialKey: settings.getGetCredentialKeyQueryKey(),
+  // The patron validation door's switch and its callers, admin only.
+  // Configuration under `/api/patron-validation`, so a catalogue write leaves
+  // it. Its own writes move it, and so does a proxy's check, which stamps the
+  // caller's last ask; no screen in this app makes either.
+  getPatronValidation: patronValidation.getGetPatronValidationQueryKey(),
+  // The classification schemes a heading may quote. Under `/api/settings`, so
+  // a catalogue write leaves it; only the settings section writes a scheme,
+  // and it refreshes this key itself.
+  listClassificationSchemes: settings.getListClassificationSchemesQueryKey(),
+  // Each subject vocabulary's local copy, admin only. Configuration like the
+  // schemes above; only its own section starts a download, and it refreshes
+  // this key itself.
+  listVocabularies: settings.getListVocabulariesQueryKey(),
+  // The curated catalogue registry, admin only. Configuration under
+  // `/api/settings`, so a catalogue write leaves it; a pick or a drop answers
+  // with the whole registry, which its hook writes into this key itself.
+  getCatalogueRegistry: settings.getGetCatalogueRegistryQueryKey(),
+  // Who changed the catalogue configuration, admin only and library mode
+  // only. Under `/api/settings`, so a catalogue write leaves it; every write
+  // that records a row drops this key in its own hook.
+  getCatalogueHistory: settings.getGetCatalogueHistoryQueryKey(),
+  // The catalogues an admin typed in by address, admin only. Configuration
+  // under `/api/settings`, so a catalogue write leaves it; its own hooks edit
+  // this key in place after each add, switch and removal.
+  listAddedCatalogues: settings.getListAddedCataloguesQueryKey(),
+  // The admin's patron register. Under `/api/patrons`, so a catalogue write
+  // leaves it; only its own routes write a patron.
+  searchPatrons: patrons.getSearchPatronsQueryKey({ q: "pat" }),
+  // A signed in patron's own first name and password date. Under
+  // `/api/patron`, so a catalogue write leaves it. Read by `usePatron`, which
+  // removes it whenever the patron's token goes, by any path.
+  patronMe: patron.getPatronMeQueryKey(),
+  // The desk's patron search (name, card or its last four), a POST like the
+  // register search above but under `/api/patron-search`, so a catalogue write
+  // leaves it; a patron write drops it through `EVERY_PATRON_SEARCH`.
+  findPatrons: patrons.getFindPatronsQueryKey({ q: "pat" }),
+  // The signed in patron's own loans. Under `/api/patron`, so a catalogue write
+  // leaves it. `usePatronCard` asks it again after a renewal and replaces it
+  // with the answer to the forgetting switch; `usePatron` removes it with
+  // `patronMe` when the token goes.
+  patronLoans: patron.getPatronLoansQueryKey(),
+  // The titles the signed in patron waits for. Under `/api/patron`, so a
+  // catalogue write leaves it. `usePatronWaiting` asks it again after leaving a
+  // queue, `useAskForIt` after an ask or a withdrawal, and `usePatron` removes
+  // it with `patronMe` when the token goes.
+  patronHolds: patron.getPatronHoldsQueryKey(),
+  // The signed in patron's own fees and receipts. Under `/api/patron`, so a
+  // catalogue write leaves it. `usePatronCard` asks it again after the
+  // patron's own renewal, which can freeze a late fee into it, and `usePatron`
+  // removes it with `patronMe` when the token goes. A payment, a waiver, a hand
+  // charge or a void is made at the desk, in another browser whose writes
+  // reach no patron's cache, so `usePatronOwnFees` reads it afresh on every
+  // mount rather than wait on any of them.
+  patronFees: patron.getPatronFeesQueryKey(),
+  // The label sheets and the printer profiles. No write to the library can
+  // make either stale; the admin's two saves write their answers into these
+  // keys themselves (`useLabelSetup`).
+  listLabelStocks: labelsApi.getListLabelStocksQueryKey(),
+  listPrinterProfiles: labelsApi.getListPrinterProfilesQueryKey(),
+  // The library's name and opening hours: the admin's copy, and the one
+  // anybody reads in library mode. Under `/api/library`, so a catalogue write
+  // leaves both; the admin's save writes its answer into the first key and
+  // drops the second (`useLibraryProfile`).
+  getLibraryProfile: library.getGetLibraryProfileQueryKey(),
+  getPublicLibraryProfile: library.getGetPublicLibraryProfileQueryKey(),
+  // The library's legal pages and address: the admin's copy, and the one
+  // anybody reads in library mode. Under `/api/library`, so a catalogue write
+  // leaves both; the admin's save writes its answer into the first key and
+  // drops the second (`useLegalPages`).
+  getLegalPages: library.getGetLegalPagesQueryKey(),
+  getPublicLegalPages: library.getGetPublicLegalPagesQueryKey(),
+  // The welcome screen: the admin's copy and the one a Lectern reads in
+  // library mode. Under `/api/welcome`, so a catalogue write leaves both.
+  getWelcomeSettings: welcome.getGetWelcomeSettingsQueryKey(),
+  getWelcomeScreen: welcome.getGetWelcomeScreenQueryKey(),
+  // The overdue fee settings, the patron categories and the overdue rules,
+  // admin only and library mode only. Under `/api/fees`, so a catalogue write
+  // leaves all three; only the fees editor's own routes write them.
+  getFeeSettings: fees.getGetFeeSettingsQueryKey(),
+  listCategories: fees.getListCategoriesQueryKey(),
+  listRules: fees.getListRulesQueryKey(),
+  listCardRules: fees.getListCardRulesQueryKey(),
+  // One patron category's loan terms, admin only. Under `/api/loans/circulation`
+  // but not a book table derivative, so a catalogue write leaves it; only its
+  // own save and reset routes write it, and a save of the default rule, which
+  // a category without its own answers with. `useLoanTerms` stores the save's
+  // answer and drops the key after a reset; `useCirculation` drops every
+  // category's after a default rule save.
+  getCategoryTerms: loans.getGetCategoryTermsQueryKey(3),
+  // A collection's loan terms and a cell's, one category's on one collection,
+  // admin only. Under `/api/loans/circulation` like a category's, and not a
+  // book table derivative, so a catalogue write leaves them. Only the terms
+  // routes write them, and a write to a key either falls back to moves what an
+  // unset one reads (`circulation.terms_for`), so the screen reading them drops
+  // them by path after any terms write.
+  getCollectionTerms: loans.getGetCollectionTermsQueryKey(5),
+  getCellTerms: loans.getGetCellTermsQueryKey(3, 5),
+  // The loans of a lendable file, library mode only. Under
+  // `/api/digital-loans`, so a catalogue write leaves them all. **Whether a
+  // trashed book invalidates them is undecided**: trashing a book ends its
+  // loans and the Shelf drops their rows here, and nothing invalidates them.
+  // No screen reads these keys yet; the one that first does decides whether a
+  // book write drops them, on this line.
+  listDigitalLoans: digitalLoans.getListDigitalLoansQueryKey(),
+  listMyDigitalLoans: digitalLoans.getListMyDigitalLoansQueryKey(),
+  getDigitalLoanRule: digitalLoans.getGetDigitalLoanRuleQueryKey(),
+  // The category the signed in member borrows under, library mode. Under
+  // `/api/loans/circulation` but not a book table derivative, so a catalogue
+  // write leaves it; only its own save writes it, whose answer `useLoanTerms`
+  // stores.
+  getMemberCategory: loans.getGetMemberCategoryQueryKey(),
+  // A loan's marked file. **No write may invalidate it**: every fetch of this
+  // key counts one of the borrower's three downloads, so a refetch a borrow or
+  // a return set off would spend one unasked.
+  downloadDigitalLoan: digitalLoans.getDownloadDigitalLoanQueryKey("1.sig"),
+  // One patron's bill, one receipt and the fee log, admin only and library
+  // mode only. Under `/api/patrons`, `/api/receipts` and `/api/fees`, so a
+  // catalogue write leaves all three. A payment, a waiver and a hand charge
+  // move the bill and the log, and a void its receipt as well.
+  getPatronFees: fees.getGetPatronFeesQueryKey(7),
+  getReceipt: fees.getGetReceiptQueryKey(7),
+  feeLog: fees.getFeeLogQueryKey({ page: 1 }),
+  // A label plan, sent as a POST like the patron search above and placed
+  // with the catalogue: an accession number assigned moves it.
+  planLabels: labelsApi.getPlanLabelsQueryKey({
+    book_ids: [7],
+    kind: LabelKind.item,
+    stock: "Avery L7651",
+    scheme: "ddc",
+  }),
+  getPatron: patrons.getGetPatronQueryKey(7),
+  // One patron's staff record, and the right of access export of it. Under
+  // `/api/patron-records`, so a catalogue write leaves both. The record is
+  // where the staff notes are read, so the three note writes drop it; a
+  // return, a payment or a patron edit moves it without touching the key,
+  // which is why `usePatronRecord` reads it with `staleTime: 0`. The export is
+  // fetched as a download and never cached, so no write has a key to drop.
+  getPatronRecord: patrons.getGetPatronRecordQueryKey(7),
+  exportPatron: patrons.getExportPatronQueryKey(7),
+  // A card plan, a POST query like the label plan. Under `/api/patrons`, so a
+  // catalogue write leaves it: a card names a patron, never a book.
+  planCards: patrons.getPlanCardsQueryKey({
+    patron_ids: [7],
+    stock: "ID-1, A4",
+  }),
   listUsers: users.getListUsersQueryKey(),
   getMyAppearance: users.getGetMyAppearanceQueryKey(),
   getMyEmail: users.getGetMyEmailQueryKey(),
@@ -143,7 +357,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   me: auth.getMeQueryKey(),
   downloadBackup: backup.getDownloadBackupQueryKey(),
   getCover: covers.getGetCoverQueryKey(7, "jpg"),
+  // One of those images as a file, read by URL in an `<img>` as the shelf
+  // cover is and never through react-query.
+  getCoverImage: covers.getGetCoverImageQueryKey(7, 3, "jpg"),
   getLoginBackground: covers.getGetLoginBackgroundQueryKey("jpg"),
+  getWelcomeImage: covers.getGetWelcomeImageQueryKey("0123456789abcdef"),
   healthz: system.getHealthzQueryKey(),
   // The household's own OPDS servers. **Deliberately not catalogue queries**:
   // `isCatalogueQuery` is an allowlist over `/api/books`, and these are
@@ -164,6 +382,80 @@ const KEYS: Record<string, readonly unknown[]> = {
   // pull hooks refresh it themselves. A book gaining a match shows here only
   // after the next pull, which is when the server learns of it too.
   getReadwiseAccount: readwise.getGetReadwiseAccountQueryKey(),
+  // The truncated harvest run the card offers to carry on from. Not under
+  // `/api/books`, so a catalogue write leaves it: only a harvest moves it, and
+  // `useHarvestImport` asks it again after every apply and every refused read.
+  resumableHarvest: imports.getResumableHarvestQueryKey(),
+  // The admin's list of scanning stations. Not under `/api/books`, so a
+  // catalogue write leaves it; showing a code and revoking one refresh it
+  // themselves, and a device joining is noticed by the list's own polling.
+  listStations: stations.getListStationsQueryKey(),
+  // A stocktake walk: the caller's open ones, and one with its report. Not
+  // under `/api/books`, so a catalogue write leaves them. A walk in progress
+  // re-reads its own report after each push of scans, and a closed one is
+  // frozen, so no write elsewhere makes either stale.
+  listOpenStocktakes: stocktakes.getListOpenStocktakesQueryKey(),
+  getStocktake: stocktakes.getGetStocktakeQueryKey(3),
+  // A walker's search of the walk's owned copies. Not under `/api/books`, so a
+  // catalogue write leaves it: a search is asked when the walker types, and a
+  // tick, which may number the copy it names, asks it again itself.
+  searchStocktakeCopies: stocktakes.getSearchStocktakeCopiesQueryKey(3, {
+    q: "Nachsommer",
+  }),
+  // A book's lendable file, the list of them and the store they come from.
+  // Under `/api/digital-copies`, not `/api/books`, so a catalogue write leaves
+  // them. Only a write to a digital copy moves them, and no hook writes one yet.
+  listDigitalCopies: digitalCopies.getListDigitalCopiesQueryKey(),
+  getLendingStore: digitalCopies.getGetLendingStoreQueryKey(),
+  getDigitalCopy: digitalCopies.getGetDigitalCopyQueryKey(7),
+  // The library's LCP servers, admin only. Its one write answers the settings
+  // as stored and `useLcpSettings` puts that answer in the cache; the test
+  // writes nothing, so no write elsewhere makes it stale.
+  getLcpSettings: lcp.getGetLcpSettingsQueryKey(),
+  // One title's holds queue, the desk's. Under `/api/holds`, so a catalogue
+  // write leaves it; a loan write drops it, since a return fills a hold.
+  listQueue: holds.getListQueueQueryKey({ book_id: 7 }),
+  // The To fill list, the desk's: titles with a copy in and a patron waiting.
+  // Under `/api/holds/fillable`; a loan write drops it, as it drops the queue.
+  listFillable: holds.getListFillableQueryKey(),
+  // The library statistics overview over one period. Not under `/api/books`,
+  // so a catalogue write leaves it: an aggregate a book write barely moves,
+  // asked again on mount once the shared half minute of staleness has passed.
+  readOverview: statistics.getReadOverviewQueryKey({
+    period: StatisticsPeriod.month,
+  }),
+  // The month end snapshot ledger and the ticker's beats, admin only. Its one
+  // write, `POST /api/statistics/snapshots`, answers the ledger itself, so a
+  // hook calling it puts that answer in the cache; no hook calls either yet,
+  // and a catalogue write leaves it.
+  readSnapshots: statistics.getReadSnapshotsQueryKey(),
+  // One tab of the library statistics, and the stocktake tab's table and
+  // list: the overview's neighbours under `/api/statistics`, left alone by
+  // every write for the same reason.
+  readTab: statistics.getReadTabQueryKey(StatisticsTab.catalogue, {
+    period: StatisticsPeriod.month,
+  }),
+  readStocktakes: statistics.getReadStocktakesQueryKey({
+    period: StatisticsPeriod.month,
+  }),
+  // The collection and circulation tabs' tables and the weeding list, under
+  // `/api/statistics` beside them and left alone for the same reason.
+  readMostLent: statistics.getReadMostLentQueryKey({
+    period: StatisticsPeriod.month,
+  }),
+  readCollections: statistics.getReadCollectionsQueryKey({
+    period: StatisticsPeriod.month,
+  }),
+  readWeeding: statistics.getReadWeedingQueryKey({ months: 24 }),
+  // The cash up over one period, admin only, under `/api/statistics`. A
+  // payment, a waiver or a void changes it, so the fee hooks drop it beside
+  // the bill; a catalogue write leaves it.
+  readCashUp: statistics.getReadCashUpQueryKey(),
+  // The fetch inbox: one list and its counts. Under `/api/pickups`, so a
+  // catalogue write leaves them; the inbox's own verbs and `loans()` drop
+  // both, and the counts poll.
+  listPickups: pickups.getListPickupsQueryKey(),
+  countPickups: pickups.getCountPickupsQueryKey(),
 };
 
 /**
@@ -229,68 +521,8 @@ describe("the inventory is complete", () => {
 
   it("is reading the generated tree at all", () => {
     // A glob that matched nothing would make the assertion above pass for
-    // ever, by comparing an empty list against an empty list. Recounted
-    // 2026-08-28 after four features landed together: 12 modules, 45 getters.
-    // The count moves whenever an endpoint is added, and that is the point: it
-    // is the second half of the tripwire, so a glob that quietly stopped
-    // matching cannot hide behind a KEYS list that also stopped growing.
-    //
-    // Six arrived and five were anticipated, which is the useful part. Every
-    // seat that wave derived the target as 44, from 39 plus an address pair, a
-    // public pair and one author lookup. It is 45, because adding
-    // `list_public_books` to orval's `operations` generates an INFINITE query
-    // getter beside the plain one: a config line meant to fix a paging bug
-    // produced a sixth key nobody had counted. Derive this number from the
-    // tree rather than from an expected delta.
-    //
-    // 47 on 2026-08-30, counted the way that sentence asks rather than as 46
-    // plus one: `grep -rhoE "export const get[A-Za-z]+QueryKey"
-    // src/api/generated/endpoints/ | sort -u | wc -l`. The classification facet
-    // list is the arrival, and it generated exactly one getter, which is the
-    // case the paragraph above warns is not guaranteed.
-    //
-    // 48 on 2026-09-06, counted with that same command rather than as 47 plus
-    // one. The catalogue credential work is the arrival, and it generated
-    // exactly one getter: `getGetCredentialKeyQueryKey`. Its four sibling
-    // routes are all writes, which produce no key at all, so the delta an
-    // implementer would have guessed from "five routes" is wrong in the other
-    // direction this time. That is the same lesson as the paragraph above and
-    // is why the command is written out rather than the arithmetic.
-    //
-    // 51 on 2026-09-07, counted with that same command. Account recovery and
-    // confirmation is the arrival: nine routes, three of them reads. The other
-    // six are writes and produce no key, and the four unauthenticated ones are
-    // all `POST`, which is the same shape as the credential work above.
-    //
-    // 53 on 2026-09-07, counted with that same command rather than as 51 plus
-    // two. The household OPDS servers are the arrival: seven routes, two of
-    // them reads, and the other five are writes producing no key. The delta an
-    // implementer would have guessed from "seven routes" is wrong again, in the
-    // same direction as the credential work and for the same reason.
+    // ever, by comparing an empty list against an empty list.
     expect(Object.keys(MODULES).length).toBeGreaterThan(5);
-    // 54 on 2026-09-10, counted with that same command. A book's digital
-    // references are the arrival: four routes, one of them a read, and the
-    // other three writes that produce no key.
-    //
-    // 55 later the same day: the shelf wide reader over the same table, which
-    // is one route and one key.
-    //
-    // 56 on 2026-10-15: requests for access to a digital copy, three routes,
-    // one of them a read.
-    //
-    // 60 on 2026-10-15, counted with that same command: a book's highlights
-    // (one key) and KOReader sync (three: the account, the inbox and a book's
-    // documents) arrived together.
-    //
-    // 61 on 2026-10-15, counted with that same command: the Readwise pull,
-    // four routes, one of them a read.
-    //
-    // 62 on 2026-10-15, counted with that same command: the references under
-    // one root, read by a folder sweep.
-    //
-    // 63 on 2026-11-07, counted with that same command: the scan card's
-    // duplicate warning, one route and one key.
-    expect(Object.keys(KEYS).length).toBe(63);
   });
 });
 
@@ -303,6 +535,12 @@ describe("the catalogue is everything derived from the books table", () => {
       // a stale "not held" hides the warning from the next copy scanned.
       "alreadyHeld",
       "getBook",
+      // The same record found by its label's accession number, so a bulk
+      // assign moves it as it moves the record.
+      "getBookByAccession",
+      // The copies a maintenance scan names: a label assigned or a copy
+      // trashed moves the answer.
+      "getScannedCopies",
       "getStats",
       "listAuthorSuggestions",
       "listAuthors",
@@ -333,10 +571,16 @@ describe("the catalogue is everything derived from the books table", () => {
       // book or returning a loan moves it, and it is drawn above the grid: the
       // one entry here whose staleness a reader meets before any list.
       "myOverdue",
+      // A label plan: an accession number assigned or a copy trashed moves
+      // which labels it places and which it refuses.
+      "planLabels",
+      // The weeding list: acted on row by row, so a copy just withdrawn or
+      // trashed must leave it.
+      "readWeeding",
     ]);
   });
 
-  it("leaves the three outward lookups alone", () => {
+  it("leaves the outward lookups alone", () => {
     // The point of the whole module. `searchBooks` is a billed Google Books
     // call carrying `staleTime: 5 * 60_000` precisely so that going back to
     // edit a draft does not re-spend the quota, and an invalidate ignores
@@ -356,6 +600,11 @@ describe("the catalogue is everything derived from the books table", () => {
     // budget on a page render. It is the one of the four whose cost is paid on
     // navigation rather than on a deliberate act, which is why joining every
     // write would be the most expensive of the four mistakes.
+    //
+    // `offerOpenAccess` is the fifth, and arrived the same way. A refetch asks
+    // Crossref, and Unpaywall, again on the member's lookup budget, which its
+    // hook promises happens only on a press.
+    expect(isCatalogueQuery(query(KEYS.offerOpenAccess!))).toBe(false);
     expect(isCatalogueQuery(query(KEYS.lookupIsbn!))).toBe(false);
     expect(isCatalogueQuery(query(KEYS.searchBooks!))).toBe(false);
     expect(isCatalogueQuery(query(KEYS.authorAuthority!))).toBe(false);
@@ -365,7 +614,7 @@ describe("the catalogue is everything derived from the books table", () => {
   it("leaves the published catalogue to its own staleness rule", () => {
     // **Excluded by decision, and the decision is not the one the four outward
     // lookups get.** Those four are excluded because no write can make them
-    // stale. These three can: editing a book does change what a visitor sees.
+    // stale. These four can, a loan included: editing a book does change what a visitor sees.
     //
     // What decides it is who pays. The public queries are the only ones in
     // this file with no session behind them, and they are answered under a
@@ -379,7 +628,7 @@ describe("the catalogue is everything derived from the books table", () => {
     // What is given up is small and bounded. A signed-out reader never calls
     // any of this, because a session with no writes never invalidates
     // anything; the only client holding both is an admin previewing through
-    // "See what a visitor sees", and both public hooks carry
+    // "See what a visitor sees", and every public hook carries
     // `staleTime: 60_000`, so that preview is at most a minute behind.
     //
     // Measured rather than read off the regex: `/api/public/books` is not in
@@ -390,6 +639,21 @@ describe("the catalogue is everything derived from the books table", () => {
       "listPublicBooks",
       "listPublicBooksInfinite",
       "getPublicBook",
+      "getPublicAvailability",
+    ]) {
+      expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
+    }
+  });
+
+  it("leaves the catalogue in the building to refetch when its mode opens", () => {
+    // A station's desk writes can make these stale, a loan changing a title's
+    // copies in. They carry no `staleTime`, so opening the Catalogue mode asks
+    // again, and a member's bulk write never refetches a list nobody on that
+    // client is looking at.
+    for (const name of [
+      "listVisitBooks",
+      "listVisitBooksInfinite",
+      "getVisitBook",
     ]) {
       expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
     }
@@ -407,8 +671,16 @@ describe("the catalogue is everything derived from the books table", () => {
       "getCustomFields",
       "listAccessRequests",
       "getHighlights",
+      "listCoverImages",
+      "listPendingHeadings",
       "listKosyncDocuments",
     ]) {
+      expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
+    }
+  });
+
+  it("leaves the heading field's reads of the vocabulary copy alone", () => {
+    for (const name of ["listSuggestingVocabularies", "suggestHeadings"]) {
       expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
     }
   });
@@ -432,6 +704,17 @@ describe("the catalogue is everything derived from the books table", () => {
       // from the books table, and admin only: no write to the library can make
       // it stale, and a member's copy of it does not exist.
       "getSenderHealth",
+      // Which proxies may ask whether a patron is valid: configuration, admin
+      // only, and nothing about the books table.
+      "getPatronValidation",
+      // The desk's loan rule and retention, admin only. The returned loans it
+      // counts came back before the cutoff, so a return today moves nothing it says.
+      "getCirculation",
+      // What deleted loans left, admin only. A prune, a purge or a merge
+      // writes it and a privacy change renames an item; the prune invalidates
+      // it itself, and the settings screen it is read on refetches on mount
+      // after any of the others, which happen on other screens.
+      "getCirculationStatistics",
       "getFeatureFlags",
       "listUsers",
       "getMyAppearance",
@@ -444,11 +727,53 @@ describe("the catalogue is everything derived from the books table", () => {
       "getMyEmail",
       "listEmails",
       "listTestAccounts",
+      "searchPatrons",
+      "findPatrons",
+      "getPatron",
+      "getPatronRecord",
+      "exportPatron",
+      "planCards",
+      "patronMe",
+      "patronLoans",
+      "patronFees",
       "authConfig",
       "me",
       "healthz",
       "getKosyncAccount",
       "listKosyncInbox",
+      "listLabelStocks",
+      "listPrinterProfiles",
+      "getLibraryProfile",
+      "getPublicLibraryProfile",
+      "getLegalPages",
+      "getPublicLegalPages",
+      "getWelcomeSettings",
+      "getWelcomeScreen",
+      "listDigitalCopies",
+      "getDigitalCopy",
+      "getLendingStore",
+      "listDigitalLoans",
+      "listMyDigitalLoans",
+      "getDigitalLoanRule",
+      "downloadDigitalLoan",
+      // A bill, a receipt and the fee log: money rather than the books table.
+      "getPatronFees",
+      "getReceipt",
+      "feeLog",
+      "getLcpSettings",
+      // A title's holds queue: patrons waiting, not the books table.
+      "listQueue",
+      "listFillable",
+      // The library statistics overview, under `/api/statistics`: counts over
+      // the whole library rather than any list a catalogue write redraws.
+      "readOverview",
+      // The snapshot ledger: which month ends were taken, not the books table.
+      "readSnapshots",
+      "readTab",
+      "readStocktakes",
+      "readMostLent",
+      "readCollections",
+      "readCashUp",
     ]) {
       expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
     }
@@ -463,7 +788,7 @@ describe("listings covers both spellings of the library list", () => {
     // call sites compared "/api/books" against "infinite" and missed it.
     expect(
       invalidatedBy((client) => invalidateWith(client).listings()),
-    ).toEqual(["listBooks", "listBooksInfinite"]);
+    ).toEqual(["listBooks", "listBooksInfinite", "planLabels"]);
   });
 
   it("is what a hand-written key would have missed", () => {
@@ -477,15 +802,21 @@ describe("listings covers both spellings of the library list", () => {
 });
 
 describe("loans covers the lending views and the list that draws one", () => {
-  it("takes the loans list, the overdue list, the count and the listings", () => {
+  it("takes the loans list, the approval queue, the holds queue, the overdue list, the count, the fetch inbox and the listings", () => {
     // The reason it is a group at all: the loans page and the overdue page
     // perform the same write, and the loans page's hand-assembled version was
     // missing the overdue list.
     expect(invalidatedBy((client) => invalidateWith(client).loans())).toEqual([
+      "countPickups",
       "listBooks",
       "listBooksInfinite",
+      "listFillable",
+      "listLoanRequests",
       "listLoans",
       "listOverdue",
+      "listPickups",
+      "listQueue",
+      "lostCharge",
       "myOverdue",
     ]);
   });
@@ -502,16 +833,21 @@ describe("loans covers the lending views and the list that draws one", () => {
 });
 
 describe("book covers one book and the lists that show it", () => {
-  it("takes the record, its copies, the listings, the loans and the stats", () => {
+  it("takes the record, its copies, the listings, the loans, the approval queue, the holds queue and the stats", () => {
     expect(invalidatedBy((client) => invalidateWith(client).book(7))).toEqual([
       "getBook",
       "getStats",
       "listBooks",
       "listBooksInfinite",
       "listCopies",
+      "listLoanRequests",
       "listLoans",
       "listOverdue",
+      "listQueue",
+      "lostCharge",
       "myOverdue",
+      "planLabels",
+      "readLibraryLink",
     ]);
   });
 

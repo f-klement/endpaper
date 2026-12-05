@@ -2,16 +2,22 @@
 
 import ast
 import dataclasses
+import math
 import pathlib
 import re
 
 import pytest
+from sqlalchemy import CheckConstraint
 
 import decoders
+import fetch
+import models
+import registry
 import sources
 import targets
 import z3950
-from enums import Capability, CatalogueSource, RecordCharset
+from database import Base
+from enums import Capability, CatalogueSource, CredentialKind, RecordCharset, RegisteredCatalogue
 from tests.helpers import z3950_row
 
 
@@ -173,9 +179,46 @@ class TestTheSeededRosterSaysWhatTheRulesSay:
             CatalogueSource.DNB
         }
 
-    def test_no_seeded_row_carries_a_timeout(self):
-        """The column is #132's. Pinned so it cannot be read as working."""
-        assert all(target.timeout_seconds is None for target in targets.SEEDED.values())
+    def test_every_seeded_bound_is_whole_seconds(self):
+        """YAZ is handed whole seconds, so a fraction in a seed is a wait nobody gets.
+
+        `Target.timeout_seconds` says why a Z39.50 seed carries a second more.
+        """
+        bounds = [target.timeout_seconds for target in targets.SEEDED.values()]
+        assert all(bound is None or bound == int(bound) for bound in bounds)
+
+    @pytest.mark.parametrize(
+        "seconds", [0.0, -1.0, math.nan, math.inf, targets.TIMEOUT_CEILING_SECONDS + 0.5]
+    )
+    def test_a_bound_outside_one_requests_ceiling_is_refused(self, seconds):
+        """NaN is the one an inverted comparison lets through: it fails every comparison."""
+        with pytest.raises(ValueError, match="timeout_seconds"):
+            z3950_row(timeout_seconds=seconds)
+
+    def test_a_bound_at_one_requests_ceiling_is_accepted(self):
+        ceiling = targets.TIMEOUT_CEILING_SECONDS
+        assert z3950_row(timeout_seconds=ceiling).timeout_seconds == ceiling
+
+    def test_the_ceiling_is_the_lower_of_the_two_transports(self):
+        """An SRU row is bounded by `fetch`'s wait, so the Z39.50 figure alone could widen it."""
+        assert min(fetch.TIMEOUT_SECONDS, z3950.TIMEOUT_SECONDS) == targets.TIMEOUT_CEILING_SECONDS
+
+    @pytest.mark.parametrize(
+        ("table", "constraint"),
+        [
+            (models.CatalogueTarget.__tablename__, "ck_catalogue_targets_timeout"),
+            (models.CatalogueTargetFork.__tablename__, "ck_catalogue_target_forks_timeout"),
+        ],
+    )
+    def test_the_database_rule_is_the_same_ceiling(self, table, constraint):
+        """Each timeout rule carries the figure as a literal, as a revision must:
+        the seeded row's and the fork overlay's, which edits the same bound."""
+        check = next(
+            one
+            for one in Base.metadata.tables[table].constraints
+            if isinstance(one, CheckConstraint) and one.name == constraint
+        )
+        assert f"timeout_seconds <= {targets.TIMEOUT_CEILING_SECONDS}" in str(check.sqltext)
 
     def test_every_row_is_seeded_with_an_origin_its_transport_speaks(self):
         """Every address parses to an origin, and none carries a credential."""
@@ -189,11 +232,11 @@ class TestTheSeededRosterSaysWhatTheRulesSay:
             assert origin.startswith(schemes), target.source
 
     def test_the_origins_are_one_per_host_and_carry_the_scheme(self):
-        """Scheme and port, not a bare host: eight targets speak no TLS and a
+        """Scheme and port, not a bare host: nine targets speak no TLS and a
         hostname allowlist would let the HTTPS ones join them.
 
         **Counted rather than listed**, and the count is the thing: two of the
-        eight authenticate, so a plaintext origin is no longer only a question
+        nine authenticate, so a plaintext origin is no longer only a question
         of what an eavesdropper reads.
         `tests/test_metadata.py::TestThePlaintextSourcesAreCounted` names them
         and checks the two documents that state the number.
@@ -202,7 +245,7 @@ class TestTheSeededRosterSaysWhatTheRulesSay:
             targets.origin(target.base_url) for target in targets.SEEDED.values()
         } == targets.SEEDED_ORIGINS
         plaintext = {o for o in targets.SEEDED_ORIGINS if not o.startswith("https://")}
-        assert len(plaintext) == 8
+        assert len(plaintext) == 9
 
 
 class TestARowCannotCarryQueryStructure:
@@ -716,6 +759,18 @@ class TestARowNamesTheSecretItsOwnDoorTakes:
         secret is refused by `metadata.resolve`."""
         assert _seeded().secret is targets.Secret.NONE
 
+    @pytest.mark.parametrize(
+        ("source", "kind"),
+        [
+            (CatalogueSource.BNE, CredentialKind.NONE),
+            (CatalogueSource.GOOGLE_BOOKS, CredentialKind.API_KEY),
+            (CatalogueSource.BNA, CredentialKind.LOGIN),
+        ],
+    )
+    def test_the_store_a_credential_lives_in_is_read_off_the_row(self, source, kind):
+        """One row of each kind, so a projection answering one value for all is red."""
+        assert targets.SEEDED[source].credential_kind is kind
+
 
 #: The readers a catalogue row may name, derived from the import registry rather
 #: than listed, and the population the control arm below runs over.
@@ -819,3 +874,71 @@ class TestARowNamesAReaderAndNotItsSpelling:
         """
         with pytest.raises(ValueError, match="is not a Reader"):
             _seeded(reader=targets.Reader.OPDS_ATOM.value)
+
+
+class TestAnAddedCatalogueIsAKindOfItsOwn:
+    """`targets.AddedCatalogue`: an admin typed key, never readable as a shipped one."""
+
+    @pytest.mark.parametrize(
+        "key",
+        ["added_0123ABCD", "added_0123abc", "added_0123abcde", "added_0123abcd\n", "x_added_0123abcd", "dnb"],
+    )
+    def test_a_malformed_key_is_refused(self, key):
+        with pytest.raises(ValueError, match="not an added catalogue key"):
+            targets.AddedCatalogue(key)
+
+    def test_a_key_reads_as_itself(self):
+        key = targets.AddedCatalogue("added_0123abcd")
+        assert (str(key), key.value) == ("added_0123abcd", "added_0123abcd")
+
+    def test_no_shipped_key_could_be_read_as_an_added_one(self):
+        shipped = [member.value for member in (*CatalogueSource, *RegisteredCatalogue)]
+        assert [value for value in shipped if value.startswith("added_")] == []
+
+
+class TestTheDoorIsReadOffTheIdentityType:
+    """`Target.door`: typed for an `AddedCatalogue`, shipped for everything the build carries."""
+
+    def test_an_added_catalogue_goes_through_the_typed_door(self):
+        typed = dataclasses.replace(
+            targets.SEEDED[CatalogueSource.K10PLUS],
+            source=targets.AddedCatalogue("added_0123abcd"),
+            answers_search=False,
+        )
+        assert typed.door is fetch.Door.TYPED
+
+    def test_every_target_the_build_ships_goes_through_the_shipped_door(self):
+        shipped = [*targets.SEEDED.values(), *(entry.target for entry in registry.ENTRIES.values())]
+        assert {target.door for target in shipped} == {fetch.Door.SHIPPED}
+
+    def test_a_fork_keeps_the_shipped_door(self):
+        # A fork stores no address, so it keeps the door its seeded row has.
+        fork = dataclasses.replace(targets.SEEDED[CatalogueSource.DNB], timeout_seconds=1.5)
+        assert fork.door is fetch.Door.SHIPPED
+
+
+class TestATypedRowCarriesNothingOnlyTheBuildMayVouchFor:
+    """`Target._check_typed`: what a shipped row may carry and a typed one may not."""
+
+    SHIPPED = dataclasses.replace(targets.SEEDED[CatalogueSource.K10PLUS], answers_search=False)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"metered": True},
+            {"needs_key": True},
+            {"answers_search": True},
+            {"answers_lookup": False},
+            {"reads_author_identifiers": True},
+            {"timeout_seconds": None},
+        ],
+        ids=lambda change: next(iter(change)),
+    )
+    def test_a_field_a_shipped_row_may_carry_is_refused_on_a_typed_one(self, change):
+        dataclasses.replace(self.SHIPPED, **change)  # the control: a shipped row takes it
+        with pytest.raises(ValueError, match="refused on a typed catalogue"):
+            dataclasses.replace(self.SHIPPED, source=targets.AddedCatalogue("added_0123abcd"), **change)
+
+    def test_a_typed_row_carrying_none_of_them_is_built(self):
+        typed = dataclasses.replace(self.SHIPPED, source=targets.AddedCatalogue("added_0123abcd"))
+        assert typed.door is fetch.Door.TYPED

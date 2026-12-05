@@ -5,15 +5,17 @@ and commit and rollback hooks.
 import logging
 import os
 import ssl
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
-from sqlalchemy import String, create_engine, event, exc, text
+from sqlalchemy import String, bindparam, create_engine, event, exc, text
 from sqlalchemy.engine import Engine, ExceptionContext, make_url
+from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Session, SessionTransaction, sessionmaker
+from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.functions import FunctionElement
 
 from config import database_ssl_mode, database_ssl_root_cert, database_url
@@ -183,8 +185,34 @@ def _check_the_ca_file(chosen: str, ca_file: str) -> None:
         )
 
 
+def _refuse_a_driver_this_image_lacks(url: str) -> None:
+    """Refuse a Postgres URL naming any driver but pg8000, before SQLAlchemy loads it.
+
+    **A bare `postgresql://` asks SQLAlchemy for psycopg**, and this image carries
+    pg8000 alone, so left to SQLAlchemy that URL dies in `create_engine` with a
+    `ModuleNotFoundError` naming a package that is not the problem. `postgres://`
+    fails the same way under another name, and so does any other driver spelled
+    after the `+`: nothing else here is installed, and `ssl_context` and the error
+    mapping below speak pg8000 alone. Refused rather than rewritten, by the
+    owner's ruling: a URL that silently became a different URL would hide itself
+    from somebody who installed another driver on purpose.
+
+    **It must run before `create_engine`**, which imports the driver; `_connect_args`
+    is evaluated first because it is that call's argument. The message names the
+    driver and never the URL, which carries the password.
+    """
+    parsed = make_url(url)
+    if parsed.get_backend_name() in {"postgresql", "postgres"} and parsed.drivername != _PG8000:
+        raise RuntimeError(
+            f"DATABASE_URL asks for the {parsed.drivername!r} Postgres driver, and this "
+            f"image carries only pg8000. Spell the scheme `{_PG8000}://`, as in "
+            f"`{_PG8000}://user:password@host/endpaper`."
+        )
+
+
 def _connect_args(url: str, mode: str, ca_file: str) -> dict[str, Any]:
     """Everything handed to the driver that the URL cannot carry."""
+    _refuse_a_driver_this_image_lacks(url)
     args: dict[str, Any] = {}
     if "sqlite" in url:
         # SQLite guards connections against cross-thread use; FastAPI hands the
@@ -203,9 +231,39 @@ _SSL_MODE_AS_SET: Final = database_ssl_mode()
 _SSL_ROOT_CERT: Final = database_ssl_root_cert()
 SSL_MODE: Final = _SSL_MODE_AS_SET or DEFAULT_SSL_MODE
 
+#: **The pool's capacity and patience, set here so the figures are this
+#: repository's.** Three availability arguments are written against them:
+#: `metadata._HARDER_AT_ONCE` refuses to wait because a waiter holds one of
+#: these, and the backfill's slots and deadline in `routers/books.py` count how
+#: many one member holds. They equal SQLAlchemy's `QueuePool` defaults; set
+#: rather than inherited, a release that moves a default cannot move those
+#: arguments with nothing going red.
+POOL_SIZE: Final = 5
+POOL_OVERFLOW: Final = 10
+POOL_TIMEOUT_SECONDS: Final = 30
+
+
+def _pool_args(url: str) -> dict[str, Any]:
+    """The pool arguments for a URL whose pool queues, and none for one that does not.
+
+    **Asked of the dialect rather than assumed**: an in memory SQLite URL gets a
+    pool that does not queue, and `max_overflow` is a `TypeError` there.
+    """
+    parsed = make_url(url)
+    dialect = cast(type[DefaultDialect], parsed.get_dialect())
+    if not issubclass(dialect.get_pool_class(parsed), QueuePool):
+        return {}
+    return {
+        "pool_size": POOL_SIZE,
+        "max_overflow": POOL_OVERFLOW,
+        "pool_timeout": POOL_TIMEOUT_SECONDS,
+    }
+
+
 engine = create_engine(
     DATABASE_URL,
     connect_args=_connect_args(DATABASE_URL, _SSL_MODE_AS_SET, _SSL_ROOT_CERT),
+    **_pool_args(DATABASE_URL),
     # **A statement error names its statement and never its bound values.**
     # Without this an unhandled database error carries `[parameters: ...]`,
     # and the handlers that log one with its traceback, the 500 handler and the
@@ -310,10 +368,10 @@ def _say_so_when_the_session_is_in_the_clear(connection: Any, _record: Any) -> N
 
 @event.listens_for(engine, "connect")
 def _sqlite_pragmas(connection: Any, _record: Any) -> None:
-    """The three settings SQLite does not give you by default.
+    """The settings SQLite does not give you by default.
 
-    Applied per connection, because that is the only scope SQLite has for two
-    of them.
+    Applied per connection, because that is the only scope SQLite has for all
+    but the journal mode.
 
     **`foreign_keys`** is off by default, which makes every `ForeignKey` in
     `models.py` and the `ON DELETE CASCADE` on `book_tags` decorative: they
@@ -330,6 +388,18 @@ def _sqlite_pragmas(connection: Any, _record: Any) -> None:
     rather than an immediate "database is locked" error. Five seconds is long
     enough for any write this app makes and short enough not to hide a
     deadlock.
+
+    **`secure_delete`** zeroes deleted content, so an erased patron's name
+    leaves the file at the next checkpoint rather than staying in free space
+    until the page is reused. Off, it stays, and a copy of the volume still
+    holds it after the erasure answered 204. The Alpine image's SQLite is
+    built with it on, so this changes nothing there; it is set so the erasure
+    does not rest on a compile flag, which the SQLite in uv's own Python
+    lacks. `ON` rather than `FAST`, which keeps the I/O but leaves traces on
+    free list pages: measured on SQLite 3.46, deleting 5000 books in one
+    transaction took 149 to 181 ms on, 42 to 52 ms fast and 13 to 33 ms off,
+    and the image already pays the first. What it leaves is in the data
+    model's patron section.
     """
     if "sqlite" not in DATABASE_URL:
         return
@@ -338,6 +408,7 @@ def _sqlite_pragmas(connection: Any, _record: Any) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA secure_delete=ON")
         cursor.execute(f"PRAGMA synchronous={_synchronous()}")
     finally:
         cursor.close()
@@ -594,13 +665,31 @@ def _month_bucket_unsupported(element: MonthBucket, compiler: Any, **kw: Any) ->
 # ── One Book's capped child tables, one writer at a time ─────────────────────
 
 
-def hold_book_ceilings(db: Session, book_id: int) -> None:
-    """Hold one Book's capped child tables until this transaction ends.
+def hold_book_ceilings(db: Session, *book_ids: int) -> bool:
+    """Hold the capped child tables of `book_ids` until this transaction ends.
 
-    Taken before the count by the file reference report, the heading writer
-    and a MARC import's link writer, and by the merge for its keeper before it
-    carries rows. The identifier writer takes none: its one caller writes onto
-    a Book its own transaction created, which no other transaction can see.
+    **Answers whether every Book is still there.** A merge that deleted one
+    while this waited releases the lock with no row left to hold, and a
+    writer going on regardless writes onto a dead id: a file named for it, or
+    a row its foreign key or its stale UPDATE refuses as a 500. The cover
+    writers and the merge stop on False before they write anything: a route
+    on one Book with its 404, a merge with `errors.MetAnotherChange`.
+
+    **A transaction holding several Books holds them in one call**, so they are
+    taken in the one lock order below. The merge does (`folding.fold`). The
+    imports are the known exception: a MARC import holds each Book in record
+    order until its one commit, and a CSV or OPDS gap fill holds one row's
+    instance after an earlier row's flush took its items. All three answer a
+    deadlock with 409 (`errors.a_lost_race_answers_409`).
+
+    Taken before the count by the file reference report, the heading writer,
+    a MARC import's link writer, the borrow of a file, and a lend or an
+    approval's pickup before whether the copy is out is read, by the merge for
+    its keeper and every loser before it carries rows, and by every writer of
+    a Book's stored cover or further images, and by the open access accept
+    before it adds a DOI or a link. `_create_book`'s identifier write takes
+    none: it writes onto a Book its own transaction created, which no other
+    transaction can see.
     **One lock per Book for every capped table rather than one per table**,
     because a merge carries several of them in one transaction: a lock for one
     table alone leaves the merge racing the writers of every other.
@@ -617,20 +706,114 @@ def hold_book_ceilings(db: Session, book_id: int) -> None:
       waits for the holder's commit. The file reference report, the heading
       writer and the link writer therefore take it only when they would add a
       row (the last two judged from the rows they loaded); the merge takes it
-      always, for its keeper, before it reads anything.
-    * **SQLite** takes nothing here. It serialises writers from a transaction's
-      first write to its commit, which covers a writer whose count follows its
-      own insert and not one that counts before it writes.
+      always, for every Book it touches, before it reads anything.
+    * **SQLite** takes no lock here and only reads the rows. It serialises
+      writers from a transaction's first write to its commit, which covers a
+      writer whose count follows its own insert and not one that counts before
+      it writes.
+    * **The instance's row is held too**, because the headings, pending
+      headings, identifiers and links hang off the instance and their ceilings
+      count per instance: two copies each holding only their own row would
+      both count seven and both add one. It conflicts with every `UPDATE
+      instances` as the item's lock does with `UPDATE books`, so a description
+      edit of a held instance waits too.
+    * **The items are read again under their locks** and the hold starts over
+      when one names another instance: a merge that committed while this waited
+      may have moved it to the keeper's, and a hold of the old instance alone
+      leaves the new one's count unguarded. Started over with the items held,
+      the hold waits on the new instance out of order; that needs the merge to
+      commit between this function's two statements, and Postgres aborts one
+      side as for any deadlock.
+
+    **The one lock order**, for every path that locks a Book, its sibling items
+    or its instance: **the instances first, in ascending id, then the items, in
+    ascending id.** Its takers are this function (each door on one Book, and the
+    merge for all of its Books at once) and `hold_instances`, which every other
+    path takes before it locks an item: `harvest._before_flush` for every Book
+    its unit of work will update or delete, every Book it stamps and every
+    instance whose items it stamps, so the instance sweep's deletes are covered
+    too; harvest's followers of a bulk statement on `books`, `instances` or a
+    child table; and `routers.books.bulk_action` for its whole selection, before
+    any flush. The unit of work then writes `instances` before `books`. No row
+    lock is spelled outside this module (`tests/test_database.py` pins it), but
+    an UPDATE locks without saying so, which is why a flush holds first.
+    **Taken any other way, two
+    transactions wait on each other**: an editor whose stamp held sibling Y
+    before its `UPDATE instances` waited on a holder of Y, which held the
+    instance and waited on Y, and Postgres aborts one, a 500 on a route outside
+    `errors.a_lost_race_answers_409`. Book ids in ascending order do not order
+    their instances, which is why every instance comes before any item.
 
     **Whatever is counted has to be read after this call.** A collection loaded
     before it is a count the lock did not cover, so a caller expires or
-    refreshes one it may already hold.
+    refreshes one it may already hold, and its `instance_id` with it.
     """
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(
-            text("SELECT id FROM books WHERE id = :book FOR NO KEY UPDATE"),
-            {"book": book_id},
-        )
+    ids = sorted(set(book_ids))
+    if db.get_bind().dialect.name != "postgresql":
+        return len(_rows(db, _THE_ITEMS, books=ids)) == len(ids)
+    while True:
+        held = _held_once(db, ids)
+        if held is not None:
+            return held
+
+
+def _held_once(db: Session, ids: list[int]) -> bool | None:
+    """One pass of `hold_book_ceilings` on Postgres: whether every Book is
+    there, or None to start over because one moved to another instance."""
+    instances = dict(_rows(db, _HOLD_THE_INSTANCES, books=ids))
+    if len(instances) < len(ids):
+        # An instance it waited on was swept: gone with its Book, or emptied by
+        # a merge that moved the Book to the keeper's. Read unlocked, so no item
+        # lock is held while the next instance's lock is waited for.
+        return None if len(_rows(db, _THE_ITEMS, books=ids)) == len(ids) else False
+    now = dict(_rows(db, f"{_THE_ITEMS} FOR NO KEY UPDATE", books=ids))
+    if len(now) < len(ids):
+        return False
+    return True if now == instances else None
+
+
+def hold_instances(db: Session, instance_ids: Collection[int] = (), book_ids: Collection[int] = ()) -> None:
+    """Hold `instance_ids` and the instances of `book_ids` until this transaction
+    ends, in ascending id, in one statement.
+
+    For a writer about to lock items without holding them through
+    `hold_book_ceilings`, whose docstring states the one lock order and what
+    breaks without it: a flush whose unit of work updates or deletes Books, a
+    stamp's UPDATE of sibling items, a bulk statement on `books`. **One
+    statement, never one per set**: two would take their instances in two
+    ascending runs, which together are not ascending. The instances of
+    `book_ids` are the ones committed when the statement runs. Postgres only:
+    SQLite serialises writers whole.
+    """
+    if (instance_ids or book_ids) and db.get_bind().dialect.name == "postgresql":
+        _rows(db, _HOLD_INSTANCES, instances=sorted(instance_ids), books=sorted(book_ids))
+
+
+def _rows(db: Session, statement: str, **ids: list[int]) -> list[tuple[Any, ...]]:
+    """The rows `statement` answers with each `:name` bound to its ids, one
+    placeholder per id; an empty list matches nothing."""
+    bound = text(statement).bindparams(*(bindparam(name, expanding=True) for name in ids))
+    return [tuple(row) for row in db.execute(bound, ids)]
+
+
+#: The items and their instances, for `hold_book_ceilings`, in ascending id.
+_THE_ITEMS: Final = "SELECT id, instance_id FROM books WHERE id IN :books ORDER BY id"
+
+#: The instances' row locks, taken through the items, for `hold_book_ceilings`,
+#: one row per Book. Only the instances' rows are locked here, in ascending
+#: id; the items' follow in their own statement, in the one lock order.
+_HOLD_THE_INSTANCES: Final = (
+    "SELECT b.id, i.id FROM instances i JOIN books b ON b.instance_id = i.id "
+    "WHERE b.id IN :books ORDER BY i.id FOR NO KEY UPDATE OF i"
+)
+
+#: The instances' row locks, named or reached through items, in ascending id,
+#: for `hold_instances`. Only the instances' rows are locked: the subquery's
+#: `books` rows are read, not held.
+_HOLD_INSTANCES: Final = (
+    "SELECT id FROM instances WHERE id IN :instances "
+    "OR id IN (SELECT instance_id FROM books WHERE id IN :books) ORDER BY id FOR NO KEY UPDATE"
+)
 
 
 # ── What a transaction runs once it commits ──────────────────────────────────

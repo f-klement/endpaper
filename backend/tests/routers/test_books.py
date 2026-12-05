@@ -37,6 +37,7 @@ from enums import (
     CatalogueSource,
     ClassificationScheme,
     ExportFormat,
+    OwnershipStatus,
     ReadStatus,
     SettingKey,
     TagCategory,
@@ -49,9 +50,12 @@ from models import (
     SUBTITLE_MAX,
     TITLE_MAX,
     Book,
+    CatalogueTarget,
     Classification,
     Collection,
+    Harvest,
     Tag,
+    TallyMonth,
     User,
     UserBook,
 )
@@ -448,7 +452,7 @@ class TestAddBook:
     def test_new_book_starts_unread(self, client, admin, make_book):
         assert make_book(admin["headers"])["my_status"] == "unread"
 
-    def test_duplicate_isbn_is_409(self, client, admin, make_book):
+    def test_duplicate_isbn_is_409(self, client, admin, make_book, db):
         make_book(admin["headers"], isbn="9780743273565")
         res = client.post(
             "/api/books",
@@ -456,6 +460,9 @@ class TestAddBook:
             headers=admin["headers"],
         )
         assert res.status_code == 409
+        # No index refuses a second holder any more (owner, Q212), so the door
+        # is the rule's only home: the refused add must leave one Book.
+        assert db.query(Book).join(Book.instance).filter(Book.isbn == "9780743273565").count() == 1
 
     def test_a_unicode_digit_isbn_cannot_forge_a_second_copy(self, client, admin, make_book):
         """**The quiet half, and the worse one.**
@@ -463,8 +470,8 @@ class TestAddBook:
         `978316148410` and an Arabic-Indic zero is thirteen `isdigit()`
         characters whose checksum `int()` computes happily, so this returned 201
         and stored a string that is not the ISBN anybody typed.
-        `uq_books_isbn_single_copy` then saw a different book, which is the one
-        thing that column exists to prevent.
+        The add door then saw a different book, which is the one thing its
+        refusal exists to prevent.
 
         The ASCII spelling of the same ISBN is created first, so this asserts the
         forgery is refused rather than that the route refuses everything.
@@ -511,6 +518,18 @@ class TestAddBook:
             "2026-11-07",
             "The Oxfam on the high street",
         )
+
+    def test_a_copy_can_be_marked_damaged(self, client, admin, make_book):
+        book = make_book(admin["headers"])
+        damaged = {"condition": "damaged"}
+        res = client.patch(f"/api/books/{book['id']}", json=damaged, headers=admin["headers"])
+        assert (res.status_code, res.json()["condition"]) == (200, "damaged")
+
+    @pytest.mark.parametrize("ownership", ["withdrawn", "lost"])
+    def test_a_new_copy_cannot_arrive_withdrawn_or_lost(self, client, admin, ownership):
+        gone = {"title": "T", "ownership": ownership}
+        res = client.post("/api/books", json=gone, headers=admin["headers"])
+        assert res.status_code == 422
 
     def test_a_scan_refuses_a_purchase_source_wider_than_the_column(self, client, admin):
         res = client.post(
@@ -663,6 +682,36 @@ class TestPrivacy:
         )
         assert res.status_code == 200
 
+    def _a_harvested_book(self, db) -> int:
+        run = Harvest(base_url="http://10.0.0.10/oai", metadata_prefix="marcxml")
+        db.add(run)
+        db.flush()
+        book = Book(title="Harvested", harvest_id=run.id, added_by_user_id=None, is_private=False)
+        db.add(book)
+        db.commit()
+        return book.id
+
+    def test_a_harvested_book_cannot_be_made_private(self, client, admin, db):
+        """Ownerless and private, it would be a record nobody can see."""
+        book_id = self._a_harvested_book(db)
+        res = client.patch(
+            f"/api/books/{book_id}/privacy", json={"is_private": True}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 409
+        db.expire_all()
+        assert db.get(Book, book_id).is_private is False
+
+    def test_a_harvested_book_may_be_kept_public(self, client, admin, db):
+        """The refusal is of privacy, not of the route: the anti vacuity arm."""
+        book_id = self._a_harvested_book(db)
+        res = client.patch(
+            f"/api/books/{book_id}/privacy", json={"is_private": False}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 200
+        assert res.json()["is_private"] is False
+
     def test_private_books_are_excluded_from_search(self, client, admin, member, make_book):
         make_book(admin["headers"], title="Secret Dune", is_private=True)
         found = items(client.get("/api/books", params={"q": "dune"}, headers=member["headers"]))
@@ -785,12 +834,14 @@ class TestDeleteBook:
         from models import Loan
 
         book = make_book(admin["headers"])
-        client.post(
+        loan = client.post(
             "/api/loans",
             json={"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]},
             headers=admin["headers"],
-        )
-        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+        ).json()
+        # A copy that is out is refused the trash, so this one has come back.
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+        assert client.delete(f"/api/books/{book['id']}", headers=admin["headers"]).status_code == 204
         assert db.query(Loan).filter(Loan.book_id == book["id"]).count() == 1
 
     def test_purging_cascades_to_notes(self, client, admin, make_book, db):
@@ -807,11 +858,12 @@ class TestDeleteBook:
         from models import Loan
 
         book = make_book(admin["headers"])
-        client.post(
+        loan = client.post(
             "/api/loans",
             json={"book_id": book["id"], "loaned_to_user_id": member["user"]["id"]},
             headers=admin["headers"],
-        )
+        ).json()
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
         client.delete(f"/api/books/{book['id']}/permanent", headers=admin["headers"])
         assert db.query(Loan).filter(Loan.book_id == book["id"]).count() == 0
@@ -826,8 +878,26 @@ class TestCoverUpload:
             headers=admin["headers"],
         )
         assert res.status_code == 200
-        assert res.json()["cover_url"] == f"/covers/{book['id']}.png"
+        assert covers.unversioned(res.json()["cover_url"]) == f"/covers/{book['id']}.png"
         assert (covers_dir / f"{book['id']}.png").exists()
+
+    def test_a_cover_replaced_in_the_same_format_is_given_a_new_url(
+        self, client, admin, make_book, covers_dir
+    ):
+        """The file keeps its name and a browser keeps an image for a week, so
+        an unchanged URL would show the old cover until that week ran out."""
+        book = make_book(admin["headers"])
+        urls = [
+            client.post(
+                f"/api/books/{book['id']}/cover",
+                files={"file": (name, PNG_BYTES, "image/png")},
+                headers=admin["headers"],
+            ).json()["cover_url"]
+            for name in ("a.png", "b.png")
+        ]
+
+        assert urls[0] != urls[1]
+        assert client.get(urls[1], headers=admin["headers"]).content == PNG_BYTES
 
     def test_rejects_a_disallowed_extension(self, client, admin, make_book, covers_dir):
         book = make_book(admin["headers"])
@@ -896,6 +966,77 @@ def open_library_oversized():
 
 class TestRecordProvenance:
     """Where a record came from and whether it changed here, at the routes that write either."""
+
+    def test_a_record_from_a_typed_catalogue_shows_its_label_and_never_its_address(
+        self, client, admin, typed_catalogue
+    ):
+        key = typed_catalogue
+
+        res = client.post(
+            "/api/books",
+            json={"title": "Dune", "record_origin": "typed_catalogue", "record_typed_catalogue": key},
+            headers=admin["headers"],
+        )
+
+        assert (res.json()["record_origin"], res.json()["record_catalogue_label"]) == (
+            "typed_catalogue",
+            "A regional catalogue",
+        )
+        assert "catalogue.example" not in res.text
+
+    def test_a_member_reads_the_label_and_never_the_address_or_the_key(
+        self, client, admin, member, typed_catalogue, make_book
+    ):
+        """The ruling's privacy claim is about a member who cannot open the catalogue settings."""
+        book = make_book(
+            admin["headers"],
+            title="Dune",
+            record_origin="typed_catalogue",
+            record_typed_catalogue=typed_catalogue,
+        )
+
+        detail = client.get(f"/api/books/{book['id']}", headers=member["headers"])
+        listing = client.get("/api/books", headers=member["headers"])
+
+        assert detail.json()["record_catalogue_label"] == "A regional catalogue"
+        assert [row["record_catalogue_label"] for row in items(listing)] == ["A regional catalogue"]
+        for res in (detail, listing):
+            assert "catalogue.example" not in res.text
+            assert typed_catalogue not in res.text
+
+    def test_a_typed_catalogue_named_beside_another_origin_is_not_kept(
+        self, client, admin, typed_catalogue, make_book
+    ):
+        key = typed_catalogue
+
+        book = make_book(admin["headers"], title="Dune", record_origin="dnb", record_typed_catalogue=key)
+
+        assert book["record_catalogue_label"] is None
+
+    def test_a_typed_catalogue_removed_before_filing_files_as_removed(self, client, admin, make_book):
+        book = make_book(
+            admin["headers"],
+            title="Dune",
+            record_origin="typed_catalogue",
+            record_typed_catalogue="added_0123abcd",
+        )
+
+        assert (book["record_origin"], book["record_catalogue_label"]) == ("typed_catalogue", None)
+
+    def test_removing_the_typed_catalogue_keeps_the_record_reading_as_from_one_removed(
+        self, client, admin, db, typed_catalogue, make_book
+    ):
+        key = typed_catalogue
+        book = make_book(
+            admin["headers"], title="Dune", record_origin="typed_catalogue", record_typed_catalogue=key
+        )
+
+        db.delete(db.get(CatalogueTarget, key))
+        db.commit()
+        res = client.get(f"/api/books/{book['id']}", headers=admin["headers"])
+
+        body = res.json()
+        assert (body["record_origin"], body["record_catalogue_label"]) == ("typed_catalogue", None)
 
     def test_a_body_naming_no_origin_was_typed_by_hand(self, client, admin, make_book):
         book = make_book(admin["headers"], title="Dune")
@@ -979,10 +1120,10 @@ class TestRefreshMetadata:
             headers=admin["headers"],
         )
         res = client.put(f"/api/books/{book['id']}/refresh", headers=admin["headers"])
-        assert res.json()["cover_url"] == f"/covers/{book['id']}.png"
+        assert covers.unversioned(res.json()["cover_url"]) == f"/covers/{book['id']}.png"
 
     def test_the_local_cover_rule_is_covers_own(
-        self, client, admin, make_book, monkeypatch, open_library_hit
+        self, client, admin, db, make_book, monkeypatch, open_library_hit
     ):
         """Behavioural, because a grep is satisfied by the defect it replaced.
 
@@ -998,13 +1139,18 @@ class TestRefreshMetadata:
         `startswith("/cover" + "s/")`, walks past it and fails here.
         `test_google_books.py::TestMergeInto::test_the_local_cover_rule_is_covers_own`
         is the same arm at the first writer.
+
+        The held URL is set on the row, since `BookCreate` refuses one.
         """
         monkeypatch.setattr(covers, "LOCAL_COVER_PREFIX", "/held/")
-        book = make_book(admin["headers"], isbn="9780743273565", cover_url="/held/1.png")
+        book = make_book(admin["headers"], isbn="9780743273565")
+        row = db.get(Book, book["id"])
+        row.cover_url = f"/held/{row.instance_id}.png"
+        db.commit()
 
         res = client.put(f"/api/books/{book['id']}/refresh", headers=admin["headers"])
 
-        assert res.json()["cover_url"] == "/held/1.png"
+        assert covers.unversioned(res.json()["cover_url"]) == f"/held/{book['id']}.png"
 
     def test_replaces_a_remote_cover(self, client, admin, make_book, open_library_hit):
         book = make_book(admin["headers"], isbn="9780743273565", cover_url="https://example.com/old.jpg")
@@ -1621,7 +1767,7 @@ def _is_a_query(annotation: object) -> bool:
     **Found by the return type rather than by the name**, so a second door
     added to `Shelf` is watched without this line being edited. **A second
     door outside `Shelf` is not**, and one already exists:
-    `shelf.whole_table_for_uniqueness` is a module level function returning
+    `shelf.rereading_filtered_rows` is a module level function returning
     the same type, deliberately blind to the viewer, to private rows and to
     trashed rows. `_watched_members` reads `vars(owner)`, so it cannot see it
     and does not refuse it either. What keeps that door from quietly becoming
@@ -3232,6 +3378,32 @@ class TestOwnership:
 
         assert res.status_code == 200
 
+    def test_the_owner_can_mark_it_withdrawn(self, client, admin, make_book):
+        book = make_book(admin["headers"])
+
+        res = client.patch(
+            f"/api/books/{book['id']}/ownership",
+            json={"ownership": "withdrawn"},
+            headers=admin["headers"],
+        )
+
+        assert (res.status_code, res.json()["ownership"]) == (200, "withdrawn")
+
+    def test_a_copy_on_loan_is_not_withdrawn(self, client, admin, make_book, db):
+        """The desk reads only owned copies, so a withdrawn copy out could not be scanned back in."""
+        book = make_book(admin["headers"])
+        lent = {"book_id": book["id"], "loaned_to_name": "Kim"}
+        assert client.post("/api/loans", json=lent, headers=admin["headers"]).status_code == 201
+
+        res = client.patch(
+            f"/api/books/{book['id']}/ownership",
+            json={"ownership": "withdrawn"},
+            headers=admin["headers"],
+        )
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "copy_on_loan")
+        assert db.get(Book, book["id"]).ownership == OwnershipStatus.OWNED
+
     def test_another_member_cannot_touch_a_private_book(self, client, admin, member, make_book):
         book = make_book(admin["headers"], is_private=True)
 
@@ -3299,18 +3471,19 @@ class TestTheDuplicateConflictPointsAtTheBook:
 
         assert "already" in res.json()["detail"]["message"]
 
-    def test_no_part_of_the_body_carries_another_members_private_book_id(
-        self, client, admin, member, make_book
+    def test_an_isbn_only_another_members_private_book_holds_adds_the_callers_own_book(
+        self, client, admin, member, make_book, db
     ):
-        """The uniqueness check sees every row, private ones included, so
-        returning the id would turn a 409 into a way to confirm that a member
-        owns a particular book.
+        """Owner, Q222: a holder the caller cannot see refuses nothing. The
+        caller gets their own separate Book, and no id in the body names the
+        hidden one.
 
-        Asserted over every leaf of the body rather than over the shape of
-        `detail`, so a field added beside `message` later has to keep the
-        promise too. The message is identical in both cases, so a test reading
-        that passes whether or not the id travels.
-        """
+        Asserted over every leaf of the body at any depth, so a field added
+        later has to keep the promise too, and over the text for the title. The
+        filler Books give the holder an id no small count in a 201, such as
+        `copy_count`, equals."""
+        for index in range(20):
+            make_book(admin["headers"], title=f"Filler {index}")
         holder = make_book(admin["headers"], title="A diary", isbn=self.ISBN, is_private=True)
 
         res = client.post(
@@ -3319,41 +3492,53 @@ class TestTheDuplicateConflictPointsAtTheBook:
             headers=member["headers"],
         )
 
-        assert res.status_code == 409
+        assert res.status_code == 201, res.text
+        assert res.json()["id"] != holder["id"]
         assert holder["id"] not in leaves(res.json())
-        assert str(holder["id"]) not in leaves(res.json())
-        # The leaves are whole scalars, so an id interpolated into a sentence
-        # would pass them. The message is a constant carrying no digit, which
-        # is what makes this arm safe as well as strictly stronger.
-        assert str(holder["id"]) not in res.text
+        assert "A diary" not in res.text
+        held = db.query(Book).join(Book.instance).filter(Book.isbn == self.ISBN).all()
+        assert sorted(book.added_by_user_id for book in held) == sorted(
+            [admin["user"]["id"], member["user"]["id"]]
+        )
 
-    def test_only_the_id_is_withheld_and_the_two_bodies_stay_tellable_apart(
+    @pytest.mark.sqlite_only(reason="counts rows through sqlite3's row_factory, which no other driver has")
+    def test_an_add_past_a_hidden_holder_reads_what_an_add_nobody_holds_reads(
         self, client, admin, member, make_book
     ):
-        """What `_refuse` promises, and the thing it does not promise.
-
-        A caller can see which case it got: one body is a string and the other
-        an object. Concealing that is not available anyway, because the 409
-        itself says the ISBN is held whatever the body carries.
-        """
+        """The timing half of Q222: the same statements, each handing back the
+        same number of rows, whether or not a Book the caller cannot see holds
+        the ISBN. A read past the viewer would show here as a statement more or
+        a row more, which a caller could time."""
         make_book(admin["headers"], title="A diary", isbn=self.ISBN, is_private=True)
-        hidden = client.post(
+        # A first add, so a cache warmed by the first request of a test reads
+        # in neither window.
+        client.post("/api/books", json={"title": "Warm", "isbn": "9780552152976"}, headers=member["headers"])
+
+        def read_by_an_add(isbn: str) -> list[tuple[str, int]]:
+            with rows_at_the_engine() as seen:
+                res = client.post(
+                    "/api/books", json={"title": "Dune", "isbn": isbn}, headers=member["headers"]
+                )
+            assert res.status_code == 201, res.text
+            return [(statement.sql, statement.rows) for statement in seen]
+
+        assert read_by_an_add(self.ISBN) == read_by_an_add("9780099561545")
+
+    def test_another_members_public_book_still_refuses_and_is_named(self, client, admin, member, make_book):
+        """Q212 holds among the Books the caller can see: a public holder
+        refuses the add as before, and names itself."""
+        holder = make_book(admin["headers"], title="Dune", isbn=self.ISBN)
+
+        res = client.post(
             "/api/books",
             json={"title": "Dune", "isbn": self.ISBN},
             headers=member["headers"],
         )
 
-        mine = make_book(admin["headers"], title="Dune", isbn="9780261102217")
-        shown = client.post(
-            "/api/books",
-            json={"title": "Dune again", "isbn": "9780261102217"},
-            headers=admin["headers"],
-        )
+        assert res.status_code == 409
+        assert res.json()["detail"]["book_id"] == holder["id"]
 
-        assert hidden.json()["detail"] == shown.json()["detail"]["message"]
-        assert shown.json()["detail"]["book_id"] == mine["id"]
-
-    def test_two_books_holding_the_isbn_outside_a_copy_group_answer_naming_neither(self, client, admin, db):
+    def test_two_books_holding_the_isbn_outside_one_instance_answer_naming_neither(self, client, admin, db):
         """An ISBN-10 row written before canonicalisation beside its ISBN-13 is
         two Books the tie rule does not settle. The client acts on the id a 409
         names, so naming the lower one would pick between them."""
@@ -3371,6 +3556,33 @@ class TestTheDuplicateConflictPointsAtTheBook:
 
         assert res.status_code == 409
         assert isinstance(res.json()["detail"], str)
+
+    def test_split_instances_sharing_an_isbn_answer_their_adders_and_let_anybody_else_add(
+        self, client, member, other_user, admin, db
+    ):
+        """Owner, Q209: an all private copy group of two adders became two
+        instances sharing its ISBN, which no index refuses now. Each adder's
+        own Book is named, and anybody else, who sees neither, adds their own
+        (owner, Q222)."""
+        held = [
+            Book(title="Dune", isbn=self.ISBN, added_by_user_id=account["user"]["id"], is_private=True)
+            for account in (member, other_user)
+        ]
+        db.add_all(held)
+        db.commit()
+        body = {"title": "Dune", "isbn": self.ISBN}
+
+        answers = [
+            client.post("/api/books", json=body, headers=account["headers"])
+            for account in (member, other_user)
+        ]
+        third = client.post("/api/books", json=body, headers=admin["headers"])
+
+        assert [(res.status_code, res.json()["detail"]["book_id"]) for res in answers] == [
+            (409, book.id) for book in held
+        ]
+        assert third.status_code == 201, third.text
+        assert db.query(Book).count() == 3
 
     def test_your_own_private_book_is_still_pointed_at(self, client, admin, make_book):
         """It is your book. Withholding it here would be protecting you from
@@ -3456,8 +3668,10 @@ class TestTheCostOfAListing:
         )
         # **12 until 2026-10-15**, when `books_to_out` gained one batched
         # `selectinload(Book.online_links)`: one statement for the page, as
-        # the equal short and long costs above show.
-        assert long_cost == 13, f"{long_cost} selects for 25 books"
+        # the equal short and long costs above show. **13 until revision
+        # e5d608a3183d**, when the copy count became one statement on every
+        # page, since only the count can say an instance has a second item.
+        assert long_cost == 14, f"{long_cost} selects for 25 books"
 
 
 class TestACatalogueLoginLeavesTheDeploymentWithItsRequest:
@@ -3491,6 +3705,7 @@ class TestACatalogueLoginLeavesTheDeploymentWithItsRequest:
 
     def test_a_login_this_deployment_holds_reaches_the_catalogue(self, client, admin, dnb_hit, monkeypatch):
         monkeypatch.setattr(sources, "NEEDS_A_KEY", frozenset({CatalogueSource.DNB}))
+        monkeypatch.setattr(sources, "NEEDS_A_LOGIN", frozenset({CatalogueSource.DNB}))
         monkeypatch.setenv(credentials.env_variable_name("dnb"), "alice:hunter2")
 
         res = client.get("/api/books/lookup", params={"isbn": self.ISBN}, headers=admin["headers"])
@@ -3519,6 +3734,7 @@ class TestACatalogueLoginLeavesTheDeploymentWithItsRequest:
         was never resolved at all.
         """
         monkeypatch.setattr(sources, "NEEDS_A_KEY", frozenset({CatalogueSource.K10PLUS}))
+        monkeypatch.setattr(sources, "NEEDS_A_LOGIN", frozenset({CatalogueSource.K10PLUS}))
         monkeypatch.setenv(credentials.env_variable_name("k10plus"), "alice:hunter2")
 
         res = client.get("/api/books/lookup", params={"isbn": self.ISBN}, headers=admin["headers"])
@@ -3579,6 +3795,7 @@ class TestTheLookupRouteDoesNotPayPerSourceEither:
             frozenset({CatalogueSource.DNB, CatalogueSource.K10PLUS}),
         ):
             monkeypatch.setattr(sources, "NEEDS_A_KEY", roster)
+            monkeypatch.setattr(sources, "NEEDS_A_LOGIN", roster)
             tally = _resolutions_counted(monkeypatch)
             res = client.get(
                 "/api/books/lookup",
@@ -3668,3 +3885,207 @@ class TestAPatchCannotClearAColumnThatRefusesNull:
 
         assert res.status_code == 200, res.text
         assert res.json()["subtitle"] is None
+
+
+class TestEachCopyEventIsCounted:
+    """Analytics phase A2: a copy coming to be held, leaving stock or marked
+    damaged is counted in the transaction that does it."""
+
+    @staticmethod
+    def _counted(db) -> list[str]:
+        db.expire_all()
+        return sorted(row.measure for row in db.query(TallyMonth))
+
+    def test_a_copy_added_owned_is_counted_added(self, client, admin, make_book, db):
+        make_book(admin["headers"], ownership="owned")
+
+        assert self._counted(db) == ["added"]
+
+    def test_a_copy_withdrawn_is_counted_withdrawn(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], ownership="owned")
+
+        res = client.patch(
+            f"/api/books/{book['id']}/ownership", json={"ownership": "withdrawn"}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 200, res.text
+        assert self._counted(db) == ["added", "withdrawn"]
+
+    def test_a_copy_withdrawn_in_bulk_is_counted_withdrawn(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], ownership="owned")
+
+        res = client.post(
+            "/api/books/bulk",
+            json={"book_ids": [book["id"]], "action": "set_ownership", "value": "withdrawn"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        assert self._counted(db) == ["added", "withdrawn"]
+
+    def test_a_copy_marked_damaged_is_counted_damaged(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], ownership="owned")
+
+        res = client.patch(
+            f"/api/books/{book['id']}", json={"condition": "damaged"}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 200, res.text
+        assert self._counted(db) == ["added", "damaged"]
+
+    def test_a_copy_withdrawn_with_a_reason_is_counted_under_it(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], ownership="owned")
+
+        client.patch(
+            f"/api/books/{book['id']}/ownership",
+            json={"ownership": "withdrawn", "withdrawal_reason": "lost"},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        assert db.query(TallyMonth.detail).filter(TallyMonth.measure == "withdrawn").scalar() == "lost"
+
+    def test_a_held_copy_trashed_is_counted_withdrawn_for_other(self, client, admin, make_book, db):
+        book = make_book(admin["headers"], ownership="owned")
+
+        res = client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+
+        assert res.status_code == 204, res.text
+        db.expire_all()
+        assert db.query(TallyMonth.detail).filter(TallyMonth.measure == "withdrawn").scalar() == "other"
+
+    def test_a_held_copy_restored_from_the_trash_is_counted_added_as_restored(
+        self, client, admin, make_book, db
+    ):
+        book = make_book(admin["headers"], ownership="owned", acquisition="bought")
+        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+
+        res = client.post(f"/api/books/{book['id']}/restore", headers=admin["headers"])
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        added = db.query(TallyMonth.detail).filter(TallyMonth.measure == "added").order_by(TallyMonth.detail)
+        assert [detail for (detail,) in added] == ["bought", "restored"]
+
+
+class TestAWithdrawalCarriesItsDateAndReason:
+    def test_a_withdrawal_answers_with_its_reason_and_date(self, client, admin, make_book):
+        book = make_book(admin["headers"], ownership="owned")
+
+        res = client.patch(
+            f"/api/books/{book['id']}/ownership",
+            json={"ownership": "withdrawn", "withdrawal_reason": "worn"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        assert res.json()["withdrawal_reason"] == "worn"
+        assert res.json()["withdrawn_at"] is not None
+
+    def test_a_reason_with_any_other_ownership_is_refused(self, client, admin, make_book):
+        book = make_book(admin["headers"], ownership="unknown")
+
+        res = client.patch(
+            f"/api/books/{book['id']}/ownership",
+            json={"ownership": "owned", "withdrawal_reason": "worn"},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 422
+
+    def test_a_bulk_withdrawal_gives_each_copy_its_reason(self, client, admin, make_book):
+        books = [make_book(admin["headers"], ownership="owned") for _ in range(2)]
+
+        res = client.post(
+            "/api/books/bulk",
+            json={
+                "book_ids": [book["id"] for book in books],
+                "action": "set_ownership",
+                "value": "withdrawn",
+                "withdrawal_reason": "outdated",
+            },
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        reasons = [
+            client.get(f"/api/books/{book['id']}", headers=admin["headers"]).json()["withdrawal_reason"]
+            for book in books
+        ]
+        assert reasons == ["outdated", "outdated"]
+
+    def test_a_bulk_reason_for_a_copy_already_withdrawn_is_applied_as_the_single_route_applies_it(
+        self, client, admin, make_book
+    ):
+        book = make_book(admin["headers"], ownership="owned")
+        client.patch(
+            f"/api/books/{book['id']}/ownership", json={"ownership": "withdrawn"}, headers=admin["headers"]
+        )
+
+        res = client.post(
+            "/api/books/bulk",
+            json={
+                "book_ids": [book["id"]],
+                "action": "set_ownership",
+                "value": "withdrawn",
+                "withdrawal_reason": "lost",
+            },
+            headers=admin["headers"],
+        )
+
+        assert (res.json()["updated"], self._reason(client, admin, book)) == (1, "lost")
+
+    @staticmethod
+    def _reason(client, admin, book) -> str | None:
+        return client.get(f"/api/books/{book['id']}", headers=admin["headers"]).json()["withdrawal_reason"]
+
+    def test_a_bulk_reason_with_another_verb_is_refused(self, client, admin, make_book):
+        book = make_book(admin["headers"])
+
+        res = client.post(
+            "/api/books/bulk",
+            json={
+                "book_ids": [book["id"]],
+                "action": "set_location",
+                "value": "Box",
+                "withdrawal_reason": "lost",
+            },
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 422
+
+
+class TestACopyRecordsHowItWasAcquired:
+    def test_a_book_added_as_donated_answers_with_it(self, client, admin, make_book):
+        book = make_book(admin["headers"], acquisition="donated")
+
+        assert book["acquisition"] == "donated"
+
+    def test_a_second_copy_takes_its_own_acquisition(self, client, admin, make_book):
+        book = make_book(admin["headers"], acquisition="bought")
+
+        res = client.post(
+            f"/api/books/{book['id']}/copies", json={"acquisition": "deposit"}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 201, res.text
+        assert res.json()["acquisition"] == "deposit"
+
+    def test_an_edit_sets_the_acquisition(self, client, admin, make_book):
+        book = make_book(admin["headers"])
+
+        res = client.patch(
+            f"/api/books/{book['id']}", json={"acquisition": "exchanged"}, headers=admin["headers"]
+        )
+
+        assert res.status_code == 200, res.text
+        assert res.json()["acquisition"] == "exchanged"
+
+    def test_the_export_carries_it_beside_where_it_was_bought(self, client, admin, make_book):
+        make_book(admin["headers"], acquisition="donated")
+
+        export = client.get("/api/books/export", headers=admin["headers"])
+        rows = list(csv.DictReader(io.StringIO(export.text)))
+
+        assert rows[0]["Acquisition"] == "donated"

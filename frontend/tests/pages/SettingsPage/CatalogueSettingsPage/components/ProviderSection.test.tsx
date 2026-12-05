@@ -13,7 +13,7 @@
  * test here.
  */
 
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,21 +25,39 @@ import {
 } from "../../../../../src/api/generated/model";
 import { de, en } from "../../../../../src/i18n";
 import ProviderSection from "../../../../../src/pages/SettingsPage/CatalogueSettingsPage/components/ProviderSection";
-import { renderLocalised } from "../../../../utils";
+import { mockApi, renderWithProviders } from "../../../../utils";
 
 /** The seeded roster, in the order a new install asks it. */
 const ROSTER: CatalogueSourceOut[] = [
-  row("dnb", { asked_first: true }),
-  row("k10plus", { asked_first: true }),
+  row("dnb", {
+    asked_first: true,
+    record_schema: "MARC21-xml",
+    classification_schemes: ["ddc", "gnd"],
+  }),
+  row("k10plus", { asked_first: true, classification_schemes: ["ddc"] }),
   row("oenb"),
-  row("open_library"),
+  row("open_library", {
+    protocol: "bespoke",
+    protocol_version: "",
+    record_schema: "",
+    classification_schemes: ["ddc", "lcc"],
+  }),
   row("google_books", {
     needs_a_key: true,
     has_key: false,
     ready: false,
+    protocol: "bespoke",
+    protocol_version: "",
+    record_schema: "",
+    credential: "api_key",
   }),
-  row("bnf", { answers_lookup: false }),
-  row("loc", { answers_lookup: false }),
+  row("bnf", { answers_lookup: false, record_schema: "dublincore" }),
+  row("loc", {
+    answers_lookup: false,
+    record_schema: "mods",
+    encrypted: false,
+    classification_schemes: ["ddc", "lcc", "lcsh"],
+  }),
 ];
 
 function row(
@@ -57,16 +75,23 @@ function row(
     has_key: true,
     ready: true,
     serves_groups: [],
+    protocol: "sru",
+    protocol_version: "1.1",
+    record_schema: "marcxml",
+    encrypted: true,
+    credential: "none",
+    classification_schemes: [],
     ...over,
   };
 }
 
 function draw(sources: CatalogueSourceOut[] = ROSTER) {
   const onSave = vi.fn<(data: SettingsUpdate) => void>();
-  renderLocalised(
+  renderWithProviders(
     <ProviderSection
       settings={{ catalogue_sources: sources } as SettingsOut}
       onSave={onSave}
+      isSaving={false}
     />,
   );
   return onSave;
@@ -425,8 +450,12 @@ describe("ProviderSection", () => {
     // re-seeds from the server depends on its identity, so the pair would
     // render forever. This test times out rather than failing if that returns.
     const onSave = vi.fn<(data: SettingsUpdate) => void>();
-    renderLocalised(
-      <ProviderSection settings={{} as SettingsOut} onSave={onSave} />,
+    renderWithProviders(
+      <ProviderSection
+        settings={{} as SettingsOut}
+        onSave={onSave}
+        isSaving={false}
+      />,
     );
     expect(screen.queryAllByRole("listitem")).toHaveLength(0);
   });
@@ -505,9 +534,10 @@ function mount() {
     <ProviderSection
       settings={{ catalogue_sources: sources } as SettingsOut}
       onSave={onSave}
+      isSaving={false}
     />
   );
-  const view = renderLocalised(section(ROSTER));
+  const view = renderWithProviders(section(ROSTER));
   return { onSave, view, section };
 }
 
@@ -535,5 +565,341 @@ describe("a reorder still inside its debounce window", () => {
       .getAllByRole("listitem")
       .map((item) => item.textContent ?? "");
     expect(listed[1]).toContain("Austrian National Library");
+  });
+});
+
+/**
+ * The text of the row a catalogue's name opens. By its start, because another
+ * row can name it too: Open Library supplies Library of Congress Classification.
+ */
+function howAsked(name: string): string {
+  const item = screen
+    .getAllByRole("listitem")
+    .find((each) => each.textContent?.startsWith(name));
+  if (item === undefined) throw new Error(`no row for ${name}`);
+  return item.textContent ?? "";
+}
+
+describe("how each catalogue is asked", () => {
+  it("says the Library of Congress is reached without encryption", () => {
+    draw();
+    const line = howAsked("Library of Congress");
+    expect(line).toContain("SRU 1.1");
+    expect(line).toContain("Record schema: mods");
+    expect(line).toContain("Not encrypted");
+  });
+
+  it("says an encrypted catalogue is encrypted", () => {
+    draw();
+    const line = howAsked("German National Library");
+    expect(line).toContain("Encrypted");
+    expect(line).not.toContain("Not encrypted");
+  });
+
+  it("says Google Books is its own API and needs a key", () => {
+    draw();
+    const line = howAsked("Google Books");
+    expect(line).toContain("Its own JSON API");
+    expect(line).toContain("Needs an API key");
+    expect(line).toContain("No record schema named");
+  });
+
+  it("says a catalogue wanting a login needs a login", () => {
+    draw([row("bna", { credential: "login" })]);
+    expect(howAsked("Argentine National Library")).toContain("Needs a login");
+  });
+
+  it("names the schemes a catalogue supplies, joined with and", () => {
+    draw();
+    expect(howAsked("German National Library")).toContain(
+      "Supplies Dewey and GND",
+    );
+  });
+
+  it("says it in German", () => {
+    renderWithProviders(
+      <ProviderSection
+        settings={{ catalogue_sources: ROSTER } as SettingsOut}
+        onSave={vi.fn<(data: SettingsUpdate) => void>()}
+        isSaving={false}
+      />,
+      { locale: "de" },
+    );
+    expect(howAsked("Library of Congress")).toContain("Nicht verschlüsselt");
+  });
+});
+
+describe("switching a source off", () => {
+  it("asks first when it is the only one supplying a scheme", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    draw();
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    expect(confirm).toHaveBeenCalledWith(
+      "Of the catalogues that can answer, only German National Library supplies GND. Books looked up from now on will not get them. Switch it off?",
+    );
+  });
+
+  it("leaves the source on when the question is refused", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onSave = draw();
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    settle();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("German National Library")).toBeChecked();
+  });
+
+  it("switches it off when the question is accepted", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onSave = draw();
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    settle();
+    expect(
+      sentRoster(onSave).find((entry) => entry.source === "dnb")?.enabled,
+    ).toBe(false);
+  });
+
+  it("names only the schemes no other enabled source supplies", () => {
+    // Open Library supplies Dewey and LCC too, so switching the Library of
+    // Congress off loses its subject headings alone.
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    draw();
+    fireEvent.click(screen.getByLabelText("Library of Congress"));
+    expect(confirm.mock.calls[0]?.[0]).toContain(
+      "supplies Library of Congress Subject Headings.",
+    );
+  });
+
+  it("does not ask when another enabled source supplies every scheme", () => {
+    const confirm = vi.spyOn(window, "confirm");
+    const onSave = draw();
+    fireEvent.click(screen.getByLabelText("K10plus"));
+    settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a supplier that is switched off as no supplier", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    draw([
+      row("dnb", { classification_schemes: ["ddc"] }),
+      row("k10plus", { enabled: false, classification_schemes: ["ddc"] }),
+    ]);
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a catalogue that cannot answer as no catalogue at all", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    draw([row("dnb"), row("google_books", { ready: false })]);
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    expect(confirm.mock.calls[0]?.[0]).toContain(
+      "no catalogue that can answer is left switched on",
+    );
+  });
+
+  it("asks nothing when a catalogue that cannot answer is switched off", () => {
+    const confirm = vi.spyOn(window, "confirm");
+    draw([
+      row("dnb"),
+      row("k10plus", { ready: false, classification_schemes: ["ddc"] }),
+    ]);
+    fireEvent.click(screen.getByLabelText("K10plus"));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("asks before switching the last catalogue off", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onSave = draw([row("dnb"), row("k10plus", { enabled: false })]);
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    settle();
+    expect(confirm).toHaveBeenCalledWith(
+      "After this, no catalogue that can answer is left switched on, so looking up a book will find nothing and every book is catalogued by hand. Switch it off?",
+    );
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("switches every catalogue off once that is confirmed", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onSave = draw([row("dnb"), row("k10plus", { enabled: false })]);
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    settle();
+    expect(sentRoster(onSave).every((entry) => !entry.enabled)).toBe(true);
+  });
+
+  it("asks nothing when a source is switched on", () => {
+    const confirm = vi.spyOn(window, "confirm");
+    draw([row("dnb", { enabled: false }), row("k10plus", { enabled: false })]);
+    fireEvent.click(screen.getByLabelText("German National Library"));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
+/** The section in library mode, its history answered empty. */
+function library(
+  measured: boolean,
+  sources = [row("dnb", { shipped_timeout: 3, timeout: 3 })],
+  onSave = vi.fn<(data: SettingsUpdate) => void>(),
+  isSaving = false,
+) {
+  const api = mockApi();
+  api.on("/api/settings/catalogue-history", { body: [] }, "GET");
+  const view = renderWithProviders(
+    <ProviderSection
+      settings={
+        {
+          catalogue_sources: sources,
+          catalogue_sources_measured: measured,
+          library_mode: true,
+        } as SettingsOut
+      }
+      onSave={onSave}
+      isSaving={isSaving}
+    />,
+  );
+  return { api, view };
+}
+
+/** Whether the list was sent back to the measured default. */
+function resetSent(api: ReturnType<typeof mockApi>): boolean {
+  return api.calls.some(
+    (call) =>
+      call.method === "POST" &&
+      call.url.endsWith("/api/settings/catalogue-sources/reset"),
+  );
+}
+
+describe("library mode", () => {
+  // Real timers: these arms wait on the history request and a write, and the
+  // debounce they would otherwise drive is not under test here, but in the
+  // two arms that set fake timers again.
+  beforeEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("drops a reorder still waiting to be sent when the list goes back", async () => {
+    // **The reset supersedes it.** Sent after the reset, the reorder would
+    // put the changed order back over the measured default, and whichever of
+    // the two requests landed last would decide the list. **Asserted after
+    // the section is left**, because leaving flushes whatever is still
+    // pending: a discard that only stopped the timer passed while the
+    // assertion ran first.
+    vi.useFakeTimers();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onSave = vi.fn<(data: SettingsUpdate) => void>();
+    const { api, view } = library(false, [row("dnb"), row("k10plus")], onSave);
+    api.on(
+      "/api/settings/catalogue-sources/reset",
+      { body: { catalogue_sources: [] } },
+      "POST",
+    );
+
+    fireEvent.click(screen.getByLabelText("Move German National Library down"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to the measured default" }),
+    );
+    settle();
+    await vi.waitFor(() => expect(resetSent(api)).toBe(true));
+    view.unmount();
+
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("draws the stored order again when the reset is refused", async () => {
+    // The refused reset reseeds nothing, and a list left in the dropped
+    // order reads as stored and is what the next press would send.
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { api } = library(false, [row("dnb"), row("k10plus")]);
+    api.on(
+      "/api/settings/catalogue-sources/reset",
+      { status: 500, body: {} },
+      "POST",
+    );
+
+    fireEvent.click(screen.getByLabelText("Move German National Library down"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to the measured default" }),
+    );
+    await screen.findByRole("alert");
+
+    expect(resetSent(api)).toBe(true);
+    expect(screen.getAllByRole("listitem")[0]?.textContent).toMatch(
+      /^German National Library/,
+    );
+  });
+
+  it("waits out a settings save already in flight before offering the reset", () => {
+    library(false, [row("dnb"), row("k10plus")], undefined, true);
+    expect(
+      screen.getByRole("button", { name: "Back to the measured default" }),
+    ).toBeDisabled();
+  });
+
+  it("still sends a reorder when the question is refused", () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const onSave = vi.fn<(data: SettingsUpdate) => void>();
+    library(false, [row("dnb"), row("k10plus")], onSave);
+
+    fireEvent.click(screen.getByLabelText("Move German National Library down"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to the measured default" }),
+    );
+    settle();
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives every row its own timeout field", () => {
+    library(true);
+    expect(
+      screen.getByLabelText(
+        "Timeout for German National Library, in seconds, at most 10",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("gives a household no timeout field", () => {
+    draw([row("dnb", { shipped_timeout: 3, timeout: 3 })]);
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+  });
+
+  it("says nothing about the measured default while the list is shipped", () => {
+    library(true);
+    expect(
+      screen.queryByRole("button", { name: "Back to the measured default" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("goes back to the measured default only once the question is accepted", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { api } = library(false);
+    api.on(
+      "/api/settings/catalogue-sources/reset",
+      { body: { catalogue_sources: [] } },
+      "POST",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to the measured default" }),
+    );
+    expect(confirm).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(api.calls.some((call) => call.method === "POST")).toBe(true),
+    );
+  });
+
+  it("leaves the list alone when the question is refused", () => {
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { api } = library(false);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to the measured default" }),
+    );
+    expect(api.calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it("shows the history of the configuration", async () => {
+    library(true);
+    expect(
+      await screen.findByText("Nothing has been changed yet."),
+    ).toBeInTheDocument();
   });
 });

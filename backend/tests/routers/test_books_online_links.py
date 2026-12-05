@@ -5,17 +5,26 @@ is the correction a member has (a delete, whoever may write the Book) and what a
 merge does with two Books' links.
 """
 
-from models import MAX_ONLINE_LINKS_PER_BOOK, OnlineLink
+from sqlalchemy import select
+
+from models import MAX_ONLINE_LINKS_PER_BOOK, Book, OnlineLink
+from tests.helpers import a_private_copy_of
 
 
 def links(book_id, db):
     """The stored rows, re-read past this session's identity map."""
     db.expire_all()
-    return db.query(OnlineLink).filter(OnlineLink.book_id == book_id).order_by(OnlineLink.id).all()
+    return (
+        db.query(OnlineLink)
+        .filter(OnlineLink.instance_id.in_(select(Book.instance_id).where(Book.id == book_id)))
+        .order_by(OnlineLink.id)
+        .all()
+    )
 
 
 def with_links(db, book_id, *urls):
-    db.add_all(OnlineLink(book_id=book_id, url=url) for url in urls)
+    instance_id = db.get(Book, book_id).instance_id
+    db.add_all(OnlineLink(instance_id=instance_id, url=url) for url in urls)
     db.commit()
     return links(book_id, db)
 
@@ -85,6 +94,21 @@ class TestForgettingALink:
         assert [stored.id for stored in links(private["id"], db)] == [row.id]
 
 
+class TestForgettingALinkFromAPrivateCopy:
+    """The link is the instance's, so a removal from a private copy reaches every
+    copy of the title (owner, Q207 and Q208)."""
+
+    def test_it_is_refused_while_a_public_copy_shares_the_title(self, client, member, db, make_book):
+        book = make_book(member["headers"], title="Stoner")["id"]
+        copy = a_private_copy_of(client, member["headers"], db, book)
+        [row] = with_links(db, book, "https://a.example/")
+
+        res = client.delete(f"/api/books/{copy}/online-links/{row.id}", headers=member["headers"])
+
+        assert res.status_code == 409, res.text
+        assert [stored.id for stored in links(book, db)] == [row.id]
+
+
 class TestAMergeCarriesTheLinks:
     def merge(self, client, headers, keeper, loser):
         return client.post(
@@ -95,7 +119,7 @@ class TestAMergeCarriesTheLinks:
 
     def test_a_url_both_books_carry_is_kept_once(self, client, admin, db, make_book):
         """Two rows for one Book imported from one file carry the same link, and
-        `uq_online_links_book_url` would refuse a plain repoint."""
+        `uq_online_links_instance_url` would refuse a plain repoint."""
         keeper = make_book(admin["headers"], title="Stoner")["id"]
         loser = make_book(admin["headers"], title="Stoner")["id"]
         with_links(db, keeper, "https://a.example/")

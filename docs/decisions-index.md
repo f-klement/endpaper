@@ -26,12 +26,12 @@ repeat the argument.
 <!-- index: begin -->
 | Section | Entry | Words |
 |---|---|---|
-|  | [Backend](decisions.md#backend) | 35,524 |
+|  | [Backend](decisions.md#backend) | 36,187 |
 | Backend | [`bcrypt` directly, not `passlib`](decisions.md#bcrypt-directly-not-passlib) | 98 |
 | Backend | [Settings are functions, not module constants](decisions.md#settings-are-functions-not-module-constants) | 59 |
 | Backend | [`DATA_DIR` exists at all](decisions.md#data_dir-exists-at-all) | 22 |
 | Backend | [`visible_to()` is a function](decisions.md#visible_to-is-a-function) | 62 |
-| Backend | [The Shelf owns the privacy rule, and the AST guard is gone](decisions.md#the-shelf-owns-the-privacy-rule-and-the-ast-guard-is-gone) | 468 |
+| Backend | [The Shelf owns the privacy rule, and the AST guard is gone](decisions.md#the-shelf-owns-the-privacy-rule-and-the-ast-guard-is-gone) | 478 |
 | Backend | [Book access lives in dependencies, not in handlers](decisions.md#book-access-lives-in-dependencies-not-in-handlers) | 36 |
 | Backend | [Login has its own schema](decisions.md#login-has-its-own-schema) | 33 |
 | Backend | [`covers.py` is the only module that knows an image host](decisions.md#coverspy-is-the-only-module-that-knows-an-image-host) | 145 |
@@ -43,7 +43,7 @@ repeat the argument.
 | Backend | [The health probe touches the database, and that was not enough](decisions.md#the-health-probe-touches-the-database-and-that-was-not-enough) | 590 |
 | Backend | [The covers that "stopped appearing" were a service worker cache, not the server](decisions.md#the-covers-that-stopped-appearing-were-a-service-worker-cache-not-the-server) | 548 |
 | Backend | [A cover is stored here, not hotlinked](decisions.md#a-cover-is-stored-here-not-hotlinked) | 317 |
-| Backend | [The cover bytes are files on the volume, not a column](decisions.md#the-cover-bytes-are-files-on-the-volume-not-a-column) | 426 |
+| Backend | [The cover bytes are files on the volume, not a column](decisions.md#the-cover-bytes-are-files-on-the-volume-not-a-column) | 485 |
 | Backend | [The cover backfill is every member's own, not the admin's](decisions.md#the-cover-backfill-is-every-members-own-not-the-admins) | 682 |
 | Backend | [The CSV import does not fetch covers inline](decisions.md#the-csv-import-does-not-fetch-covers-inline) | 75 |
 | Backend | [The server checks which host it may fetch a cover from](decisions.md#the-server-checks-which-host-it-may-fetch-a-cover-from) | 218 |
@@ -90,7 +90,7 @@ repeat the argument.
 | Backend | [A status change never deletes progress rows](decisions.md#a-status-change-never-deletes-progress-rows) | 80 |
 | Backend | [The progress endpoints sit beside `/{book_id}/status`, not before `/{book_id}`](decisions.md#the-progress-endpoints-sit-beside-book_idstatus-not-before-book_id) | 92 |
 | Backend | [`pages_by_month` is computed in Python, and covers page-tracked books only](decisions.md#pages_by_month-is-computed-in-python-and-covers-page-tracked-books-only) | 236 |
-| Backend | [Overdue reminders go out on three channels: a webhook, email, and Telegram](decisions.md#overdue-reminders-go-out-on-three-channels-a-webhook-email-and-telegram) | 575 |
+| Backend | [Overdue reminders go out on three channels: a webhook, email, and Telegram](decisions.md#overdue-reminders-go-out-on-three-channels-a-webhook-email-and-telegram) | 949 |
 | Backend | [The overdue digest excludes private books, on every channel](decisions.md#the-overdue-digest-excludes-private-books-on-every-channel) | 396 |
 | Backend | [`notified_at` is a timestamp on the loan, stamped when at least one channel that pushes delivered](decisions.md#notified_at-is-a-timestamp-on-the-loan-stamped-when-at-least-one-channel-that-pushes-delivered) | 333 |
 | Backend | [The digest result carries a `reason`, and it is null exactly when it sent](decisions.md#the-digest-result-carries-a-reason-and-it-is-null-exactly-when-it-sent) | 258 |
@@ -103,20 +103,20 @@ repeat the argument.
 | Backend | [Reading dates are derived, not entered](decisions.md#reading-dates-are-derived-not-entered) | 53 |
 | Backend | [Series is two columns, not a table](decisions.md#series-is-two-columns-not-a-table) | 46 |
 | Backend | [Location is free text](decisions.md#location-is-free-text) | 53 |
-| Backend | [Every row id a caller supplies is bounded at both ends](decisions.md#every-row-id-a-caller-supplies-is-bounded-at-both-ends) | 487 |
+| Backend | [Every row id a caller supplies is bounded at both ends](decisions.md#every-row-id-a-caller-supplies-is-bounded-at-both-ends) | 558 |
 | Backend | [A book belongs to one collection, not many](decisions.md#a-book-belongs-to-one-collection-not-many) | 323 |
 | Backend | [Every book that existed before collections is unfiled, and no default was invented](decisions.md#every-book-that-existed-before-collections-is-unfiled-and-no-default-was-invented) | 151 |
-| Backend | [A collection is never a privacy boundary, and its label is not per library](decisions.md#a-collection-is-never-a-privacy-boundary-and-its-label-is-not-per-library) | 689 |
+| Backend | [A collection is a privacy boundary only when marked restricted, and its label is not per library](decisions.md#a-collection-is-a-privacy-boundary-only-when-marked-restricted-and-its-label-is-not-per-library) | 733 |
 | Backend | [Deleting a collection unfiles its books, and the database is what says so](decisions.md#deleting-a-collection-unfiles-its-books-and-the-database-is-what-says-so) | 107 |
-| Backend | [A copy carries its own collection, and the group spans them](decisions.md#a-copy-carries-its-own-collection-and-the-group-spans-them) | 387 |
+| Backend | [A copy carries its own collection, and the group spans them](decisions.md#a-copy-carries-its-own-collection-and-the-group-spans-them) | 391 |
 | Backend | [A collection is not an import option, and not a grant scope](decisions.md#a-collection-is-not-an-import-option-and-not-a-grant-scope) | 162 |
-| Backend | [A copy is a row, not a count column](decisions.md#a-copy-is-a-row-not-a-count-column) | 418 |
-| Backend | [Deliberate copies and accidental duplicates are told apart by a token](decisions.md#deliberate-copies-and-accidental-duplicates-are-told-apart-by-a-token) | 172 |
-| Backend | [The copy group is a shared label, not a self-referencing foreign key](decisions.md#the-copy-group-is-a-shared-label-not-a-self-referencing-foreign-key) | 223 |
-| Backend | [The copy's cover file is copied, not shared](decisions.md#the-copys-cover-file-is-copied-not-shared) | 71 |
-| Backend | [`_create_book` frees every holder of the ISBN, not the first one](decisions.md#_create_book-frees-every-holder-of-the-isbn-not-the-first-one) | 269 |
+| Backend | [A copy is a row, not a count column](decisions.md#a-copy-is-a-row-not-a-count-column) | 480 |
+| Backend | [Deliberate copies and accidental duplicates are told apart by a token](decisions.md#deliberate-copies-and-accidental-duplicates-are-told-apart-by-a-token) | 154 |
+| Backend | [The copy group is a shared label, not a self-referencing foreign key](decisions.md#the-copy-group-is-a-shared-label-not-a-self-referencing-foreign-key) | 157 |
+| Backend | [The copy's cover file is copied, not shared](decisions.md#the-copys-cover-file-is-copied-not-shared) | 113 |
+| Backend | [`_create_book` frees every holder of the ISBN, not the first one](decisions.md#_create_book-frees-every-holder-of-the-isbn-not-the-first-one) | 302 |
 | Backend | [A cover file is unlinked after the commit, never before it](decisions.md#a-cover-file-is-unlinked-after-the-commit-never-before-it) | 457 |
-| Backend | [Duplicate detection matches on title and author, not ISBN](decisions.md#duplicate-detection-matches-on-title-and-author-not-isbn) | 59 |
+| Backend | [Duplicate detection matches on title and author, not ISBN](decisions.md#duplicate-detection-matches-on-title-and-author-not-isbn) | 95 |
 | Backend | [An author is a name on a book, not a row](decisions.md#an-author-is-a-name-on-a-book-not-a-row) | 381 |
 | Backend | [Two spellings are one person because somebody said so, not because the strings changed](decisions.md#two-spellings-are-one-person-because-somebody-said-so-not-because-the-strings-changed) | 295 |
 | Backend | [Three keys, and only the conservative one folds without asking](decisions.md#three-keys-and-only-the-conservative-one-folds-without-asking) | 110 |
@@ -128,7 +128,7 @@ repeat the argument.
 | Backend | [SQLite folds case in ASCII and Python does not](decisions.md#sqlite-folds-case-in-ascii-and-python-does-not) | 382 |
 | Backend | [A collection's name folds in Python, and the migration that did it merges](decisions.md#a-collections-name-folds-in-python-and-the-migration-that-did-it-merges) | 393 |
 | Backend | [The migration merges, and four SQLite traps decided its shape](decisions.md#the-migration-merges-and-four-sqlite-traps-decided-its-shape) | 134 |
-| Backend | [A route docstring is API documentation, not an internal comment](decisions.md#a-route-docstring-is-api-documentation-not-an-internal-comment) | 292 |
+| Backend | [A route docstring is API documentation, not an internal comment](decisions.md#a-route-docstring-is-api-documentation-not-an-internal-comment) | 296 |
 | Backend | [`authorship.py` owns author identity, and `authors.py` stays pure underneath](decisions.md#authorshippy-owns-author-identity-and-authorspy-stays-pure-underneath) | 308 |
 | Backend | [Book duplicates are not author identity](decisions.md#book-duplicates-are-not-author-identity) | 99 |
 | Backend | [The alias mapping is library wide; the shelf is what `visible_to` filters](decisions.md#the-alias-mapping-is-library-wide-the-shelf-is-what-visible_to-filters) | 453 |
@@ -138,7 +138,7 @@ repeat the argument.
 | Backend | [What was left off a quote, and why](decisions.md#what-was-left-off-a-quote-and-why) | 184 |
 | Backend | [The page is an integer, so a preface has no page](decisions.md#the-page-is-an-integer-so-a-preface-has-no-page) | 321 |
 | Backend | [A quote is visible to whoever can see the book](decisions.md#a-quote-is-visible-to-whoever-can-see-the-book) | 260 |
-| Backend | [A quote belongs to a copy, not to a work](decisions.md#a-quote-belongs-to-a-copy-not-to-a-work) | 317 |
+| Backend | [A quote belongs to a copy, not to a work](decisions.md#a-quote-belongs-to-a-copy-not-to-a-work) | 324 |
 | Backend | [There is a cross-book quotes page, and it is a book listing](decisions.md#there-is-a-cross-book-quotes-page-and-it-is-a-book-listing) | 462 |
 | Backend | [One bulk endpoint, not six](decisions.md#one-bulk-endpoint-not-six) | 39 |
 | Backend | [`unrated` names its correlation explicitly](decisions.md#unrated-names-its-correlation-explicitly) | 43 |
@@ -158,18 +158,18 @@ repeat the argument.
 | Backend | [A `ValueError` no SRU handler caught, and a bound that could not have helped](decisions.md#a-valueerror-no-sru-handler-caught-and-a-bound-that-could-not-have-helped) | 139 |
 | Backend | [What was deliberately not done](decisions.md#what-was-deliberately-not-done) | 38 |
 | Backend | [What adding a catalogue cost, which is the seam's own report card](decisions.md#what-adding-a-catalogue-cost-which-is-the-seams-own-report-card) | 31 |
-| Backend | [The privacy rule covers the tables that belong only to a Book, and does not try to be clever about it](decisions.md#the-privacy-rule-covers-the-tables-that-belong-only-to-a-book-and-does-not-try-to-be-clever-about-it) | 485 |
+| Backend | [The privacy rule covers the tables that belong only to a Book, and does not try to be clever about it](decisions.md#the-privacy-rule-covers-the-tables-that-belong-only-to-a-book-and-does-not-try-to-be-clever-about-it) | 482 |
 | Backend | [The shared bibliographic vocabulary is a module, and MARC reading is not](decisions.md#the-shared-bibliographic-vocabulary-is-a-module-and-marc-reading-is-not) | 248 |
 | Backend | [The catalogue family publishes its decoders, and three readers are not decoders](decisions.md#the-catalogue-family-publishes-its-decoders-and-three-readers-are-not-decoders) | 281 |
 | Backend | [A list filter's toggle is a patch, not a helper over an array](decisions.md#a-list-filters-toggle-is-a-patch-not-a-helper-over-an-array) | 92 |
 | Backend | [`useLibrary`'s width is guarded structurally rather than by a number](decisions.md#uselibrarys-width-is-guarded-structurally-rather-than-by-a-number) | 84 |
 | Backend | [One module owns the covers directory, and the sweep is chosen by the argument](decisions.md#one-module-owns-the-covers-directory-and-the-sweep-is-chosen-by-the-argument) | 261 |
 | Backend | [Two requests writing one Book's cover at once are not serialised](decisions.md#two-requests-writing-one-books-cover-at-once-are-not-serialised) | 274 |
-| Backend | [A process killed between a cover write and its commit leaves the new file](decisions.md#a-process-killed-between-a-cover-write-and-its-commit-leaves-the-new-file) | 115 |
+| Backend | [A process killed between a cover write and its commit leaves the new file](decisions.md#a-process-killed-between-a-cover-write-and-its-commit-leaves-the-new-file) | 116 |
 | Backend | [A payload's per viewer half is a type, and it carries no defaults](decisions.md#a-payloads-per-viewer-half-is-a-type-and-it-carries-no-defaults) | 275 |
 | Backend | [`LoanOut.book` is `BookColumns`, and it stops there rather than at four fields](decisions.md#loanoutbook-is-bookcolumns-and-it-stops-there-rather-than-at-four-fields) | 245 |
 | Backend | [A measured number lives where the column is declared](decisions.md#a-measured-number-lives-where-the-column-is-declared) | 231 |
-|  | [Frontend](decisions.md#frontend) | 14,779 |
+|  | [Frontend](decisions.md#frontend) | 15,034 |
 | Frontend | [Page-centric colocation](decisions.md#page-centric-colocation) | 18 |
 | Frontend | [`useLibrary` has one door for filters, not a setter per field](decisions.md#uselibrary-has-one-door-for-filters-not-a-setter-per-field) | 559 |
 | Frontend | [A stored preference has one owner, and the subscription is what retired the counter](decisions.md#a-stored-preference-has-one-owner-and-the-subscription-is-what-retired-the-counter) | 1,269 |
@@ -194,11 +194,12 @@ repeat the argument.
 | Frontend | [The palettes are CSS, and the catalogue is TypeScript](decisions.md#the-palettes-are-css-and-the-catalogue-is-typescript) | 152 |
 | Frontend | [Every palette block repeats tokens that look identical to the block above it](decisions.md#every-palette-block-repeats-tokens-that-look-identical-to-the-block-above-it) | 70 |
 | Frontend | [The wallpaper's opacity is solved from a weight, not written down](decisions.md#the-wallpapers-opacity-is-solved-from-a-weight-not-written-down) | 531 |
-| Frontend | [A pattern is admitted by measurement, not by looking at it](decisions.md#a-pattern-is-admitted-by-measurement-not-by-looking-at-it) | 267 |
+| Frontend | [A pattern is admitted by measurement, not by looking at it](decisions.md#a-pattern-is-admitted-by-measurement-not-by-looking-at-it) | 269 |
 | Frontend | [The plait was verified by rendering, and not on a real screen](decisions.md#the-plait-was-verified-by-rendering-and-not-on-a-real-screen) | 209 |
 | Frontend | [No veins on the leaves](decisions.md#no-veins-on-the-leaves) | 197 |
 | Frontend | [The ink budget is measured analytically, and that is not free](decisions.md#the-ink-budget-is-measured-analytically-and-that-is-not-free) | 140 |
 | Frontend | [The underfoliage plane is on two patterns, not five](decisions.md#the-underfoliage-plane-is-on-two-patterns-not-five) | 116 |
+| Frontend | [Other traditions are a third family, and Cracked Ice is checked at load](decisions.md#other-traditions-are-a-third-family-and-cracked-ice-is-checked-at-load) | 239 |
 | Frontend | [A dark hover state is stated at every call site, and the rule has no exemptions](decisions.md#a-dark-hover-state-is-stated-at-every-call-site-and-the-rule-has-no-exemptions) | 199 |
 | Frontend | [The theming series is one changelog entry, under v0.4.0](decisions.md#the-theming-series-is-one-changelog-entry-under-v040) | 106 |
 | Frontend | [`warn`, `ok` and `loan` stay raw Tailwind, for now, minus one repair](decisions.md#warn-ok-and-loan-stay-raw-tailwind-for-now-minus-one-repair) | 176 |
@@ -262,9 +263,9 @@ repeat the argument.
 | Tooling | [A route declares every answer it files, and no rule chooses between them](decisions.md#a-route-declares-every-answer-it-files-and-no-rule-chooses-between-them) | 277 |
 | Tooling | [The truth about a partial answer is a second media type, not a second copy of the first](decisions.md#the-truth-about-a-partial-answer-is-a-second-media-type-not-a-second-copy-of-the-first) | 186 |
 | Tooling | [Findings answered rather than fixed](decisions.md#findings-answered-rather-than-fixed) | 455 |
-|  | [Reference implementations: what may be read, and what may not be copied](decisions.md#reference-implementations-what-may-be-read-and-what-may-not-be-copied) | 239 |
-|  | [Product](decisions.md#product) | 2,230 |
-| Product | [A count in a docstring is pinned by a test or it is not stated](decisions.md#a-count-in-a-docstring-is-pinned-by-a-test-or-it-is-not-stated) | 280 |
+|  | [Reference implementations: what may be read, and what may not be copied](decisions.md#reference-implementations-what-may-be-read-and-what-may-not-be-copied) | 250 |
+|  | [Product](decisions.md#product) | 2,254 |
+| Product | [A count in a docstring is pinned by a test or it is not stated](decisions.md#a-count-in-a-docstring-is-pinned-by-a-test-or-it-is-not-stated) | 304 |
 | Product | [A guard that enumerates its own universe goes quiet without failing](decisions.md#a-guard-that-enumerates-its-own-universe-goes-quiet-without-failing) | 167 |
 | Product | [Small libraries and archives are a direction, not a second audience](decisions.md#small-libraries-and-archives-are-a-direction-not-a-second-audience) | 345 |
 | Product | [Multi workstation is expected, and the shape is deliberately unchosen](decisions.md#multi-workstation-is-expected-and-the-shape-is-deliberately-unchosen) | 367 |
@@ -274,10 +275,10 @@ repeat the argument.
 | Product | [No bookshop or retailer is a catalogue source](decisions.md#no-bookshop-or-retailer-is-a-catalogue-source) | 252 |
 |  | [Multi workstation is joined terminals, and the container stays the documented alternative](decisions.md#multi-workstation-is-joined-terminals-and-the-container-stays-the-documented-alternative) | 496 |
 |  | [VIAF is the wrong supplier for resolution and the right one for discovery](decisions.md#viaf-is-the-wrong-supplier-for-resolution-and-the-right-one-for-discovery) | 447 |
-|  | [An identifier two files disagree about is shown and never stored](decisions.md#an-identifier-two-files-disagree-about-is-shown-and-never-stored) | 17,492 |
+|  | [An identifier two files disagree about is shown and never stored](decisions.md#an-identifier-two-files-disagree-about-is-shown-and-never-stored) | 18,432 |
 | An identifier two files disagree about is shown and never stored | [VIAF was refused as a supplier and is used as an enrichment, and both are right](decisions.md#viaf-was-refused-as-a-supplier-and-is-used-as-an-enrichment-and-both-are-right) | 251 |
 | An identifier two files disagree about is shown and never stored | [A VIAF cluster is verified against the confirmed record, never trusted](decisions.md#a-viaf-cluster-is-verified-against-the-confirmed-record-never-trusted) | 300 |
-| An identifier two files disagree about is shown and never stored | [Storing an identifier and resolving one are different acts](decisions.md#storing-an-identifier-and-resolving-one-are-different-acts) | 173 |
+| An identifier two files disagree about is shown and never stored | [Storing an identifier and resolving one are different acts](decisions.md#storing-an-identifier-and-resolving-one-are-different-acts) | 205 |
 | An identifier two files disagree about is shown and never stored | [The national identifiers have one route, and Wikidata is the fallback for it](decisions.md#the-national-identifiers-have-one-route-and-wikidata-is-the-fallback-for-it) | 142 |
 | An identifier two files disagree about is shown and never stored | [A refusal test whose subject is a plausible future member is a countdown](decisions.md#a-refusal-test-whose-subject-is-a-plausible-future-member-is-a-countdown) | 178 |
 | An identifier two files disagree about is shown and never stored | [The in app reminder is a sender, and it is the one that does not stamp `notified_at`](decisions.md#the-in-app-reminder-is-a-sender-and-it-is-the-one-that-does-not-stamp-notified_at) | 165 |
@@ -289,7 +290,7 @@ repeat the argument.
 | An identifier two files disagree about is shown and never stored | [The runtime `COPY` shipped with the builder image, not with the transport](decisions.md#the-runtime-copy-shipped-with-the-builder-image-not-with-the-transport) | 188 |
 | An identifier two files disagree about is shown and never stored | [The YAZ build id names what is built, never what it is built against](decisions.md#the-yaz-build-id-names-what-is-built-never-what-it-is-built-against) | 343 |
 | An identifier two files disagree about is shown and never stored | [The YAZ pin is trust on first use, and nothing else watches it](decisions.md#the-yaz-pin-is-trust-on-first-use-and-nothing-else-watches-it) | 175 |
-| An identifier two files disagree about is shown and never stored | [YAZ encrypts a TLS connection and does not authenticate it](decisions.md#yaz-encrypts-a-tls-connection-and-does-not-authenticate-it) | 141 |
+| An identifier two files disagree about is shown and never stored | [YAZ checks a TLS target's certificate](decisions.md#yaz-checks-a-tls-targets-certificate) | 545 |
 | An identifier two files disagree about is shown and never stored | [A suite pod must not outlive the run that made it](decisions.md#a-suite-pod-must-not-outlive-the-run-that-made-it) | 219 |
 | An identifier two files disagree about is shown and never stored | [The suite pod registry is untrusted, and what that bought is a bound rather than safety](decisions.md#the-suite-pod-registry-is-untrusted-and-what-that-bought-is-a-bound-rather-than-safety) | 310 |
 | An identifier two files disagree about is shown and never stored | [A member's address is served only where it is named, and never on `UserOut`](decisions.md#a-members-address-is-served-only-where-it-is-named-and-never-on-userout) | 328 |
@@ -298,7 +299,7 @@ repeat the argument.
 | An identifier two files disagree about is shown and never stored | [One definition of what an address is, and it has to hold without its callers](decisions.md#one-definition-of-what-an-address-is-and-it-has-to-hold-without-its-callers) | 286 |
 | An identifier two files disagree about is shown and never stored | [The public shelf has no ownership arm, rather than a sentinel viewer](decisions.md#the-public-shelf-has-no-ownership-arm-rather-than-a-sentinel-viewer) | 249 |
 | An identifier two files disagree about is shown and never stored | [Publishing takes two switches, and the conjunction is on the server](decisions.md#publishing-takes-two-switches-and-the-conjunction-is-on-the-server) | 133 |
-| An identifier two files disagree about is shown and never stored | [The public payload is a separate model, not `BookOut` with an exclusion list](decisions.md#the-public-payload-is-a-separate-model-not-bookout-with-an-exclusion-list) | 313 |
+| An identifier two files disagree about is shown and never stored | [The public payload is a separate model, not `BookOut` with an exclusion list](decisions.md#the-public-payload-is-a-separate-model-not-bookout-with-an-exclusion-list) | 342 |
 | An identifier two files disagree about is shown and never stored | [The `X-Robots-Tag` belongs in the middleware, not on the routes](decisions.md#the-x-robots-tag-belongs-in-the-middleware-not-on-the-routes) | 162 |
 | An identifier two files disagree about is shown and never stored | [The public listing takes a subset of the filters, and a subset of the sorts](decisions.md#the-public-listing-takes-a-subset-of-the-filters-and-a-subset-of-the-sorts) | 173 |
 | An identifier two files disagree about is shown and never stored | [The published `id` is the insert order, and that disclosure is accepted](decisions.md#the-published-id-is-the-insert-order-and-that-disclosure-is-accepted) | 210 |
@@ -321,6 +322,7 @@ repeat the argument.
 | An identifier two files disagree about is shown and never stored | [The Alma gateway cannot be enumerated](decisions.md#the-alma-gateway-cannot-be-enumerated) | 74 |
 | An identifier two files disagree about is shown and never stored | [A generator may not read its own output](decisions.md#a-generator-may-not-read-its-own-output) | 228 |
 | An identifier two files disagree about is shown and never stored | [Three palettes chosen by licence and by measured distance, not by taste](decisions.md#three-palettes-chosen-by-licence-and-by-measured-distance-not-by-taste) | 484 |
+| An identifier two files disagree about is shown and never stored | [House palettes are drawn from a material of the book](decisions.md#house-palettes-are-drawn-from-a-material-of-the-book) | 468 |
 | An identifier two files disagree about is shown and never stored | [The channel record lives in two places, and they answer two questions](decisions.md#the-channel-record-lives-in-two-places-and-they-answer-two-questions) | 341 |
 | An identifier two files disagree about is shown and never stored | [The overdue page reads `overdue_for_viewer`, not the loans list with a filter](decisions.md#the-overdue-page-reads-overdue_for_viewer-not-the-loans-list-with-a-filter) | 354 |
 | An identifier two files disagree about is shown and never stored | [The channel panel may not claim anything about this page](decisions.md#the-channel-panel-may-not-claim-anything-about-this-page) | 109 |
@@ -350,15 +352,17 @@ repeat the argument.
 | An identifier two files disagree about is shown and never stored | [The release image reads nothing from this project's registry](decisions.md#the-release-image-reads-nothing-from-this-projects-registry) | 161 |
 | An identifier two files disagree about is shown and never stored | [A finding with no advisory id is refused](decisions.md#a-finding-with-no-advisory-id-is-refused) | 65 |
 | An identifier two files disagree about is shown and never stored | [A guard proved on one validated field, then trusted for the fields beside it](decisions.md#a-guard-proved-on-one-validated-field-then-trusted-for-the-fields-beside-it) | 333 |
-|  | [Open, and not resolved in this ticket](decisions.md#open-and-not-resolved-in-this-ticket) | 1,234 |
+|  | [Open, and not resolved in this ticket](decisions.md#open-and-not-resolved-in-this-ticket) | 1,715 |
 | Open, and not resolved in this ticket | [The provider order is the order sources are asked, and nothing else](decisions.md#the-provider-order-is-the-order-sources-are-asked-and-nothing-else) | 217 |
+| Open, and not resolved in this ticket | [An institution's order is an ask order too, and trust stays measured](decisions.md#an-institutions-order-is-an-ask-order-too-and-trust-stays-measured) | 219 |
+| Open, and not resolved in this ticket | [Which schemes a catalogue supplies is declared per reader](decisions.md#which-schemes-a-catalogue-supplies-is-declared-per-reader) | 239 |
 | Open, and not resolved in this ticket | [The tier a source is asked in is a position, not a property of the source](decisions.md#the-tier-a-source-is-asked-in-is-a-position-not-a-property-of-the-source) | 162 |
 | Open, and not resolved in this ticket | [Google Books has two switches and they are conjoined in one place](decisions.md#google-books-has-two-switches-and-they-are-conjoined-in-one-place) | 118 |
 | Open, and not resolved in this ticket | [The provider list does not reach the cover and authority hosts](decisions.md#the-provider-list-does-not-reach-the-cover-and-authority-hosts) | 76 |
 | Open, and not resolved in this ticket | [A source that cannot answer says which of two things is wrong](decisions.md#a-source-that-cannot-answer-says-which-of-two-things-is-wrong) | 63 |
 | Open, and not resolved in this ticket | [An evasion attempt is bounded by the shapes its author imagines](decisions.md#an-evasion-attempt-is-bounded-by-the-shapes-its-author-imagines) | 180 |
 | Open, and not resolved in this ticket | [A paragraph describing behaviour is not re-read when the behaviour changes](decisions.md#a-paragraph-describing-behaviour-is-not-re-read-when-the-behaviour-changes) | 181 |
-|  | [MARC21 import and export](decisions.md#marc21-import-and-export) | 10,317 |
+|  | [MARC21 import and export](decisions.md#marc21-import-and-export) | 10,264 |
 | MARC21 import and export | [MARC is read through `metadata.py`'s parser, not a second one](decisions.md#marc-is-read-through-metadatapys-parser-not-a-second-one) | 209 |
 | MARC21 import and export | [What `marc.py` refuses is deliberately narrower than what a lookup refuses](decisions.md#what-marcpy-refuses-is-deliberately-narrower-than-what-a-lookup-refuses) | 110 |
 | MARC21 import and export | [An oversized MARC file is refused, where an oversized CSV is truncated](decisions.md#an-oversized-marc-file-is-refused-where-an-oversized-csv-is-truncated) | 62 |
@@ -369,11 +373,11 @@ repeat the argument.
 | MARC21 import and export | [`classifications.py` exists because a ceiling with two implementations is not one](decisions.md#classificationspy-exists-because-a-ceiling-with-two-implementations-is-not-one) | 48 |
 | MARC21 import and export | [A stored `classifications.scheme` is a `str`, and comparing it with `is` fails silently](decisions.md#a-stored-classificationsscheme-is-a-str-and-comparing-it-with-is-fails-silently) | 99 |
 | MARC21 import and export | [No `008` in an exported record](decisions.md#no-008-in-an-exported-record) | 84 |
-| MARC21 import and export | [The MARC importer applies the API's own bounds, read off the declarations](decisions.md#the-marc-importer-applies-the-apis-own-bounds-read-off-the-declarations) | 1,166 |
+| MARC21 import and export | [The MARC importer applies the API's own bounds, read off the declarations](decisions.md#the-marc-importer-applies-the-apis-own-bounds-read-off-the-declarations) | 1,172 |
 | MARC21 import and export | [A guard's fixture has to reference the thing the guard stops](decisions.md#a-guards-fixture-has-to-reference-the-thing-the-guard-stops) | 115 |
 | MARC21 import and export | [No module reads another module's private names](decisions.md#no-module-reads-another-modules-private-names) | 458 |
-| MARC21 import and export | [`isbn` is never gap-filled onto a matched Book, and that is what stops a 500](decisions.md#isbn-is-never-gap-filled-onto-a-matched-book-and-that-is-what-stops-a-500) | 422 |
-| MARC21 import and export | [The MARC preview publishes an ISBN existence oracle, and it is accepted](decisions.md#the-marc-preview-publishes-an-isbn-existence-oracle-and-it-is-accepted) | 254 |
+| MARC21 import and export | [`isbn` is never gap-filled onto a matched Book, which keeps one ISBN to one Book](decisions.md#isbn-is-never-gap-filled-onto-a-matched-book-which-keeps-one-isbn-to-one-book) | 420 |
+| MARC21 import and export | [The MARC preview names no hidden holder, because the add no longer refuses one](decisions.md#the-marc-preview-names-no-hidden-holder-because-the-add-no-longer-refuses-one) | 195 |
 | MARC21 import and export | [The shelf loads what the row needs, not what the serialiser will load anyway](decisions.md#the-shelf-loads-what-the-row-needs-not-what-the-serialiser-will-load-anyway) | 393 |
 | MARC21 import and export | [Three national catalogues speak SRU over HTTP, so they need no Z39.50 client](decisions.md#three-national-catalogues-speak-sru-over-http-so-they-need-no-z3950-client) | 444 |
 | MARC21 import and export | [Greece serves MARC21, not UNIMARC, and it is a different host](decisions.md#greece-serves-marc21-not-unimarc-and-it-is-a-different-host) | 311 |
@@ -431,7 +435,7 @@ repeat the argument.
 | The Czech National Library, and a server that renders one record a page | [A refusal written in two languages was refusing in two languages](decisions.md#a-refusal-written-in-two-languages-was-refusing-in-two-languages) | 160 |
 |  | [The committed client is generated only by the pinned toolchain, and the script enforces it](decisions.md#the-committed-client-is-generated-only-by-the-pinned-toolchain-and-the-script-enforces-it) | 663 |
 |  | [A national catalogue is asked only about the registration groups it collects](decisions.md#a-national-catalogue-is-asked-only-about-the-registration-groups-it-collects) | 852 |
-|  | [An `isdigit()` guard does not make an `int()` safe](decisions.md#an-isdigit-guard-does-not-make-an-int-safe) | 140 |
+|  | [An `isdigit()` guard does not make an `int()` safe](decisions.md#an-isdigit-guard-does-not-make-an-int-safe) | 146 |
 |  | [A subject carries the vocabulary a record declared, and the store is a separate question](decisions.md#a-subject-carries-the-vocabulary-a-record-declared-and-the-store-is-a-separate-question) | 346 |
 |  | [`$2` is read on a subject field only, and the signature is what says so](decisions.md#2-is-read-on-a-subject-field-only-and-the-signature-is-what-says-so) | 269 |
 |  | [The vocabulary code is lower cased for `marc._extra_headings`, not for the catalogues](decisions.md#the-vocabulary-code-is-lower-cased-for-marc_extra_headings-not-for-the-catalogues) | 107 |
@@ -439,16 +443,14 @@ repeat the argument.
 |  | [A subject label keeps the place of its first occurrence](decisions.md#a-subject-label-keeps-the-place-of-its-first-occurrence) | 105 |
 |  | [The first `$0` is the authority file's number, and `Subfields.gnd_identifier` asks a different question](decisions.md#the-first-0-is-the-authority-files-number-and-subfieldsgnd_identifier-asks-a-different-question) | 316 |
 |  | [A label under two vocabularies is two subjects; a label restated undeclared is one](decisions.md#a-label-under-two-vocabularies-is-two-subjects-a-label-restated-undeclared-is-one) | 154 |
-|  | [`$2` means a vocabulary on a subject field and a Dewey edition on `082`](decisions.md#2-means-a-vocabulary-on-a-subject-field-and-a-dewey-edition-on-082) | 2,120 |
+|  | [`$2` means a vocabulary on a subject field and a Dewey edition on `082`](decisions.md#2-means-a-vocabulary-on-a-subject-field-and-a-dewey-edition-on-082) | 1,605 |
 | `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [Every Python file is compiled, and the warning is recorded rather than raised](decisions.md#every-python-file-is-compiled-and-the-warning-is-recorded-rather-than-raised) | 448 |
 | `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [Every field a request body carries is bounded, and the value comes from one place each](decisions.md#every-field-a-request-body-carries-is-bounded-and-the-value-comes-from-one-place-each) | 816 |
 | `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [The guard is three questions asked of every request body, not a table of fields](decisions.md#the-guard-is-three-questions-asked-of-every-request-body-not-a-table-of-fields) | 50 |
 | `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [`BodySizeLimitMiddleware` promises a bound it does not apply, and the gap is stated](decisions.md#bodysizelimitmiddleware-promises-a-bound-it-does-not-apply-and-the-gap-is-stated) | 89 |
 | `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [Two bounds this entry does not close](decisions.md#two-bounds-this-entry-does-not-close) | 155 |
-| `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [The roster count is guarded by a census with a verdict, not by a scan and not by a list](decisions.md#the-roster-count-is-guarded-by-a-census-with-a-verdict-not-by-a-scan-and-not-by-a-list) | 711 |
-| `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [The hole a reviewer should know about](decisions.md#the-hole-a-reviewer-should-know-about) | 52 |
-|  | [A stale count outside the census grammar is fixed by rewriting the sentence, not by widening the census](decisions.md#a-stale-count-outside-the-census-grammar-is-fixed-by-rewriting-the-sentence-not-by-widening-the-census) | 278 |
-|  | [Four figures in the roster census are snapshots rather than recomputed, deliberately](decisions.md#four-figures-in-the-roster-census-are-snapshots-rather-than-recomputed-deliberately) | 172 |
+| `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [A count of catalogue sources is not written in prose (Q272)](decisions.md#a-count-of-catalogue-sources-is-not-written-in-prose-q272) | 132 |
+| `$2` means a vocabulary on a subject field and a Dewey edition on `082` | [ADR 0008's depth table is printed on demand, not committed (Q273)](decisions.md#adr-0008s-depth-table-is-printed-on-demand-not-committed-q273) | 61 |
 |  | [`evidence._apply_match` takes a `BookMatch`, not a dictionary](decisions.md#evidence_apply_match-takes-a-bookmatch-not-a-dictionary) | 190 |
 |  | [The enrichment door drops the field; the search door drops the row](decisions.md#the-enrichment-door-drops-the-field-the-search-door-drops-the-row) | 360 |
 |  | [The three doors over `books.categories`, and why they differ](decisions.md#the-three-doors-over-bookscategories-and-why-they-differ) | 2,292 |
@@ -484,11 +486,11 @@ repeat the argument.
 | The refused long search names our own limit, not the catalogues' | [The runner checks its image against the pipeline for both toolchains, not one](decisions.md#the-runner-checks-its-image-against-the-pipeline-for-both-toolchains-not-one) | 451 |
 | The refused long search names our own limit, not the catalogues' | [What the pipeline now reports about its own CPU](decisions.md#what-the-pipeline-now-reports-about-its-own-cpu) | 622 |
 |  | [The library view is remembered per mode, and the household's key kept its name](decisions.md#the-library-view-is-remembered-per-mode-and-the-households-key-kept-its-name) | 349 |
-|  | [The SRU server borrows the public catalogue's gate rather than growing one](decisions.md#the-sru-server-borrows-the-public-catalogues-gate-rather-than-growing-one) | 149 |
+|  | [The SRU server borrows the public catalogue's gate rather than growing one](decisions.md#the-sru-server-borrows-the-public-catalogues-gate-rather-than-growing-one) | 173 |
 |  | [The column boundary for a MARC record is `marc.py`'s field mapping, and it is now pinned](decisions.md#the-column-boundary-for-a-marc-record-is-marcpys-field-mapping-and-it-is-now-pinned) | 173 |
 |  | [Masking is supported because SQLite's LIKE does not backtrack](decisions.md#masking-is-supported-because-sqlites-like-does-not-backtrack) | 304 |
-|  | [The query bound is a cost budget, because a count of predicates is not a cost](decisions.md#the-query-bound-is-a-cost-budget-because-a-count-of-predicates-is-not-a-cost) | 238 |
-|  | [The SRU response bound is charged in bytes, and the row count is not that bound](decisions.md#the-sru-response-bound-is-charged-in-bytes-and-the-row-count-is-not-that-bound) | 1,028 |
+|  | [The query bound is a cost budget, because a count of predicates is not a cost](decisions.md#the-query-bound-is-a-cost-budget-because-a-count-of-predicates-is-not-a-cost) | 262 |
+|  | [The SRU response bound is charged in bytes, and the row count is not that bound](decisions.md#the-sru-response-bound-is-charged-in-bytes-and-the-row-count-is-not-that-bound) | 1,065 |
 |  | [An integer the storage engine cannot hold was three unauthenticated 500s](decisions.md#an-integer-the-storage-engine-cannot-hold-was-three-unauthenticated-500s) | 216 |
 |  | [A filter is a read of its column, and only the record writer was guarded](decisions.md#a-filter-is-a-read-of-its-column-and-only-the-record-writer-was-guarded) | 93 |
 |  | [`explain` reads the `Host` header directly, and not `request.url`](decisions.md#explain-reads-the-host-header-directly-and-not-requesturl) | 170 |
@@ -497,9 +499,9 @@ repeat the argument.
 |  | [The one catalogue record scalar that is deliberately unbounded](decisions.md#the-one-catalogue-record-scalar-that-is-deliberately-unbounded) | 176 |
 |  | [A catalogue record's ISBN is bounded, and what makes that safe](decisions.md#a-catalogue-records-isbn-is-bounded-and-what-makes-that-safe) | 403 |
 |  | [A request body bounds the cover URL it stores, not the one it receives](decisions.md#a-request-body-bounds-the-cover-url-it-stores-not-the-one-it-receives) | 289 |
-|  | [Which columns an import may fill, column by column](decisions.md#which-columns-an-import-may-fill-column-by-column) | 667 |
+|  | [Which columns an import may fill, column by column](decisions.md#which-columns-an-import-may-fill-column-by-column) | 721 |
 |  | [Which authority schemes exist, and why the list is code rather than rows](decisions.md#which-authority-schemes-exist-and-why-the-list-is-code-rather-than-rows) | 401 |
-|  | [Storing an identifier and resolving one are different acts](decisions.md#storing-an-identifier-and-resolving-one-are-different-acts-1) | 246 |
+|  | [Storing an identifier and resolving one are different acts](decisions.md#storing-an-identifier-and-resolving-one-are-different-acts-1) | 278 |
 |  | [The Z39.50 door's bounds, and which of fetch.py's four have no counterpart](decisions.md#the-z3950-doors-bounds-and-which-of-fetchpys-four-have-no-counterpart) | 617 |
 |  | [UNIMARC is read from the Library of Congress crosswalk, and not until a source sends one](decisions.md#unimarc-is-read-from-the-library-of-congress-crosswalk-and-not-until-a-source-sends-one) | 1,441 |
 |  | [ISNI is the identity spine, and VIAF is a discovery route](decisions.md#isni-is-the-identity-spine-and-viaf-is-a-discovery-route) | 455 |
@@ -527,21 +529,22 @@ repeat the argument.
 |  | [The ignore file rule had three homes with three refusal shapes, and one module replaced them](decisions.md#the-ignore-file-rule-had-three-homes-with-three-refusal-shapes-and-one-module-replaced-them) | 1,634 |
 |  | [The ASCII narrowing rule is about alphanumeric predicates, not digits](decisions.md#the-ascii-narrowing-rule-is-about-alphanumeric-predicates-not-digits) | 222 |
 |  | [A MARC `700` that states no role is not an author](decisions.md#a-marc-700-that-states-no-role-is-not-an-author) | 371 |
-|  | [The heading count was already derived, and the sentence around it was wrong](decisions.md#the-heading-count-was-already-derived-and-the-sentence-around-it-was-wrong) | 64 |
+|  | [The heading count was already derived, and the sentence around it was wrong](decisions.md#the-heading-count-was-already-derived-and-the-sentence-around-it-was-wrong) | 73 |
 |  | [A candidate name added at the end of a list is a different change from one added in it](decisions.md#a-candidate-name-added-at-the-end-of-a-list-is-a-different-change-from-one-added-in-it) | 268 |
 |  | [A value assertion names its input only where one column feeds it](decisions.md#a-value-assertion-names-its-input-only-where-one-column-feeds-it) | 291 |
-|  | [A catalogue login is resolved by the route, never read by the module that sends it](decisions.md#a-catalogue-login-is-resolved-by-the-route-never-read-by-the-module-that-sends-it) | 524 |
+|  | [A catalogue login is resolved by the route, never read by the module that sends it](decisions.md#a-catalogue-login-is-resolved-by-the-route-never-read-by-the-module-that-sends-it) | 527 |
 |  | [A test count is not a roster count, and the census refuses one by grammar](decisions.md#a-test-count-is-not-a-roster-count-and-the-census-refuses-one-by-grammar) | 1,526 |
 |  | [The suite runner ships the repository it belongs to, not the caller's directory](decisions.md#the-suite-runner-ships-the-repository-it-belongs-to-not-the-callers-directory) | 210 |
 |  | [The census's declaration window is bracketed where the number may be read](decisions.md#the-censuss-declaration-window-is-bracketed-where-the-number-may-be-read) | 150 |
 |  | [An unverified account may do nothing, and the admin override is what makes that safe](decisions.md#an-unverified-account-may-do-nothing-and-the-admin-override-is-what-makes-that-safe) | 212 |
 |  | [A catalogue credential is per source row, and the envelope already says so](decisions.md#a-catalogue-credential-is-per-source-row-and-the-envelope-already-says-so) | 126 |
+|  | [A catalogue login is stored only for a source whose credential is a login](decisions.md#a-catalogue-login-is-stored-only-for-a-source-whose-credential-is-a-login) | 156 |
 |  | [The importer gets a reader per service, rather than a pre-pass in front of one path](decisions.md#the-importer-gets-a-reader-per-service-rather-than-a-pre-pass-in-front-of-one-path) | 179 |
 |  | [The key is resolved once for a loop, and the arm that costs is stated with the one that saves](decisions.md#the-key-is-resolved-once-for-a-loop-and-the-arm-that-costs-is-stated-with-the-one-that-saves) | 421 |
 |  | [The lever on a hosted deployment is one variable, and unwritable is not the condition](decisions.md#the-lever-on-a-hosted-deployment-is-one-variable-and-unwritable-is-not-the-condition) | 202 |
 |  | [A `KeyState` carries the recovery phrase, so it is not rendered either](decisions.md#a-keystate-carries-the-recovery-phrase-so-it-is-not-rendered-either) | 74 |
 |  | [The asymmetry, not a rule, is what makes an admin confirmed reset a recovery flow](decisions.md#the-asymmetry-not-a-rule-is-what-makes-an-admin-confirmed-reset-a-recovery-flow) | 137 |
-|  | [A code, never a mailed link, and the reason is the `Host` header](decisions.md#a-code-never-a-mailed-link-and-the-reason-is-the-host-header) | 119 |
+|  | [A code, never a mailed link, and the reason is the `Host` header](decisions.md#a-code-never-a-mailed-link-and-the-reason-is-the-host-header) | 186 |
 |  | [Confirmation is stamped when an account is made, not evaluated against the current policy](decisions.md#confirmation-is-stamped-when-an-account-is-made-not-evaluated-against-the-current-policy) | 117 |
 |  | [`users` carries the settled fact and a table carries the workflow](decisions.md#users-carries-the-settled-fact-and-a-table-carries-the-workflow) | 65 |
 |  | [No check constraint pairs the confirmation provenance with the admin who asserted it](decisions.md#no-check-constraint-pairs-the-confirmation-provenance-with-the-admin-who-asserted-it) | 46 |
@@ -549,7 +552,7 @@ repeat the argument.
 |  | [An archive says what it knows by carrying the key, not by carrying a value](decisions.md#an-archive-says-what-it-knows-by-carrying-the-key-not-by-carrying-a-value) | 67 |
 |  | [A token's `iat` carries sub second precision, and both roundings were wrong](decisions.md#a-tokens-iat-carries-sub-second-precision-and-both-roundings-were-wrong) | 216 |
 |  | [The export door has a guest list, not only a doorman](decisions.md#the-export-door-has-a-guest-list-not-only-a-doorman) | 159 |
-|  | [One instance issues a loan, and today that is two checkable claims](decisions.md#one-instance-issues-a-loan-and-today-that-is-two-checkable-claims) | 170 |
+|  | [One deployment issues a loan, and today that is two checkable claims](decisions.md#one-deployment-issues-a-loan-and-today-that-is-two-checkable-claims) | 170 |
 |  | [The borrower rule is one predicate, and the constraint is stricter than it by one shape](decisions.md#the-borrower-rule-is-one-predicate-and-the-constraint-is-stricter-than-it-by-one-shape) | 195 |
 |  | [A corpus somebody chose cannot exhibit a disagreement nobody thought of](decisions.md#a-corpus-somebody-chose-cannot-exhibit-a-disagreement-nobody-thought-of) | 187 |
 |  | [`trim()` strips a space, and a corpus of spaces cannot say so](decisions.md#trim-strips-a-space-and-a-corpus-of-spaces-cannot-say-so) | 201 |
@@ -577,13 +580,21 @@ repeat the argument.
 |  | [An excluded row is counted in the open, where a blocked row is not](decisions.md#an-excluded-row-is-counted-in-the-open-where-a-blocked-row-is-not) | 68 |
 |  | [A source carries a remit, so a catalogue is asked about books it might hold](decisions.md#a-source-carries-a-remit-so-a-catalogue-is-asked-about-books-it-might-hold) | 185 |
 |  | [Provenance is published, because a catalogue that hides its sources is not a catalogue](decisions.md#provenance-is-published-because-a-catalogue-that-hides-its-sources-is-not-a-catalogue) | 127 |
-|  | [A harvested Book is owned by the harvest, not by the admin who ran it](decisions.md#a-harvested-book-is-owned-by-the-harvest-not-by-the-admin-who-ran-it) | 180 |
+|  | [Harvesting an OAI-PMH repository (owner, 2026-11-20)](decisions.md#harvesting-an-oai-pmh-repository-owner-2026-11-20) | 2,264 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [A harvested Book has no owner, points at its harvest run, and is never private](decisions.md#a-harvested-book-has-no-owner-points-at-its-harvest-run-and-is-never-private) | 175 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [The repository may be a household address, over http or https](decisions.md#the-repository-may-be-a-household-address-over-http-or-https) | 153 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [A harvest reads MARCXML where offered, and Dublin Core where not](decisions.md#a-harvest-reads-marcxml-where-offered-and-dublin-core-where-not) | 443 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [A harvest's headings wait as suggestions](decisions.md#a-harvests-headings-wait-as-suggestions) | 320 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [How a harvested record is matched](decisions.md#how-a-harvested-record-is-matched) | 177 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [A run is cut short rather than failed](decisions.md#a-run-is-cut-short-rather-than-failed) | 229 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [A truncated harvest carries on as a new run](decisions.md#a-truncated-harvest-carries-on-as-a-new-run) | 480 |
+| Harvesting an OAI-PMH repository (owner, 2026-11-20) | [The books list filters by origin and by harvest run](decisions.md#the-books-list-filters-by-origin-and-by-harvest-run) | 203 |
 |  | [The competitor register's reference counts get a stated command and no guard](decisions.md#the-competitor-registers-reference-counts-get-a-stated-command-and-no-guard) | 248 |
 |  | [A household's own OPDS server is its own table, not a row in `catalogue_targets`](decisions.md#a-households-own-opds-server-is-its-own-table-not-a-row-in-catalogue_targets) | 170 |
 |  | [An OPDS server is refused link local after resolution, and admitted everywhere else private](decisions.md#an-opds-server-is-refused-link-local-after-resolution-and-admitted-everywhere-else-private) | 276 |
 |  | [An entitlement is not a holding](decisions.md#an-entitlement-is-not-a-holding) | 142 |
 |  | [A born digital title depends on two of the title search sources](decisions.md#a-born-digital-title-depends-on-two-of-the-title-search-sources) | 321 |
-|  | [An envelope is bound to the origin it may be sent to, and a restore drops household logins as the belt](decisions.md#an-envelope-is-bound-to-the-origin-it-may-be-sent-to-and-a-restore-drops-household-logins-as-the-belt) | 1,209 |
+|  | [An envelope is bound to the origin it may be sent to, and a restore drops household logins as the belt](decisions.md#an-envelope-is-bound-to-the-origin-it-may-be-sent-to-and-a-restore-drops-household-logins-as-the-belt) | 1,234 |
 |  | [Reading a Calibre library through SQLite in the browser, not on the server](decisions.md#reading-a-calibre-library-through-sqlite-in-the-browser-not-on-the-server) | 222 |
 |  | [The content security policy grants `'wasm-unsafe-eval'` and nothing else](decisions.md#the-content-security-policy-grants-wasm-unsafe-eval-and-nothing-else) | 379 |
 |  | [The Calibre index wins and the OPF fills its gaps, with two exceptions](decisions.md#the-calibre-index-wins-and-the-opf-fills-its-gaps-with-two-exceptions) | 97 |
@@ -640,7 +651,7 @@ repeat the argument.
 |  | [A guard's clearance is a prefix test standing in for a semantic one](decisions.md#a-guards-clearance-is-a-prefix-test-standing-in-for-a-semantic-one) | 440 |
 |  | [The `File` half of the no-custody predicate is inverted, and that is deliberate](decisions.md#the-file-half-of-the-no-custody-predicate-is-inverted-and-that-is-deliberate) | 173 |
 |  | [`codeOnly` is gone, and what the parser gave up](decisions.md#codeonly-is-gone-and-what-the-parser-gave-up) | 105 |
-|  | [The dark hover band was never measured on the pair it named](decisions.md#the-dark-hover-band-was-never-measured-on-the-pair-it-named) | 82 |
+|  | [The dark hover band was never measured on the pair it named](decisions.md#the-dark-hover-band-was-never-measured-on-the-pair-it-named) | 84 |
 |  | [The reader seam is what a reader is, and a parsing rule is not](decisions.md#the-reader-seam-is-what-a-reader-is-and-a-parsing-rule-is-not) | 158 |
 |  | [The untrusted row vocabulary is a module, and its rule is written down](decisions.md#the-untrusted-row-vocabulary-is-a-module-and-its-rule-is-written-down) | 151 |
 |  | [A global stubbed to `undefined` does not test a `typeof` guard](decisions.md#a-global-stubbed-to-undefined-does-not-test-a-typeof-guard) | 150 |
@@ -649,11 +660,15 @@ repeat the argument.
 |  | [Two store reader fields nothing read, and why the one word they shared could not be given a sentence](decisions.md#two-store-reader-fields-nothing-read-and-why-the-one-word-they-shared-could-not-be-given-a-sentence) | 427 |
 |  | [A store's own identifier is read and not kept, and the ASIN is where that first bit](decisions.md#a-stores-own-identifier-is-read-and-not-kept-and-the-asin-is-where-that-first-bit) | 262 |
 |  | [A store's identifier is a table of its own, not a second guess at `isbn`](decisions.md#a-stores-identifier-is-a-table-of-its-own-not-a-second-guess-at-isbn) | 978 |
+|  | [A DOI is stored only where Crossref names one book for the ISBN (2026-12-01)](decisions.md#a-doi-is-stored-only-where-crossref-names-one-book-for-the-isbn-2026-12-01) | 767 |
+| A DOI is stored only where Crossref names one book for the ISBN (2026-12-01) | [A member is offered a free online copy and accepts it (2026-12-03)](decisions.md#a-member-is-offered-a-free-online-copy-and-accepts-it-2026-12-03) | 141 |
+| A DOI is stored only where Crossref names one book for the ISBN (2026-12-01) | [An admin runs open access offers over the library (2026-12-04)](decisions.md#an-admin-runs-open-access-offers-over-the-library-2026-12-04) | 332 |
+| A DOI is stored only where Crossref names one book for the ISBN (2026-12-01) | [A book page links out to the library's resolver (2026-12-04)](decisions.md#a-book-page-links-out-to-the-librarys-resolver-2026-12-04) | 170 |
 |  | [A store that cannot say who owns a book says so, and the default meant it never could](decisions.md#a-store-that-cannot-say-who-owns-a-book-says-so-and-the-default-meant-it-never-could) | 500 |
 |  | [Prevalence is a rate, and a lifetime count is a measure of age](decisions.md#prevalence-is-a-rate-and-a-lifetime-count-is-a-measure-of-age) | 170 |
 |  | [A Calibre type string is a name and a marketplace, and the value is what decides](decisions.md#a-calibre-type-string-is-a-name-and-a-marketplace-and-the-value-is-what-decides) | 765 |
 |  | [An identifier is shown as text, and the link that was not built](decisions.md#an-identifier-is-shown-as-text-and-the-link-that-was-not-built) | 379 |
-|  | [A new rule in the house rules calls the helpers already there rather than re-spelling them](decisions.md#a-new-rule-in-the-house-rules-calls-the-helpers-already-there-rather-than-re-spelling-them) | 513 |
+|  | [A new rule in the house rules calls the helpers already there rather than re-spelling them](decisions.md#a-new-rule-in-the-house-rules-calls-the-helpers-already-there-rather-than-re-spelling-them) | 527 |
 |  | [Commit before asking for a sign off, and never ask while the tree is dirty](decisions.md#commit-before-asking-for-a-sign-off-and-never-ask-while-the-tree-is-dirty) | 158 |
 |  | [A file's identifier label is mapped now, and the value is what keeps a row](decisions.md#a-files-identifier-label-is-mapped-now-and-the-value-is-what-keeps-a-row) | 999 |
 | A file's identifier label is mapped now, and the value is what keeps a row | [`MOBI-ASIN` is admitted, and calibre's refusal of it is still right](decisions.md#mobi-asin-is-admitted-and-calibres-refusal-of-it-is-still-right) | 509 |
@@ -686,9 +701,9 @@ repeat the argument.
 |  | [SQLite is the engine, and a dialect keyword in `models.py` is a description](decisions.md#sqlite-is-the-engine-and-a-dialect-keyword-in-modelspy-is-a-description) | 285 |
 |  | [A deadline is a bare float, and the type behind it stayed deferred](decisions.md#a-deadline-is-a-bare-float-and-the-type-behind-it-stayed-deferred) | 340 |
 |  | [`errors.API_PREFIXES` and `covers.LOCAL_COVER_PREFIX` are two concepts sharing a spelling](decisions.md#errorsapi_prefixes-and-coverslocal_cover_prefix-are-two-concepts-sharing-a-spelling) | 215 |
-|  | [The key, the plan and the logins reach a catalogue as one value](decisions.md#the-key-the-plan-and-the-logins-reach-a-catalogue-as-one-value) | 1,102 |
+|  | [The key, the plan and the logins reach a catalogue as one value](decisions.md#the-key-the-plan-and-the-logins-reach-a-catalogue-as-one-value) | 1,086 |
 |  | [A locally refused catalogue request spends no rate limit budget](decisions.md#a-locally-refused-catalogue-request-spends-no-rate-limit-budget) | 138 |
-|  | [Two predicates decide whether a credentialled catalogue is asked, and they ask different questions](decisions.md#two-predicates-decide-whether-a-credentialled-catalogue-is-asked-and-they-ask-different-questions) | 215 |
+|  | [A credentialled catalogue is admitted and resolved over one subject, and a disagreement is logged](decisions.md#a-credentialled-catalogue-is-admitted-and-resolved-over-one-subject-and-a-disagreement-is-logged) | 178 |
 |  | [One matcher serves both catalogue door rules, with a receiver exemption](decisions.md#one-matcher-serves-both-catalogue-door-rules-with-a-receiver-exemption) | 272 |
 |  | [`sources.parse` returns the whole roster, so naming one source narrows nothing](decisions.md#sourcesparse-returns-the-whole-roster-so-naming-one-source-narrows-nothing) | 164 |
 |  | [The bound before a write that a review asked for was already there](decisions.md#the-bound-before-a-write-that-a-review-asked-for-was-already-there) | 95 |
@@ -699,7 +714,7 @@ repeat the argument.
 |  | [A NUL arm is subsumed by a column type, not by an engine](decisions.md#a-nul-arm-is-subsumed-by-a-column-type-not-by-an-engine) | 129 |
 |  | [A refusal on Postgres is classified by SQLSTATE, and a bound is the narrowest engine's](decisions.md#a-refusal-on-postgres-is-classified-by-sqlstate-and-a-bound-is-the-narrowest-engines) | 291 |
 |  | [Creation is not preservation](decisions.md#creation-is-not-preservation) | 347 |
-|  | [The Postgres driver is a runtime dependency, and the image is the reason](decisions.md#the-postgres-driver-is-a-runtime-dependency-and-the-image-is-the-reason) | 791 |
+|  | [The Postgres driver is a runtime dependency, and the image is the reason](decisions.md#the-postgres-driver-is-a-runtime-dependency-and-the-image-is-the-reason) | 794 |
 |  | [The channel's loans are the public shelf's, not a second spelling of it](decisions.md#the-channels-loans-are-the-public-shelfs-not-a-second-spelling-of-it) | 106 |
 |  | [The loan door has three constructors, not two](decisions.md#the-loan-door-has-three-constructors-not-two) | 138 |
 |  | [What stayed outside that door, and why](decisions.md#what-stayed-outside-that-door-and-why) | 137 |
@@ -871,10 +886,11 @@ repeat the argument.
 |  | [A coverage gap is answered where the instrument is configured or the code is tested, never by a figure](decisions.md#a-coverage-gap-is-answered-where-the-instrument-is-configured-or-the-code-is-tested-never-by-a-figure) | 331 |
 |  | [A webhook address is refused where the URL parser would raise, at save and at send](decisions.md#a-webhook-address-is-refused-where-the-url-parser-would-raise-at-save-and-at-send) | 198 |
 |  | [An error whose message can quote a value is logged by its type, place and frames](decisions.md#an-error-whose-message-can-quote-a-value-is-logged-by-its-type-place-and-frames) | 260 |
+|  | [Structured logs through the standard library, not structlog (ticket 919, 2026-12-04)](decisions.md#structured-logs-through-the-standard-library-not-structlog-ticket-919-2026-12-04) | 427 |
 |  | [A route's crash is answered inside the app, so the server logs it once](decisions.md#a-routes-crash-is-answered-inside-the-app-so-the-server-logs-it-once) | 256 |
 |  | [A security waiver in the application stays at its line, and is held by value](decisions.md#a-security-waiver-in-the-application-stays-at-its-line-and-is-held-by-value) | 449 |
 |  | [A suppression comment is read the way ruff reads it, and may not name a policing rule](decisions.md#a-suppression-comment-is-read-the-way-ruff-reads-it-and-may-not-name-a-policing-rule) | 321 |
-|  | [A parsed XML document is bounded by depth while it parses, and fed to its parser in chunks](decisions.md#a-parsed-xml-document-is-bounded-by-depth-while-it-parses-and-fed-to-its-parser-in-chunks) | 341 |
+|  | [A parsed XML document is bounded by depth while it parses, and fed to its parser in chunks](decisions.md#a-parsed-xml-document-is-bounded-by-depth-while-it-parses-and-fed-to-its-parser-in-chunks) | 422 |
 |  | [The coverage register's refusal is printed in a loop until every byte is out](decisions.md#the-coverage-registers-refusal-is-printed-in-a-loop-until-every-byte-is-out) | 104 |
 |  | [The coverage registers carry a row per test file and no figure](decisions.md#the-coverage-registers-carry-a-row-per-test-file-and-no-figure) | 695 |
 |  | [`Shelf.matching` is left whole although ruff's C901 counts it over ten](decisions.md#shelfmatching-is-left-whole-although-ruffs-c901-counts-it-over-ten) | 79 |
@@ -908,7 +924,7 @@ repeat the argument.
 |  | [No ratchet on import node handling](decisions.md#no-ratchet-on-import-node-handling) | 82 |
 |  | [The scanner has no flipped decode for a mirrored camera](decisions.md#the-scanner-has-no-flipped-decode-for-a-mirrored-camera) | 157 |
 |  | [A file's location lands on an existing book only when the formats agree](decisions.md#a-files-location-lands-on-an-existing-book-only-when-the-formats-agree) | 240 |
-|  | [A file is recognised by its location or by KOReader's fingerprint, asked before the add](decisions.md#a-file-is-recognised-by-its-location-or-by-koreaders-fingerprint-asked-before-the-add) | 809 |
+|  | [A file is recognised by its location or by KOReader's fingerprint, asked before the add](decisions.md#a-file-is-recognised-by-its-location-or-by-koreaders-fingerprint-asked-before-the-add) | 813 |
 |  | [A highlight is its own table, private by default, and identified at its source](decisions.md#a-highlight-is-its-own-table-private-by-default-and-identified-at-its-source) | 656 |
 |  | [KOReader progress sync is served here, under `/kosync`](decisions.md#koreader-progress-sync-is-served-here-under-kosync) | 725 |
 |  | [A digital copy is requested and granted, not lent](decisions.md#a-digital-copy-is-requested-and-granted-not-lent) | 459 |
@@ -924,24 +940,24 @@ repeat the argument.
 |  | [A Calibre library's files are recorded from the index, through both doors](decisions.md#a-calibre-librarys-files-are-recorded-from-the-index-through-both-doors) | 298 |
 |  | [A re-picked folder: sightings at the pick, misses on a press](decisions.md#a-re-picked-folder-sightings-at-the-pick-misses-on-a-press) | 420 |
 |  | [A catalogue's 856 links are their own table, and the only thing the export writes to 856](decisions.md#a-catalogues-856-links-are-their-own-table-and-the-only-thing-the-export-writes-to-856) | 403 |
-|  | [A Calibre record's uuid is a match key, and stays inside the app](decisions.md#a-calibre-records-uuid-is-a-match-key-and-stays-inside-the-app) | 353 |
+|  | [A Calibre record's uuid is a match key, and stays inside the app](decisions.md#a-calibre-records-uuid-is-a-match-key-and-stays-inside-the-app) | 371 |
 |  | [A changelog line rides on the commit that makes the change](decisions.md#a-changelog-line-rides-on-the-commit-that-makes-the-change) | 248 |
 |  | [What one look at a file may write lives in one module](decisions.md#what-one-look-at-a-file-may-write-lives-in-one-module) | 222 |
 |  | [A look at a file fills what is missing and never replaces a different fingerprint](decisions.md#a-look-at-a-file-fills-what-is-missing-and-never-replaces-a-different-fingerprint) | 199 |
 |  | [A location belongs to one Book among those a member can see](decisions.md#a-location-belongs-to-one-book-among-those-a-member-can-see) | 258 |
 |  | [The ceiling's 409 carries a code too](decisions.md#the-ceilings-409-carries-a-code-too) | 291 |
 |  | [A merge holds the keeper's ceilings](decisions.md#a-merge-holds-the-keepers-ceilings) | 1,584 |
-|  | [Which existing Book a record is has one module](decisions.md#which-existing-book-a-record-is-has-one-module) | 236 |
-|  | [A tie inside one copy group takes the lowest id; any other tie is no answer](decisions.md#a-tie-inside-one-copy-group-takes-the-lowest-id-any-other-tie-is-no-answer) | 188 |
-|  | [A tie at the add door refuses without naming a Book](decisions.md#a-tie-at-the-add-door-refuses-without-naming-a-book) | 180 |
+|  | [Which existing Book a record is has one module](decisions.md#which-existing-book-a-record-is-has-one-module) | 241 |
+|  | [A tie inside one instance takes the lowest id; any other tie is no answer](decisions.md#a-tie-inside-one-instance-takes-the-lowest-id-any-other-tie-is-no-answer) | 185 |
+|  | [A tie at the add door refuses without naming a Book](decisions.md#a-tie-at-the-add-door-refuses-without-naming-a-book) | 176 |
 |  | [An import row whose ISBN only the trash view holds is listed "in the trash"](decisions.md#an-import-row-whose-isbn-only-the-trash-view-holds-is-listed-in-the-trash) | 219 |
-|  | [The add door refuses another member's trashed holder, and purges only the caller's own](decisions.md#the-add-door-refuses-another-members-trashed-holder-and-purges-only-the-callers-own) | 587 |
-|  | [Deleting for good reaches only the trashed Books the caller added](decisions.md#deleting-for-good-reaches-only-the-trashed-books-the-caller-added) | 743 |
+|  | [The add door refuses another member's trashed holder, and purges only the caller's own](decisions.md#the-add-door-refuses-another-members-trashed-holder-and-purges-only-the-callers-own) | 570 |
+|  | [Deleting for good reaches only the trashed Books the caller added](decisions.md#deleting-for-good-reaches-only-the-trashed-books-the-caller-added) | 760 |
 |  | [A merge folds away only the Books the caller added, unless the caller is an admin](decisions.md#a-merge-folds-away-only-the-books-the-caller-added-unless-the-caller-is-an-admin) | 652 |
-|  | [Hidden outranks the trash, and the disclosure that costs is accepted](decisions.md#hidden-outranks-the-trash-and-the-disclosure-that-costs-is-accepted) | 290 |
-|  | [ISBNs compare by `isbn.parse`](decisions.md#isbns-compare-by-isbnparse) | 89 |
+|  | [A Book the member cannot see answers as no Book, and a trashed one is not theirs to purge](decisions.md#a-book-the-member-cannot-see-answers-as-no-book-and-a-trashed-one-is-not-theirs-to-purge) | 204 |
+|  | [ISBNs compare by `isbn.parse`](decisions.md#isbns-compare-by-isbnparse) | 88 |
 |  | [The add door finds an ISBN stored with hyphens or a lower case x](decisions.md#the-add-door-finds-an-isbn-stored-with-hyphens-or-a-lower-case-x) | 239 |
-|  | [An ASIN refuses an add with 409, through the shelf](decisions.md#an-asin-refuses-an-add-with-409-through-the-shelf) | 503 |
+|  | [An ASIN refuses an add with 409, through the shelf](decisions.md#an-asin-refuses-an-add-with-409-through-the-shelf) | 497 |
 |  | [An unreachable catalogue on a barcode is its own queue state](decisions.md#an-unreachable-catalogue-on-a-barcode-is-its-own-queue-state) | 222 |
 |  | [The scan queue's rules live in a pure module, whose interface is an event](decisions.md#the-scan-queues-rules-live-in-a-pure-module-whose-interface-is-an-event) | 320 |
 |  | [A queue row's state fields are declared absent on every arm that cannot carry them](decisions.md#a-queue-rows-state-fields-are-declared-absent-on-every-arm-that-cannot-carry-them) | 577 |
@@ -949,7 +965,7 @@ repeat the argument.
 |  | [Landing a picked file on a Book has one home, `lib/fileLanding.ts`](decisions.md#landing-a-picked-file-on-a-book-has-one-home-libfilelandingts) | 261 |
 |  | [A file another Book holds stays there, and the book's other files are still sent](decisions.md#a-file-another-book-holds-stays-there-and-the-books-other-files-are-still-sent) | 184 |
 |  | [A location held only by a Book the file may not land on is not sent](decisions.md#a-location-held-only-by-a-book-the-file-may-not-land-on-is-not-sent) | 106 |
-|  | [A tie has its own outcome and its own sentence, true of both cases it covers](decisions.md#a-tie-has-its-own-outcome-and-its-own-sentence-true-of-both-cases-it-covers) | 149 |
+|  | [A tie has its own outcome and its own sentence](decisions.md#a-tie-has-its-own-outcome-and-its-own-sentence) | 135 |
 |  | [Each caller maps a landing in an exhaustive switch](decisions.md#each-caller-maps-a-landing-in-an-exhaustive-switch) | 105 |
 |  | [An audiobook records no file location](decisions.md#an-audiobook-records-no-file-location) | 111 |
 |  | [A test asserting SQLite's behaviour says so, and an unmarked one fails](decisions.md#a-test-asserting-sqlites-behaviour-says-so-and-an-unmarked-one-fails) | 431 |
@@ -978,6 +994,7 @@ repeat the argument.
 |  | [No guard that every long explicit test timeout carries a reason](decisions.md#no-guard-that-every-long-explicit-test-timeout-carries-a-reason) | 73 |
 |  | [The CI backend suite runs four workers on four CPUs; addopts stays at two](decisions.md#the-ci-backend-suite-runs-four-workers-on-four-cpus-addopts-stays-at-two) | 297 |
 |  | [The tree guard selection asks the corpus instead of a shell copy of it](decisions.md#the-tree-guard-selection-asks-the-corpus-instead-of-a-shell-copy-of-it) | 373 |
+|  | [A tree guard run's base is named, never detected, and never narrower than the merge base with `main`](decisions.md#a-tree-guard-runs-base-is-named-never-detected-and-never-narrower-than-the-merge-base-with-main) | 181 |
 |  | [The handoff checks report what a branch's tests lost, after the suite in the same pod](decisions.md#the-handoff-checks-report-what-a-branchs-tests-lost-after-the-suite-in-the-same-pod) | 1,407 |
 | The handoff checks report what a branch's tests lost, after the suite in the same pod | [The checks are a stage of the tree guard mode, not a sibling mode](decisions.md#the-checks-are-a-stage-of-the-tree-guard-mode-not-a-sibling-mode) | 150 |
 | The handoff checks report what a branch's tests lost, after the suite in the same pod | [Reports, never a failure](decisions.md#reports-never-a-failure) | 41 |
@@ -994,13 +1011,15 @@ repeat the argument.
 | The mutation sweep narrows each mutant's run to the tests whose coverage contexts reach it | [A red recording baseline runs a plain baseline before the sweep is refused](decisions.md#a-red-recording-baseline-runs-a-plain-baseline-before-the-sweep-is-refused) | 42 |
 | The mutation sweep narrows each mutant's run to the tests whose coverage contexts reach it | [Every distinct set of tests the arms run is run on the shipped tree first](decisions.md#every-distinct-set-of-tests-the-arms-run-is-run-on-the-shipped-tree-first) | 137 |
 |  | [The add form carries every per copy field from the last book, per account, and privacy carries visibly](decisions.md#the-add-form-carries-every-per-copy-field-from-the-last-book-per-account-and-privacy-carries-visibly) | 641 |
-|  | [The duplicate warning before a save is a recognition ladder that reads only the Shelf](decisions.md#the-duplicate-warning-before-a-save-is-a-recognition-ladder-that-reads-only-the-shelf) | 592 |
+|  | [The duplicate warning before a save is a recognition ladder that reads only the Shelf](decisions.md#the-duplicate-warning-before-a-save-is-a-recognition-ladder-that-reads-only-the-shelf) | 563 |
 |  | [What the collection cost counts, and for whom](decisions.md#what-the-collection-cost-counts-and-for-whom) | 519 |
 |  | [The Uruguayan catalogue ships its published login, and carries a remit the Argentine one could not](decisions.md#the-uruguayan-catalogue-ships-its-published-login-and-carries-a-remit-the-argentine-one-could-not) | 175 |
 |  | [The HTML export is not asked for by the download's Accept header](decisions.md#the-html-export-is-not-asked-for-by-the-downloads-accept-header) | 89 |
-|  | [The HTML export carries six columns, not the CSV's](decisions.md#the-html-export-carries-six-columns-not-the-csvs) | 114 |
+|  | [The HTML export carries six columns, not the CSV's](decisions.md#the-html-export-carries-six-columns-not-the-csvs) | 495 |
+| The HTML export carries six columns, not the CSV's | [The HTML export carries no covers](decisions.md#the-html-export-carries-no-covers) | 220 |
+| The HTML export carries six columns, not the CSV's | [The HTML export has no size cap of its own](decisions.md#the-html-export-has-no-size-cap-of-its-own) | 143 |
 |  | [Five exports a minute is held to the formats the menu offers](decisions.md#five-exports-a-minute-is-held-to-the-formats-the-menu-offers) | 76 |
-|  | [CRAP under 10 on every pipeline, as a ratchet, with a scorer of our own in Go](decisions.md#crap-under-10-on-every-pipeline-as-a-ratchet-with-a-scorer-of-our-own-in-go) | 3,689 |
+|  | [CRAP under 10 on every pipeline, as a ratchet, with a scorer of our own in Go](decisions.md#crap-under-10-on-every-pipeline-as-a-ratchet-with-a-scorer-of-our-own-in-go) | 3,783 |
 |  | [SonarQube is read by hand before a release tag, and never gated on](decisions.md#sonarqube-is-read-by-hand-before-a-release-tag-and-never-gated-on) | 1,083 |
 | SonarQube is read by hand before a release tag, and never gated on | [SonarQube's style rules are not this repository's rules](decisions.md#sonarqubes-style-rules-are-not-this-repositorys-rules) | 116 |
 | SonarQube is read by hand before a release tag, and never gated on | [A regex SonarQube calls super linear is accepted where its input is bounded](decisions.md#a-regex-sonarqube-calls-super-linear-is-accepted-where-its-input-is-bounded) | 63 |
@@ -1008,15 +1027,21 @@ repeat the argument.
 | SonarQube is read by hand before a release tag, and never gated on | [The error page takes the app's accent as literal values](decisions.md#the-error-page-takes-the-apps-accent-as-literal-values) | 145 |
 | SonarQube is read by hand before a release tag, and never gated on | [A bidirectional control character is refused in every file the suite reads](decisions.md#a-bidirectional-control-character-is-refused-in-every-file-the-suite-reads) | 132 |
 |  | [The local gate runs the backend job's two ruff steps](decisions.md#the-local-gate-runs-the-backend-jobs-two-ruff-steps) | 129 |
-|  | [The gate runs its legs side by side](decisions.md#the-gate-runs-its-legs-side-by-side) | 441 |
+|  | [The gate runs its legs side by side](decisions.md#the-gate-runs-its-legs-side-by-side) | 449 |
 |  | [One backend run per handoff](decisions.md#one-backend-run-per-handoff) | 78 |
 |  | [The backend suite keeps `--dist loadfile`, because the profile found nothing to rebalance](decisions.md#the-backend-suite-keeps---dist-loadfile-because-the-profile-found-nothing-to-rebalance) | 156 |
 |  | [A test that restates a constant, a derivation or a type is deleted, and an agreement between two artefacts is kept](decisions.md#a-test-that-restates-a-constant-a-derivation-or-a-type-is-deleted-and-an-agreement-between-two-artefacts-is-kept) | 344 |
 |  | [A fixed wait in a backend test is either a virtual clock or a declared ceiling](decisions.md#a-fixed-wait-in-a-backend-test-is-either-a-virtual-clock-or-a-declared-ceiling) | 236 |
 |  | [The suite runner's guard cases are serialised, because the node locks are machine wide](decisions.md#the-suite-runners-guard-cases-are-serialised-because-the-node-locks-are-machine-wide) | 73 |
+|  | [A running suite pod gives way to a CI job (2026-11-30)](decisions.md#a-running-suite-pod-gives-way-to-a-ci-job-2026-11-30) | 764 |
+|  | [A red `main` pages on its second failed pipeline (2026-12-04)](decisions.md#a-red-main-pages-on-its-second-failed-pipeline-2026-12-04) | 167 |
+|  | [The whole suite jobs share one pinned node, sized for four workers (2026-12-04)](decisions.md#the-whole-suite-jobs-share-one-pinned-node-sized-for-four-workers-2026-12-04) | 203 |
+|  | [The local gate collects the third party notices, as the pipeline does](decisions.md#the-local-gate-collects-the-third-party-notices-as-the-pipeline-does) | 88 |
 |  | [A total table over a generated union is the compiler's to check, and its runtime arm is deleted](decisions.md#a-total-table-over-a-generated-union-is-the-compilers-to-check-and-its-runtime-arm-is-deleted) | 273 |
-|  | [A wait in a frontend test advances a fake clock, and a wall clock ceiling is not a wait](decisions.md#a-wait-in-a-frontend-test-advances-a-fake-clock-and-a-wall-clock-ceiling-is-not-a-wait) | 163 |
+|  | [A wait in a frontend test advances a fake clock, and a wall clock ceiling is not a wait](decisions.md#a-wait-in-a-frontend-test-advances-a-fake-clock-and-a-wall-clock-ceiling-is-not-a-wait) | 181 |
+|  | [A test pins what a caller can observe, so the frontend suite dropped what no caller sees (2026-12-04)](decisions.md#a-test-pins-what-a-caller-can-observe-so-the-frontend-suite-dropped-what-no-caller-sees-2026-12-04) | 296 |
 |  | [Renovate records the uv and bun sums, with no version on the command](decisions.md#renovate-records-the-uv-and-bun-sums-with-no-version-on-the-command) | 252 |
+|  | [A schema page is judged after two quiet turns (2026-11-30)](decisions.md#a-schema-page-is-judged-after-two-quiet-turns-2026-11-30) | 58 |
 |  | [test:backend installs with `uv sync --locked`, the other uv jobs with `--frozen`](decisions.md#testbackend-installs-with-uv-sync---locked-the-other-uv-jobs-with---frozen) | 149 |
 |  | [The frontend's tree guards are derived from its imports and globs](decisions.md#the-frontends-tree-guards-are-derived-from-its-imports-and-globs) | 259 |
 |  | [Changed property tests run deep at handoff](decisions.md#changed-property-tests-run-deep-at-handoff) | 134 |
@@ -1027,7 +1052,7 @@ repeat the argument.
 |  | [MARC `040` names only an agency that can be cited](decisions.md#marc-040-names-only-an-agency-that-can-be-cited) | 336 |
 |  | [A test module's caches live as long as its tests, not as long as the worker](decisions.md#a-test-modules-caches-live-as-long-as-its-tests-not-as-long-as-the-worker) | 416 |
 |  | [The Library of Congress name authority file is the second file a name search asks (2026-11-16)](decisions.md#the-library-of-congress-name-authority-file-is-the-second-file-a-name-search-asks-2026-11-16) | 873 |
-|  | [ORCID is the last file a name search asks, and never compared with ISNI (2026-11-16)](decisions.md#orcid-is-the-last-file-a-name-search-asks-and-never-compared-with-isni-2026-11-16) | 1,234 |
+|  | [ORCID is the last file a name search asks, and never compared with ISNI (2026-11-16)](decisions.md#orcid-is-the-last-file-a-name-search-asks-and-never-compared-with-isni-2026-11-16) | 1,258 |
 |  | [Poland's National Library and LIBRIS join the roster, placed by the marginal rule (2026-11-16)](decisions.md#polands-national-library-and-libris-join-the-roster-placed-by-the-marginal-rule-2026-11-16) | 1,346 |
 |  | [The Royal Danish Library, BIBSYS and Melinda join the roster, and where the remit placement put them (2026-11-16)](decisions.md#the-royal-danish-library-bibsys-and-melinda-join-the-roster-and-where-the-remit-placement-put-them-2026-11-16) | 1,436 |
 |  | [Refused: the National Library of Norway's view (47BIBSYS_NB)](decisions.md#refused-the-national-library-of-norways-view-47bibsys_nb) | 83 |
@@ -1052,4 +1077,269 @@ repeat the argument.
 | Italy, Portugal and Hungary join the roster over Z39.50 (2026-11-17) | [The UNIMARC e book coded as text is recorded, not fixed](decisions.md#the-unimarc-e-book-coded-as-text-is-recorded-not-fixed) | 47 |
 | Italy, Portugal and Hungary join the roster over Z39.50 (2026-11-17) | [The UNIMARC reader is under the catalogue property, through PORBASE](decisions.md#the-unimarc-reader-is-under-the-catalogue-property-through-porbase) | 94 |
 |  | [The leading tier reads concentration on what a source adds, not on everything it answers (2026-11-17)](decisions.md#the-leading-tier-reads-concentration-on-what-a-source-adds-not-on-everything-it-answers-2026-11-17) | 427 |
+|  | [The Slovak National Library joins the roster over Z39.50 (2026-11-17)](decisions.md#the-slovak-national-library-joins-the-roster-over-z3950-2026-11-17) | 1,696 |
+| The Slovak National Library joins the roster over Z39.50 (2026-11-17) | [Where the placement rules put it](decisions.md#where-the-placement-rules-put-it) | 561 |
+| The Slovak National Library joins the roster over Z39.50 (2026-11-17) | [Its door closes after about eight connections a minute](decisions.md#its-door-closes-after-about-eight-connections-a-minute) | 203 |
+| The Slovak National Library joins the roster over Z39.50 (2026-11-17) | [No ISBN-10 retry: the index matches the ten digit form](decisions.md#no-isbn-10-retry-the-index-matches-the-ten-digit-form) | 118 |
+| The Slovak National Library joins the roster over Z39.50 (2026-11-17) | [Leader/07 `b` records arrive among the hits](decisions.md#leader07-b-records-arrive-among-the-hits) | 36 |
+| The Slovak National Library joins the roster over Z39.50 (2026-11-17) | [Three survey candidates refused, each on its own frame (2026-11-17)](decisions.md#three-survey-candidates-refused-each-on-its-own-frame-2026-11-17) | 565 |
+|  | [A list of ISBNs joins the rapid queue and its paced run, and adds no route (2026-11-18)](decisions.md#a-list-of-isbns-joins-the-rapid-queue-and-its-paced-run-and-adds-no-route-2026-11-18) | 809 |
+|  | [ORCID is asked by name only in library mode; a stored iD resolves in either (2026-11-18)](decisions.md#orcid-is-asked-by-name-only-in-library-mode-a-stored-id-resolves-in-either-2026-11-18) | 287 |
+|  | [A Portuguese author number is checked against the BNP's authority file and looked up there, and the other five are not (2026-11-18)](decisions.md#a-portuguese-author-number-is-checked-against-the-bnps-authority-file-and-looked-up-there-and-the-other-five-are-not-2026-11-18) | 1,489 |
+|  | [picomatch ReDoS advisory accepted, not overridden (2026-11-19)](decisions.md#picomatch-redos-advisory-accepted-not-overridden-2026-11-19) | 204 |
+|  | [The printed ISBN is read in the browser, lazy loaded (2026-11-19)](decisions.md#the-printed-isbn-is-read-in-the-browser-lazy-loaded-2026-11-19) | 976 |
+|  | [Pages load on demand (2026-11-28)](decisions.md#pages-load-on-demand-2026-11-28) | 278 |
+|  | [Further images of a book (2026-11-19)](decisions.md#further-images-of-a-book-2026-11-19) | 1,151 |
+| Further images of a book (2026-11-19) | [Slot count: the shelf cover plus seven](decisions.md#slot-count-the-shelf-cover-plus-seven) | 60 |
+| Further images of a book (2026-11-19) | [The shelf image: `books.cover_url`, unchanged, chosen by a swap](decisions.md#the-shelf-image-bookscover_url-unchanged-chosen-by-a-swap) | 374 |
+| Further images of a book (2026-11-19) | [The storage bound per book: eight times the upload cap](decisions.md#the-storage-bound-per-book-eight-times-the-upload-cap) | 97 |
+| Further images of a book (2026-11-19) | [A replaced cover gets a new URL: `?v=` on `cover_url`](decisions.md#a-replaced-cover-gets-a-new-url-v-on-cover_url) | 185 |
+| Further images of a book (2026-11-19) | [Catalogue cover and uploaded images](decisions.md#catalogue-cover-and-uploaded-images) | 106 |
+| Further images of a book (2026-11-19) | [Files are named by the row, not the book](decisions.md#files-are-named-by-the-row-not-the-book) | 70 |
+| Further images of a book (2026-11-19) | [What each path does with the images](decisions.md#what-each-path-does-with-the-images) | 181 |
+|  | [The image ships one generated notices file, served at /licences/third-party.txt (2026-11-19)](decisions.md#the-image-ships-one-generated-notices-file-served-at-licencesthird-partytxt-2026-11-19) | 727 |
+|  | [`dc.subject` is charged by the public shelf's tags per book (2026-11-19)](decisions.md#dcsubject-is-charged-by-the-public-shelfs-tags-per-book-2026-11-19) | 389 |
+|  | [A catalogue's own bound is applied at the door seam, inside the fan out's wait (2026-11-19)](decisions.md#a-catalogues-own-bound-is-applied-at-the-door-seam-inside-the-fan-outs-wait-2026-11-19) | 595 |
+|  | [A Postgres URL naming any driver but pg8000 is refused at startup, never rewritten (2026-11-19)](decisions.md#a-postgres-url-naming-any-driver-but-pg8000-is-refused-at-startup-never-rewritten-2026-11-19) | 163 |
+|  | [The schema is behind sign in, its two viewers are gone, and `google_books_ready` stays public (2026-11-19)](decisions.md#the-schema-is-behind-sign-in-its-two-viewers-are-gone-and-google_books_ready-stays-public-2026-11-19) | 289 |
+|  | [The SRU server has a switch of its own (2026-11-19)](decisions.md#the-sru-server-has-a-switch-of-its-own-2026-11-19) | 365 |
+|  | [A public record says on the shelf or on loan, at its own path, for the title (2026-11-19)](decisions.md#a-public-record-says-on-the-shelf-or-on-loan-at-its-own-path-for-the-title-2026-11-19) | 486 |
+|  | [The OAI-PMH provider (2026-11-20)](decisions.md#the-oai-pmh-provider-2026-11-20) | 1,442 |
+| The OAI-PMH provider (2026-11-20) | [The OAI-PMH provider keeps persistent tombstones of an id and a datestamp, with no backfill](decisions.md#the-oai-pmh-provider-keeps-persistent-tombstones-of-an-id-and-a-datestamp-with-no-backfill) | 127 |
+| The OAI-PMH provider (2026-11-20) | [No tombstone before the provider first served a request](decisions.md#no-tombstone-before-the-provider-first-served-a-request) | 130 |
+| The OAI-PMH provider (2026-11-20) | [Datestamps are served to the day, and the day a Book was added is an accepted disclosure](decisions.md#datestamps-are-served-to-the-day-and-the-day-a-book-was-added-is-an-accepted-disclosure) | 118 |
+| The OAI-PMH provider (2026-11-20) | [The datestamp is kept by session events registered from models.py, not by each write path](decisions.md#the-datestamp-is-kept-by-session-events-registered-from-modelspy-not-by-each-write-path) | 223 |
+| The OAI-PMH provider (2026-11-20) | [A restore re-stamps every record and raises the Book id counter](decisions.md#a-restore-re-stamps-every-record-and-raises-the-book-id-counter) | 192 |
+| The OAI-PMH provider (2026-11-20) | [OAI-PMH is GET only](decisions.md#oai-pmh-is-get-only) | 26 |
+| The OAI-PMH provider (2026-11-20) | [Identify serves a repository contact address an admin stores](decisions.md#identify-serves-a-repository-contact-address-an-admin-stores) | 103 |
+| The OAI-PMH provider (2026-11-20) | [Identifiers are oai:<request host>:<book id>](decisions.md#identifiers-are-oairequest-hostbook-id) | 80 |
+| The OAI-PMH provider (2026-11-20) | [The resumption token carries only what a fresh request could ask, and no bound finer than a day](decisions.md#the-resumption-token-carries-only-what-a-fresh-request-could-ask-and-no-bound-finer-than-a-day) | 238 |
+| The OAI-PMH provider (2026-11-20) | [Known limit: datestamp against responseDate](decisions.md#known-limit-datestamp-against-responsedate) | 64 |
+|  | [One search or lookup narrowed to some catalogues (2026-11-20)](decisions.md#one-search-or-lookup-narrowed-to-some-catalogues-2026-11-20) | 407 |
+| One search or lookup narrowed to some catalogues (2026-11-20) | [A narrowing is refused rather than intersected, with a 409](decisions.md#a-narrowing-is-refused-rather-than-intersected-with-a-409) | 136 |
+| One search or lookup narrowed to some catalogues (2026-11-20) | [The ticks are a draft spent by the one request they narrow](decisions.md#the-ticks-are-a-draft-spent-by-the-one-request-they-narrow) | 115 |
+| One search or lookup narrowed to some catalogues (2026-11-20) | [A refused narrowing asks for the roster again](decisions.md#a-refused-narrowing-asks-for-the-roster-again) | 84 |
+|  | [Classification schemes are rows a library can add to (2026-11-20)](decisions.md#classification-schemes-are-rows-a-library-can-add-to-2026-11-20) | 732 |
+| Classification schemes are rows a library can add to (2026-11-20) | [The four built in schemes are locked](decisions.md#the-four-built-in-schemes-are-locked) | 62 |
+| Classification schemes are rows a library can add to (2026-11-20) | [A scheme's filing rule is fixed when it is defined](decisions.md#a-schemes-filing-rule-is-fixed-when-it-is-defined) | 41 |
+| Classification schemes are rows a library can add to (2026-11-20) | [The sort key is derived at flush, under the row's rule](decisions.md#the-sort-key-is-derived-at-flush-under-the-rows-rule) | 51 |
+| Classification schemes are rows a library can add to (2026-11-20) | [The delete refusal counts only books the caller may see, and says so](decisions.md#the-delete-refusal-counts-only-books-the-caller-may-see-and-says-so) | 100 |
+| Classification schemes are rows a library can add to (2026-11-20) | [What the enum gave, each answered in code](decisions.md#what-the-enum-gave-each-answered-in-code) | 182 |
+| Classification schemes are rows a library can add to (2026-11-20) | [A filter naming a scheme with no row matches no book](decisions.md#a-filter-naming-a-scheme-with-no-row-matches-no-book) | 87 |
+| Classification schemes are rows a library can add to (2026-11-20) | [A chip shows a library's own scheme by its code](decisions.md#a-chip-shows-a-librarys-own-scheme-by-its-code) | 41 |
+| Classification schemes are rows a library can add to (2026-11-20) | [The API field is `scheme`, not `code`](decisions.md#the-api-field-is-scheme-not-code) | 20 |
+| Classification schemes are rows a library can add to (2026-11-20) | [Defining a scheme is admin only](decisions.md#defining-a-scheme-is-admin-only) | 26 |
+|  | [A local copy of the GND and LCSH subject vocabularies (2026-11-20)](decisions.md#a-local-copy-of-the-gnd-and-lcsh-subject-vocabularies-2026-11-20) | 765 |
+| A local copy of the GND and LCSH subject vocabularies (2026-11-20) | [An LCSH entry's id is its id.loc.gov URI](decisions.md#an-lcsh-entrys-id-is-its-idlocgov-uri) | 128 |
+| A local copy of the GND and LCSH subject vocabularies (2026-11-20) | [A subject field's second indicator is read as a thesaurus only on a Library of Congress record](decisions.md#a-subject-fields-second-indicator-is-read-as-a-thesaurus-only-on-a-library-of-congress-record) | 300 |
+| A local copy of the GND and LCSH subject vocabularies (2026-11-20) | [The GND converter reads JSON-LD, not MARC21 XML](decisions.md#the-gnd-converter-reads-json-ld-not-marc21-xml) | 32 |
+| A local copy of the GND and LCSH subject vocabularies (2026-11-20) | [A data file is streamed and checked twice over one handle](decisions.md#a-data-file-is-streamed-and-checked-twice-over-one-handle) | 56 |
+| A local copy of the GND and LCSH subject vocabularies (2026-11-20) | [Points the ADR leaves open, decided in code](decisions.md#points-the-adr-leaves-open-decided-in-code) | 81 |
+|  | [The subject vocabulary download (2026-11-20)](decisions.md#the-subject-vocabulary-download-2026-11-20) | 369 |
+| The subject vocabulary download (2026-11-20) | [It is offered in library settings, and by a notice to an admin](decisions.md#it-is-offered-in-library-settings-and-by-a-notice-to-an-admin) | 88 |
+| The subject vocabulary download (2026-11-20) | [A restore holds off a download, and nothing else](decisions.md#a-restore-holds-off-a-download-and-nothing-else) | 102 |
+| The subject vocabulary download (2026-11-20) | [The download's first URL is not checked for https](decisions.md#the-downloads-first-url-is-not-checked-for-https) | 55 |
+| The subject vocabulary download (2026-11-20) | [Converting and loading share the interpreter with requests](decisions.md#converting-and-loading-share-the-interpreter-with-requests) | 81 |
+|  | [Option AC: a subject field with no `$2`, outside a Library of Congress record (2026-11-20)](decisions.md#option-ac-a-subject-field-with-no-2-outside-a-library-of-congress-record-2026-11-20) | 252 |
+|  | [Patron records (2026-11-20)](decisions.md#patron-records-2026-11-20) | 1,079 |
+| Patron records (2026-11-20) | [A card number is stored upper cased](decisions.md#a-card-number-is-stored-upper-cased) | 77 |
+| Patron records (2026-11-20) | [The search carries its term in a POST body](decisions.md#the-search-carries-its-term-in-a-post-body) | 59 |
+| Patron records (2026-11-20) | [An erasure zeroes the row on SQLite](decisions.md#an-erasure-zeroes-the-row-on-sqlite) | 78 |
+| Patron records (2026-11-20) | [Accepted as built](decisions.md#accepted-as-built) | 61 |
+| Patron records (2026-11-20) | [A member finds a patron through a door of its own (2026-11-30)](decisions.md#a-member-finds-a-patron-through-a-door-of-its-own-2026-11-30) | 117 |
+| Patron records (2026-11-20) | [A patron's names are searched through a stored fold that drops accents (2026-11-30)](decisions.md#a-patrons-names-are-searched-through-a-stored-fold-that-drops-accents-2026-11-30) | 108 |
+| Patron records (2026-11-20) | [A patron's record at the desk, and its export (2026-12-01)](decisions.md#a-patrons-record-at-the-desk-and-its-export-2026-12-01) | 278 |
+| Patron records (2026-11-20) | [Every member in a library registers a patron and takes a fee (2026-12-03)](decisions.md#every-member-in-a-library-registers-a-patron-and-takes-a-fee-2026-12-03) | 219 |
+|  | [Lending to a patron (2026-11-20)](decisions.md#lending-to-a-patron-2026-11-20) | 519 |
+| Lending to a patron (2026-11-20) | [An admin names a patron on a loan, and so does any member in a library](decisions.md#an-admin-names-a-patron-on-a-loan-and-so-does-any-member-in-a-library) | 122 |
+| Lending to a patron (2026-11-20) | [An admin reads who has the book; everyone else reads that a patron has it](decisions.md#an-admin-reads-who-has-the-book-everyone-else-reads-that-a-patron-has-it) | 149 |
+| Lending to a patron (2026-11-20) | [An expired registration still lends](decisions.md#an-expired-registration-still-lends) | 106 |
+| Lending to a patron (2026-11-20) | [Registering at the loan is two requests, not one](decisions.md#registering-at-the-loan-is-two-requests-not-one) | 57 |
+| Lending to a patron (2026-11-20) | [The patron form and search are one copy, in the middle tier](decisions.md#the-patron-form-and-search-are-one-copy-in-the-middle-tier) | 23 |
+|  | [The curated catalogue registry and the source test (2026-11-22)](decisions.md#the-curated-catalogue-registry-and-the-source-test-2026-11-22) | 529 |
+| The curated catalogue registry and the source test (2026-11-22) | [The catalogue registry is vendored, and a pick is a name](decisions.md#the-catalogue-registry-is-vendored-and-a-pick-is-a-name) | 338 |
+| The curated catalogue registry and the source test (2026-11-22) | [The test action is the scan's door](decisions.md#the-test-action-is-the-scans-door) | 143 |
+|  | [A heading's vocabulary filters what the field offers and refuses nothing on save (2026-11-22)](decisions.md#a-headings-vocabulary-filters-what-the-field-offers-and-refuses-nothing-on-save-2026-11-22) | 193 |
+|  | [A patron's own overdue notice names a private book the patron holds, and keeps its own reminder stamp (2026-11-22)](decisions.md#a-patrons-own-overdue-notice-names-a-private-book-the-patron-holds-and-keeps-its-own-reminder-stamp-2026-11-22) | 992 |
+| A patron's own overdue notice names a private book the patron holds, and keeps its own reminder stamp (2026-11-22) | [A patron is told a pickup is ready (2026-12-03)](decisions.md#a-patron-is-told-a-pickup-is-ready-2026-12-03) | 198 |
+| A patron's own overdue notice names a private book the patron holds, and keeps its own reminder stamp (2026-11-22) | [A patron is reminded before a pickup lapses and before a loan falls due (2026-12-03)](decisions.md#a-patron-is-reminded-before-a-pickup-lapses-and-before-a-loan-falls-due-2026-12-03) | 198 |
+| A patron's own overdue notice names a private book the patron holds, and keeps its own reminder stamp (2026-11-22) | [Each patron notice has a health row and a tally (2026-12-03)](decisions.md#each-patron-notice-has-a-health-row-and-a-tally-2026-12-03) | 229 |
+|  | [Which file supplied an author identifier, and which checked it (2026-11-22)](decisions.md#which-file-supplied-an-author-identifier-and-which-checked-it-2026-11-22) | 360 |
+|  | [The accession number (2026-11-22)](decisions.md#the-accession-number-2026-11-22) | 681 |
+| The accession number (2026-11-22) | [Endpaper mints it, from the row](decisions.md#endpaper-mints-it-from-the-row) | 115 |
+| The accession number (2026-11-22) | [A label prints Code 128 or Code 39, as its stock says](decisions.md#a-label-prints-code-128-or-code-39-as-its-stock-says) | 40 |
+| The accession number (2026-11-22) | [Member only](decisions.md#member-only) | 60 |
+| The accession number (2026-11-22) | [Numbered when it comes to be owned](decisions.md#numbered-when-it-comes-to-be-owned) | 111 |
+| The accession number (2026-11-22) | [A merge that takes an owned copy's number makes the kept row owned](decisions.md#a-merge-that-takes-an-owned-copys-number-makes-the-kept-row-owned) | 135 |
+| The accession number (2026-11-22) | [A number is unique for life, across a restore](decisions.md#a-number-is-unique-for-life-across-a-restore) | 136 |
+|  | [A copy's existing number (2026-11-28)](decisions.md#a-copys-existing-number-2026-11-28) | 427 |
+| A copy's existing number (2026-11-28) | [A second code, refused in the shape of a label, a card or an ISBN](decisions.md#a-second-code-refused-in-the-shape-of-a-label-a-card-or-an-isbn) | 171 |
+| A copy's existing number (2026-11-28) | [A merge keeps a dropped copy's number as the survivor's existing number](decisions.md#a-merge-keeps-a-dropped-copys-number-as-the-survivors-existing-number) | 143 |
+| A copy's existing number (2026-11-28) | [The existing number's 409 tells that some copy carries it](decisions.md#the-existing-numbers-409-tells-that-some-copy-carries-it) | 51 |
+|  | [The live shelf is indexed in instance order (2026-11-28)](decisions.md#the-live-shelf-is-indexed-in-instance-order-2026-11-28) | 237 |
+|  | [Spine and item labels (2026-11-26)](decisions.md#spine-and-item-labels-2026-11-26) | 1,752 |
+| Spine and item labels (2026-11-26) | [A label sheet prints one scheme, and refuses rather than prints wrong](decisions.md#a-label-sheet-prints-one-scheme-and-refuses-rather-than-prints-wrong) | 217 |
+| Spine and item labels (2026-11-26) | [The author mark is a computed sort name](decisions.md#the-author-mark-is-a-computed-sort-name) | 112 |
+| Spine and item labels (2026-11-26) | [No QR on a label](decisions.md#no-qr-on-a-label) | 58 |
+| Spine and item labels (2026-11-26) | [Label stocks are read from gLabels](decisions.md#label-stocks-are-read-from-glabels) | 108 |
+| Spine and item labels (2026-11-26) | [A withdrawn copy is refused as withdrawn, not as not owned](decisions.md#a-withdrawn-copy-is-refused-as-withdrawn-not-as-not-owned) | 52 |
+| Spine and item labels (2026-11-26) | [Two doors over one plan (2026-11-27)](decisions.md#two-doors-over-one-plan-2026-11-27) | 370 |
+| Spine and item labels (2026-11-26) | [A library's own sheets and printers are settings rows (2026-11-27)](decisions.md#a-librarys-own-sheets-and-printers-are-settings-rows-2026-11-27) | 238 |
+| Spine and item labels (2026-11-26) | [A label is marked printed on the member's word, one stamp per kind (2026-11-27)](decisions.md#a-label-is-marked-printed-on-the-members-word-one-stamp-per-kind-2026-11-27) | 138 |
+| Spine and item labels (2026-11-26) | [The spine stamp clears when the class number a copy reads changes; the item stamp never clears](decisions.md#the-spine-stamp-clears-when-the-class-number-a-copy-reads-changes-the-item-stamp-never-clears) | 224 |
+| Spine and item labels (2026-11-26) | [A merge carries the item stamp with the accession number, not on its own](decisions.md#a-merge-carries-the-item-stamp-with-the-accession-number-not-on-its-own) | 69 |
+|  | [A reserved collection (2026-11-27)](decisions.md#a-reserved-collection-2026-11-27) | 161 |
+| A reserved collection (2026-11-27) | [A reserved collection lends as never lent](decisions.md#a-reserved-collection-lends-as-never-lent) | 103 |
+| A reserved collection (2026-11-27) | [`collections.access` is closed](decisions.md#collectionsaccess-is-closed) | 18 |
+|  | [A restricted collection (2026-11-28)](decisions.md#a-restricted-collection-2026-11-28) | 570 |
+| A restricted collection (2026-11-28) | [A restricted collection is a privacy boundary](decisions.md#a-restricted-collection-is-a-privacy-boundary) | 184 |
+| A restricted collection (2026-11-28) | [A restricted copy is never lent, by anybody](decisions.md#a-restricted-copy-is-never-lent-by-anybody) | 165 |
+| A restricted collection (2026-11-28) | [Deleting a restricted collection is allowed](decisions.md#deleting-a-restricted-collection-is-allowed) | 69 |
+| A restricted collection (2026-11-28) | [Left open](decisions.md#left-open) | 105 |
+|  | [An approval shelf (2026-11-29)](decisions.md#an-approval-shelf-2026-11-29) | 676 |
+| An approval shelf (2026-11-29) | [An approval shelf hides nothing and gates the loan](decisions.md#an-approval-shelf-hides-nothing-and-gates-the-loan) | 66 |
+| An approval shelf (2026-11-29) | [A member's lend of an approval copy is a request](decisions.md#a-members-lend-of-an-approval-copy-is-a-request) | 363 |
+| An approval shelf (2026-11-29) | [Filing into a marked collection is an admin's at every door (2026-12-03)](decisions.md#filing-into-a-marked-collection-is-an-admins-at-every-door-2026-12-03) | 188 |
+|  | [Lending a file (2026-11-30)](decisions.md#lending-a-file-2026-11-30) | 1,163 |
+| Lending a file (2026-11-30) | [A lendable file and its rights basis](decisions.md#a-lendable-file-and-its-rights-basis) | 175 |
+| Lending a file (2026-11-30) | [A loan of a file](decisions.md#a-loan-of-a-file) | 202 |
+| Lending a file (2026-11-30) | [Delivering a lent file with its marks (phase 3)](decisions.md#delivering-a-lent-file-with-its-marks-phase-3) | 168 |
+| Lending a file (2026-11-30) | [Lending a PDF (phase 3, PDF)](decisions.md#lending-a-pdf-phase-3-pdf) | 230 |
+| Lending a file (2026-11-30) | [Readium LCP settings and the link to a file (ticket 842 L1 and L2, 2026-12-01)](decisions.md#readium-lcp-settings-and-the-link-to-a-file-ticket-842-l1-and-l2-2026-12-01) | 177 |
+| Lending a file (2026-11-30) | [The reader apps' feed (ticket 842 phase 4, 2026-12-01)](decisions.md#the-reader-apps-feed-ticket-842-phase-4-2026-12-01) | 121 |
+|  | [The library card number (2026-11-27)](decisions.md#the-library-card-number-2026-11-27) | 871 |
+| The library card number (2026-11-27) | [A library card number is issued, eleven digits](decisions.md#a-library-card-number-is-issued-eleven-digits) | 86 |
+| The library card number (2026-11-27) | [A replaced card's number is withdrawn for good](decisions.md#a-replaced-cards-number-is-withdrawn-for-good) | 106 |
+| The library card number (2026-11-27) | [A typed card number that reads as a copy's number or an ISBN is refused](decisions.md#a-typed-card-number-that-reads-as-a-copys-number-or-an-isbn-is-refused) | 67 |
+| The library card number (2026-11-27) | [The desk holds a card for two minutes after the last scan](decisions.md#the-desk-holds-a-card-for-two-minutes-after-the-last-scan) | 147 |
+| The library card number (2026-11-27) | [A library card is a label over the same geometry](decisions.md#a-library-card-is-a-label-over-the-same-geometry) | 186 |
+| The library card number (2026-11-27) | [The card doors sit with the patron record, the label doors' rules behind them](decisions.md#the-card-doors-sit-with-the-patron-record-the-label-doors-rules-behind-them) | 96 |
+| The library card number (2026-11-27) | [Cards print in library mode only (phase 5)](decisions.md#cards-print-in-library-mode-only-phase-5) | 86 |
+|  | [The first run asks household or library (2026-11-28)](decisions.md#the-first-run-asks-household-or-library-2026-11-28) | 385 |
+| The first run asks household or library (2026-11-28) | [A library with nothing published greets a signed out browser with doors (phase 2)](decisions.md#a-library-with-nothing-published-greets-a-signed-out-browser-with-doors-phase-2) | 103 |
+| The first run asks household or library (2026-11-28) | [A published catalogue greets a signed out browser (phase 3)](decisions.md#a-published-catalogue-greets-a-signed-out-browser-phase-3) | 96 |
+|  | [The library's name and opening hours (2026-11-27)](decisions.md#the-librarys-name-and-opening-hours-2026-11-27) | 727 |
+| The library's name and opening hours (2026-11-27) | [Public while library mode is on](decisions.md#public-while-library-mode-is-on) | 28 |
+| The library's name and opening hours (2026-11-27) | [No span runs over midnight](decisions.md#no-span-runs-over-midnight) | 13 |
+| The library's name and opening hours (2026-11-27) | [Exceptions are kept 400 days, at most 120](decisions.md#exceptions-are-kept-400-days-at-most-120) | 72 |
+| The library's name and opening hours (2026-11-27) | [The welcome screen's images (phase 2)](decisions.md#the-welcome-screens-images-phase-2) | 178 |
+| The library's name and opening hours (2026-11-27) | [The welcome screen's admin page (phase 3)](decisions.md#the-welcome-screens-admin-page-phase-3) | 63 |
+| The library's name and opening hours (2026-11-27) | [The welcome screen on a Lectern (phase 4)](decisions.md#the-welcome-screen-on-a-lectern-phase-4) | 121 |
+| The library's name and opening hours (2026-11-27) | [Legal pages are text a library writes, or a link to where it publishes them (2026-12-01)](decisions.md#legal-pages-are-text-a-library-writes-or-a-link-to-where-it-publishes-them-2026-12-01) | 168 |
+|  | [Overdue fees (2026-11-28)](decisions.md#overdue-fees-2026-11-28) | 2,138 |
+| Overdue fees (2026-11-28) | [A currency change is refused while an amount is stored in the current one](decisions.md#a-currency-change-is-refused-while-an-amount-is-stored-in-the-current-one) | 82 |
+| Overdue fees (2026-11-28) | [A fee rule is append only, in the ORM too](decisions.md#a-fee-rule-is-append-only-in-the-orm-too) | 29 |
+| Overdue fees (2026-11-28) | [A deleted collection's id is never reissued](decisions.md#a-deleted-collections-id-is-never-reissued) | 34 |
+| Overdue fees (2026-11-28) | [A fee rule's collection is asked of `Shelving`, as the admin](decisions.md#a-fee-rules-collection-is-asked-of-shelving-as-the-admin) | 63 |
+| Overdue fees (2026-11-28) | [Fee terms and categories](decisions.md#fee-terms-and-categories) | 83 |
+| Overdue fees (2026-11-28) | [tzdata is a runtime dependency](decisions.md#tzdata-is-a-runtime-dependency) | 42 |
+| Overdue fees (2026-11-28) | [The fees screen reads an amount in the locale's own separator (phase 2)](decisions.md#the-fees-screen-reads-an-amount-in-the-locales-own-separator-phase-2) | 111 |
+| Overdue fees (2026-11-28) | [A late return charges its fee (phase 3)](decisions.md#a-late-return-charges-its-fee-phase-3) | 281 |
+| Overdue fees (2026-11-28) | [Settling a fee: pay, waive, charge by hand and void (phase 4)](decisions.md#settling-a-fee-pay-waive-charge-by-hand-and-void-phase-4) | 299 |
+| Overdue fees (2026-11-28) | [Fees at the desk (phase 5)](decisions.md#fees-at-the-desk-phase-5) | 207 |
+| Overdue fees (2026-11-28) | [The yearly card fee (phase 6)](decisions.md#the-yearly-card-fee-phase-6) | 286 |
+| Overdue fees (2026-11-28) | [A patron's own fees (phase 7, the backend, 2026-12-04)](decisions.md#a-patrons-own-fees-phase-7-the-backend-2026-12-04) | 349 |
+| Overdue fees (2026-11-28) | [A patron's own fees on My card (phase 7, the screens, 2026-12-04)](decisions.md#a-patrons-own-fees-on-my-card-phase-7-the-screens-2026-12-04) | 122 |
+|  | [The catalogue in the building (2026-11-27)](decisions.md#the-catalogue-in-the-building-2026-11-27) | 453 |
+| The catalogue in the building (2026-11-27) | [Gated by library mode, not the publish switch, and public rows for every caller](decisions.md#gated-by-library-mode-not-the-publish-switch-and-public-rows-for-every-caller) | 208 |
+| The catalogue in the building (2026-11-27) | [One rule for "is it in": every public copy the library owns, in any format](decisions.md#one-rule-for-is-it-in-every-public-copy-the-library-owns-in-any-format) | 166 |
+| The catalogue in the building (2026-11-27) | [The visit queries stay outside the invalidation catalogue group](decisions.md#the-visit-queries-stay-outside-the-invalidation-catalogue-group) | 22 |
+|  | [The Lectern (2026-11-28)](decisions.md#the-lectern-2026-11-28) | 223 |
+|  | [Patron accounts and invites at the desk (2026-11-27)](decisions.md#patron-accounts-and-invites-at-the-desk-2026-11-27) | 2,011 |
+| Patron accounts and invites at the desk (2026-11-27) | [Whether patron accounts are offered is a public feature flag](decisions.md#whether-patron-accounts-are-offered-is-a-public-feature-flag) | 53 |
+| Patron accounts and invites at the desk (2026-11-27) | [Patron usernames are a namespace apart from members'](decisions.md#patron-usernames-are-a-namespace-apart-from-members) | 32 |
+| Patron accounts and invites at the desk (2026-11-27) | [A patron's invite code is stored as a keyed digest](decisions.md#a-patrons-invite-code-is-stored-as-a-keyed-digest) | 85 |
+| Patron accounts and invites at the desk (2026-11-27) | [The join limiter counts refused codes alone, 300 an hour per address](decisions.md#the-join-limiter-counts-refused-codes-alone-300-an-hour-per-address) | 52 |
+| Patron accounts and invites at the desk (2026-11-27) | [The library web address is typed by an admin](decisions.md#the-library-web-address-is-typed-by-an-admin) | 53 |
+| Patron accounts and invites at the desk (2026-11-27) | [A mailed invite is not shown to the desk](decisions.md#a-mailed-invite-is-not-shown-to-the-desk) | 14 |
+| Patron accounts and invites at the desk (2026-11-27) | [A printed slip carries the slip alone](decisions.md#a-printed-slip-carries-the-slip-alone) | 26 |
+| Patron accounts and invites at the desk (2026-11-27) | [The join page takes the code off the address once read](decisions.md#the-join-page-takes-the-code-off-the-address-once-read) | 18 |
+| Patron accounts and invites at the desk (2026-11-27) | [Patron sign in (2026-11-30)](decisions.md#patron-sign-in-2026-11-30) | 172 |
+| Patron accounts and invites at the desk (2026-11-27) | [A patron's own page at /patron (2026-11-30)](decisions.md#a-patrons-own-page-at-patron-2026-11-30) | 236 |
+| Patron accounts and invites at the desk (2026-11-27) | [A patron's forgotten password (2026-11-30)](decisions.md#a-patrons-forgotten-password-2026-11-30) | 274 |
+| Patron accounts and invites at the desk (2026-11-27) | [The patron validation door (2026-12-01)](decisions.md#the-patron-validation-door-2026-12-01) | 388 |
+| Patron accounts and invites at the desk (2026-11-27) | [SIP2 card validation (2026-12-01)](decisions.md#sip2-card-validation-2026-12-01) | 186 |
+| Patron accounts and invites at the desk (2026-11-27) | [The SIP2 listener over TLS (2026-12-04)](decisions.md#the-sip2-listener-over-tls-2026-12-04) | 271 |
+|  | [The circulation desk: loan rule, renewals and retention (2026-11-23)](decisions.md#the-circulation-desk-loan-rule-renewals-and-retention-2026-11-23) | 4,416 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [Loan terms per patron category (2026-11-30)](decisions.md#loan-terms-per-patron-category-2026-11-30) | 154 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [Loan terms per collection (2026-12-01)](decisions.md#loan-terms-per-collection-2026-12-01) | 219 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A reading room shelf (2026-12-02)](decisions.md#a-reading-room-shelf-2026-12-02) | 572 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The library's time zone lives on the library profile (2026-12-02)](decisions.md#the-librarys-time-zone-lives-on-the-library-profile-2026-12-02) | 126 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [Members borrow under a named category (2026-11-30)](decisions.md#members-borrow-under-a-named-category-2026-11-30) | 207 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [An admin lends past a loan limit (2026-11-30)](decisions.md#an-admin-lends-past-a-loan-limit-2026-11-30) | 108 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The request limit (2026-12-04)](decisions.md#the-request-limit-2026-12-04) | 203 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A due date skips the days the library is closed (2026-11-30)](decisions.md#a-due-date-skips-the-days-the-library-is-closed-2026-11-30) | 268 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A copy put aside for one borrower (2026-11-30)](decisions.md#a-copy-put-aside-for-one-borrower-2026-11-30) | 257 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A signed in patron asks for a title (2026-12-01)](decisions.md#a-signed-in-patron-asks-for-a-title-2026-12-01) | 272 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The holds queue (2026-12-01)](decisions.md#the-holds-queue-2026-12-01) | 118 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A copy coming back meets the holds queue (2026-12-02)](decisions.md#a-copy-coming-back-meets-the-holds-queue-2026-12-02) | 201 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The holds desk screens (2026-12-02)](decisions.md#the-holds-desk-screens-2026-12-02) | 128 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The fetch inbox (2026-12-02)](decisions.md#the-fetch-inbox-2026-12-02) | 372 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The fetch inbox meets the holds queue (2026-12-02)](decisions.md#the-fetch-inbox-meets-the-holds-queue-2026-12-02) | 224 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron waits for a title from the patron door (2026-12-03)](decisions.md#a-patron-waits-for-a-title-from-the-patron-door-2026-12-03) | 234 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron pauses a hold and sets when it stops being wanted (2026-12-04)](decisions.md#a-patron-pauses-a-hold-and-sets-when-it-stops-being-wanted-2026-12-04) | 290 |
+|  | [Loan statistics outlive the loans they count (2026-11-23)](decisions.md#loan-statistics-outlive-the-loans-they-count-2026-11-23) | 2,236 |
+| Loan statistics outlive the loans they count (2026-11-23) | [The library's statistics (2026-12-01)](decisions.md#the-librarys-statistics-2026-12-01) | 124 |
+| Loan statistics outlive the loans they count (2026-11-23) | [Library events are counted as they happen (2026-12-01)](decisions.md#library-events-are-counted-as-they-happen-2026-12-01) | 576 |
+| Loan statistics outlive the loans they count (2026-11-23) | [Month end snapshots (2026-12-02)](decisions.md#month-end-snapshots-2026-12-02) | 145 |
+| Loan statistics outlive the loans they count (2026-11-23) | [The statistics tabs (2026-12-02)](decisions.md#the-statistics-tabs-2026-12-02) | 176 |
+| Loan statistics outlive the loans they count (2026-11-23) | [The collection, use and circulation tabs (2026-12-02)](decisions.md#the-collection-use-and-circulation-tabs-2026-12-02) | 259 |
+| Loan statistics outlive the loans they count (2026-11-23) | [The patron and requests tabs (2026-12-02)](decisions.md#the-patron-and-requests-tabs-2026-12-02) | 346 |
+| Loan statistics outlive the loans they count (2026-11-23) | [The money tab and the cash up (2026-12-03)](decisions.md#the-money-tab-and-the-cash-up-2026-12-03) | 301 |
+|  | [A joined scanning station (2026-11-23)](decisions.md#a-joined-scanning-station-2026-11-23) | 1,438 |
+| A joined scanning station (2026-11-23) | [A joined station runs the desk, and lends as its member could (2026-11-26)](decisions.md#a-joined-station-runs-the-desk-and-lends-as-its-member-could-2026-11-26) | 202 |
+| A joined scanning station (2026-11-23) | [A joined station reads its member's private Books as absent (2026-11-27)](decisions.md#a-joined-station-reads-its-members-private-books-as-absent-2026-11-27) | 445 |
+| A joined scanning station (2026-11-23) | [A device asks an admin to join it (2026-11-30)](decisions.md#a-device-asks-an-admin-to-join-it-2026-11-30) | 142 |
+| A joined scanning station (2026-11-23) | [The devices register (2026-12-01)](decisions.md#the-devices-register-2026-12-01) | 156 |
+|  | [Each scanning mode is a route (2026-11-26)](decisions.md#each-scanning-mode-is-a-route-2026-11-26) | 136 |
+|  | [Withdrawn is an ownership, damaged a condition (2026-11-26)](decisions.md#withdrawn-is-an-ownership-damaged-a-condition-2026-11-26) | 1,469 |
+| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost loan and a lost copy (2026-12-01)](decisions.md#a-lost-loan-and-a-lost-copy-2026-12-01) | 116 |
+| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A loan claimed returned (2026-12-02)](decisions.md#a-loan-claimed-returned-2026-12-02) | 239 |
+| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost copy is charged (2026-12-03)](decisions.md#a-lost-copy-is-charged-2026-12-03) | 237 |
+| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A found copy's payment is refunded (2026-12-03)](decisions.md#a-found-copys-payment-is-refunded-2026-12-03) | 249 |
+| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A copy on loan is refused the trash and a merge away (2026-11-30)](decisions.md#a-copy-on-loan-is-refused-the-trash-and-a-merge-away-2026-11-30) | 137 |
+|  | [A stocktake walks one shelf location (2026-11-27)](decisions.md#a-stocktake-walks-one-shelf-location-2026-11-27) | 981 |
+| A stocktake walks one shelf location (2026-11-27) | [A station stocktakes without the member's private copies, for now (2026-11-27)](decisions.md#a-station-stocktakes-without-the-members-private-copies-for-now-2026-11-27) | 213 |
+| A stocktake walks one shelf location (2026-11-27) | [The stocktake screen is its own scanning mode (2026-11-27)](decisions.md#the-stocktake-screen-is-its-own-scanning-mode-2026-11-27) | 323 |
+|  | [A stocktake finds a copy carrying no code by search (2026-11-29)](decisions.md#a-stocktake-finds-a-copy-carrying-no-code-by-search-2026-11-29) | 181 |
+|  | [A stocktake walks a collection (2026-12-03)](decisions.md#a-stocktake-walks-a-collection-2026-12-03) | 244 |
+|  | [Every older owned copy is numbered at the upgrade (2026-11-29)](decisions.md#every-older-owned-copy-is-numbered-at-the-upgrade-2026-11-29) | 98 |
+|  | [A Book is an item; its description is an instance (2026-11-23)](decisions.md#a-book-is-an-item-its-description-is-an-instance-2026-11-23) | 4,010 |
+| A Book is an item; its description is an instance (2026-11-23) | [Two records, not three](decisions.md#two-records-not-three) | 24 |
+| A Book is an item; its description is an instance (2026-11-23) | [The opaque token is replaced by a distinguished row](decisions.md#the-opaque-token-is-replaced-by-a-distinguished-row) | 70 |
+| A Book is an item; its description is an instance (2026-11-23) | [An instance is swept in the flush that empties it](decisions.md#an-instance-is-swept-in-the-flush-that-empties-it) | 106 |
+| A Book is an item; its description is an instance (2026-11-23) | [Drifted copies collapse to the widest audience's description](decisions.md#drifted-copies-collapse-to-the-widest-audiences-description) | 456 |
+| A Book is an item; its description is an instance (2026-11-23) | [A losing value on a copy with no adder goes to the lowest id admin](decisions.md#a-losing-value-on-a-copy-with-no-adder-goes-to-the-lowest-id-admin) | 138 |
+| A Book is an item; its description is an instance (2026-11-23) | [An archive taken before the split restores through the upgrade's own function](decisions.md#an-archive-taken-before-the-split-restores-through-the-upgrades-own-function) | 223 |
+| A Book is an item; its description is an instance (2026-11-23) | [The ISBN's rule is the add door, and a race past it is accepted](decisions.md#the-isbns-rule-is-the-add-door-and-a-race-past-it-is-accepted) | 473 |
+| A Book is an item; its description is an instance (2026-11-23) | [Privacy stays on the item](decisions.md#privacy-stays-on-the-item) | 194 |
+| A Book is an item; its description is an instance (2026-11-23) | [A private copy's edit of the shared description is refused at the door, after the write](decisions.md#a-private-copys-edit-of-the-shared-description-is-refused-at-the-door-after-the-write) | 135 |
+| A Book is an item; its description is an instance (2026-11-23) | [A private copy matched by an import keeps its file's description out of a shared instance](decisions.md#a-private-copy-matched-by-an-import-keeps-its-files-description-out-of-a-shared-instance) | 117 |
+| A Book is an item; its description is an instance (2026-11-23) | [Item ids stay public, instance ids start from the lowest item's](decisions.md#item-ids-stay-public-instance-ids-start-from-the-lowest-items) | 165 |
+| A Book is an item; its description is an instance (2026-11-23) | [A merge still says two rows were one object](decisions.md#a-merge-still-says-two-rows-were-one-object) | 31 |
+| A Book is an item; its description is an instance (2026-11-23) | [A merge keeps the collapse's audience rule in both directions](decisions.md#a-merge-keeps-the-collapses-audience-rule-in-both-directions) | 307 |
+| A Book is an item; its description is an instance (2026-11-23) | [A forgotten join is an error in the suite](decisions.md#a-forgotten-join-is-an-error-in-the-suite) | 57 |
+| A Book is an item; its description is an instance (2026-11-23) | [A changed description stamps its items in one UPDATE, never a SELECT of them](decisions.md#a-changed-description-stamps-its-items-in-one-update-never-a-select-of-them) | 48 |
+| A Book is an item; its description is an instance (2026-11-23) | [The headings, identifiers and links of an instance are the union of its winner's audience](decisions.md#the-headings-identifiers-and-links-of-an-instance-are-the-union-of-its-winners-audience) | 181 |
+| A Book is an item; its description is an instance (2026-11-23) | [A merge carries the headings, identifiers and links by the same rule over a set](decisions.md#a-merge-carries-the-headings-identifiers-and-links-by-the-same-rule-over-a-set) | 86 |
+| A Book is an item; its description is an instance (2026-11-23) | [The MARC export is one record per instance, numbered by the lowest copy its reader sees (Q224, 2026-11-25)](decisions.md#the-marc-export-is-one-record-per-instance-numbered-by-the-lowest-copy-its-reader-sees-q224-2026-11-25) | 233 |
+| A Book is an item; its description is an instance (2026-11-23) | [The cover file is the instance's and its URL the copy's (Q225, 2026-11-26)](decisions.md#the-cover-file-is-the-instances-and-its-url-the-copys-q225-2026-11-26) | 240 |
+| A Book is an item; its description is an instance (2026-11-23) | [A cover from a private copy of a shared instance is refused before the file is written](decisions.md#a-cover-from-a-private-copy-of-a-shared-instance-is-refused-before-the-file-is-written) | 51 |
+| A Book is an item; its description is an instance (2026-11-23) | [A held cover URL is never a member's input](decisions.md#a-held-cover-url-is-never-a-members-input) | 54 |
+| A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
+| A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
+| A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 2,140 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
+| A library forks and types its own catalogue sources (2026-11-25) | [One append only history of every source configuration change](decisions.md#one-append-only-history-of-every-source-configuration-change) | 221 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A typed row's switch is a column every seeded row holds on](decisions.md#a-typed-rows-switch-is-a-column-every-seeded-row-holds-on) | 38 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A typed catalogue is admitted by address class, never by host](decisions.md#a-typed-catalogue-is-admitted-by-address-class-never-by-host) | 185 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The shipped door holds by structure for Z39.50 and by a census for HTTP](decisions.md#the-shipped-door-holds-by-structure-for-z3950-and-by-a-census-for-http) | 169 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A typed Z39.50 catalogue waits on a measured probe](decisions.md#a-typed-z3950-catalogue-waits-on-a-measured-probe) | 71 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A restore switches typed rows off inside its own transaction](decisions.md#a-restore-switches-typed-rows-off-inside-its-own-transaction) | 137 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The typed form's bounds are the schema's, and it draws nothing it cannot open](decisions.md#the-typed-forms-bounds-are-the-schemas-and-it-draws-nothing-it-cannot-open) | 107 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A typed catalogue's record names it, by key, and shows its label](decisions.md#a-typed-catalogues-record-names-it-by-key-and-shows-its-label) | 133 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A login sealed before the origin binding is no longer opened](decisions.md#a-login-sealed-before-the-origin-binding-is-no-longer-opened) | 244 |
 <!-- index: end -->

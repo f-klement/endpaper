@@ -56,6 +56,7 @@ beforeEach(() => {
   api.on("/api/users/test-accounts", { body: [] });
   api.on("/api/users/password-resets", { body: [] });
   api.on("/api/users/verification", { body: [] });
+  api.on(/\/api\/users$/, { body: [] });
   // The reset queue is drawn only where this deployment resets a password at
   // all, and the answer is the server's rather than a derivation from `mode`.
   api.on("/auth/config", {

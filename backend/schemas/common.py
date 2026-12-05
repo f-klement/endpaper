@@ -202,6 +202,18 @@ def one_line_without_any_control_character(value: str) -> str:
     return one_line(value.translate(_CONTROL_CHARACTERS))
 
 
+def lines_without_invisible_characters(value: str) -> str:
+    """Text of many lines, with the characters that have no width removed and
+    every line break written as one newline; the ends trimmed.
+
+    For a page an admin writes, where a line break is meaning rather than
+    noise: `one_line` would weld an address into one line. A tab survives, as
+    whitespace a reader sees.
+    """
+    unified = value.replace("\r\n", "\n").replace("\r", "\n")
+    return unified.translate(_INVISIBLE_CHARACTERS).strip()
+
+
 class Refusal(BaseModel):
     """A refusal: the sentence saying why, in `detail`."""
 

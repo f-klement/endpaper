@@ -1,7 +1,7 @@
 /**
  * Tests for src/pages/SettingsPage/LibrarySettingsPage/components/ImportChrome.tsx.
  *
- * `TitleList` is pinned here, and the one fact about `OutcomePanel` its cards'
+ * `TitleList` and the German singular of `DescriptionsWithheld` are pinned here, and the one fact about `OutcomePanel` its cards'
  * tests cannot see: the failure row is not clipped. The other parts are drawn
  * through the import cards, whose tests cover them.
  */
@@ -9,8 +9,10 @@
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { Locale } from "../../../../../src/api/generated/model";
 import { en } from "../../../../../src/i18n/en";
 import {
+  DescriptionsWithheld,
   OutcomePanel,
   TitleList,
 } from "../../../../../src/pages/SettingsPage/LibrarySettingsPage/components/ImportChrome";
@@ -80,5 +82,25 @@ describe("OutcomePanel", () => {
         /(?:^|[\s:])(?:truncate|text-nowrap|whitespace-nowrap)(?:\s|$)/,
       );
     }
+  });
+});
+
+describe("DescriptionsWithheld", () => {
+  it("says in German, in the singular, that one shared description stayed as it was", () => {
+    renderLocalised(<DescriptionsWithheld count={1} />, { locale: Locale.de });
+    expect(
+      screen.getByText(
+        "1 Beschreibung blieb unverändert. Diese gehört zu einem privaten Exemplar dieses Kontos und ist mit Exemplaren geteilt, die andere Mitglieder sehen können. Geändert wird sie an einem öffentlichen Exemplar, sofern es eines gibt.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("draws nothing for a count of zero or none", () => {
+    const { container, rerender } = renderLocalised(
+      <DescriptionsWithheld count={0} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+    rerender(<DescriptionsWithheld count={undefined} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

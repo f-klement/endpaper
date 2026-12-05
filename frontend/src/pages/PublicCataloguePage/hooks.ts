@@ -12,24 +12,42 @@
  * unpublished catalogue must not confirm that this deployment has one.
  */
 
-import { keepPreviousData, type InfiniteData } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQueryClient,
+  type InfiniteData,
+} from "@tanstack/react-query";
+import { useState, useSyncExternalStore } from "react";
 
 import {
+  getGetPublicAvailabilityQueryKey,
+  useGetPublicAvailability,
   useGetPublicBook,
   useListPublicBooksInfinite,
 } from "../../api/generated/endpoints/public/public";
+import {
+  getPatronHoldsQueryKey,
+  usePatronRequest,
+  usePatronWithdrawRequest,
+} from "../../api/generated/endpoints/patron/patron";
 import type {
-  PagePublicBookOut,
-  PublicBookOut,
+  PageLibraryBookOut,
+  PatronRequestOut,
+  PublicAvailability,
+  LibraryBookOut,
 } from "../../api/generated/model";
-import { ApiError } from "../../api/mutator";
+import { ApiError, onPatronTokenChanged, patronToken } from "../../api/mutator";
+import {
+  catalogueParams,
+  type CatalogueFilterValues,
+} from "../components/CatalogueFilters";
 
 /** How many records one page of the public catalogue holds. */
 export const PUBLIC_PAGE_SIZE = 24;
 
 export interface UsePublicCatalogueResult {
   /** Every page fetched so far, flattened, in order. */
-  books: PublicBookOut[];
+  books: LibraryBookOut[];
   total: number;
   /** True while the first page is on its way, not while a later one is. */
   isLoading: boolean;
@@ -60,9 +78,16 @@ export interface UsePublicCatalogueResult {
  * page's decision rather than this hook's; what this owes it is a `loadMore`
  * that can be called from one and a `hasMore` that does not flicker.
  */
-export function usePublicCatalogue(query: string): UsePublicCatalogueResult {
+export function usePublicCatalogue(
+  query: string,
+  filters: CatalogueFilterValues,
+): UsePublicCatalogueResult {
   const result = useListPublicBooksInfinite(
-    { q: query || undefined, page_size: PUBLIC_PAGE_SIZE },
+    {
+      q: query || undefined,
+      ...catalogueParams(filters),
+      page_size: PUBLIC_PAGE_SIZE,
+    },
     {
       query: {
         initialPageParam: 1,
@@ -95,8 +120,8 @@ export function usePublicCatalogue(query: string): UsePublicCatalogueResult {
  * Returning undefined is what tells React Query there is no next page.
  */
 function nextPageParam(
-  lastPage: PagePublicBookOut,
-  allPages: PagePublicBookOut[],
+  lastPage: PageLibraryBookOut,
+  allPages: PageLibraryBookOut[],
 ): number | undefined {
   const loaded = allPages.reduce((count, page) => count + page.items.length, 0);
   return loaded < lastPage.total ? allPages.length + 1 : undefined;
@@ -106,18 +131,19 @@ function nextPageParam(
  * The pages fetched so far as one list, and the match count the first one
  * reports; empty before any page has arrived.
  */
-function catalogueOf(data: InfiniteData<PagePublicBookOut> | undefined): {
-  books: PublicBookOut[];
+function catalogueOf(data: InfiniteData<PageLibraryBookOut> | undefined): {
+  books: LibraryBookOut[];
   total: number;
 } {
+  if (data === undefined) return { books: [], total: 0 };
   return {
-    books: data?.pages.flatMap((page) => page.items) ?? [],
-    total: data?.pages[0]?.total ?? 0,
+    books: data.pages.flatMap((page) => page.items),
+    total: data.pages[0]?.total ?? 0,
   };
 }
 
 export interface UsePublicBookResult {
-  book: PublicBookOut | undefined;
+  book: LibraryBookOut | undefined;
   isLoading: boolean;
   error: unknown;
   /** A book that is not published, does not exist, or is in the trash. */
@@ -147,6 +173,24 @@ export function usePublicBook(bookId: number): UsePublicBookResult {
 }
 
 /**
+ * Whether one published record is on the shelf or on loan, or `undefined`
+ * while that is unknown or not shown.
+ *
+ * **A failure of any kind reads as "not shown"**, and the 404 is the usual
+ * one: the server answers it while the library has not switched availability
+ * on, which is the default. The record above it is unaffected, so there is
+ * nothing for the reader to be told.
+ */
+export function usePublicAvailability(
+  bookId: number,
+): PublicAvailability | undefined {
+  const result = useGetPublicAvailability(bookId, {
+    query: { retry: false, staleTime: 60_000 },
+  });
+  return result.data?.status;
+}
+
+/**
  * Whether a failure was the server saying "there is nothing here".
  *
  * Orval types the error as the endpoint's declared error body rather than as
@@ -155,4 +199,135 @@ export function usePublicBook(bookId: number): UsePublicBookResult {
  */
 function isNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
+}
+
+/**
+ * Why the desk refused a patron's request, by the server's `code`, or `other`
+ * for any failure without one (ticket 825, phase 27).
+ */
+export type RequestRefusal =
+  | "card_expired"
+  | "fee_blocked"
+  | "request_limit"
+  | "already_requested"
+  | "already_has_it"
+  | "not_holdable"
+  | "no_copy_in"
+  | "other";
+
+const REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "card_expired",
+  "fee_blocked",
+  "request_limit",
+  "already_requested",
+  "already_has_it",
+  "not_holdable",
+  "no_copy_in",
+]);
+
+export function requestRefusalOf(error: unknown): RequestRefusal | null {
+  if (error == null) return null;
+  const code = error instanceof ApiError ? error.code : undefined;
+  return code !== undefined && REFUSAL_CODES.has(code)
+    ? (code as RequestRefusal)
+    : "other";
+}
+
+export interface UseAskForItResult {
+  /** Whether a patron is signed in on this tab; nobody else may ask. */
+  signedIn: boolean;
+  ask: () => void;
+  isAsking: boolean;
+  asked: boolean;
+  /**
+   * The copy put aside is on a reading room shelf: it is offered to read in
+   * the room, lent for the day once collected (ticket 848). False before an
+   * answer, and wherever a copy that may go home was in.
+   */
+  readInTheRoom: boolean;
+  /**
+   * The patron's own place in the title's queue where every copy was out
+   * (ticket 843, phase 5), or `null` where a copy was put aside.
+   */
+  position: number | null;
+  refusal: RequestRefusal | null;
+  /** Give back the copy put aside; the page may then ask again. */
+  withdraw: () => void;
+  isWithdrawing: boolean;
+  withdrawn: boolean;
+  /**
+   * What was withdrawn: a place in the queue, a copy put aside, or `null`
+   * where this page's ask was refused (`already_requested` after a reload)
+   * and so never learned which the patron held.
+   */
+  withdrew: Withdrew | null;
+  withdrawFailed: boolean;
+}
+
+/**
+ * A signed in patron asking for this record's title to be put aside at the
+ * desk, or withdrawing that. The patron's token is the mutator's, attached to
+ * `/api/patron/` alone, so a member signed in on this browser asks nothing.
+ * Either answer rereads the title's availability, since a copy just put aside
+ * or given back moves it, and the patron's Waiting list, since either may
+ * join or leave a queue.
+ */
+export function useAskForIt(bookId: number): UseAskForItResult {
+  const signedIn = useSyncExternalStore(
+    onPatronTokenChanged,
+    () => patronToken() !== null,
+  );
+  const queryClient = useQueryClient();
+  const reread = () =>
+    Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: getGetPublicAvailabilityQueryKey(bookId),
+      }),
+      queryClient.invalidateQueries({ queryKey: getPatronHoldsQueryKey() }),
+    ]);
+  // Read before the withdrawal resets the ask, which is all that knew.
+  const [held, setHeld] = useState<Withdrew | null>(null);
+  const asking = usePatronRequest({ mutation: { onSuccess: reread } });
+  const withdrawing = usePatronWithdrawRequest({
+    mutation: {
+      onSuccess: () => {
+        asking.reset();
+        return reread();
+      },
+    },
+  });
+  return {
+    signedIn,
+    ask: () => {
+      withdrawing.reset();
+      asking.mutate({ data: { book_id: bookId } });
+    },
+    isAsking: asking.isPending,
+    asked: asking.isSuccess,
+    readInTheRoom: asking.data?.in_building === true,
+    position: queuedAt(asking.data),
+    refusal: requestRefusalOf(asking.error),
+    withdraw: () => {
+      setHeld(heldBy(asking.data));
+      withdrawing.mutate({ data: { book_id: bookId } });
+    },
+    isWithdrawing: withdrawing.isPending,
+    withdrawn: withdrawing.isSuccess,
+    withdrew: withdrawing.isSuccess ? held : null,
+    withdrawFailed: withdrawing.isError,
+  };
+}
+
+/** What a patron's withdraw gives up: a place in the queue or a copy put aside. */
+export type Withdrew = "place" | "copy";
+
+/** What the ask answered was filed, or `null` where it answered no filing. */
+function heldBy(answer: PatronRequestOut | undefined): Withdrew | null {
+  if (answer === undefined) return null;
+  return answer.outcome === "hold" ? "place" : "copy";
+}
+
+/** The patron's place in line where the ask queued, else `null`. */
+function queuedAt(answer: PatronRequestOut | undefined): number | null {
+  return answer?.outcome === "hold" ? answer.position : null;
 }

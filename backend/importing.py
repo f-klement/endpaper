@@ -35,43 +35,45 @@ the handler.
 
 ## The rule that is not about performance
 
-**A row whose ISBN belongs to a Book this Member cannot see is counted as
-unmatched, and its title is never reported.** `recognition` answers it
-`Hidden`. Creating it would raise on the unique index, and that raise is two
-problems at once: it aborts the whole transaction, so a 5000 row import
-silently writes nothing, and the 500 against 200 difference is a clean oracle
-for "does a Book with this ISBN exist in this house", which is exactly what the
-404-not-403 rule withholds. `skipped` counts it together with the rows that had
-no title, because separating them out would be the oracle again by another
-route.
+**A row whose ISBN only Books this Member cannot see hold is a row like any
+other.** One ISBN is one Book among the Books a Member can see (owner, Q212
+narrowed by Q222; the add door's rule, `docs/data-model.md`, *Copies*), so
+`recognition` answers it `Unknown` and the import creates the Member's own
+Book. No count, title or answer differs from a row nobody holds, which is
+what the 404-not-403 rule asks: nothing here says whether a Book with this
+ISBN exists in this house.
 """
 
 import logging
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import UTC, datetime, time
+from itertools import chain, repeat
 from typing import Any, Final, NewType
 
 import annotated_types
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 import book_columns
 import csv_import
 import evidence
 import marc
+import pending_headings
 import recognition
 import tags
-from catalogue import Link, Record
+import tallies
+from catalogue import Heading, Link, Record
 from database import hold_book_ceilings
 from enums import OwnershipStatus, ReadStatus, RecordOrigin
 from errors import MetAnotherChange
-from models import MAX_ONLINE_LINKS_PER_BOOK, Book, Note, OnlineLink
+from models import BOOK_COLUMNS, MAX_ONLINE_LINKS_PER_BOOK, Book, Harvest, Note, OnlineLink
 from reading import Reading, Records
 from schemas import ImportResultOut
 from schemas.book import BookCreate, admits_a_container
-from shelf import Shelf
+from shelf import Shelf, describes_beyond_its_adder
 
 logger = logging.getLogger("endpaper.importing")
 
@@ -130,15 +132,10 @@ def _settle_one(
     load: Callable[[int], Book],
     unmatched_title: str,
     create: Callable[[], Book],
-    fill_gaps: Callable[[Book], None],
+    fill_gaps: Callable[[Book], bool | None],
     create_missing: bool,
 ) -> Book | None:
     """One row, once `recognition` has answered which Book it is.
-
-    **The branch that is about privacy rather than correctness is here and
-    nowhere else.** A `Hidden` row is counted and its title is never reported.
-    This module's docstring holds what creating it would cost and why `skipped`
-    counts it together with the rows that had no title; it is not restated here.
 
     **Every importer creates through this function and has no other path to the
     database**, which is what the three hand written copies could not give: a
@@ -158,16 +155,10 @@ def _settle_one(
     | `Unknown` | created | listed unmatched |
     | `Tied` | listed as ambiguous, nothing created | the same |
     | `InTrash` | listed in the trash, nothing written | the same |
-    | `Hidden` | counted, never named | listed unmatched |
 
     A `Seen` Book's id is recorded before it is loaded, so that a Book deleted
     since the index was read is found by `_a_vanished_match_met_another_change`
     wherever the import then fails on it, this load included.
-
-    **`Hidden` is listed without `create_missing`, and that is not a leak.**
-    The refusal is about the create: with nothing to create, the title came off
-    the caller's own file and is listed exactly as an `Unknown` row is, so the
-    two cannot be told apart.
 
     **`InTrash` writes nothing rather than purging and creating** as the add
     door does. Listing the row is the owner's ruling of 2026-10-17; not
@@ -195,9 +186,6 @@ def _settle_one(
     match answer:
         case recognition.Seen(book_id=book_id):
             return _settle_seen(book_id, tally, load=load, fill_gaps=fill_gaps)
-        case recognition.Hidden() if create_missing:
-            tally.unmatched_private += 1
-            return None
         case recognition.InTrash() | recognition.Tied():
             _list_unsettled(answer, tally, unmatched_title)
             return None
@@ -223,9 +211,13 @@ def _list_unsettled(answer: recognition.InTrash | recognition.Tied, tally: _Tall
 
 
 def _settle_seen(
-    book_id: int, tally: _Tally, *, load: Callable[[int], Book], fill_gaps: Callable[[Book], None]
+    book_id: int, tally: _Tally, *, load: Callable[[int], Book], fill_gaps: Callable[[Book], bool | None]
 ) -> Book:
-    """`_settle_one`'s `Seen` row: the matched Book, loaded and gap filled."""
+    """`_settle_one`'s `Seen` row: the matched Book, loaded and gap filled.
+
+    `fill_gaps` answers whether the shared description kept back a value the
+    file would have filled (`_kept_back`), which the report counts.
+    """
     # Before the load, because the load is the first place a Book
     # deleted since the index was read can fail. Not re-resolved under
     # a lock here: that is a statement and a lock on every matched row
@@ -234,7 +226,8 @@ def _settle_seen(
         tally.loaded.add(book_id)
     book = load(book_id)
     tally.matched += 1
-    fill_gaps(book)
+    if fill_gaps(book):
+        tally.descriptions_withheld += 1
     return book
 
 
@@ -307,16 +300,11 @@ class Import:
             matched=tally.matched,
             created=tally.created,
             statuses_updated=tally.updated,
-            # Rows whose ISBN belongs to somebody else's Private Book are
-            # counted with the ones that had no title: both are rows this
-            # import could not act on, and separating them out would be the
-            # oracle again.
-            skipped=parsed.skipped + tally.unmatched_private,
-            # Passed through rather than folded into `skipped`, and the reason
-            # is the reverse of the one above: a row the file itself marked as
-            # gone is read off the member's own upload and says nothing about
-            # what this instance holds, so it is not an oracle and does not have
-            # to hide inside a wider count. See `csv_import.ParsedFile.excluded`.
+            skipped=parsed.skipped,
+            # Passed through rather than folded into `skipped`: a row the
+            # file itself marked as gone is read off the member's own upload
+            # and says nothing about what this deployment holds, so it is
+            # counted in the open. See `csv_import.ParsedFile.excluded`.
             excluded=parsed.excluded,
             tags_dropped=tally.tags_dropped,
             unmatched_titles=tally.unmatched,
@@ -324,6 +312,7 @@ class Import:
             in_trash_titles=tally.in_trash_titles,
             ambiguous=tally.ambiguous,
             ambiguous_titles=tally.ambiguous_titles,
+            descriptions_withheld=tally.descriptions_withheld,
         )
 
     def _apply_one(
@@ -577,7 +566,6 @@ class _Tally:
     matched: int = 0
     created: int = 0
     updated: int = 0
-    unmatched_private: int = 0
     in_trash: int = 0
     ambiguous: int = 0
     #: Records with nothing left to file them under. Only `OpdsImport` counts
@@ -590,6 +578,9 @@ class _Tally:
     #: loop sees it. Only the CSV importer counts these, because it is the only
     #: one that reads tags at all.
     tags_dropped: int = 0
+    #: Matched Books whose gap fill left a gap in the shared description that
+    #: the file had a value for (`_kept_back`).
+    descriptions_withheld: int = 0
     #: Capped at `MAX_UNMATCHED_REPORTED` by the caller, not here: this is a
     #: tally, and where the ceiling comes from is the report's business.
     unmatched: list[str] = field(default_factory=list)
@@ -597,9 +588,10 @@ class _Tally:
     in_trash_titles: list[str] = field(default_factory=list)
     #: Capped the same way, at the same ceiling.
     ambiguous_titles: list[str] = field(default_factory=list)
-    #: Every `Seen` Book a row loaded. **Only those**: the index also holds
-    #: Books this Member cannot see, and checking whether one of them still
-    #: exists would answer, as 409 against 500, whether it was deleted.
+    #: Every `Seen` Book a row loaded. **Only those**: a Book the Member could
+    #: see when the index was read may be hidden from them since, and checking
+    #: any other id the index holds would answer, as 409 against 500, whether
+    #: some Book outside the Member's view was deleted.
     loaded: set[int] = field(default_factory=set)
     #: Every Book this run created. A later row naming one matches it, and it
     #: is kept out of `loaded`: a failure's rollback deletes it, so the check
@@ -608,9 +600,9 @@ class _Tally:
 
 
 #: What an import raises on a matched Book that another transaction deleted
-#: after the index was read, by where it meets the gone row: the load, or the
-#: refresh after `hold_book_ceilings` in the MARC tail, raises
-#: `InvalidRequestError`; a gap fill's UPDATE at the flush raises
+#: after the index was read, by where it meets the gone row: the load raises
+#: `InvalidRequestError` (the MARC tail's `hold_book_ceilings` finds the row
+#: gone first and raises `MetAnotherChange` itself); a gap fill's UPDATE at the flush raises
 #: `StaleDataError`; a child row's INSERT raises a foreign key violation.
 #: **Every `SQLAlchemyError` rather than those three**, because the last one's
 #: type is the driver's choice: pg8000 raises 23503 as `ProgrammingError`, and
@@ -636,7 +628,7 @@ def _a_vanished_match_met_another_change(db: Session, member_id: int, tally: _Ta
     raised unchanged unless a loaded Book is gone. The check is one SELECT,
     after the rollback, and only on the failure path: an import that meets no
     race issues nothing more. A loaded Book that has since become invisible
-    reads as gone, and the resend then sees it as `Hidden`.
+    reads as gone, and the resend then creates the Member's own Book.
 
     An unrelated failure in the same import as a vanished match answers 409,
     and the resend, whose index no longer names the gone Book, meets it as a
@@ -660,22 +652,53 @@ def _any_gone(db: Session, member_id: int, book_ids: set[int]) -> bool:
     return present < len(book_ids)
 
 
-def _fill_gaps(book: Book, row: csv_import.ImportRow) -> None:
-    """Add what the export knows and the catalogue does not.
+def _withheld(book: Book) -> frozenset[str]:
+    """The columns a matched Book's gap fill may not write: the shared
+    description, where the Book is private and its instance reaches beyond its
+    adder (owner, Q207 and Q208).
+
+    **A bulk door's refusal is a skip**: the file's values would otherwise
+    fill gaps on a public sibling and go out through OAI and SRU, or show on
+    another member's private copy. The item's own columns still fill; a MARC
+    record's headings and links, which hang off the instance, are skipped
+    whole (`MarcImport._apply_one`). Asked only for a private Book, so a public
+    match costs nothing more.
+    """
+    db = object_session(book)
+    if not book.is_private or db is None or not describes_beyond_its_adder(db, book):
+        return frozenset()
+    return frozenset(book_columns.DESCRIBED_BY_THE_INSTANCE)
+
+
+def _kept_back(book: Book, values: dict[str, object], withheld: frozenset[str]) -> bool:
+    """Whether `withheld` kept back a value the file would have filled.
+
+    **A gap and a value, not the name alone.** A member re-importing the same
+    file weekly would otherwise hear each week that a description was left as
+    it was, long after its gaps were filled or where the values agree. Asked
+    after the fill, which writes no withheld name, so the gaps are still there.
+    """
+    kept = {name: value for name, value in values.items() if name in withheld}
+    return bool(evidence.would_fill(book, kept))
+
+
+def _fill_gaps(book: Book, row: csv_import.ImportRow) -> bool:
+    """Add what the export knows and the catalogue does not, answering whether
+    the shared description kept back a value (`_kept_back`).
 
     Never overwrites. A Book already here was scanned from a real catalogue or
     typed by hand, and both outrank a CSV from another service, on the same
     principle as metadata enrichment. What counts as a gap is `evidence`'s.
     """
-    evidence.fill_gaps(
-        book,
-        {
-            "publisher": row.publisher,
-            "year": row.year,
-            "page_count": row.pages,
-            "format": row.format,
-        },
-    )
+    withheld = _withheld(book)
+    values: dict[str, object] = {
+        "publisher": row.publisher,
+        "year": row.year,
+        "page_count": row.pages,
+        "format": row.format,
+    }
+    evidence.fill_gaps(book, values, withheld=withheld)
+    return _kept_back(book, values, withheld)
 
 
 # ── MARC ──────────────────────────────────────────────────────────────────────
@@ -695,8 +718,10 @@ def _fill_gaps(book: Book, row: csv_import.ImportRow) -> None:
 # **It carries classifications**, which a CSV never does. That is the field a
 # cataloguer least wants to retype and the one this whole ticket turns on.
 #
-# **It matches on author and title together, never on title alone.** See
-# `identity.work_key`, and `recognition.Source.CATALOGUE` for the ladder.
+# **It matches on author and title together**, so a credited record never
+# matches on its title alone; a record crediting nobody matches a Book crediting
+# nobody by its title. See `identity.work_key`, and `recognition.Source.CATALOGUE`
+# for the ladder.
 
 
 #: A `Record` this Library has already held to its own bounds: what every
@@ -881,7 +906,7 @@ def _cut_to_width(attribute: str, value: str, limits: list[Any], *, counts_entri
     widths = [
         width
         for width in (
-            getattr(Book.__table__.c[attribute].type, "length", None),
+            getattr(BOOK_COLUMNS[attribute].type, "length", None),
             *(m.max_length for m in limits if isinstance(m, annotated_types.MaxLen) and not counts_entries),
         )
         if width is not None
@@ -963,15 +988,108 @@ def _gap_fields(written: Sequence[str]) -> tuple[str, ...]:
 #: **What the create path writes, narrowed to what any gap filler may write**,
 #: rather than to everything but the title. The two the narrowing drops are
 #: `book_columns.WORK_IDENTITY`: `title`, which a matched Book has by definition
-#: since it is half of what matched it, and `isbn`, which is unique and whose
-#: failure `tests/routers/test_imports_marc.py::TestAMatchedBookNeverGainsAnIsbn`
-#: names. Naming `title` alone refuses one of the two and passes the other the
+#: since it is half of what matched it, and `isbn`, which the importer writes
+#: only on the create path (`book_columns.WORK_IDENTITY` says why), as
+#: `tests/routers/test_imports_marc.py::TestAMatchedBookNeverGainsAnIsbn`
+#: pins. Naming `title` alone refuses one of the two and passes the other the
 #: day it is added above; asking which columns a gap filler may write refuses
 #: both, and refuses the next one without an arm.
 #:
 #: The column by column reasoning, and what each one costs if it is wrong, is in
 #: `docs/decisions.md`.
 _MARC_GAP_FIELDS: Final = _gap_fields(_MARC_RECORD_FIELDS)
+
+
+class HarvestKeys:
+    """The Books one repository's harvests created, by their records' OAI identifiers.
+
+    **Asked before the ISBN ladder**, by the harvest's apply and its preview
+    alike: a record with no ISBN matches only on its title and author, so once
+    a cataloguer corrected either on the Book a run created, the next run,
+    the natural answer to `truncated`, created it again. An identifier is
+    unique only within its repository, so only Books whose run read the same
+    address are keyed.
+
+    **Read through `Shelf`**, on the shelf and in the trash as the admin
+    running it sees them, so an answer here is one the ladder could give:
+    `Seen`, `Tied` for two Books under one identifier, or `InTrash`.
+    """
+
+    __slots__ = ("_seen", "_trashed")
+
+    def __init__(self, seen: dict[str, set[int]], trashed: dict[str, set[int]]) -> None:
+        self._seen = seen
+        self._trashed = trashed
+
+    @classmethod
+    def none(cls) -> HarvestKeys:
+        """No key at all: a file import's, which names no record identifier."""
+        return cls({}, {})
+
+    @classmethod
+    def from_repository(cls, db: Session, viewer_id: int, base_url: str) -> HarvestKeys:
+        """Every keyed Book harvested from `base_url` that `viewer_id` sees."""
+        from_here = Book.harvest_id.in_(select(Harvest.id).where(Harvest.base_url == base_url))
+
+        def keyed(shelf: Shelf) -> dict[str, set[int]]:
+            rows = shelf.where(from_here, Book.harvested_identifier.is_not(None)).select(
+                Book.harvested_identifier, Book.id
+            )
+            grouped: dict[str, set[int]] = {}
+            for identifier, book_id in rows:
+                grouped.setdefault(identifier, set()).add(book_id)
+            return grouped
+
+        return cls(keyed(Shelf.seen_by(db, viewer_id)), keyed(Shelf.trashed_by(db, viewer_id)))
+
+    def answer(self, identifier: str | None) -> recognition.Answer | None:
+        """Which Book a record with this identifier is, or None to ask the ladder."""
+        held = self._seen.get(identifier or "")
+        if held:
+            return recognition.Seen(next(iter(held))) if len(held) == 1 else recognition.Tied(frozenset(held))
+        trashed = self._trashed.get(identifier or "")
+        return recognition.InTrash(frozenset(trashed)) if trashed else None
+
+    def remember(self, identifier: str | None, book_id: int) -> None:
+        """Key a Book this run just created, so the same record later in the run matches it."""
+        if identifier is not None:
+            self._seen.setdefault(identifier, set()).add(book_id)
+
+
+@dataclass(frozen=True, slots=True)
+class _Creating:
+    """Who a Book a MARC import creates belongs to, and where it says it came from.
+
+    **Apart from the viewer**, which is the split a harvest needs: matching
+    reads the shelf as the admin running it sees it, while what it creates is
+    nobody's and points at its run (`docs/decisions.md`, *Harvesting an OAI-PMH
+    repository*). A file import passes the same Member for both.
+    """
+
+    owner_id: int | None
+    origin: RecordOrigin
+    harvest: Harvest | None = None
+
+    @property
+    def harvest_id(self) -> int | None:
+        """The run's id, flushed by the caller before the import starts."""
+        return self.harvest.id if self.harvest is not None else None
+
+    def keys(self, db: Session, viewer_id: int) -> HarvestKeys:
+        """What a harvest matches first; nothing for a file."""
+        return (
+            HarvestKeys.none()
+            if self.harvest is None
+            else HarvestKeys.from_repository(db, viewer_id, self.harvest.base_url)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Keyed:
+    """One record's OAI identifier, with the keys it is matched and kept by."""
+
+    keys: HarvestKeys
+    identifier: str | None
 
 
 class MarcImport:
@@ -987,21 +1105,54 @@ class MarcImport:
     that.
 
     The viewer is still fixed at construction, for `Import`'s reason: what is
-    read is what this Member may see, and a created Book is attributed to them.
+    read is what this Member may see. Who a created Book belongs to is
+    `_Creating`, the same Member for a file and nobody for a harvest.
     """
 
-    __slots__ = ("_db", "_member_id")
+    __slots__ = ("_creating", "_db", "_raised", "_viewer_id")
 
-    def __init__(self, db: Session, member_id: int) -> None:
+    def __init__(self, db: Session, viewer_id: int, creating: _Creating) -> None:
         self._db = db
-        self._member_id = member_id
+        self._viewer_id = viewer_id
+        self._creating = creating
+        self._raised = 0
+
+    @property
+    def headings_raised(self) -> int:
+        """How many pending headings a harvest's `apply` raised; none for a file."""
+        return self._raised
 
     @classmethod
     def for_member(cls, db: Session, member_id: int) -> MarcImport:
-        return cls(db, member_id)
+        return cls(db, member_id, _Creating(owner_id=member_id, origin=RecordOrigin.MARC_IMPORT))
 
-    def apply(self, parsed: marc.ParsedMarc, *, create_missing: bool = True) -> ImportResultOut:
+    @classmethod
+    def for_harvest(cls, db: Session, viewer_id: int, run: Harvest) -> MarcImport:
+        """A harvest run's records, matched as `viewer_id` sees the shelf.
+
+        **What it creates is nobody's, public and points at `run`**, which
+        `ck_books_harvested_is_nobodys_and_public` holds in the database.
+        **Its headings are not confirmed** (`docs/decisions.md`, *Harvesting an
+        OAI-PMH repository*): naming a repository once confirms no record, so
+        `_apply_one` raises them as suggestions on a Book the record is, and on
+        no other (`_keep_headings`).
+        `run` is filled in with what was added and when it finished, in the
+        import's one commit.
+        """
+        return cls(db, viewer_id, _Creating(owner_id=None, origin=RecordOrigin.OAI_HARVEST, harvest=run))
+
+    def apply(
+        self,
+        parsed: marc.ParsedMarc,
+        *,
+        create_missing: bool = True,
+        identifiers: Sequence[str | None] = (),
+    ) -> ImportResultOut:
         """Apply every record, and report what happened.
+
+        `identifiers` are a harvest's OAI record identifiers, at the same
+        positions as `parsed.records`: each is matched first through
+        `HarvestKeys` and kept on the Book it creates. A file has none.
 
         **`create_missing` defaults to true here and to false on the CSV
         path**, which looks like an inconsistency and is the two files meaning
@@ -1016,12 +1167,16 @@ class MarcImport:
         uniformly clean, and failing the transfer on record 412 of 5,000 gives
         the cataloguer nothing to act on.
         """
-        index = recognition.Index.build(self._db, self._member_id, recognition.Source.CATALOGUE)
+        index = recognition.Index.build(self._db, self._viewer_id, recognition.Source.CATALOGUE)
+        keys = self._creating.keys(self._db, self._viewer_id)
         tally = _Tally()
 
-        with _a_vanished_match_met_another_change(self._db, self._member_id, tally):
-            for record, links in parsed.entries():
-                self._apply_one(record, index, tally, create_missing, links)
+        with _a_vanished_match_met_another_change(self._db, self._viewer_id, tally):
+            for (record, links), identifier in zip(
+                parsed.entries(), chain(identifiers, repeat(None)), strict=False
+            ):
+                self._apply_one(record, index, tally, create_missing, links, _Keyed(keys, identifier))
+            self._finish_the_run(tally)
             self._db.commit()
 
         return ImportResultOut(
@@ -1033,17 +1188,14 @@ class MarcImport:
             # result model and a client that hid it for one importer would have
             # to know which one it was looking at.
             statuses_updated=0,
-            # Records with no title, plus records whose ISBN belongs to a Book
-            # this Member cannot see. Counted together for `Import.apply`'s
-            # reason: separating them would be an oracle for "does a Book with
-            # this ISBN exist in this house", which the 404-not-403 rule
-            # withholds.
-            skipped=parsed.skipped + tally.unmatched_private,
+            # Records with no title.
+            skipped=parsed.skipped,
             unmatched_titles=tally.unmatched,
             in_trash=tally.in_trash,
             in_trash_titles=tally.in_trash_titles,
             ambiguous=tally.ambiguous,
             ambiguous_titles=tally.ambiguous_titles,
+            descriptions_withheld=tally.descriptions_withheld,
         )
 
     def _apply_one(
@@ -1053,13 +1205,16 @@ class MarcImport:
         tally: _Tally,
         create_missing: bool,
         links: Sequence[Link],
+        keyed: _Keyed,
     ) -> None:
         # Once, before anything reads a value: matching and writing have to see
         # the same strings or a truncated record cannot match itself. See
         # `stored_record`.
         stored = stored_record(record)
+        by_identifier = keyed.keys.answer(keyed.identifier)
+        created_before = tally.created
         book = _settle_one(
-            recognise_stored(index, stored),
+            by_identifier or recognise_stored(index, stored),
             tally,
             load=lambda book_id: self._db.get_one(Book, book_id),
             # A title the caller supplied in their own file, so reporting it
@@ -1088,19 +1243,48 @@ class MarcImport:
             # is wrong in exactly this way: this comment said the column had
             # dropped the title, which is the OPDS sentence.
             unmatched_title=stored.title or "",
-            create=lambda: self._create(stored, index),
+            create=lambda: self._create(stored, index, keyed),
             fill_gaps=lambda matched: _fill_marc_gaps(matched, stored),
             create_missing=create_missing,
         )
         if book is None:
             return
+        # The headings and links hang off the instance, so on a private match
+        # whose instance reaches beyond its adder they would publish the file
+        # on a sibling (owner, Q207 and Q208): skipped, as its description is.
+        # Not counted in `descriptions_withheld`, which counts kept back values.
+        if _withheld(book):
+            return
 
         # After the create and after the gap fill, so a matched Book gains the
         # headings it lacked as well as a new one getting all of them.
-        evidence.confirm_file_headings(book, record.headings, self._db)
+        self._keep_headings(
+            book, record.headings, the_records_own=by_identifier is not None or tally.created > created_before
+        )
         _keep_links(book, links, self._db)
 
-    def _create(self, stored: Stored, index: recognition.Index) -> Book:
+    def _keep_headings(self, book: Book, headings: Sequence[Heading], *, the_records_own: bool) -> None:
+        """A file's headings written, or a harvest's raised as suggestions.
+
+        **A harvest raises them only on a Book the record is**: one it created,
+        or one keyed by the record's identifier. A Book the ladder matched by
+        ISBN or by author and title is some other record's, whose headings this
+        record has no say over, so it gets none: gaps and links only.
+        """
+        run = self._creating.harvest
+        if run is None:
+            evidence.confirm_file_headings(book, headings, self._db)
+        elif the_records_own:
+            self._raised += pending_headings.raise_on(book, headings, run)
+
+    def _finish_the_run(self, tally: _Tally) -> None:
+        """Record on a harvest's run what it added, inside the import's commit."""
+        run = self._creating.harvest
+        if run is not None:
+            run.records_added = tally.created
+            run.finished_at = datetime.now(UTC).replace(tzinfo=None)
+
+    def _create(self, stored: Stored, index: recognition.Index, keyed: _Keyed) -> Book:
         """Add a Book the file catalogues and this Library does not hold.
 
         **`ownership=UNKNOWN`, exactly as the CSV path does it**, and the reason
@@ -1126,16 +1310,19 @@ class MarcImport:
             # and the `ast` pass over this module that reads it, named at `Stored`.
             **{name: getattr(stored, name) for name in _MARC_RECORD_FIELDS},
             isbn=stored.isbn,
-            added_by_user_id=self._member_id,
+            added_by_user_id=self._creating.owner_id,
+            harvest_id=self._creating.harvest_id,
+            harvested_identifier=keyed.identifier,
             ownership=OwnershipStatus.UNKNOWN,
             # The import, not the institution that catalogued it: the file's own
             # `040` is not read, so which agency that was is not known here.
-            record_origin=RecordOrigin.MARC_IMPORT,
+            record_origin=self._creating.origin,
             record_modified_here=False,
         )
         self._db.add(book)
         self._db.flush()
         index.remember(book)
+        keyed.keys.remember(keyed.identifier, book.id)
         return book
 
 
@@ -1178,21 +1365,28 @@ def _keep_links(book: Book, links: Sequence[Link], db: Session) -> None:
     """
     if not _links_to_add(book.online_links, links):
         return
-    hold_book_ceilings(db, book.id)
+    if not hold_book_ceilings(db, book.id):
+        raise MetAnotherChange
     db.flush()
-    db.refresh(book, ["online_links"])
+    # The instance too, for `classifications._hold_if_adding`'s reason.
+    db.refresh(book, ["instance_id", "instance"])
+    db.refresh(book.instance, ["online_links"])
     for link in _links_to_add(book.online_links, links):
         book.online_links.append(OnlineLink(url=link.url, label=link.label, relation=link.relation))
 
 
-def _fill_marc_gaps(book: Book, stored: Stored) -> None:
+def _fill_marc_gaps(book: Book, stored: Stored) -> bool:
     """Add what the incoming record knows and this catalogue does not.
 
     Never overwrites: see `_MARC_GAP_FIELDS`. Takes a `Stored`, like every other
     reader of a record here, so a matched Book cannot be given a value the create
-    path would have cut. What counts as a gap is `evidence`'s.
+    path would have cut. What counts as a gap is `evidence`'s. Answers whether
+    the shared description kept back a value (`_kept_back`).
     """
-    evidence.fill_gaps(book, {attribute: getattr(stored, attribute) for attribute in _MARC_GAP_FIELDS})
+    withheld = _withheld(book)
+    values = {attribute: getattr(stored, attribute) for attribute in _MARC_GAP_FIELDS}
+    evidence.fill_gaps(book, values, withheld=withheld)
+    return _kept_back(book, values, withheld)
 
 
 # ── OPDS ──────────────────────────────────────────────────────────────────────
@@ -1221,8 +1415,8 @@ def _fill_marc_gaps(book: Book, stored: Stored) -> None:
 #: oversight.** `_MARC_GAP_FIELDS` has nine because a MARC record carries nine;
 #: an OPDS entry carries a title, which is never a gap because it is what
 #: matched, an author, and an ISBN, which `_fill_opds_gaps` does not write
-#: because `books.isbn` is unique across the whole table and filling it can
-#: raise on a row this member cannot see. Ownership is filled and is not here,
+#: because the add door refuses an ISBN any Book holds, and a fill would put
+#: one past it, beside a Book this member cannot see. Ownership is filled and is not here,
 #: because it is not a nullable column: see `_fill_opds_gaps`.
 _OPDS_GAP_FIELDS: Final = ("author",)
 
@@ -1285,17 +1479,14 @@ class OpdsImport:
             # as zero rather than omitted, for `MarcImport.apply`'s reason: the
             # field is on the shared result model.
             statuses_updated=0,
-            # Entries with no title, plus entries whose ISBN belongs to a Book
-            # this Member cannot see. Counted together for `Import.apply`'s
-            # reason: separating them would be an oracle for "does a Book with
-            # this ISBN exist in this house", which the 404-not-403 rule
-            # withholds.
-            skipped=tally.unmatched_private + tally.skipped_untitled,
+            # Entries with no title.
+            skipped=tally.skipped_untitled,
             unmatched_titles=tally.unmatched,
             in_trash=tally.in_trash,
             in_trash_titles=tally.in_trash_titles,
             ambiguous=tally.ambiguous,
             ambiguous_titles=tally.ambiguous_titles,
+            descriptions_withheld=tally.descriptions_withheld,
         )
 
     def _apply_one(
@@ -1375,27 +1566,42 @@ class OpdsImport:
         )
         self._db.add(book)
         self._db.flush()
+        # Added owned, so numbered on adding as every other door does.
+        book.take_accession()
+        tallies.count_holding(self._db, book, None, datetime.now(UTC).replace(tzinfo=None))
         index.remember(book)
         return book
 
 
-def _fill_opds_gaps(book: Book, stored: Stored) -> None:
+def _fill_opds_gaps(book: Book, stored: Stored) -> bool:
     """Add what the member's server knows and this catalogue does not.
 
     **Never overwrites, and ownership is the one that needed a rule.** The other
     columns are filled where `evidence.is_empty`; `books.ownership` is never empty,
     so "the gap" has to be named, and it is `UNKNOWN`, which is the value
     `enums.OwnershipStatus` documents as "nobody has answered the question". A
-    Book somebody set to NOT_OWNED is left alone: they answered, and a feed does
-    not overrule a person.
+    Book somebody set to NOT_OWNED, WITHDRAWN or LOST is left alone: they answered, and
+    a feed does not overrule a person.
 
-    The ISBN is deliberately not filled even when it is a gap. `books.isbn` is
-    unique across the whole table for any row nobody has declared a copy, so
-    writing one onto a matched Book can raise on a row this Member cannot see,
-    and that raise aborts the transaction and costs the whole sync. The record
+    The ISBN is deliberately not filled even when it is a gap. The add door
+    refuses an ISBN any Book holds, whoever may see it, so writing one onto a
+    matched Book would put it past that refusal, beside a Book this Member
+    cannot see, and onto every copy of the instance. The record
     that carried it matched on its title, which is the weaker key, so this is
     also the case where the ISBN is least likely to be about the same book.
     """
-    evidence.fill_gaps(book, {attribute: getattr(stored, attribute) for attribute in _OPDS_GAP_FIELDS})
+    withheld = _withheld(book)
+    values = {attribute: getattr(stored, attribute) for attribute in _OPDS_GAP_FIELDS}
+    evidence.fill_gaps(book, values, withheld=withheld)
     if book.ownership == OwnershipStatus.UNKNOWN:
         book.ownership = OwnershipStatus.OWNED
+        book.take_accession()
+        _count_held(book)
+    return _kept_back(book, values, withheld)
+
+
+def _count_held(book: Book) -> None:
+    """Count an unconfirmed Book the feed confirmed as held: a copy added, in the session it is in."""
+    db = object_session(book)
+    if db is not None:
+        tallies.count_holding(db, book, OwnershipStatus.UNKNOWN, datetime.now(UTC).replace(tzinfo=None))

@@ -21,13 +21,16 @@ from typing import Literal
 import httpx
 import pytest
 import respx
-from sqlalchemy import event
+from sqlalchemy import event, update
 from sqlalchemy.orm import Session
 
 import cover_store
 import covers
+import database
+import folding
+import routers.books as books_router
 from config import COVERS_DIR
-from models import Book
+from models import Book, Instance
 from tests.helpers import AT_DNB_COVERS, AT_OPEN_LIBRARY_COVERS, JPEG_BYTES, PNG_BYTES
 
 
@@ -40,10 +43,10 @@ def store_locally(monkeypatch) -> list[int]:
     """
     asked: list[int] = []
 
-    def fake(book_id, isbn, supplied, budget=None):
-        asked.append(book_id)
-        (COVERS_DIR / f"{book_id}.jpg").write_bytes(JPEG_BYTES)
-        return f"/covers/{book_id}.jpg"
+    def fake(instance_id, isbn, supplied, budget=None):
+        asked.append(instance_id)
+        (COVERS_DIR / f"{instance_id}.jpg").write_bytes(JPEG_BYTES)
+        return f"/covers/{instance_id}.jpg"
 
     monkeypatch.setattr(covers, "resolve_and_store", fake)
     return asked
@@ -54,27 +57,46 @@ def covers_that_store(monkeypatch):
     return store_locally(monkeypatch)
 
 
+def _instance_of(db, book_id: int) -> int:
+    """The instance a book is an item of, which names its cover file."""
+    db.expire_all()
+    return db.get(Book, book_id).instance_id
+
+
+def _diverge_the_ids(client, admin, make_book) -> None:
+    """Add a book and a copy of it, so the next book's id and its instance's id
+    differ. On a fresh database both counters start at one, and an assertion
+    that confuses the two would pass by coincidence."""
+    first = make_book(admin["headers"], title="Spacer")
+    client.post(f"/api/books/{first['id']}/copies", json={}, headers=admin["headers"])
+
+
 class TestAddingABook:
     def test_the_cover_is_stored_rather_than_hotlinked(
-        self, client, admin, make_book, covers_dir, covers_that_store
+        self, client, admin, make_book, covers_dir, covers_that_store, db
     ):
+        _diverge_the_ids(client, admin, make_book)
         book = make_book(admin["headers"], cover_url="https://covers.openlibrary.org/b/isbn/x-L.jpg")
         assert book["cover_url"] == f"/covers/{book['id']}.jpg"
+        assert _instance_of(db, book["id"]) in cover_store.instance_ids()
 
-    def test_it_runs_after_the_row_exists(self, client, admin, make_book, covers_dir, covers_that_store):
-        """The file is named by the book's id, so there is nothing to name until
-        the insert has happened."""
+    def test_it_runs_after_the_row_exists(self, client, admin, make_book, covers_dir, covers_that_store, db):
+        """The file is named by the instance's id, so there is nothing to name
+        until the insert has happened."""
         book = make_book(admin["headers"], isbn="9780441013593")
-        assert covers_that_store == [book["id"]]
+        assert covers_that_store == [_instance_of(db, book["id"])]
 
     def test_a_book_no_image_service_has_keeps_no_cover(self, client, admin, make_book, covers_dir):
         book = make_book(admin["headers"], isbn="9780441013593")
         assert book["cover_url"] is None
 
-    def test_the_bytes_are_served_from_here(self, client, admin, make_book, covers_dir, covers_that_store):
+    def test_the_bytes_are_served_from_here(
+        self, client, admin, make_book, covers_dir, covers_that_store, db
+    ):
+        _diverge_the_ids(client, admin, make_book)
         book = make_book(admin["headers"], isbn="9780441013593")
 
-        res = client.get(f"/covers/{book['id']}.jpg", headers=admin["headers"])
+        res = client.get(book["cover_url"], headers=admin["headers"])
 
         assert res.status_code == 200
         assert res.headers["content-type"] == "image/jpeg"
@@ -118,7 +140,7 @@ class TestBackfill:
         assert body["still_missing"] == 0
 
     def test_it_stores_a_cover_for_a_book_that_had_none(
-        self, client, admin, make_book, covers_dir, monkeypatch
+        self, client, admin, make_book, covers_dir, monkeypatch, db
     ):
         book = make_book(admin["headers"], title="A")
         store_locally(monkeypatch)
@@ -127,9 +149,10 @@ class TestBackfill:
 
         assert body["stored"] == 1
         assert body["still_missing"] == 0
+        instance = _instance_of(db, book["id"])
         listed = client.get(f"/api/books/{book['id']}", headers=admin["headers"]).json()
-        assert listed["cover_url"] == f"/covers/{book['id']}.jpg"
-        assert client.get(f"/covers/{book['id']}.jpg", headers=admin["headers"]).content == JPEG_BYTES
+        assert listed["cover_url"] == f"/covers/{instance}.jpg"
+        assert client.get(f"/covers/{instance}.jpg", headers=admin["headers"]).content == JPEG_BYTES
 
     def test_a_cover_this_app_already_holds_is_left_out(
         self, client, admin, make_book, covers_dir, monkeypatch
@@ -235,133 +258,216 @@ class TestBackfill:
         assert res.status_code == 429
 
 
-def _give_a_cover(db, covers_dir, book_id: int) -> None:
-    """Put a cover file behind a book and point its column at it."""
-    (covers_dir / f"{book_id}.jpg").write_bytes(JPEG_BYTES)
-    db.query(Book).filter(Book.id == book_id).update({"cover_url": f"/covers/{book_id}.jpg"})
+def _give_a_cover(db, covers_dir, book_id: int, data: bytes = JPEG_BYTES) -> int:
+    """Put a cover file behind a book's instance and point its column at it.
+    Answers the instance id, which names the file."""
+    book = db.get(Book, book_id)
+    instance = book.instance_id
+    extension = "png" if data == PNG_BYTES else "jpg"
+    (covers_dir / f"{instance}.{extension}").write_bytes(data)
+    book.cover_url = f"/covers/{instance}.{extension}"
     db.commit()
+    return instance
+
+
+def _merge(client, admin, keeper, loser):
+    return client.post(
+        "/api/books/merge",
+        json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
+        headers=admin["headers"],
+    )
 
 
 class TestTheDirectoryDoesNotDriftFromTheDatabase:
     """Files are what a database row does not carry with it, which is the
-    standing cost of holding covers on disk. These are the three places it is
-    paid."""
+    standing cost of holding covers on disk. The file is named by the instance,
+    so it goes when the instance does: with the last item that holds it."""
 
-    def test_purging_a_book_deletes_its_cover(self, client, admin, make_book, covers_dir, monkeypatch):
-        """A cover whose book is gone is dead bytes no query will ever find, and
-        where SQLite can still issue the id again (one freed before revision
-        0850786d1753, or on a downgraded database), the next book would
+    def test_purging_the_last_copy_deletes_its_instances_cover(
+        self, client, admin, make_book, covers_dir, db
+    ):
+        """A cover whose instance is gone is dead bytes no query will ever find,
+        and where SQLite can still issue the id again (one freed before revision
+        0850786d1753, or on a downgraded database), the next instance would
         inherit this."""
-        store_locally(monkeypatch)
+        _diverge_the_ids(client, admin, make_book)
         book = make_book(admin["headers"], title="A")
-        client.post("/api/books/covers/backfill", headers=admin["headers"])
-        assert cover_store.book_ids() == {book["id"]}
+        instance = _give_a_cover(db, covers_dir, book["id"])
 
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
         client.delete(f"/api/books/{book['id']}/permanent", headers=admin["headers"])
 
-        assert cover_store.book_ids() == set()
+        assert instance not in cover_store.instance_ids()
 
-    def test_emptying_the_trash_deletes_them_too(self, client, admin, make_book, covers_dir, monkeypatch):
-        store_locally(monkeypatch)
+    def test_purging_a_book_leaves_the_instance_its_id_names(self, client, admin, make_book, covers_dir, db):
+        """A Book id names no cover file, so a purge removing `<book id>.<ext>`
+        would blank whichever instance holds that number. The ids are arranged
+        so the purged book's id is the other book's instance id."""
+        _diverge_the_ids(client, admin, make_book)
+        purged = make_book(admin["headers"], title="A")
+        other = make_book(admin["headers"], title="B")
+        _give_a_cover(db, covers_dir, purged["id"])
+        others = _give_a_cover(db, covers_dir, other["id"], PNG_BYTES)
+        assert others == purged["id"]
+
+        client.delete(f"/api/books/{purged['id']}", headers=admin["headers"])
+        client.delete(f"/api/books/{purged['id']}/permanent", headers=admin["headers"])
+
+        assert cover_store.instance_ids() == {others}
+
+    def test_purging_one_copy_keeps_the_cover_the_other_shows(self, client, admin, make_book, covers_dir, db):
         book = make_book(admin["headers"], title="A")
-        client.post("/api/books/covers/backfill", headers=admin["headers"])
+        copy = client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"]).json()
+        instance = _give_a_cover(db, covers_dir, book["id"])
+
+        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+        client.delete(f"/api/books/{book['id']}/permanent", headers=admin["headers"])
+
+        assert cover_store.instance_ids() == {instance}
+        shown = client.get(f"/api/books/{copy['id']}", headers=admin["headers"]).json()["cover_url"]
+        assert client.get(shown, headers=admin["headers"]).content == JPEG_BYTES
+
+    def test_emptying_the_trash_deletes_them_too(self, client, admin, make_book, covers_dir, db):
+        book = make_book(admin["headers"], title="A")
+        _give_a_cover(db, covers_dir, book["id"])
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
 
         client.delete("/api/books/trash", headers=admin["headers"])
 
-        assert cover_store.book_ids() == set()
+        assert cover_store.instance_ids() == set()
 
-    def test_trashing_a_book_keeps_its_cover(self, client, admin, make_book, covers_dir, monkeypatch):
+    def test_trashing_a_book_keeps_its_cover(self, client, admin, make_book, covers_dir, db):
         """A trashed book can be restored, and restoring one to a placeholder
         would be a delete that half happened."""
-        store_locally(monkeypatch)
         book = make_book(admin["headers"], title="A")
-        client.post("/api/books/covers/backfill", headers=admin["headers"])
+        instance = _give_a_cover(db, covers_dir, book["id"])
 
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
 
-        assert cover_store.book_ids() == {book["id"]}
+        assert cover_store.instance_ids() == {instance}
 
-    def test_merging_moves_the_cover_it_kept(self, client, admin, make_book, covers_dir, db):
-        """The keeper can absorb the loser's `cover_url`, which names a file
-        about to be deleted with the loser."""
+    def test_merging_carries_a_losing_instances_cover(self, client, admin, make_book, covers_dir, db):
+        """The keeper's instance takes the loser's cover, whose file goes with
+        the losing instance on the commit. The bytes are written under the
+        keeper's instance first, or the keeper names a file that is gone."""
+        _diverge_the_ids(client, admin, make_book)
         keeper = make_book(admin["headers"], title="Dune")
         loser = make_book(admin["headers"], title="Dune")
-        _give_a_cover(db, covers_dir, loser["id"])
+        _give_a_cover(db, covers_dir, loser["id"], PNG_BYTES)
+        kept = _instance_of(db, keeper["id"])
 
-        res = client.post(
-            "/api/books/merge",
-            json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
-            headers=admin["headers"],
-        )
+        res = _merge(client, admin, keeper, loser)
 
         assert res.status_code == 200, res.text
-        assert cover_store.book_ids() == {keeper["id"]}
-        assert res.json()["cover_url"] == f"/covers/{keeper['id']}.jpg"
+        assert cover_store.instance_ids() == {kept}
+        assert covers.unversioned(res.json()["cover_url"]) == f"/covers/{keeper['id']}.png"
+        assert client.get(res.json()["cover_url"], headers=admin["headers"]).content == PNG_BYTES
 
-    def test_a_failed_adoption_keeps_the_bytes_and_the_row_honest(
+    def test_merging_carries_a_cover_whose_url_carries_a_version(
+        self, client, admin, make_book, covers_dir, db
+    ):
+        """An uploaded cover's URL carries `?v=`, so a merge comparing it whole
+        with a file name would miss that it names the losing instance's file."""
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune")
+        client.post(
+            f"/api/books/{loser['id']}/cover",
+            files={"file": ("cover.jpg", JPEG_BYTES, "image/jpeg")},
+            headers=admin["headers"],
+        )
+        kept = _instance_of(db, keeper["id"])
+
+        res = _merge(client, admin, keeper, loser)
+
+        assert res.status_code == 200, res.text
+        assert cover_store.instance_ids() == {kept}
+        assert covers.unversioned(res.json()["cover_url"]) == f"/covers/{keeper['id']}.jpg"
+
+    def test_a_failed_carry_clears_the_cover_rather_than_the_merge(
         self, client, admin, make_book, covers_dir, db, monkeypatch
     ):
-        """A merge moves the kept cover after it commits, so the move can fail
-        on its own with the row already saved.
-
-        `uploads.replace_image` is atomic and re-raises having removed only its
-        own temporary file, so the loser's cover is still there. Sweeping the
-        loser's id anyway destroys the only copy: a hand-uploaded cover has no
-        remote source, so the backfill cannot put it back. And the row must not
-        be left claiming a cover the move never produced.
-
-        Patched on `cover_store`, which is the one module that calls it.
-        """
+        """A write that fails must not leave the keeper naming a file under its
+        instance that nobody wrote. Patched on `cover_store.write`, which
+        `write_over` calls."""
         keeper = make_book(admin["headers"], title="Dune")
         loser = make_book(admin["headers"], title="Dune")
         _give_a_cover(db, covers_dir, loser["id"])
 
-        def full_disk(directory, base, extension, data):
+        def full_disk(instance_id, data):
             raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr(cover_store, "replace_image", full_disk)
+        monkeypatch.setattr(cover_store, "write", full_disk)
 
-        res = client.post(
-            "/api/books/merge",
-            json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
-            headers=admin["headers"],
-        )
+        res = _merge(client, admin, keeper, loser)
 
         assert res.status_code == 200, res.text
-        assert cover_store.book_ids() == {loser["id"]}
         assert res.json()["cover_url"] is None
 
     def test_merging_deletes_a_cover_it_did_not_keep(self, client, admin, make_book, covers_dir, db):
         keeper = make_book(admin["headers"], title="Dune")
         loser = make_book(admin["headers"], title="Dune")
-        _give_a_cover(db, covers_dir, keeper["id"])
+        kept = _give_a_cover(db, covers_dir, keeper["id"])
         _give_a_cover(db, covers_dir, loser["id"])
 
-        client.post(
-            "/api/books/merge",
-            json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
-            headers=admin["headers"],
-        )
+        _merge(client, admin, keeper, loser)
 
-        assert cover_store.book_ids() == {keeper["id"]}
+        assert cover_store.instance_ids() == {kept}
+
+    def test_merging_never_carries_the_file_of_an_instance_it_does_not_take(
+        self, client, admin, member, make_book, covers_dir, db
+    ):
+        """A held URL names an instance id, so a keeper naming another member's
+        private instance would copy that cover under its own. Set on the row,
+        since `BookCreate` refuses a held URL."""
+        diary = make_book(member["headers"], title="A diary", is_private=True)
+        private = _give_a_cover(db, covers_dir, diary["id"], PNG_BYTES)
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune")
+        db.get(Book, keeper["id"]).cover_url = f"/covers/{private}.png"
+        db.commit()
+
+        res = _merge(client, admin, keeper, loser)
+
+        assert res.status_code == 200, res.text
+        assert res.json()["cover_url"] is None
+        assert cover_store.instance_ids() == {private}
+
+    def test_merging_versions_the_keepers_own_cover_again_for_a_copy_it_moves(
+        self, client, admin, make_book, covers_dir, db
+    ):
+        """A copy of the losing instance moves onto the keeper's and keeps
+        showing its own path (Q225), so an unchanged URL would let a browser
+        keep the losing cover."""
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune")
+        copy = client.post(f"/api/books/{loser['id']}/copies", json={}, headers=admin["headers"]).json()
+        _give_a_cover(db, covers_dir, keeper["id"], JPEG_BYTES + b"keeper")
+        _give_a_cover(db, covers_dir, loser["id"])
+        before = client.get(f"/api/books/{copy['id']}", headers=admin["headers"]).json()["cover_url"]
+
+        _merge(client, admin, keeper, loser)
+
+        after = client.get(f"/api/books/{copy['id']}", headers=admin["headers"]).json()["cover_url"]
+        assert covers.unversioned(after) == covers.unversioned(before)
+        assert after != before
+        assert client.get(after, headers=admin["headers"]).content == JPEG_BYTES + b"keeper"
 
     def test_the_backfill_re_fetches_a_cover_url_with_no_file_behind_it(
-        self, client, admin, make_book, covers_dir, monkeypatch
+        self, client, admin, make_book, covers_dir, monkeypatch, db
     ):
         """Trusting the column here is what would let a book claim a cover it
         does not have, for good."""
         store_locally(monkeypatch)
         book = make_book(admin["headers"], title="A")
         client.post("/api/books/covers/backfill", headers=admin["headers"])
-        (covers_dir / f"{book['id']}.jpg").unlink()
+        instance = _instance_of(db, book["id"])
+        (covers_dir / f"{instance}.jpg").unlink()
 
         body = client.post("/api/books/covers/backfill", headers=admin["headers"]).json()
 
         assert body["examined"] == 1
         assert body["stored"] == 1
-        assert cover_store.book_ids() == {book["id"]}
+        assert cover_store.instance_ids() == {instance}
 
 
 class CommitRefused(Exception):
@@ -376,7 +482,7 @@ _FLUSHED_THE_CHANGE = "refuse_commits_flushed_the_change"
 @pytest.fixture
 def refuse_commits():
     """Arm, after the arrangement has committed, a refusal of the commit that
-    carries a change to a Book: its deletion by default, or `kind="dirty"` for
+    carries a change to a Book or an instance: its deletion by default, or `kind="dirty"` for
     an update to its row.
 
     A `before_commit` listener raising stands for any raise between a removal
@@ -387,7 +493,7 @@ def refuse_commits():
     arm would pass without reaching the removal. A route that never reaches
     the change answers 2xx instead, which reddens the arm's 500.
 
-    `after_flush` records the change, because a merge and a copy group purge
+    `after_flush` records the change, because a merge and a trashed holder purge
     flush before they commit, which empties `session.deleted` by then. Removed
     at teardown so no other test inherits the listeners.
     """
@@ -395,7 +501,7 @@ def refuse_commits():
 
     def arm(kind: Literal["deleted", "dirty"] = "deleted") -> None:
         def carries_it(session):
-            return any(isinstance(row, Book) for row in getattr(session, kind))
+            return any(isinstance(row, (Book, Instance)) for row in getattr(session, kind))
 
         def record(session, _flush_context):
             if carries_it(session):
@@ -435,7 +541,7 @@ class TestARaiseInTheBodyRunsNoTail:
 
     def test_purging_one_book(self, client, admin, make_book, covers_dir, db, refuse_commits):
         book = make_book(admin["headers"], title="A")
-        _give_a_cover(db, covers_dir, book["id"])
+        instance = _give_a_cover(db, covers_dir, book["id"])
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
         refuse_commits()
 
@@ -443,12 +549,13 @@ class TestARaiseInTheBodyRunsNoTail:
 
         assert res.status_code == 500
         assert db.get(Book, book["id"]) is not None
-        assert cover_store.book_ids() == {book["id"]}
+        assert cover_store.instance_ids() == {instance}
 
     def test_emptying_the_trash(self, client, admin, make_book, covers_dir, db, refuse_commits):
         books = [make_book(admin["headers"], title=title) for title in ("A", "B")]
+        held = set()
         for book in books:
-            _give_a_cover(db, covers_dir, book["id"])
+            held.add(_give_a_cover(db, covers_dir, book["id"]))
             client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
         refuse_commits()
 
@@ -456,12 +563,12 @@ class TestARaiseInTheBodyRunsNoTail:
 
         assert res.status_code == 500
         assert all(db.get(Book, book["id"]) is not None for book in books)
-        assert cover_store.book_ids() == {book["id"] for book in books}
+        assert cover_store.instance_ids() == held
 
     def test_re_adding_a_trashed_isbn(self, client, admin, make_book, covers_dir, db, refuse_commits):
         """The add purges the caller's own trashed holder of the ISBN first."""
         book = make_book(admin["headers"], title="Dune", isbn="9780441013593")
-        _give_a_cover(db, covers_dir, book["id"])
+        instance = _give_a_cover(db, covers_dir, book["id"])
         client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
         refuse_commits()
 
@@ -473,13 +580,14 @@ class TestARaiseInTheBodyRunsNoTail:
 
         assert res.status_code == 500
         assert db.get(Book, book["id"]) is not None
-        assert cover_store.book_ids() == {book["id"]}
+        assert cover_store.instance_ids() == {instance}
 
     def test_merging(self, client, admin, make_book, covers_dir, db, refuse_commits):
-        """The adoption is a move, which destroys the source the same way."""
+        """The losing instance's file goes only with its committed sweep, and
+        the bytes written under the keeper's instance go with the rollback."""
         keeper = make_book(admin["headers"], title="Dune")
         loser = make_book(admin["headers"], title="Dune")
-        _give_a_cover(db, covers_dir, loser["id"])
+        losing = _give_a_cover(db, covers_dir, loser["id"])
         refuse_commits()
 
         res = client.post(
@@ -490,14 +598,14 @@ class TestARaiseInTheBodyRunsNoTail:
 
         assert res.status_code == 500
         assert db.get(Book, loser["id"]) is not None
-        assert cover_store.book_ids() == {loser["id"]}
+        assert cover_store.instance_ids() == {losing}
 
     def test_replacing_a_cover_in_another_format(
         self, client, admin, make_book, covers_dir, db, refuse_commits
     ):
         """The upload's sweep of the old format is a removal like the others."""
         book = make_book(admin["headers"], title="Dune")
-        _give_a_cover(db, covers_dir, book["id"])
+        instance = _give_a_cover(db, covers_dir, book["id"])
         refuse_commits(kind="dirty")
 
         res = client.post(
@@ -508,8 +616,8 @@ class TestARaiseInTheBodyRunsNoTail:
 
         assert res.status_code == 500
         db.expire_all()
-        assert db.get(Book, book["id"]).cover_url == f"/covers/{book['id']}.jpg"
-        assert cover_store.on_disk(book["id"]) == {covers_dir / f"{book['id']}.jpg"}
+        assert db.get(Book, book["id"]).cover_url == f"/covers/{instance}.jpg"
+        assert cover_store.on_disk(instance) == {covers_dir / f"{instance}.jpg"}
 
     def test_replacing_a_cover_in_the_same_format(
         self, client, admin, make_book, covers_dir, db, refuse_commits
@@ -517,7 +625,7 @@ class TestARaiseInTheBodyRunsNoTail:
         """The upload wrote over the file the surviving row names, so removing
         the new file on the rollback would leave that row with none."""
         book = make_book(admin["headers"], title="Dune")
-        _give_a_cover(db, covers_dir, book["id"])
+        instance = _give_a_cover(db, covers_dir, book["id"])
         refuse_commits(kind="dirty")
 
         res = client.post(
@@ -527,7 +635,32 @@ class TestARaiseInTheBodyRunsNoTail:
         )
 
         assert res.status_code == 500
-        assert (covers_dir / f"{book['id']}.jpg").is_file()
+        assert (covers_dir / f"{instance}.jpg").is_file()
+
+    def test_swapping_in_an_image_of_the_same_format_puts_the_old_cover_back(
+        self, client, admin, make_book, covers_dir, db, refuse_commits
+    ):
+        """The old cover was kept only as the further image the rollback
+        removes, so leaving the new bytes under the name lost it outright."""
+        book = make_book(admin["headers"], title="Dune")
+        instance = _give_a_cover(db, covers_dir, book["id"])
+        image = client.post(
+            f"/api/books/{book['id']}/cover-images",
+            files={"file": ("back.jpg", JPEG_BYTES + b"back", "image/jpeg")},
+            headers=admin["headers"],
+        ).json()[0]
+        refuse_commits(kind="dirty")
+
+        res = client.put(
+            f"/api/books/{book['id']}/cover-images/{image['id']}/shelf", headers=admin["headers"]
+        )
+
+        assert res.status_code == 500
+        assert (covers_dir / f"{instance}.jpg").read_bytes() == JPEG_BYTES
+        slots = {
+            path.name for path in covers_dir.iterdir() if path.name.startswith(cover_store.IMAGE_SLOT_PREFIX)
+        }
+        assert slots == {f"{cover_store.IMAGE_SLOT_PREFIX}{image['id']}.jpg"}
 
 
 def download_a_png(monkeypatch) -> None:
@@ -543,9 +676,9 @@ _REMOTE = "https://covers.openlibrary.org/b/isbn/x-L.jpg"
 
 @pytest.mark.answers_500(raises=(CommitRefused,))
 class TestACoverWrittenForARowThatNeverCommitsGoes:
-    """A file named by book id that no committed row names is one the next
+    """A file named by instance id that no committed row names is one the next
     read picks up: the backfill skips the book for having a file, and
-    `path_of` hands it to a copy or a merge. One test per route that writes a
+    `cover_bytes` hands it to a merge. One test per route that writes a
     cover before its commit, because each reaches the write by its own path."""
 
     def test_adding_a_book(self, client, admin, covers_dir, monkeypatch, refuse_commits):
@@ -557,7 +690,7 @@ class TestACoverWrittenForARowThatNeverCommitsGoes:
         )
 
         assert res.status_code == 500
-        assert cover_store.book_ids() == set()
+        assert cover_store.instance_ids() == set()
 
     def test_the_backfill(self, client, admin, make_book, covers_dir, monkeypatch, refuse_commits):
         make_book(admin["headers"], title="Dune", cover_url=_REMOTE)
@@ -567,20 +700,50 @@ class TestACoverWrittenForARowThatNeverCommitsGoes:
         res = client.post("/api/books/covers/backfill", headers=admin["headers"])
 
         assert res.status_code == 500
-        assert cover_store.book_ids() == set()
+        assert cover_store.instance_ids() == set()
 
-    def test_adding_a_copy(self, client, admin, make_book, covers_dir, db, refuse_commits):
-        """The second copy, so the source is already in a copy group and the
-        first commit carries only the new row."""
+
+class TestAPrivateCopyCannotReplaceACoverOthersSee:
+    """The cover is part of the description an instance's items share, so a
+    private copy of an instance somebody else sees may not replace it. Refused
+    before the write, because a 409's rollback does not put back bytes written
+    over the instance's file."""
+
+    @staticmethod
+    def _a_private_copy_of_a_public_book(client, admin, make_book) -> dict:
         book = make_book(admin["headers"], title="Dune")
-        _give_a_cover(db, covers_dir, book["id"])
-        first = client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"])
-        refuse_commits(kind="dirty")
+        copy = client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"]).json()
+        client.patch(f"/api/books/{copy['id']}/privacy", json={"is_private": True}, headers=admin["headers"])
+        return copy
 
-        res = client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"])
+    def test_an_upload_is_refused_with_no_file_written(self, client, admin, make_book, covers_dir):
+        copy = self._a_private_copy_of_a_public_book(client, admin, make_book)
 
-        assert res.status_code == 500
-        assert cover_store.book_ids() == {book["id"], first.json()["id"]}
+        res = client.post(
+            f"/api/books/{copy['id']}/cover",
+            files={"file": ("cover.png", PNG_BYTES, "image/png")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 409, res.text
+        assert cover_store.instance_ids() == set()
+
+    def test_a_swap_is_refused_with_no_file_written(self, client, admin, make_book, covers_dir, db):
+        copy = self._a_private_copy_of_a_public_book(client, admin, make_book)
+        instance = _give_a_cover(db, covers_dir, copy["id"])
+        image = client.post(
+            f"/api/books/{copy['id']}/cover-images",
+            files={"file": ("back.png", PNG_BYTES, "image/png")},
+            headers=admin["headers"],
+        ).json()[0]
+
+        res = client.put(
+            f"/api/books/{copy['id']}/cover-images/{image['id']}/shelf", headers=admin["headers"]
+        )
+
+        assert res.status_code == 409, res.text
+        assert cover_store.on_disk(instance) == {covers_dir / f"{instance}.jpg"}
+        assert (covers_dir / f"{instance}.jpg").read_bytes() == JPEG_BYTES
 
 
 class TestAMemberCannotChooseWhereTheServerConnects:
@@ -614,7 +777,7 @@ class TestAMemberCannotChooseWhereTheServerConnects:
         # the fallback when a download fails. What it must not do is make this
         # server connect to it.
         assert res.json()["cover_url"] == "https://evil.test/x.jpg"
-        assert cover_store.book_ids() == set()
+        assert cover_store.instance_ids() == set()
 
     def test_a_redirect_into_private_space_is_refused_rather_than_followed(self, client, admin, covers_dir):
         with respx.mock(assert_all_called=False) as mock:
@@ -632,7 +795,7 @@ class TestAMemberCannotChooseWhereTheServerConnects:
             )
 
         assert res.status_code == 201
-        assert cover_store.book_ids() == set()
+        assert cover_store.instance_ids() == set()
 
 
 class TestACoverFailureNeverFailsTheRequest:
@@ -681,7 +844,7 @@ class TestACoverFailureNeverFailsTheRequest:
         """A member could store `https://books.google.com:99999/x.jpg`, which
         `storable` admits because it only tests the scheme."""
         make_book(admin["headers"], title="Poison")
-        db.query(Book).update({"cover_url": "https://books.google.com:99999/x.jpg"})
+        db.query(Instance).update({"cover_url": "https://books.google.com:99999/x.jpg"})
         db.commit()
         make_book(admin["headers"], title="Fine")
 
@@ -689,3 +852,64 @@ class TestACoverFailureNeverFailsTheRequest:
 
         assert res.status_code == 200
         assert res.json()["examined"] == 2
+
+
+class TestAnUploadWritesUnderTheInstanceTheHoldFound:
+    """A merge may move the Book onto the keeper's instance while the upload
+    waits on its hold, so the file goes under the instance read after it.
+    Emulated by moving the Book inside the hold."""
+
+    def test_the_file_goes_under_the_instance_the_book_was_moved_to(
+        self, client, admin, make_book, covers_dir, db, monkeypatch
+    ):
+        book = make_book(admin["headers"], title="Dune")
+        keeper = _instance_of(db, make_book(admin["headers"], title="Dune")["id"])
+        held = database.hold_book_ceilings
+
+        def moved_while_waiting(session, *book_ids):
+            # Not synchronised, as another session's write is not: the loaded
+            # Book keeps the instance it was read with.
+            moved = update(Book).where(Book.id == book["id"]).values(instance_id=keeper)
+            session.execute(moved.execution_options(synchronize_session=False))
+            return held(session, *book_ids)
+
+        monkeypatch.setattr(books_router, "hold_book_ceilings", moved_while_waiting)
+
+        res = client.post(
+            f"/api/books/{book['id']}/cover",
+            files={"file": ("cover.png", PNG_BYTES, "image/png")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        assert cover_store.instance_ids() == {keeper}
+
+
+class TestAMergeCarriesTheCoverOfTheInstancesTheHoldFound:
+    """Another merge may move a loser onto a third instance while this one
+    waits on its hold, so the instances it takes are read under the hold.
+    Emulated by moving the loser inside the hold."""
+
+    def test_the_cover_of_the_instance_a_loser_was_moved_to_is_carried(
+        self, client, admin, make_book, covers_dir, db, monkeypatch
+    ):
+        keeper = make_book(admin["headers"], title="Dune")
+        loser = make_book(admin["headers"], title="Dune")
+        other = make_book(admin["headers"], title="Dune")
+        moved_to = _give_a_cover(db, covers_dir, other["id"], PNG_BYTES)
+        kept = _instance_of(db, keeper["id"])
+        held = database.hold_book_ceilings
+
+        def moved_while_waiting(session, *book_ids):
+            # Not synchronised, as another session's write is not.
+            moved = update(Book).where(Book.id == loser["id"]).values(instance_id=moved_to)
+            session.execute(moved.execution_options(synchronize_session=False))
+            return held(session, *book_ids)
+
+        monkeypatch.setattr(folding, "hold_book_ceilings", moved_while_waiting)
+
+        res = _merge(client, admin, keeper, loser)
+
+        assert res.status_code == 200, res.text
+        assert cover_store.instance_ids() == {kept}
+        assert client.get(res.json()["cover_url"], headers=admin["headers"]).content == PNG_BYTES

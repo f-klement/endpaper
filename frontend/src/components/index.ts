@@ -13,6 +13,7 @@ export { default as CollapsibleSection } from "./CollapsibleSection";
 export { default as EmptyState } from "./EmptyState";
 export { default as ErrorState, errorText } from "./ErrorState";
 export { default as HelpButton } from "./HelpButton";
+export { default as MeterBar } from "./MeterBar";
 export { default as Icon } from "./Icon";
 export type { IconName } from "./Icon";
 export { default as Modal } from "./Modal";

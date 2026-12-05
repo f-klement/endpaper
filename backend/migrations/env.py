@@ -66,6 +66,13 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             render_as_batch=True,
+            # Each revision commits on its own, its version stamp with it. SQLite
+            # already ran that way, since Alembic gives an engine without
+            # transactional DDL one transaction per revision; on Postgres the
+            # whole chain was one, so a failure in a later revision rolled back a
+            # revision that had already moved files on the volume
+            # (d2f18f1aa623), and the rerun read them under the wrong names.
+            transaction_per_migration=True,
         )
         with context.begin_transaction():
             context.run_migrations()

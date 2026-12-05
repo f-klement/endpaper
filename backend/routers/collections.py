@@ -1,36 +1,46 @@
 """Named parts of the shelf: physical and ebook, kept and sold, yours and mine.
 
-**A collection is shelving, never permission.** Filing a book into one changes
-nothing about who may see it: a book's visibility is decided by `visible_to()`
-alone, and every count served here applies it. The temptation this module
-exists to resist is treating the collection as a second scoping axis beside
-privacy, because the two look alike from a distance and only one of them is
-enforced everywhere. See `docs/decisions.md`.
+**A collection is shelving, and permission only when an admin marks it
+restricted.** Filing a book into an open or reserved one changes nothing about
+who may see it. A restricted one is seen by admins alone (owner, Q14 of ticket
+824), and that arm lives in `visible_to()` beside privacy, so every count
+served here applies it with no rule of its own. Only an admin marks one, and
+only an admin is told one exists. See `docs/decisions.md`.
 
 **A name is a disclosure, and that half of the doctrine was wrong.** The
 paragraph above is about books and stays true; what it never covered is the
 label. A collection whose every book is hidden from the caller used to be
 served to them by name on every page load, and filing a book into a guessed id
 then succeeded and handed the name back. Who may be told a collection exists is
-`shelving.Shelving`, asked here and at the book write doors and nowhere else.
+`shelving.Shelving`, asked here, at the book write doors and at an overdue
+rule's key, and nowhere else.
 """
 
 import logging
-from typing import Annotated
+from datetime import UTC, datetime
+from typing import Annotated, Final
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from auth import require_admin
+import circulation
+import fees
+from auth import require_admin, station_route
 from dependencies import CurrentUser, DbSession, RowId
+from enums import CollectionAccess
 from models import Collection, User, fold_collection_name
 from refusals import refuses
-from schemas import CollectionCreate, CollectionOut, CollectionUpdate
+from schemas import CollectionAccessIn, CollectionCreate, CollectionOut, CollectionUpdate
+from shelf import lent_from
 from shelving import Shelving
 
 logger = logging.getLogger("endpaper.collections")
 
 router = APIRouter(prefix="/api/collections", tags=["collections"])
+
+#: The `detail.code` on the 409 marking a shelf restricted answers while a copy
+#: on it is out: `_refuse_hiding_a_loan`.
+LENT_FROM: Final = "lent_from"
 
 
 def _named(db: Session, name: str, *, other_than: int | None = None) -> Collection | None:
@@ -56,6 +66,7 @@ def _named(db: Session, name: str, *, other_than: int | None = None) -> Collecti
 
 
 @router.get("", response_model=list[CollectionOut])
+@station_route
 def list_collections(db: DbSession, current_user: CurrentUser) -> list[CollectionOut]:
     """Every collection the caller may be told about, with their own counts.
 
@@ -72,10 +83,7 @@ def list_collections(db: DbSession, current_user: CurrentUser) -> list[Collectio
     against are gone.
     """
     shelving = Shelving.seen_by(db, current_user.id)
-    return [
-        CollectionOut(id=row.id, name=row.name, book_count=shelving.counts.get(row.id, 0))
-        for row in shelving.listable()
-    ]
+    return [_out(row, shelving.counts.get(row.id, 0)) for row in shelving.listable()]
 
 
 @router.post("", response_model=CollectionOut, status_code=status.HTTP_201_CREATED)
@@ -89,7 +97,9 @@ def create_collection(payload: CollectionCreate, db: DbSession, current_user: Cu
     409. Somebody typing a name that is already there means that collection,
     and an error would send them off to find it by hand. Renaming is the
     opposite case and does answer 409, because a rename onto an occupied name
-    would silently merge two shelves.
+    would silently merge two shelves. **The one exception is a restricted
+    collection named by a non admin**, which answers the rename's 409: the
+    row would name a shelf only admins are told about.
 
     **So a guessed name still confirms a collection exists, and that is left
     open deliberately.** `uq_collections_name_folded` is global, so the
@@ -102,11 +112,7 @@ def create_collection(payload: CollectionCreate, db: DbSession, current_user: Cu
     """
     existing = _named(db, payload.name)
     if existing is not None:
-        return CollectionOut(
-            id=existing.id,
-            name=existing.name,
-            book_count=Shelving.seen_by(db, current_user.id).counts.get(existing.id, 0),
-        )
+        return _the_existing_one(db, existing, current_user)
 
     collection = Collection(name=payload.name, created_by_user_id=current_user.id)
     db.add(collection)
@@ -114,7 +120,7 @@ def create_collection(payload: CollectionCreate, db: DbSession, current_user: Cu
     db.refresh(collection)
     # New, so it holds nothing. Stated rather than counted, because a query
     # that can only answer zero is a query worth not making.
-    return CollectionOut(id=collection.id, name=collection.name, book_count=0)
+    return _out(collection, 0)
 
 
 @router.patch("/{collection_id}", response_model=CollectionOut)
@@ -164,10 +170,87 @@ def rename_collection(
     collection.name = payload.name
     db.commit()
     db.refresh(collection)
+    return _out(collection, shelving.counts.get(collection.id, 0))
+
+
+@router.put("/{collection_id}/access", response_model=CollectionOut)
+@refuses(404)
+def set_collection_access(
+    collection_id: RowId,
+    payload: CollectionAccessIn,
+    db: DbSession,
+    current_user: Annotated[User, Depends(require_admin)],
+) -> CollectionOut:
+    """Mark how the library handles every copy filed in one collection.
+
+    **Admin only, unlike a rename or filing a copy**, which stay any member's:
+    the mark changes what every member's desk does with every copy on the
+    shelf, including copies filed there later, and one member should not
+    decide that for the library. Filing into a reserved collection changes
+    nobody's sight, so it needs no admin (`enums.CollectionAccess`).
+
+    The same 404 as a rename for a collection this admin may not be told
+    about, because the response carries its name.
+
+    **A 409 for marking a shelf restricted while a copy on it is out**
+    (`_refuse_hiding_a_loan`).
+    """
+    shelving = Shelving.seen_by(db, current_user.id)
+    collection = shelving.resolve(collection_id)
+    if collection is None:
+        raise HTTPException(status_code=404, detail="Collection not found")
+
+    _refuse_hiding_a_loan(db, collection, payload.access)
+    collection.access = payload.access
+    db.commit()
+    db.refresh(collection)
+    return _out(collection, shelving.counts.get(collection.id, 0))
+
+
+def _refuse_hiding_a_loan(db: Session, collection: Collection, access: CollectionAccess) -> None:
+    """Refuse marking `collection` restricted while any copy filed on it is on loan.
+
+    The mark takes every copy on the shelf out of every member's sight, so an
+    open loan of one would vanish from its borrower's and its lender's lists
+    with no error, and a restricted copy is never lent (`lending.is_restricted`),
+    so the loan could not be renewed either. `shelf.lent_from` reads past a
+    viewer for that reason and answers a boolean only.
+    """
+    if access == CollectionAccess.RESTRICTED and lent_from(db, collection.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "A copy on this shelf is out on loan. Mark it restricted once it is back.",
+                "code": LENT_FROM,
+            },
+        )
+
+
+def _the_existing_one(db: Session, existing: Collection, current_user: User) -> CollectionOut:
+    """The collection a create named, or the rename's 409 for one this caller
+    may not be told about: a restricted collection is never named to a non
+    admin (`shelving.Shelving`), and the row carries its stored name."""
+    shelving = Shelving.seen_by(db, current_user.id)
+    if existing.access == CollectionAccess.RESTRICTED and not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A collection with that name already exists.",
+        )
+    return _out(existing, shelving.counts.get(existing.id, 0))
+
+
+def _out(collection: Collection, book_count: int) -> CollectionOut:
+    """One collection as the caller reads it, with the count of its books the
+    caller may see, which the caller works out through `Shelving`.
+
+    The one place `CollectionOut` is built, so a field added to it is written
+    once rather than at every route.
+    """
     return CollectionOut(
         id=collection.id,
         name=collection.name,
-        book_count=shelving.counts.get(collection.id, 0),
+        book_count=book_count,
+        access=collection.access,
     )
 
 
@@ -179,6 +262,9 @@ def delete_collection(
     current_user: Annotated[User, Depends(require_admin)],
 ) -> None:
     """Remove a collection. Its books are unfiled, never deleted.
+
+    Deleting a restricted one shows every copy on it that is not private to
+    every member, as opening it would; `harvest` settles their OAI records.
 
     **Admin only, and deliberately asymmetric with creating one**, exactly like
     `DELETE /api/books/tags/{id}`. Creating is additive and undone by deleting;
@@ -203,10 +289,18 @@ def delete_collection(
     can explain. What the ungated 404-or-204 discloses is an id, to an admin,
     with no name in the response. That is the smaller of the two, and it is a
     choice rather than an oversight.
+
+    **Its overdue fee rules are superseded in the same transaction**
+    (`fees.collection_gone`), since `fee_rules.collection_id` has no foreign
+    key and a rule must not outlive the shelf it names. **Its loan terms are
+    deleted** (`circulation.collection_gone`), so its copies read their
+    category's terms.
     """
     collection = db.get(Collection, collection_id)
     if collection is None:
         raise HTTPException(status_code=404, detail="Collection not found")
 
+    fees.collection_gone(db, collection.id, datetime.now(UTC).replace(tzinfo=None))
+    circulation.collection_gone(db, collection.id)
     db.delete(collection)
     db.commit()

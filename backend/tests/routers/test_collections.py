@@ -1,14 +1,21 @@
 """Naming parts of the shelf, and what a name is allowed to do.
 
 The rule every test here exists to protect is that a collection is **shelving,
-never permission**. It groups books; it hides none, reveals none, and the
-counts it serves are filtered by the same predicate as everything else.
+and permission only when an admin marks it restricted**. An open or reserved
+one groups books and hides none; a restricted one is seen by admins alone
+(ticket 824). Either way the counts it serves are filtered by the same
+predicate as everything else.
 """
+
+from datetime import datetime
 
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from models import Book, Collection
+import circulation
+from models import Book, Collection, FeeRule, Loan, LoanRule
+
+NOW = datetime(2026, 3, 1, 9, 0)
 
 
 def make_collection(client, headers, name):
@@ -254,6 +261,95 @@ class TestDeleting:
     def test_an_unknown_collection_is_404(self, client, admin):
         assert client.delete("/api/collections/999", headers=admin["headers"]).status_code == 404
 
+    def test_its_overdue_fee_rules_are_superseded_with_it(self, client, admin, db):
+        """`fee_rules.collection_id` carries no foreign key, so the delete is
+        what stops a rule outliving its shelf."""
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        db.add_all([FeeRule(collection_id=shelf["id"], created_at=NOW), FeeRule(created_at=NOW)])
+        db.commit()
+
+        client.delete(f"/api/collections/{shelf['id']}", headers=admin["headers"])
+
+        db.expire_all()
+        current = db.query(FeeRule).filter(FeeRule.superseded_at.is_(None)).all()
+        assert [rule.collection_id for rule in current] == [None]
+
+    def test_its_loan_terms_are_deleted_with_it_and_its_copies_fall_back(self, client, admin, db):
+        """`loan_rules.collection_id` deletes nothing by itself, so without
+        `circulation.collection_gone` the delete fails on the foreign key."""
+        shelf = make_collection(client, admin["headers"], "DVDs").json()
+        db.add_all([LoanRule(collection_id=shelf["id"], renewals_allowed=0), LoanRule(renewals_allowed=3)])
+        db.commit()
+
+        assert client.delete(f"/api/collections/{shelf['id']}", headers=admin["headers"]).status_code == 204
+
+        db.expire_all()
+        assert [rule.collection_id for rule in db.query(LoanRule).all()] == [None]
+        assert circulation.terms_for(db, None, shelf["id"]).renewals_allowed == 3
+
+    def test_the_highest_ones_id_goes_to_no_later_collection(self, client, admin):
+        """A superseded fee rule keeps the deleted id with no foreign key, so a
+        reissued id would hand the old shelf's rule history to the new one."""
+        make_collection(client, admin["headers"], "Ebooks")
+        highest = make_collection(client, admin["headers"], "Reference").json()["id"]
+        client.delete(f"/api/collections/{highest}", headers=admin["headers"])
+
+        assert make_collection(client, admin["headers"], "Atlases").json()["id"] > highest
+
+
+def set_access(client, headers, collection_id, access):
+    return client.put(f"/api/collections/{collection_id}/access", json={"access": access}, headers=headers)
+
+
+class TestMarkingOneReserved:
+    """Ticket 824 phase 1: an admin marks a collection reserved, which hides
+    nothing. Filing into it is an admin's (owner, Q266)."""
+
+    def test_a_new_collection_is_open(self, client, member):
+        assert make_collection(client, member["headers"], "Ebooks").json()["access"] == "open"
+
+    def test_an_admin_marks_one_reserved_and_the_listing_says_so(self, client, admin):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+
+        res = set_access(client, admin["headers"], shelf["id"], "reserved")
+
+        assert (res.status_code, res.json()["access"]) == (200, "reserved")
+        assert [row["access"] for row in collections(client, admin["headers"]).json()] == ["reserved"]
+
+    def test_a_member_setting_access_is_403(self, client, member, db):
+        shelf = make_collection(client, member["headers"], "Reference").json()
+
+        res = set_access(client, member["headers"], shelf["id"], "reserved")
+
+        assert res.status_code == 403
+        assert db.get(Collection, shelf["id"]).access == "open"
+
+    def test_a_value_outside_the_enum_is_422(self, client, admin):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        assert set_access(client, admin["headers"], shelf["id"], "secret").status_code == 422
+
+    def test_an_unknown_collection_is_404(self, client, admin):
+        assert set_access(client, admin["headers"], 999, "reserved").status_code == 404
+
+    def test_a_member_no_longer_files_a_book_into_a_reserved_collection(
+        self, client, admin, member, make_book
+    ):
+        """Owner, Q266 of ticket 824; every door is in `test_books_collections.py`."""
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        set_access(client, admin["headers"], shelf["id"], "reserved")
+        book = make_book(member["headers"], title="Dune")
+
+        assert file_book(client, member["headers"], book["id"], shelf["id"]).status_code == 403
+
+    def test_a_reserved_collection_hides_nothing_from_a_member(self, client, admin, member, make_book):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        set_access(client, admin["headers"], shelf["id"], "reserved")
+        book = make_book(admin["headers"], title="Dune")
+        file_book(client, admin["headers"], book["id"], shelf["id"])
+
+        assert client.get(f"/api/books/{book['id']}", headers=member["headers"]).status_code == 200
+        assert [row["book_count"] for row in collections(client, member["headers"]).json()] == [1]
+
 
 class TestWhoMayBeToldACollectionExists:
     """The list is what the caller may be told about, not what the library has.
@@ -412,7 +508,239 @@ class TestWhoMayBeToldACollectionExists:
         with rows_at_the_engine() as seen:
             collections(client, member["headers"])
 
-        on_collections = [row for row in seen if " collections" in row.sql or "\nFROM collections" in row.sql]
+        # A Book statement names `collections` too, inside the restricted arm's
+        # subquery (ticket 824), so the table read is the one that is not a
+        # Book statement.
         on_books = [row for row in seen if "FROM books" in row.sql]
+        on_collections = [
+            row
+            for row in seen
+            if (" collections" in row.sql or "\nFROM collections" in row.sql) and row not in on_books
+        ]
         assert len(on_collections) == 1, [row.sql for row in on_collections]
         assert len(on_books) == 3, [row.sql for row in on_books]
+
+
+def restrict(client, admin, name="Archive"):
+    """A collection marked restricted by an admin, as its row."""
+    shelf = make_collection(client, admin["headers"], name).json()
+    res = set_access(client, admin["headers"], shelf["id"], "restricted")
+    assert res.status_code == 200, res.text
+    return shelf
+
+
+def promote(db, account):
+    """Make an account an admin, read live by every request after."""
+    from models import User
+
+    db.get(User, account["user"]["id"]).is_admin = True
+    db.commit()
+
+
+def book_ids(client, headers, **params):
+    res = client.get("/api/books", params=params, headers=headers)
+    assert res.status_code == 200, res.text
+    return [book["id"] for book in res.json()["items"]]
+
+
+class TestMarkingOneRestricted:
+    """Ticket 824 phase 2: a restricted collection is seen by admins only
+    (owner, Q14). Its copies answer a member 404, and every list and count a
+    member reads leaves them out; an admin reads them as any other."""
+
+    @pytest.fixture
+    def filed(self, client, admin, make_book):
+        shelf = restrict(client, admin)
+        book = make_book(admin["headers"], title="Chartreuse Windmill")
+        res = file_book(client, admin["headers"], book["id"], shelf["id"])
+        assert res.status_code == 200, res.text
+        return {"shelf": shelf, "book": book}
+
+    def test_an_admin_marks_one_restricted_and_the_listing_says_so(self, client, admin):
+        restrict(client, admin)
+        assert [row["access"] for row in collections(client, admin["headers"]).json()] == ["restricted"]
+
+    def test_an_empty_restricted_collection_is_not_named_to_a_member(self, client, admin, member):
+        restrict(client, admin)
+        assert collections(client, member["headers"]).json() == []
+
+    def test_a_member_creating_its_name_is_answered_as_a_clash(self, client, admin, member):
+        restrict(client, admin, "Archive")
+        res = make_collection(client, member["headers"], "archive")
+        assert res.status_code == 409
+        assert "Archive" not in res.text
+
+    def test_a_member_renaming_it_is_404(self, client, admin, member):
+        shelf = restrict(client, admin)
+        res = client.patch(
+            f"/api/collections/{shelf['id']}", json={"name": "Mine"}, headers=member["headers"]
+        )
+        assert res.status_code == 404
+
+    def test_a_member_filing_into_it_is_400_as_for_an_unknown_id(self, client, admin, member, make_book):
+        shelf = restrict(client, admin)
+        book = make_book(member["headers"], title="Dune")
+        assert file_book(client, member["headers"], book["id"], shelf["id"]).status_code == 400
+
+    def test_a_copy_on_it_is_404_to_a_member(self, client, member, filed):
+        assert client.get(f"/api/books/{filed['book']['id']}", headers=member["headers"]).status_code == 404
+
+    def test_a_copy_on_it_is_absent_from_a_members_list_and_search(self, client, member, filed):
+        assert book_ids(client, member["headers"]) == []
+        assert book_ids(client, member["headers"], q="Chartreuse") == []
+
+    def test_an_admin_sees_a_copy_on_it(self, client, admin, filed):
+        assert book_ids(client, admin["headers"], q="Chartreuse") == [filed["book"]["id"]]
+
+    def test_another_admin_sees_a_public_copy_on_it(self, client, other_user, filed, db):
+        promote(db, other_user)
+        assert book_ids(client, other_user["headers"]) == [filed["book"]["id"]]
+
+    def test_a_demoted_admin_stops_seeing_it_at_once(self, client, other_user, filed, db):
+        from models import User
+
+        promote(db, other_user)
+        db.get(User, other_user["user"]["id"]).is_admin = False
+        db.commit()
+
+        assert book_ids(client, other_user["headers"]) == []
+
+    def test_an_admins_own_private_copy_on_it_stays_invisible_to_another_admin(
+        self, client, admin, other_user, filed, make_book, db
+    ):
+        promote(db, other_user)
+        mine = make_book(admin["headers"], title="Diary", is_private=True)
+        file_book(client, admin["headers"], mine["id"], filed["shelf"]["id"])
+
+        assert client.get(f"/api/books/{mine['id']}", headers=other_user["headers"]).status_code == 404
+        assert mine["id"] in book_ids(client, admin["headers"])
+
+    def test_a_members_copy_filed_on_it_by_an_admin_leaves_that_members_shelf(
+        self, client, admin, member, make_book
+    ):
+        shelf = restrict(client, admin)
+        book = make_book(member["headers"], title="Dune")
+
+        assert file_book(client, admin["headers"], book["id"], shelf["id"]).status_code == 200
+
+        assert client.get(f"/api/books/{book['id']}", headers=member["headers"]).status_code == 404
+        assert book_ids(client, member["headers"]) == []
+
+    def test_a_copy_on_it_is_absent_from_a_members_trash(self, client, admin, member, make_book):
+        shelf = restrict(client, admin)
+        book = make_book(member["headers"], title="Dune")
+        file_book(client, admin["headers"], book["id"], shelf["id"])
+        client.delete(f"/api/books/{book['id']}", headers=admin["headers"])
+
+        trash = client.get("/api/books/trash", headers=member["headers"]).json()
+        assert (trash["items"], trash["total"]) == ([], 0)
+
+    def test_a_copy_on_it_is_absent_from_a_members_marc_export(
+        self, client, admin, member, filed, make_book, db
+    ):
+        import settings_store
+        from enums import SettingKey
+
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        make_book(admin["headers"], title="Vermilion Sawmill")
+
+        body = client.get("/api/books/export", params={"format": "marcxml"}, headers=member["headers"]).text
+
+        assert "Vermilion Sawmill" in body
+        assert "Chartreuse Windmill" not in body
+
+    def test_opening_it_again_shows_its_copies_to_a_member(self, client, admin, member, filed):
+        set_access(client, admin["headers"], filed["shelf"]["id"], "open")
+        assert book_ids(client, member["headers"]) == [filed["book"]["id"]]
+
+
+class TestNothingOutOnLoanIsHiddenByTheMark:
+    """Marking a shelf restricted, or filing a copy onto one, would take a loan
+    out of its borrower's and its lender's lists; both are refused with a 409
+    while a copy is out."""
+
+    @staticmethod
+    def _lent(client, admin, make_book):
+        book = make_book(admin["headers"], title="Atlas")
+        res = client.post(
+            "/api/loans", json={"book_id": book["id"], "loaned_to_name": "Kim"}, headers=admin["headers"]
+        )
+        assert res.status_code == 201, res.text
+        return book
+
+    def test_marking_a_shelf_holding_a_lent_copy_is_409(self, client, admin, make_book, db):
+        shelf = make_collection(client, admin["headers"], "Archive").json()
+        book = self._lent(client, admin, make_book)
+        file_book(client, admin["headers"], book["id"], shelf["id"])
+
+        res = set_access(client, admin["headers"], shelf["id"], "restricted")
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "lent_from")
+        assert db.get(Collection, shelf["id"]).access == "open"
+
+    def test_marking_a_shelf_holding_a_lent_copy_reserved_still_works(self, client, admin, make_book):
+        shelf = make_collection(client, admin["headers"], "Reference").json()
+        book = self._lent(client, admin, make_book)
+        file_book(client, admin["headers"], book["id"], shelf["id"])
+
+        assert set_access(client, admin["headers"], shelf["id"], "reserved").status_code == 200
+
+    def test_filing_a_lent_copy_onto_a_restricted_shelf_is_409(self, client, admin, make_book, db):
+        shelf = restrict(client, admin)
+        book = self._lent(client, admin, make_book)
+
+        res = file_book(client, admin["headers"], book["id"], shelf["id"])
+
+        assert res.status_code == 409
+        assert db.get(Book, book["id"]).collection_id is None
+
+    def test_the_bulk_door_refuses_a_lent_copy_and_files_nothing(self, client, admin, make_book, db):
+        shelf = restrict(client, admin)
+        lent = self._lent(client, admin, make_book)
+        idle = make_book(admin["headers"], title="Dune")
+
+        res = client.post(
+            "/api/books/bulk",
+            json={"book_ids": [idle["id"], lent["id"]], "action": "set_collection", "value": shelf["id"]},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 409
+        db.expire_all()
+        assert {db.get(Book, idle["id"]).collection_id, db.get(Book, lent["id"]).collection_id} == {None}
+
+    def test_filing_a_copy_that_is_not_out_onto_a_restricted_shelf_works(self, client, admin, make_book):
+        shelf = restrict(client, admin)
+        book = make_book(admin["headers"], title="Dune")
+        assert file_book(client, admin["headers"], book["id"], shelf["id"]).status_code == 200
+
+    @staticmethod
+    def _merge(client, admin, keeper, loser):
+        return client.post(
+            "/api/books/merge",
+            json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
+            headers=admin["headers"],
+        )
+
+    def test_merging_a_lent_copy_into_one_on_a_restricted_shelf_is_409(self, client, admin, make_book, db):
+        shelf = restrict(client, admin)
+        keeper = make_book(admin["headers"], title="Atlas")
+        file_book(client, admin["headers"], keeper["id"], shelf["id"])
+        lent = self._lent(client, admin, make_book)
+
+        res = self._merge(client, admin, keeper, lent)
+
+        assert res.status_code == 409, res.text
+        db.expire_all()
+        assert [loan.book_id for loan in db.query(Loan).all()] == [lent["id"]]
+
+    def test_a_restricted_copy_merged_away_never_files_its_keeper_there(self, client, admin, make_book, db):
+        shelf = restrict(client, admin)
+        keeper = self._lent(client, admin, make_book)
+        loser = make_book(admin["headers"], title="Atlas ")
+        file_book(client, admin["headers"], loser["id"], shelf["id"])
+
+        res = self._merge(client, admin, keeper, loser)
+
+        assert res.status_code == 200, res.text
+        assert res.json()["collection_id"] is None

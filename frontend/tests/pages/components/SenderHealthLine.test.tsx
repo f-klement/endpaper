@@ -35,6 +35,17 @@ describe("SenderHealthLine", () => {
     expect(screen.getByText(/not run yet/i)).toBeInTheDocument();
   });
 
+  it("says a patron notice that has not run yet waits for something to send, not for something overdue", () => {
+    // The same line stands under the ready, lapsing and due soon switches.
+    renderLocalised(
+      <SenderHealthLine
+        health={health({ sender: OverdueSender.due_soon, sent: null })}
+      />,
+    );
+
+    expect(screen.getByText(/not run yet/i)).not.toHaveTextContent(/overdue/i);
+  });
+
   it("reports a working channel with the date it last ran", () => {
     renderLocalised(
       <SenderHealthLine

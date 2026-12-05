@@ -18,7 +18,7 @@ SUBJECTS = ["Science Fiction", "Dystopia"]
 
 def stored(book_id: int, db) -> str | None:
     """The column as the database holds it, not as a payload serves it."""
-    return db.query(Book.categories).filter(Book.id == book_id).scalar()
+    return db.query(Book.categories).select_from(Book).join(Book.instance).filter(Book.id == book_id).scalar()
 
 
 class TestAddingABookWithSubjects:

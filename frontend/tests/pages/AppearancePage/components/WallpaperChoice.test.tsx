@@ -35,13 +35,17 @@ describe("WallpaperChoice", () => {
 
   it("puts every pattern under the heading for its family", () => {
     // `Pattern.family` scoped a density rule and named nothing until this
-    // screen existed. The two headings are what it is for.
+    // screen existed. The headings are what it is for.
     renderLocalised(<WallpaperChoice />);
     const headings = screen
       .getAllByRole("heading")
       .map((heading) => heading.textContent);
 
-    expect(headings).toEqual(["William Morris", "Decorated papers"]);
+    expect(headings).toEqual([
+      "William Morris",
+      "Decorated papers",
+      "Other traditions",
+    ]);
   });
 
   it("draws the tiles at the opacity they are painted at", () => {

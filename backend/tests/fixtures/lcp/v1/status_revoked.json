@@ -1,0 +1,50 @@
+{
+  "origin": "recorded 2026-11-30 against v1 server 32570b69d029, test profile",
+  "request": {
+    "server": "status",
+    "method": "GET",
+    "path": "/licenses/0878b4b6-df7d-4f58-9697-9af145560db4/status",
+    "query": "",
+    "credentials": "no",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/vnd.readium.license.status.v1.0+json",
+    "body": {
+      "id": "0878b4b6-df7d-4f58-9697-9af145560db4",
+      "status": "revoked",
+      "updated": {
+        "license": "2026-11-30T14:10:00Z",
+        "status": "2026-11-30T14:10:00Z"
+      },
+      "message": "The license is in revoked state",
+      "links": [
+        {
+          "rel": "self",
+          "href": "http://127.0.0.1:8990/licenses/0878b4b6-df7d-4f58-9697-9af145560db4/status",
+          "type": "application/vnd.readium.license.status.v1.0+json"
+        },
+        {
+          "rel": "license",
+          "href": "http://127.0.0.1:8989/licenses/0878b4b6-df7d-4f58-9697-9af145560db4",
+          "type": "application/vnd.readium.lcp.license.v1.0+json"
+        }
+      ],
+      "events": [
+        {
+          "name": "Thorium",
+          "timestamp": "2026-11-30T14:10:00Z",
+          "type": "register",
+          "id": "device-2"
+        },
+        {
+          "name": "system",
+          "timestamp": "2026-11-30T14:10:00Z",
+          "type": "revoke",
+          "id": "system"
+        }
+      ]
+    }
+  }
+}

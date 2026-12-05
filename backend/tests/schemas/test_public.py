@@ -24,17 +24,19 @@ from pydantic import BaseModel
 from enums import BookSort
 from schemas import (
     BookOut,
+    LibraryBookOut,
     PublicBookOut,
     PublicBookSort,
     PublicClassificationOut,
     PublicTagOut,
     TagOut,
+    VisitBookOut,
 )
 from shelf import order_for
 
 
 def _public_models() -> set[type[BaseModel]]:
-    """Every model reachable from `PublicBookOut`, itself included.
+    """Every model reachable from `PublicBookOut` or `VisitBookOut`, both included.
 
     Walked through `model_fields`, following any annotation that mentions a
     `BaseModel` subclass, so a nested list, a union and an optional are all
@@ -44,7 +46,7 @@ def _public_models() -> set[type[BaseModel]]:
     added there would have published with nothing failing.
     """
     seen: set[type[BaseModel]] = set()
-    pending: list[type[BaseModel]] = [PublicBookOut]
+    pending: list[type[BaseModel]] = [PublicBookOut, VisitBookOut]
     while pending:
         model = pending.pop()
         if model in seen:
@@ -98,10 +100,13 @@ WITHHELD: dict[str, str] = {
         "which room it is in. In library mode this column holds a shelf mark "
         "and a patron would want it, but the column is shared with household "
         "mode and the publish switch does not change what is in it. Publishing "
-        "a room list is not a trade this makes on a household's behalf; a shelf "
-        "mark for patrons wants its own field"
+        "a room list is not a trade this makes on a household's behalf. Library "
+        "mode adds it on `LibraryBookOut.locations` alone, and a reader in the building "
+        "gets it as `VisitBookOut.locations`"
     ),
     "ownership": "owned, wanted or borrowed: the household's relation to the object",
+    "withdrawn_at": "when the household took its copy out of stock",
+    "withdrawal_reason": "why the household took its copy out of stock",
     "lending": "whether the household will lend it, named out of scope by #95",
     "condition": "how battered this household's copy is",
     "is_private": (
@@ -117,16 +122,33 @@ WITHHELD: dict[str, str] = {
     ),
     "collection_name": "the name the household gave that shelf",
     "added_at": "when this household acquired it",
+    "accession": (
+        "the number on this household's label for the object, which is how it "
+        "handles a copy rather than a fact about the work (owner, 2026-11-22). It "
+        "is minted from the public id, or from a merged away copy's for the "
+        "copy that kept it, so withholding it hides little a determined reader "
+        "cannot compute, and that is acceptable because the code grants nothing"
+    ),
+    "existing_number": (
+        "the number stamped or written in this library's copy before the app, "
+        "which names the object as its label does, for the same reason (ticket 830)"
+    ),
     # ── Facts about the transaction ───────────────────────────────────────
     "purchase_price_minor": "what the household paid",
     "purchase_currency": "which currency the household paid in",
     "purchased_at": "the date the household bought it",
     "purchase_source": "which shop or seller the household bought it from",
+    "acquisition": "whether the household bought, was given or swapped for it",
     # ── Facts about this library's cataloguing ────────────────────────────
     "record_modified_here": (
         "whether this household corrected the record after it arrived, which "
         "is its own working history. The origin beside it is published; this "
         "stays a cataloguer's fact, owner's decision on the provenance ticket"
+    ),
+    "record_catalogue_label": (
+        "the name an admin gave a catalogue this library typed in, which is how "
+        "it set up its own sources. The origin beside it is published and says a "
+        "typed catalogue; which one is a member's, owner's decision Q219"
     ),
     # ── Cannot be computed here, rather than must not be shown ────────────
     "copy_count": (
@@ -245,6 +267,62 @@ class TestEveryFieldOnBookOutIsClassified:
         assert [f for f in PublicBookOut.model_fields if f.startswith("my_")] == []
 
 
+#: What `VisitBookOut` adds over `PublicBookOut`, and why a reader standing in
+#: the library may have each (owner, Q19 of ticket 825).
+#:
+#: **The same rule as `WITHHELD`, from the other side**: a field reaches the
+#: building's terminal only when somebody wrote the sentence saying why it may.
+VISIT_ADDS: dict[str, str] = {
+    "copies": (
+        "how many public copies of the title are on the shelves. Counted over "
+        "`Shelf.seen_by_the_public`, so a private copy changes nothing, which is "
+        "what `copy_count` cannot promise and why it stays withheld"
+    ),
+    "copies_in": (
+        "how many of those nobody has out now: availability as a count, never "
+        "a due date or a borrower, which say when a person has the book at home"
+    ),
+    "locations": (
+        "where on the shelves the public copies stand. The column holds a room "
+        "in a household, and the visit router answers only in library mode, "
+        "where it holds a shelf mark a reader needs to walk to the book"
+    ),
+}
+
+
+class TestEveryFieldOnVisitBookOutIsClassified:
+    def test_it_adds_exactly_the_classified_fields(self):
+        """A field added to it fails here until somebody says why it may reach a terminal."""
+        assert set(VisitBookOut.model_fields) - set(PublicBookOut.model_fields) == set(VISIT_ADDS)
+
+    def test_it_carries_the_whole_public_record(self):
+        assert set(PublicBookOut.model_fields) <= set(VisitBookOut.model_fields)
+
+    def test_every_addition_carries_a_reason(self):
+        assert sorted(name for name, reason in VISIT_ADDS.items() if len(reason) < 20) == []
+
+    def test_no_addition_reuses_a_withheld_name(self):
+        """A withheld `BookOut` field published under its own name would read as
+        the signed in value, which it is not: `copy_count` counts what a viewer sees."""
+        assert set(VISIT_ADDS) & set(WITHHELD) == set()
+
+
+class TestLibraryModeAddsTheLocationAndNothingElse:
+    def test_the_library_record_adds_exactly_the_titles_locations(self):
+        assert set(LibraryBookOut.model_fields) - set(PublicBookOut.model_fields) == {"locations"}
+
+    def test_the_household_record_still_withholds_it(self):
+        assert "location" not in PublicBookOut.model_fields
+        assert "location" in WITHHELD
+
+    def test_the_location_is_a_column_of_the_copy_in_hand(self):
+        """It is what `book_columns` calls copy detail, which is why a room name
+        and a shelf mark share it and why only library mode may publish it."""
+        from book_columns import COPY_DETAIL
+
+        assert "location" in COPY_DETAIL
+
+
 class TestAPublishedCoverIsOneThePublicCanAlreadyReach:
     """`cover_url` holds one of two things, and only one of them is public."""
 
@@ -319,11 +397,24 @@ class TestEveryPublicSortOrdersByAPublishedColumn:
 
     @staticmethod
     def _columns(sort: BookSort) -> set[str]:
-        """The `books` columns one sort orders by, off the compiled clauses."""
-        import re
+        """Every column one sort orders by, off the clause tree.
 
-        rendered = " ".join(str(clause) for clause in order_for(sort))
-        return set(re.findall(r"books\.(\w+)", rendered))
+        **`instances` as well as `books`**: a Book's description lives on its
+        instance, so `Book.title` renders `instances.title`, and a reading of
+        `books` alone saw only the `id` tiebreak in every public sort and passed
+        on it. A column of any other table comes back qualified, so it is never
+        a published name and fails the rule rather than vanishing from it."""
+        from sqlalchemy import Column
+        from sqlalchemy.sql.visitors import iterate
+
+        named: set[str] = set()
+        for clause in order_for(sort):
+            for element in iterate(clause):
+                if not isinstance(element, Column):
+                    continue
+                table = element.table.name
+                named.add(element.name if table in {"books", "instances"} else f"{table}.{element.name}")
+        return named
 
     def test_the_clauses_name_columns_this_rule_can_read(self):
         """Without this the rule below passes on an empty set, which is what a

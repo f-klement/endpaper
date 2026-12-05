@@ -19,6 +19,17 @@
  * all. Defaulting those rows to OWNED would assert something nobody checked;
  * defaulting them to NOT_OWNED would be an equally unfounded guess. So they
  * arrive unverified and wait to be confirmed.
+ *
+ * WITHDRAWN is a copy the library held and has taken out of stock. It is no
+ * longer on the shelf, so it is not lent and not expected at a stocktake,
+ * but unlike NOT_OWNED it was once here, and its record says so.
+ *
+ * LOST is a copy that left the shelf without the library choosing it: a loan
+ * declared lost, or a copy a stocktake could not find (ticket 844, owner
+ * Q182). Every reader of WITHDRAWN reads it the same way, except that a desk
+ * return resolves it, since a lost copy may come back. Only `lending.lose`
+ * and `lending.find` set or clear it, for the declare, mark and found verbs;
+ * a plain ownership edit refuses it either way.
  */
 export type OwnershipStatus =
   (typeof OwnershipStatus)[keyof typeof OwnershipStatus];
@@ -27,4 +38,6 @@ export const OwnershipStatus = {
   owned: "owned",
   not_owned: "not_owned",
   unknown: "unknown",
+  withdrawn: "withdrawn",
+  lost: "lost",
 } as const;

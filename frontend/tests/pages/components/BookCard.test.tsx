@@ -451,6 +451,11 @@ describe("BookCard ownership", () => {
     renderCard(makeBook({ ownership: OwnershipStatus.not_owned }));
     expect(screen.queryByText("Not confirmed")).not.toBeInTheDocument();
   });
+
+  it("marks a withdrawn copy, which otherwise reads as one on the shelf", () => {
+    renderCard(makeBook({ ownership: OwnershipStatus.withdrawn }));
+    expect(screen.getByText("Withdrawn")).toBeInTheDocument();
+  });
 });
 
 describe("BookCard talk-about-it marker", () => {

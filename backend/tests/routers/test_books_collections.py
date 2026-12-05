@@ -8,7 +8,10 @@ What is being defended throughout is that a collection narrows a view and
 combination of parameters here shows a book the caller could not otherwise see.
 """
 
+import pytest
+
 from models import Book
+from routers.books import FILING_INTO_A_MARKED_COLLECTION
 
 
 def make_collection(client, headers, name):
@@ -616,3 +619,261 @@ class TestAGuessedIdIsNoLongerAnOracle:
         assert all(res.status_code < 400 for res in allowed.values()), {
             name: (res.status_code, res.text) for name, res in allowed.items()
         }
+
+
+class TestAnApprovalShelfIsFiledByAnAdmin:
+    """Owner, Q92 of ticket 824 (review rank 7): filing a copy into or out of
+    an approval collection is an admin's at every door, or a member unfiles a
+    copy and lends it unasked."""
+
+    @staticmethod
+    def _approval(client, admin, name="Rare") -> dict:
+        shelf = make_collection(client, admin["headers"], name)
+        res = client.put(
+            f"/api/collections/{shelf['id']}/access", json={"access": "approval"}, headers=admin["headers"]
+        )
+        assert res.status_code == 200, res.text
+        return shelf
+
+    def test_a_member_may_not_unfile_a_copy(self, client, admin, member, make_book):
+        book = make_book(admin["headers"], title="Atlas")
+        file_book(client, admin["headers"], book["id"], self._approval(client, admin)["id"])
+
+        assert file_book(client, member["headers"], book["id"], None).status_code == 403
+
+    def test_a_member_may_not_file_a_copy_there(self, client, admin, member, make_book):
+        book = make_book(member["headers"], title="Atlas")
+
+        shelf = self._approval(client, admin)
+
+        assert file_book(client, member["headers"], book["id"], shelf["id"]).status_code == 403
+
+    def test_a_member_may_not_bulk_unfile_a_copy(self, client, admin, member, make_book, db):
+        book = make_book(admin["headers"], title="Atlas")
+        shelf = self._approval(client, admin)
+        file_book(client, admin["headers"], book["id"], shelf["id"])
+
+        res = client.post(
+            "/api/books/bulk",
+            json={"book_ids": [book["id"]], "action": "set_collection", "value": None},
+            headers=member["headers"],
+        )
+
+        assert res.status_code == 403, res.text
+        assert db.get(Book, book["id"]).collection_id == shelf["id"]
+
+    def test_a_member_may_not_merge_a_copy_off_it(self, client, admin, member, make_book):
+        keeper = make_book(member["headers"], title="Dune")
+        loser = make_book(member["headers"], title="Dune ")
+        file_book(client, admin["headers"], loser["id"], self._approval(client, admin)["id"])
+
+        res = client.post(
+            "/api/books/merge",
+            json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
+            headers=member["headers"],
+        )
+
+        assert res.status_code == 403, res.text
+
+    def test_a_member_may_not_bulk_file_a_copy_there(self, client, admin, member, make_book, db):
+        book = make_book(member["headers"], title="Atlas")
+        shelf = self._approval(client, admin)
+
+        res = client.post(
+            "/api/books/bulk",
+            json={"book_ids": [book["id"]], "action": "set_collection", "value": shelf["id"]},
+            headers=member["headers"],
+        )
+
+        assert res.status_code == 403, res.text
+        assert db.get(Book, book["id"]).collection_id is None
+
+    def test_a_member_may_not_merge_a_copy_onto_it(self, client, admin, member, make_book):
+        keeper = make_book(member["headers"], title="Dune")
+        loser = make_book(member["headers"], title="Dune ")
+        file_book(client, admin["headers"], keeper["id"], self._approval(client, admin)["id"])
+
+        res = client.post(
+            "/api/books/merge",
+            json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
+            headers=member["headers"],
+        )
+
+        assert res.status_code == 403, res.text
+
+    def test_an_admin_unfiles_a_copy(self, client, admin, make_book):
+        book = make_book(admin["headers"], title="Atlas")
+        file_book(client, admin["headers"], book["id"], self._approval(client, admin)["id"])
+
+        assert file_book(client, admin["headers"], book["id"], None).status_code == 200
+
+
+HTTPS = {"X-Forwarded-Proto": "https"}
+
+#: The three marks a member is told of. A restricted shelf never resolves for
+#: a member, so its refusal is `_checked_collection`'s 400, pinned above.
+MARKED = ["reserved", "approval", "reading_room"]
+
+
+def _marked(client, admin, access: str, name: str = "Marked") -> int:
+    shelf = make_collection(client, admin["headers"], name)
+    res = client.put(
+        f"/api/collections/{shelf['id']}/access", json={"access": access}, headers=admin["headers"]
+    )
+    assert res.status_code == 200, res.text
+    return shelf["id"]
+
+
+def _bulk_file(client, headers, book_id, collection_id):
+    return client.post(
+        "/api/books/bulk",
+        json={"book_ids": [book_id], "action": "set_collection", "value": collection_id},
+        headers=headers,
+    )
+
+
+def _member_station(client, admin, member) -> dict[str, str]:
+    """A joined station's headers, enrolled by the admin for `member`."""
+    shown = client.post(
+        "/api/stations",
+        json={"user_id": member["user"]["id"], "label": "Shelf phone"},
+        headers=admin["headers"] | HTTPS,
+    )
+    assert shown.status_code == 201, shown.text
+    redeemed = client.post("/api/stations/redeem", json={"secret": shown.json()["secret"]}, headers=HTTPS)
+    assert redeemed.status_code == 200, redeemed.text
+    return {"Authorization": f"Bearer {redeemed.json()['access_token']}"}
+
+
+def _answer(res) -> tuple[int, object]:
+    return res.status_code, res.json().get("detail")
+
+
+REFUSED = (403, FILING_INTO_A_MARKED_COLLECTION)
+
+
+class TestAMarkedShelfIsFiledByAnAdmin:
+    """Owner, Q266 of ticket 824: filing a copy into a reserved, approval or
+    reading room collection is an admin's at every door, with the 403 a
+    stocktake's walk answers too."""
+
+    @pytest.mark.parametrize("access", MARKED)
+    def test_a_member_may_not_bulk_file_a_copy_there(self, client, admin, member, make_book, db, access):
+        book = make_book(admin["headers"], title="Atlas")
+        res = _bulk_file(client, member["headers"], book["id"], _marked(client, admin, access))
+        assert _answer(res) == REFUSED, res.text
+        assert db.get(Book, book["id"]).collection_id is None
+
+    @pytest.mark.parametrize("access", MARKED)
+    def test_a_member_may_not_file_a_copy_there_one_at_a_time(self, client, admin, member, make_book, access):
+        book = make_book(admin["headers"], title="Atlas")
+        res = file_book(client, member["headers"], book["id"], _marked(client, admin, access))
+        assert _answer(res) == REFUSED, res.text
+
+    @pytest.mark.parametrize("access", MARKED)
+    def test_a_member_may_not_add_a_book_there(self, client, admin, member, access):
+        shelf = _marked(client, admin, access)
+        res = client.post(
+            "/api/books", json={"title": "Atlas", "collection_id": shelf}, headers=member["headers"]
+        )
+        assert _answer(res) == REFUSED, res.text
+
+    @pytest.mark.parametrize("access", MARKED)
+    def test_a_member_may_not_add_a_copy_there(self, client, admin, member, make_book, access):
+        book = make_book(admin["headers"], title="Atlas")
+        res = client.post(
+            f"/api/books/{book['id']}/copies",
+            json={"collection_id": _marked(client, admin, access)},
+            headers=member["headers"],
+        )
+        assert _answer(res) == REFUSED, res.text
+
+    def test_a_member_may_not_merge_an_unfiled_keeper_onto_a_losers_reserved_shelf(
+        self, client, admin, member, make_book, db
+    ):
+        """`folding._fill_from` files an unfiled keeper on the loser's shelf."""
+        keeper = make_book(member["headers"], title="Dune")
+        loser = make_book(member["headers"], title="Dune ")
+        file_book(client, admin["headers"], loser["id"], _marked(client, admin, "reserved"))
+
+        res = client.post(
+            "/api/books/merge",
+            json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
+            headers=member["headers"],
+        )
+
+        assert _answer(res) == REFUSED, res.text
+        assert db.get(Book, keeper["id"]).collection_id is None
+
+    def test_a_member_may_still_bulk_file_into_an_open_collection(self, client, admin, member, make_book):
+        book = make_book(admin["headers"], title="Atlas")
+        shelf = make_collection(client, admin["headers"], "Novels")["id"]
+        assert _bulk_file(client, member["headers"], book["id"], shelf).status_code == 200
+
+    def test_a_member_may_still_take_a_copy_off_a_reserved_shelf(self, client, admin, member, make_book):
+        """Q266 rules on filing into; out of is refused for approval alone (Q92)."""
+        book = make_book(admin["headers"], title="Atlas")
+        file_book(client, admin["headers"], book["id"], _marked(client, admin, "reserved"))
+        assert file_book(client, member["headers"], book["id"], None).status_code == 200
+
+    @pytest.mark.parametrize("access", MARKED)
+    def test_a_members_station_may_not_add_a_copy_there(self, client, admin, member, make_book, access):
+        book = make_book(admin["headers"], title="Atlas")
+        res = client.post(
+            f"/api/books/{book['id']}/copies",
+            json={"collection_id": _marked(client, admin, access)},
+            headers=_member_station(client, admin, member),
+        )
+        assert _answer(res) == REFUSED, res.text
+
+    def test_a_members_station_may_not_scan_a_book_onto_a_reserved_shelf(self, client, admin, member):
+        res = client.post(
+            "/api/books/scan",
+            json={"title": "Atlas", "collection_id": _marked(client, admin, "reserved")},
+            headers=_member_station(client, admin, member),
+        )
+        assert _answer(res) == REFUSED, res.text
+
+    def test_a_station_never_reaches_the_bulk_door(self, client, admin, member, make_book, db):
+        book = make_book(admin["headers"], title="Atlas")
+        shelf = _marked(client, admin, "reserved")
+        res = _bulk_file(client, _member_station(client, admin, member), book["id"], shelf)
+        assert res.status_code == 401, res.text
+        assert db.get(Book, book["id"]).collection_id is None
+
+    def test_a_household_lender_may_not_file_the_copy_they_lent_onto_a_reserved_shelf(
+        self, client, admin, member, make_book, db
+    ):
+        """A household's lender is a member who lent the copy, with no role of its own."""
+        book = make_book(member["headers"], title="Atlas")
+        lent = client.post(
+            "/api/loans", json={"book_id": book["id"], "loaned_to_name": "Kim"}, headers=member["headers"]
+        )
+        assert lent.status_code == 201, lent.text
+
+        res = _bulk_file(client, member["headers"], book["id"], _marked(client, admin, "reserved"))
+
+        assert _answer(res) == REFUSED, res.text
+        assert db.get(Book, book["id"]).collection_id is None
+
+    @pytest.mark.parametrize("access", MARKED)
+    def test_an_admin_bulk_files_a_copy_there(self, client, admin, make_book, db, access):
+        book = make_book(admin["headers"], title="Atlas")
+        shelf = _marked(client, admin, access)
+        assert _bulk_file(client, admin["headers"], book["id"], shelf).status_code == 200
+        assert db.get(Book, book["id"]).collection_id == shelf
+
+    def test_an_admin_files_a_copy_there_one_at_a_time(self, client, admin, make_book):
+        book = make_book(admin["headers"], title="Atlas")
+        res = file_book(client, admin["headers"], book["id"], _marked(client, admin, "reading_room"))
+        assert res.status_code == 200, res.text
+
+    def test_an_admin_adds_a_book_and_a_copy_there(self, client, admin):
+        shelf = _marked(client, admin, "reserved")
+        made = client.post(
+            "/api/books", json={"title": "Atlas", "collection_id": shelf}, headers=admin["headers"]
+        )
+        copy = client.post(
+            f"/api/books/{made.json()['id']}/copies", json={"collection_id": shelf}, headers=admin["headers"]
+        )
+        assert (made.status_code, copy.status_code) == (201, 201), (made.text, copy.text)

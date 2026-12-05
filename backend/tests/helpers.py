@@ -5,16 +5,22 @@ loaded by pytest for its fixtures, and importing from it is fragile under the
 importlib import mode this suite uses.
 """
 
+import ast
 import asyncio
 import datetime as dt
+import io
+import json
+import logging
 import re
 import selectors
+import struct
 import sys
+import zipfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import httpx
@@ -22,12 +28,15 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy.exc import DataError, IntegrityError
 
 import auth_backends
+import logs
 import targets
 import z3950
-from enums import CatalogueSource, RecordCharset
+from enums import LIVE_PICKUP_STATES, CatalogueSource, LogFormat, PickupSource, PickupState, RecordCharset
 from tests import sqlite_only
 
 #: What a write the database refuses raises, on either engine. A CHECK is an
@@ -73,6 +82,17 @@ def duplicated_key(refusal: BaseException) -> tuple[str, ...]:
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
 JPEG_BYTES = b"\xff\xd8\xff" + b"\x00" * 8
 WEBP_BYTES = b"RIFF" + b"\x00\x00\x00\x00" + b"WEBP" + b"\x00" * 8
+
+
+def image_bytes(kind: str = "PNG", size: tuple[int, int] = (40, 20), mode: str = "RGB", **save: Any) -> bytes:
+    """A real image Pillow decodes, for a test of a path that decodes one.
+    `save` passes through to `Image.save`: `exif`, `icc_profile`, `save_all`."""
+    from PIL import Image
+
+    encoded = io.BytesIO()
+    Image.new(mode, size, "red").save(encoded, format=kind, **save)
+    return encoded.getvalue()
+
 
 # Passes any extension check but is not an image. Used to prove the sniffer,
 # not the filename, is what decides, and specifically that an SVG (which can
@@ -287,9 +307,9 @@ def titles(response: httpx.Response) -> list[str]:
 
 # ── Metadata catalogues ───────────────────────────────────────────────────────
 #
-# Twenty sources answer a lookup or a search, and respx fails a test that makes
+# Every source answers a lookup or a search, and respx fails a test that makes
 # an unmocked request rather than letting it reach the real service. So a test
-# touching either path has to silence all seventeen, and stating them one by one in
+# touching either path has to silence all of them, and stating them one by one in
 # every test was both noise and a trap: adding a source broke thirty tests in
 # an unrelated file. It did so again when the Spanish National Library joined,
 # because `silence_catalogues` still held a **list** of the sources rather than
@@ -919,3 +939,222 @@ def store_plaintext(db: Any, key: Any, value: str) -> None:
 
     db.merge(Setting(key=key.value, value=value))
     db.commit()
+
+
+def a_private_copy_of(client: Any, headers: dict[str, str], db: Any, book_id: int) -> int:
+    """A private copy of the public Book `book_id`, by the same member: one
+    instance, two audiences, so an edit of the shared description from the copy
+    would reach the public Book and is refused (`routers.books`, owner, Q207)."""
+    from sqlalchemy import update
+
+    from models import Book
+
+    res = client.post(f"/api/books/{book_id}/copies", json={}, headers=headers)
+    assert res.status_code == 201, res.text
+    copy: int = res.json()["id"]
+    db.execute(update(Book).where(Book.id == copy).values(is_private=True))
+    db.commit()
+    return copy
+
+
+#: A package document as a reading system finds one: prefixed Dublin Core, a
+#: default OPF namespace, one chapter in the reading order.
+EPUB_PACKAGE = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+    '<dc:identifier id="id">urn:uuid:1</dc:identifier><dc:title>Faust</dc:title></metadata>'
+    '<manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+    '<spine><itemref idref="c1"/></spine></package>'
+)
+
+
+def epub_bytes(package: str = EPUB_PACKAGE, chapter: bytes = b"<html>Habe nun, ach!</html>") -> bytes:
+    """A small EPUB: the stored mimetype first, the container, the package and a chapter."""
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        archive.writestr(
+            "META-INF/container.xml",
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+            compress_type=zipfile.ZIP_DEFLATED,
+        )
+        archive.writestr("OEBPS/content.opf", package, compress_type=zipfile.ZIP_DEFLATED)
+        archive.writestr("OEBPS/c1.xhtml", chapter, compress_type=zipfile.ZIP_DEFLATED)
+    return buffer.getvalue()
+
+
+def declaring(content: bytes, name: str, *, size: int | None = None, method: int | None = None) -> bytes:
+    """`content` with `name`'s central directory record declaring another size or method.
+
+    `zipfile` reads both from that record alone, so the archive still opens and
+    no byte of the entry changes.
+    """
+    data = bytearray(content)
+    record = data.rindex(b"PK\x01\x02", 0, data.rindex(name.encode()))
+    if size is not None:
+        struct.pack_into("<I", data, record + 24, size)
+    if method is not None:
+        struct.pack_into("<H", data, record + 10, method)
+    return bytes(data)
+
+
+def pdf_bytes(
+    pages: int = 3, *, xmp: str | None = None, password: str | None = None, font: str = "/F1"
+) -> bytes:
+    """A small PDF whose every page draws `Page <n>` from a compressed content stream.
+
+    `font` names the pages' font; `xmp` is a packet of the file's own;
+    `password` encrypts it, with an empty user password, as a file a reader
+    opens unasked but cannot change.
+    """
+    writer = PdfWriter()
+    for n in range(1, pages + 1):
+        page = writer.add_blank_page(width=420, height=595)
+        face = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Times-Roman"),
+            }
+        )
+        fonts = DictionaryObject({NameObject(font): writer._add_object(face)})
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+        content = DecodedStreamObject()
+        content.set_data(f"BT {font} 12 Tf 72 500 Td (Page {n}) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(content.flate_encode())
+    if xmp is not None:
+        writer.xmp_metadata = xmp.encode()
+    if password is not None:
+        writer.encrypt(user_password="", owner_password=password, algorithm="RC4-128")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def a_pickup(
+    db: Any,
+    book_id: int,
+    state: PickupState = PickupState.REQUESTED,
+    *,
+    expires_at: dt.datetime | None = None,
+    patron_id: int | None = None,
+    user_id: int | None = None,
+) -> Any:
+    """A pickup of `book_id`, committed, held for one borrower: the patron, the
+    account, or the name "Kim" when neither is given.
+
+    A `ready` row with no date is given one a week ahead, and a closed one a
+    `closed_at`, because the table's checks refuse either without. Written to
+    the table directly: no door files a pickup until phase 3, and the readers
+    under test only read the row.
+    """
+    from models import Pickup
+
+    now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
+    if state is PickupState.READY and expires_at is None:
+        expires_at = now + dt.timedelta(days=7)
+    row = Pickup(
+        book_id=book_id,
+        source=PickupSource.DESK,
+        state=state,
+        expires_at=expires_at,
+        closed_at=None if state in LIVE_PICKUP_STATES else now,
+        loaned_to_patron_id=patron_id,
+        loaned_to_user_id=user_id,
+        loaned_to_name=None if patron_id or user_id else "Kim",
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def a_minute_ago() -> dt.datetime:
+    """Naive UTC a minute back: a `ready` pickup dated so has lapsed by its date alone."""
+    return dt.datetime.now(dt.UTC).replace(tzinfo=None) - dt.timedelta(minutes=1)
+
+
+class _Rendered(logging.Handler):
+    """Renders each record as JSON while it is emitted, inside the request it belongs to."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.setFormatter(logs.formatter_for(LogFormat.JSON))
+        self.records: list[dict[str, Any]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(json.loads(self.format(record)))
+
+
+@contextmanager
+def rendered_records() -> Iterator[list[dict[str, Any]]]:
+    """Every record the root logger handles inside the block, as the JSON rendering wrote it.
+
+    Rendered at emit time rather than read off `caplog`, because the request context is
+    read when a record is rendered and is closed by the time a test reads `caplog`.
+    """
+    root = logging.getLogger()
+    handler = _Rendered()
+    level = root.level
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    try:
+        yield handler.records
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(level)
+
+
+#: The `logger` methods that write a record.
+_LOGGER_METHODS = frozenset({"debug", "info", "warning", "error", "exception", "critical"})
+
+
+@dataclass(frozen=True)
+class LoggedValue:
+    """One value a log line in a module writes, as its source spells it."""
+
+    #: The module's file name and the value's line, such as `covers.py:787`.
+    site: str
+    source: str
+    #: Whether it is a bare name or a dotted name, which is how a URL passed raw is spelt.
+    bare: bool
+
+
+def logged_values(module: ModuleType) -> list[LoggedValue]:
+    """Every value a log line in `module` writes: each argument after a `logger` call's
+    message, and each keyword field of a `logs.event` call, both branches of a
+    conditional counted. Read off the module's source, so a new line is covered unlisted."""
+    path = Path(str(module.__file__))
+    found = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            for written in _written_by(node):
+                for value in _branches(written):
+                    site = f"{path.name}:{value.lineno}"
+                    found.append(LoggedValue(site, ast.unparse(value), _is_bare(value)))
+    return found
+
+
+def _written_by(call: ast.Call) -> list[ast.expr]:
+    """What `call` writes into a record, when it is a `logger` call or `logs.event`."""
+    assert isinstance(call.func, ast.Attribute)
+    if ast.unparse(call.func) == "logs.event":
+        return [keyword.value for keyword in call.keywords if keyword.arg is not None]
+    if ast.unparse(call.func.value) == "logger" and call.func.attr in _LOGGER_METHODS:
+        return call.args[1:]
+    return []
+
+
+def _branches(value: ast.expr) -> list[ast.expr]:
+    if isinstance(value, ast.IfExp):
+        return [*_branches(value.body), *_branches(value.orelse)]
+    return [value]
+
+
+def _is_bare(value: ast.expr) -> bool:
+    if isinstance(value, ast.Attribute):
+        return _is_bare(value.value)
+    return isinstance(value, ast.Name)

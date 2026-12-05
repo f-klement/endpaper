@@ -32,9 +32,11 @@ is no second process to share counters with. Restarting clears the windows,
 which is an accepted tradeoff for not adding Redis to a catalogue this size.
 """
 
+import ipaddress
 import time
 from collections import deque
 from dataclasses import dataclass
+from typing import Final
 
 from fastapi import HTTPException, Request, status
 
@@ -93,28 +95,82 @@ RECOVERY_REQUEST_LIMIT = RateLimit(max_attempts=5, window_seconds=3600)
 # would let anybody lock a member out of the recovery they had just been granted.
 RECOVERY_CODE_LIMIT = RateLimit(max_attempts=10, window_seconds=3600)
 
+# A patron's invite code tried at the join page (owner, Q64). **Only a refused
+# code counts**, so a busy invite day spends nothing, and the ceiling is high
+# because the key is the address and, behind the proxy patron accounts need,
+# every patron shares one, which a low ceiling would let any stranger hold shut
+# for the whole library. Brute force is not what this bounds; the keyspace is. A
+# week at 300 an hour is about 50,000 guesses against 2**60, about 4e-14 per
+# live code, and a refusal costs one indexed lookup: bcrypt runs only past a
+# live code.
+PATRON_JOIN_LIMIT = RateLimit(max_attempts=300, window_seconds=3600)
+
+# A patron's failed sign ins from one address, whatever the names (826 design,
+# section 5): one password sprayed over many names, which the per name rest and
+# hold never see. **Only a failure counts**, for `PATRON_JOIN_LIMIT`'s reason:
+# behind the proxy patron accounts need, every patron shares one address, so a
+# count of every sign in would refuse a library's own patrons on a busy evening.
+# Sized as the join is, for a whole library's typing mistakes in an hour, and the
+# deployment page at 100 failures an hour fires well before it, so a stranger
+# holding sign in shut for the library is seen. It bounds one address's bcrypt
+# work and its guesses, not a spray from many addresses, which the common
+# password list and the page answer.
+PATRON_SIGN_IN_FAILURE_LIMIT = RateLimit(max_attempts=300, window_seconds=3600)
+
+# A patron's forgotten password form, every request counted, since no answer
+# says whether one matched. **Sized as the join is, not as a member's
+# `RECOVERY_REQUEST_LIMIT`**, for `PATRON_JOIN_LIMIT`'s reason: behind the proxy
+# patron accounts need, every patron shares one address, and five an hour would
+# let any stranger hold the form shut for the whole library. A mailbox is
+# bounded by `patron_access.RESET_MAIL_EVERY`, in the database; this bounds one
+# address's work.
+PATRON_RESET_REQUEST_LIMIT = RateLimit(max_attempts=300, window_seconds=3600)
+
+# A signed in patron asking for titles to be put aside, every ask counted,
+# refused or filed. **Keyed on the patron, never the address**, for the join's
+# reason. Each filed ask takes a copy off the shelf for everybody else, so this
+# bounds the churn of asking and withdrawing that `circulation.may_file`'s
+# count alone does not. Four times the default rule's five live requests
+# (`circulation.DEFAULT_RULE`), not the typed card's five (design 2 of ticket
+# 825, section 6): at five, a patron filling their live limit met a 429 at the
+# sixth ask instead of the limit's own words, and a refused ask counts too.
+# **Fixed, not read off the terms**: an admin may type a request limit of
+# twenty or more, and a patron filling that one meets the 429 first and fills
+# it over more than an hour.
+PATRON_REQUEST_LIMIT = RateLimit(max_attempts=20, window_seconds=3600)
+
 # An import parses a whole file and writes thousands of rows inside one
 # transaction, which holds the single SQLite writer for its duration. Nobody
 # migrates a library twice in a minute; somebody firing them back to back would
 # wedge the database for everyone else.
 IMPORT_LIMIT = RateLimit(max_attempts=3, window_seconds=60)
 
-# A metadata search asks eight public catalogues at once, and a lookup can reach
-# any of eighteen catalogues, the first two at once and the rest in turn until one
-# answers. Eight of them are asked only about ISBNs in their own registration
+# A metadata search asks every search source at once, and a lookup can reach
+# any lookup source, the first two at once and the rest in turn until one
+# answers. Those with a remit are asked only about ISBNs in their own registration
 # groups, all `978` groups and no group in two remits. So in the default order a
-# `978` ISBN whose group this build can name reaches eleven at most, while a `979`
-# ISBN, or one whose group it cannot name, can reach all eighteen. Each of the
-# three Z39.50 catalogues a lookup reaches searches a second time, with the ten
-# digit form, when the first search misses, and puts a search again at most
-# twice when the catalogue refuses it as a temporary error, so one of them takes
-# at most six searches on one connection. These count catalogues, not
+# `978` ISBN whose group this build can name reaches the sources without a remit
+# and one with, while a `979` ISBN, or one whose group it cannot name, can reach
+# every one. Either then
+# reaches every catalogue an admin picked from the registry, which a lookup asks
+# last on any ISBN the rest missed, and whose own limits nobody has measured, so
+# this limit is what bounds them. Each
+# Z39.50 catalogue a lookup reaches puts a search again at most twice
+# when the catalogue refuses it as a temporary error, and some search a
+# second time, with the ten digit form, when the first search misses, so one of
+# them takes at most six searches on one connection. These count catalogues, not
 # requests: a catalogue may take more than one request to answer. The library
 # runs or pays for none of them. One member holding the scan page open with a
 # script behind it would spend somebody else's quota and put this deployment's
 # address in front of their rate limiter, which is a way to lose metadata for
 # everyone. Sixty a minute is far above scanning a shelf by hand and far below
-# what would be noticed upstream.
+# what would be noticed upstream, with one exception: the Slovak National
+# Library closes a connection once about eight have arrived from one address
+# within a minute. That is per address, not per member, so every member and
+# every lookup, refresh and enrichment counts towards it together: it is met by
+# `978-80` books, and by `979` ones or any whose group cannot be named, that the
+# leading pair misses, and past it the SNK is reported unavailable for some of
+# them. `metadata`'s block for it measures it.
 METADATA_LIMIT = RateLimit(max_attempts=60, window_seconds=60)
 
 # The authority files are not the catalogues and their published budget is much
@@ -287,6 +343,109 @@ EXPORT_LIMIT = RateLimit(max_attempts=5, window_seconds=60)
 # that is where somebody reads the limit and concludes the download is capped.
 BACKUP_LIMIT = RateLimit(max_attempts=3, window_seconds=60)
 
+# `POST /api/labels/plan` and `/pdf`, one counter over both, and the unit is
+# one layout of at most 500 copies (`schemas.labels.LabelRequest`): every
+# label's text measured against its stock at several type sizes, and on the
+# PDF door every label drawn into bytes held in memory. The cost is this
+# deployment's own CPU, the export row's reason.
+#
+# Thirty a minute on the PDF door, which prints once per job; past thirty
+# somebody is looping. **The plan has a counter of its own**, because the print
+# dialog asks for a plan each time a member changes the stock, the scheme or
+# the start position, and on one counter that spent the ration the print
+# needed: the member then met a 429 on the one request they meant. Measured on
+# 500 copies on 2026-11-27 (one run in a suite pod): the layout the plan does
+# alone took 0.08 s for item labels and 0.03 s for spines, and the PDF door
+# adds 0.20 s and 0.04 s to draw them, so a plan is about a quarter to a
+# half of a PDF request and draws nothing. Ninety a minute puts the plan
+# door's worst case at about 7 s of CPU a minute for one member (item labels,
+# 90 at 0.08 s), under the PDF door's 8.4 s (30 at 0.28 s), so the split adds
+# a second budget of that size and no more. Keyed on the member, charged in the handler body for the export
+# counter's reason (`routers/labels.py`).
+LABEL_LIMIT = RateLimit(max_attempts=30, window_seconds=60)
+LABEL_PLAN_LIMIT = RateLimit(max_attempts=90, window_seconds=60)
+
+# The admin's **test this source** action, and the unit is one lookup sent to a
+# third party's catalogue on demand. Unbounded, that button is a request
+# generator with a friendly label (owner, ticket 148), so it is bounded even
+# though every caller is an admin.
+#
+# **Keyed on the deployment, not on the admin**: the cost lands on the
+# catalogues, and two admins pressing in turn are still one server asking. Ten
+# a minute tests every source this build ships inside a few minutes and keeps
+# a held key from becoming a stream at one host.
+SOURCE_TEST_LIMIT = RateLimit(max_attempts=10, window_seconds=60)
+
+# The heading field asks once per pause in typing, and each ask reads the local
+# vocabulary copy and nothing outside it, so the cost is this server's own. Two a
+# second per member covers a cataloguer typing against the client's debounce;
+# what it stops is a script holding the one SQLite connection with prefix scans.
+HEADING_SUGGEST_LIMIT = RateLimit(max_attempts=120, window_seconds=60)
+
+# Showing a station's code, and the unit is one live secret that turns into a
+# credential for whoever photographs it first. Every caller is an admin, so
+# this is not about guessing: it bounds how many live codes a held session or
+# a looping script can put into the world, and five a minute is one per shelf
+# phone in a busy morning. Keyed on the admin.
+STATION_ENROL_LIMIT = RateLimit(max_attempts=5, window_seconds=60)
+
+# Redeeming a station's code, the one station route reachable with no session.
+# The secret is 256 random bits, so the keyspace is what stops guessing and
+# this is not; what it bounds is the database work an unauthenticated caller
+# can ask for. Keyed on the source address, which behind a reverse proxy is
+# one key for everybody: a flood then delays every station's enrolment by a
+# minute, which costs an admin showing the code again and nothing else.
+STATION_REDEEM_LIMIT = RateLimit(max_attempts=10, window_seconds=60)
+
+# A device asking to be joined, with no session. Two bounds, each protecting
+# something different. `stations.MAX_WAITING_ASKS`, with each ask lapsing after
+# `stations.ASK_TTL`, is the real one: it caps the rows a stranger can fill at
+# twenty, and since nobody approves a stranger's ask, at 120 in an hour. This
+# figure is that hour's worth, so one address can always reach the cap, and
+# what it bounds is the database work of an address knocking at a full one.
+# Behind a reverse proxy every device shares the proxy's address, so this is
+# then the install's figure: sized so a setup day's devices never meet it,
+# while a stranger who spends it still blocks asking for up to an hour, and
+# showing a code is then the way in.
+DEVICE_ASK_LIMIT = RateLimit(max_attempts=120, window_seconds=3600)
+
+# A waiting device polling its ask, every five seconds while it waits. The
+# secret is 256 bits, so this bounds database work, not guessing; sized for
+# ten devices behind one address polling at once.
+DEVICE_POLL_LIMIT = RateLimit(max_attempts=120, window_seconds=60)
+
+# An admin typing a device's code. **Only a wrong code counts**, so approving a
+# morning's devices spends nothing. The code is 40 bits and lives ten minutes,
+# so what this bounds is a held admin session or a script behind one walking
+# the code space: ten misses an hour is about 2**-36 per waiting ask. Keyed on
+# the admin.
+DEVICE_CODE_LIMIT = RateLimit(max_attempts=10, window_seconds=3600)
+
+# The catalogue in the building, `/api/visit`, and the unit is one request from
+# one joined device or one member. **Keyed on the caller, never the address**
+# (`auth.VisitCaller.key`): every Lectern in a building sits behind one NAT
+# address, and an address key would let one busy terminal starve the rest. The
+# public catalogue's figure, for its reason: a reader turning a page every half
+# second stays inside it, and a search typed on a touchscreen is debounced.
+VISIT_LIMIT = RateLimit(max_attempts=120, window_seconds=60)
+
+# The patron validation door, every check counted, **keyed on the caller, never
+# the address**: two proxies behind one address must not share a window, and a
+# stranger without a caller's secret never reaches it. What it bounds is bcrypt
+# work, one comparison a check at `bcrypt.gensalt`'s default cost, so one caller
+# cannot spend the server: 300 a minute is five a second, about 1.6 cores at
+# the cost `docs/security.md` measures. Guessing is bounded per patron by
+# `patron_access`'s door rest, not here.
+PATRON_VALIDATION_LIMIT = RateLimit(max_attempts=300, window_seconds=60)
+
+# The same door per caller and per patron's address, which EZproxy sends as
+# `ip=^i` (`routers.patron_validation`). Asked before the caller's window, so
+# one source refused here spends none of it: **a stranger typing at the
+# proxy's login form fills their own window and not every patron's**. Twenty a
+# minute leaves a patron mistyping room; a network a guesser rotates through is
+# counted per IPv6 /64.
+PATRON_VALIDATION_SOURCE_LIMIT = RateLimit(max_attempts=20, window_seconds=60)
+
 
 #: How many distinct keys one limiter remembers at once.
 #:
@@ -355,13 +514,7 @@ class SlidingWindowLimiter:
         """Record an attempt for `key`, or raise 429 if it is over the limit."""
         now = time.monotonic()
         hits = self._prune(key, now)
-        if len(hits) >= self._limit.max_attempts:
-            retry_after = int(self._limit.window_seconds - (now - hits[0])) + 1
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many attempts. Please wait and try again.",
-                headers={"Retry-After": str(retry_after)},
-            )
+        self._refuse_if_spent(hits, now)
         if key in self._hits:
             hits.append(now)
             return
@@ -403,6 +556,25 @@ class SlidingWindowLimiter:
         # window-start order and had `_sweep` stop at the first live entry on
         # the strength of it. See `_sweep`.
         self._hits[key] = hits
+
+    def check_without_counting(self, key: str) -> None:
+        """Raise 429 if `key` is over the limit, recording nothing.
+
+        For a limiter that counts failures alone: the route asks here first and
+        calls `check` once the attempt has failed, so a success spends nothing.
+        """
+        now = time.monotonic()
+        self._refuse_if_spent(self._prune(key, now), now)
+
+    def _refuse_if_spent(self, hits: deque[float], now: float) -> None:
+        """429 when `hits`, already pruned, fill the window."""
+        if len(hits) >= self._limit.max_attempts:
+            retry_after = int(self._limit.window_seconds - (now - hits[0])) + 1
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many attempts. Please wait and try again.",
+                headers={"Retry-After": str(retry_after)},
+            )
 
     def _sweep(self, now: float) -> None:
         """Drop every key whose window has entirely expired.
@@ -465,9 +637,62 @@ identifier_backfill_limiter = SlidingWindowLimiter(IDENTIFIER_BACKFILL_LIMIT)
 public_catalogue_limiter = SlidingWindowLimiter(PUBLIC_CATALOGUE_LIMIT)
 export_limiter = SlidingWindowLimiter(EXPORT_LIMIT)
 backup_limiter = SlidingWindowLimiter(BACKUP_LIMIT)
+label_limiter = SlidingWindowLimiter(LABEL_LIMIT)
+label_plan_limiter = SlidingWindowLimiter(LABEL_PLAN_LIMIT)
+source_test_limiter = SlidingWindowLimiter(SOURCE_TEST_LIMIT)
+heading_suggest_limiter = SlidingWindowLimiter(HEADING_SUGGEST_LIMIT)
+station_enrol_limiter = SlidingWindowLimiter(STATION_ENROL_LIMIT)
+station_redeem_limiter = SlidingWindowLimiter(STATION_REDEEM_LIMIT)
+device_ask_limiter = SlidingWindowLimiter(DEVICE_ASK_LIMIT)
+device_poll_limiter = SlidingWindowLimiter(DEVICE_POLL_LIMIT)
+device_code_limiter = SlidingWindowLimiter(DEVICE_CODE_LIMIT)
+visit_limiter = SlidingWindowLimiter(VISIT_LIMIT)
 recovery_request_address_limiter = SlidingWindowLimiter(RECOVERY_REQUEST_LIMIT)
 recovery_request_account_limiter = SlidingWindowLimiter(RECOVERY_REQUEST_LIMIT)
 recovery_code_limiter = SlidingWindowLimiter(RECOVERY_CODE_LIMIT)
+# A patron's refused invite codes, keyed `patron:<address>` so it never shares a
+# window with a member's code tries. `PATRON_JOIN_LIMIT` says why it counts
+# refusals alone.
+patron_code_limiter = SlidingWindowLimiter(PATRON_JOIN_LIMIT)
+# A patron's failed sign ins, keyed `patron:<address>`; `PATRON_SIGN_IN_FAILURE_LIMIT`
+# says why it counts failures alone.
+patron_sign_in_failure_limiter = SlidingWindowLimiter(PATRON_SIGN_IN_FAILURE_LIMIT)
+# A patron's forgotten password requests, keyed `patron:<address>`.
+patron_reset_request_limiter = SlidingWindowLimiter(PATRON_RESET_REQUEST_LIMIT)
+# A signed in patron's asks, keyed `patron:<id>`.
+patron_request_limiter = SlidingWindowLimiter(PATRON_REQUEST_LIMIT)
+# The patron validation door's checks, keyed `caller:<id>`.
+patron_validation_limiter = SlidingWindowLimiter(PATRON_VALIDATION_LIMIT)
+# The same checks per patron's address, keyed `caller:<id>:<address or /64>`.
+patron_validation_source_limiter = SlidingWindowLimiter(PATRON_VALIDATION_SOURCE_LIMIT)
+# SIP2 connections that ended without a login, keyed `sip2:<address or /64>`.
+# **Its own table, not `login_limiter`'s**: every SIP2 source that connects
+# adds a key before any handshake, and in a shared table enough of them would
+# fill `MAX_TRACKED_KEYS` and refuse every member's sign in.
+sip2_login_limiter = SlidingWindowLimiter(LOGIN_LIMIT)
+
+#: How much of an IPv6 address names one source: a /64 is one network, and a
+#: guesser holding one has its every address.
+IPV6_SOURCE_PREFIX: Final = 64
+
+
+def source_of(address: str) -> str:
+    """An address as one source: IPv4 whole, IPv6 by its /64, an IPv4 mapped one as its IPv4.
+
+    **Mapped first**: a dual stack socket reports an IPv4 peer as
+    `::ffff:a.b.c.d`, and taking its /64 would put every IPv4 client in one
+    source. ValueError for what is not an address.
+    """
+    parsed = ipaddress.ip_address(address.strip())
+    if isinstance(parsed, ipaddress.IPv6Address):
+        return _ipv6_source(parsed)
+    return str(parsed)
+
+
+def _ipv6_source(address: ipaddress.IPv6Address) -> str:
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.ip_network(f"{address}/{IPV6_SOURCE_PREFIX}", strict=False))
 
 
 def client_address(request: Request) -> str:
@@ -477,7 +702,8 @@ def client_address(request: Request) -> str:
     honouring it would let an attacker rotate the header to reset their own
     limit. Behind a proxy this collapses to the proxy's address, making the
     registration limit closer to global than per-client. Acceptable, because
-    registration is a rare action and often disabled outright.
+    registration is a rare action and often disabled outright. The patron join
+    limit always sits behind a proxy and is sized for that (`PATRON_JOIN_LIMIT`).
     """
     return request.client.host if request.client else "unknown"
 
@@ -490,6 +716,26 @@ def account_key(username: str) -> str:
     stays under a per address ceiling and is caught here.
     """
     return username.lower()
+
+
+def validation_caller_key(caller_id: int) -> str:
+    """A validation caller's key in `patron_validation_limiter`, whichever door it asks through.
+
+    One key for the HTTP door and SIP2, so a caller asking through both
+    spends one window and gets no second one by switching protocol.
+    """
+    return f"caller:{caller_id}"
+
+
+def sip2_login_key(address: str) -> str:
+    """A SIP2 connection's source in `sip2_login_limiter`, which counts its connections that never logged in.
+
+    The source alone, by `source_of`, so a client rotating through its /64
+    has one window: a SIP2 login names a caller whose secret is 256 random
+    bits, so what is bounded is one source's connections and handshakes, not
+    guesses at one name. ValueError for what is not an address.
+    """
+    return f"sip2:{source_of(address)}"
 
 
 def login_key(username: str, request: Request) -> str:

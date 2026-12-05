@@ -331,14 +331,10 @@ class ParsedFile:
     #: Rows the file itself says are not wanted, read off whichever of
     #: `_ROW_EXCLUSIONS` the file carries.
     #:
-    #: **A separate count from `skipped` rather than folded into it**, which is
-    #: the opposite of what `importing.py` does with the row whose ISBN belongs
-    #: to an invisible Book, and the difference is what the number discloses.
-    #: That one is an oracle for "does a Book with this ISBN exist in this
-    #: house" and has to be hidden inside a wider count. This one is read
-    #: entirely off the member's own upload and says nothing about the instance,
-    #: so it can be reported plainly, and it has to be: a member who exported
-    #: 400 titles and imported 380 is owed the other twenty.
+    #: **A separate count from `skipped` rather than folded into it**: it is
+    #: read entirely off the member's own upload and says nothing about the
+    #: deployment, so it can be reported plainly, and it has to be: a member who
+    #: exported 400 titles and imported 380 is owed the other twenty.
     excluded: int = 0
     #: The header `excluded` was read from, stripped and truncated to what a
     #: header may be quoted at, or None where the file has no such column. Where a file names

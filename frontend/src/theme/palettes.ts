@@ -1,5 +1,5 @@
 /**
- * The ten palettes, and how one is put on the page.
+ * The palettes, and how one is put on the page.
  *
  * The values are not here: they are `--color-*` blocks in `palettes.css`,
  * selected by `data-theme` on the document element. This module holds only what
@@ -13,12 +13,46 @@
  * thirty six properties.
  */
 
+import type { MessageKey, Translate } from "../i18n";
+
 /** Every palette on offer. The order is the order the picker shows. */
 export const PALETTES = [
   {
     id: "endpaper",
     label: "Endpaper",
     /** Both modes are this project's own. */
+    attribution: null,
+    modes: { light: null, dark: null },
+    constructed: [],
+  },
+  // The house palettes: this project's own, each drawn from a historical
+  // material of the book, so like Endpaper they credit nobody and name no
+  // member. Their names are words rather than proper names, so they come from
+  // the catalogue and translate; a port's name is a title and does not.
+  {
+    id: "morocco",
+    labelKey: "appearance.paletteName.morocco",
+    attribution: null,
+    modes: { light: null, dark: null },
+    constructed: [],
+  },
+  {
+    id: "emerald",
+    labelKey: "appearance.paletteName.emerald",
+    attribution: null,
+    modes: { light: null, dark: null },
+    constructed: [],
+  },
+  {
+    id: "mauveine",
+    labelKey: "appearance.paletteName.mauveine",
+    attribution: null,
+    modes: { light: null, dark: null },
+    constructed: [],
+  },
+  {
+    id: "cyanotype",
+    labelKey: "appearance.paletteName.cyanotype",
     attribution: null,
     modes: { light: null, dark: null },
     constructed: [],
@@ -106,9 +140,19 @@ export const PALETTES = [
   },
 ] as const satisfies readonly PaletteEntry[];
 
-interface PaletteEntry {
+/**
+ * A palette's name: a title printed as it is, or a catalogue key.
+ *
+ * One or the other, never both, so the English name of a house palette lives
+ * only in `en.ts` and cannot drift from a copy here. `paletteName` reads
+ * either.
+ */
+type PaletteName =
+  | { label: string; labelKey?: never }
+  | { labelKey: MessageKey; label?: never };
+
+type PaletteEntry = PaletteName & {
   id: string;
-  label: string;
   attribution: string | null;
   /**
    * What upstream calls each member, where it calls it anything.
@@ -121,7 +165,7 @@ interface PaletteEntry {
    */
   modes: { light: string | null; dark: string | null };
   constructed: readonly ("light" | "dark")[];
-}
+};
 
 /** The two members of a palette. Also the two values `constructed` holds. */
 export type PaletteMode = "light" | "dark";
@@ -131,6 +175,12 @@ export type PaletteId = (typeof PALETTES)[number]["id"];
 /** One entry, by id. Every id is in the list, so this always answers. */
 export function paletteEntry(id: PaletteId): PaletteEntry {
   return PALETTES.find((palette) => palette.id === id)!;
+}
+
+/** The name the picker prints, in the reader's language where it has one. */
+export function paletteName(id: PaletteId, t: Translate): string {
+  const entry = paletteEntry(id);
+  return entry.labelKey === undefined ? entry.label : t(entry.labelKey);
 }
 
 /**
@@ -235,17 +285,17 @@ const COLOUR_TOKENS: Record<PaletteMode, PaletteColours> = {
 /**
  * Every palette's colours, read off the shipped stylesheets.
  *
- * Not a table of hexes in this file. Thirty five values restated here would be
- * the same eleven ramps written twice, which is the thing `palettes.css` opens
- * by refusing, and a tile that disagrees with the palette it applies is worse
- * than no tile: it is a preview that lies. `wallpaperColours` in `patterns.ts`
- * resolves its inks the same way and for the same reason.
+ * Not a table of hexes in this file. Five values a palette restated here would
+ * be the same eleven ramps written twice, which is the thing `palettes.css`
+ * opens by refusing, and a tile that disagrees with the palette it applies is
+ * worse than no tile: it is a preview that lies. `wallpaperColours` in
+ * `patterns.ts` resolves its inks the same way and for the same reason.
  *
- * The read costs one forced style recalculation per palette, so ten, and it
- * happens once per mode change rather than per render. Call it from a layout
- * effect: the attribute is restored inside the same synchronous block, so no
- * frame is ever painted with the wrong palette on the document, but a caller
- * that ran this in a passive effect would paint one.
+ * The read costs one forced style recalculation per palette, and it happens
+ * once per mode change rather than per render. Call it from a layout effect:
+ * the attribute is restored inside the same synchronous block, so no frame is
+ * ever painted with the wrong palette on the document, but a caller that ran
+ * this in a passive effect would paint one.
  *
  * A palette whose block is missing yields empty strings, which is what jsdom
  * does with no stylesheet loaded. The picker renders the name and no colour in
@@ -274,7 +324,7 @@ export function readPaletteColours(
 /**
  * Read something off the document as if `palette` were the one in force.
  *
- * The picker needs it because it draws ten palettes on a page that can only
+ * The picker needs it because it draws every palette on a page that can only
  * have one, and because it must not wait for the provider to apply a choice:
  * a child's effect runs before its parent's, so a component that read the
  * tokens after asking for a palette change would read the previous palette

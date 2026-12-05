@@ -13,4 +13,6 @@ export interface LocationOut {
   /** @minimum 0 */
   book_count: number;
   name: string;
+  reserved?: number | null;
+  restricted?: number | null;
 }

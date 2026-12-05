@@ -111,9 +111,10 @@ export type StoreFormat = "ebook" | "audiobook" | "comic";
 /**
  * What a store said about this member's claim on one book.
  *
- * **Two of `books.ownership`'s three members and not the third.** A store lists
+ * **Two of `books.ownership`'s members, `owned` and `unknown`.** A store lists
  * what the account holds, so `not_owned` is a thing a member says about a book
  * and never a thing a catalogue says: the wishlist is the route that writes it.
+ * `withdrawn` is a library's word for stock it took out, which no store says.
  * `unknown` is the endpoint's word for a source that could not answer, which is
  * what a subscription title and a public library loan both are.
  */

@@ -12,7 +12,7 @@ shape for it.** A narrower version of this validator was written as
 characters" and reaches 24 of the 96: the other 72 are the C1 block, SOFT
 HYPHEN, ZERO WIDTH SPACE and the byte order mark, and every one of them is
 invisible in a call number and earns a second row past
-`uq_classifications_book_scheme_number`. A case per character is how that was
+`uq_classifications_instance_scheme_number`. A case per character is how that was
 found the first time, one sweep at a time; a generator over the category is how
 it stays found.
 """
@@ -88,7 +88,7 @@ class TestWhatIsStoredIsWhatTheRuleSays:
     @given(number=_NUMBERS)
     def test_a_stored_number_holds_nothing_invisible(self, number):
         """The failure this closes is the unique index, not the display:
-        `uq_classifications_book_scheme_number` is on the exact characters, so
+        `uq_classifications_instance_scheme_number` is on the exact characters, so
         one soft hyphen inside `QA76.5` is a second row for one call number and
         nothing on any screen shows the two apart."""
         stored = _stored(number)

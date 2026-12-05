@@ -23,7 +23,7 @@ import isbn as isbn_utils
 import metadata
 from catalogue import AuthorityAssertion, Heading, Record, Subject, uncontrolled
 from enums import AuthorityScheme, ClassificationScheme, HeadingKind, RecordOrigin
-from models import DESCRIPTION_MAX, ISBN_MAX, TITLE_MAX, Book
+from models import BOOK_COLUMNS, DESCRIPTION_MAX, ISBN_MAX, TITLE_MAX
 from schemas.book import BookCreate, BookLookup, BookMatch
 from schemas.classification import MAX_CLASSIFICATIONS_PER_BOOK
 from tests.corpus import BACKEND, shipped_modules
@@ -501,6 +501,17 @@ class TestFillingOneRowFromAnother:
 
         assert merged.as_lookup()["record_origin"] == RecordOrigin.DNB
         assert merged.as_match()["record_origin"] == RecordOrigin.DNB
+
+    def test_a_typed_catalogues_record_names_which_one_to_the_client(self):
+        lookup = Record(source="added_0123abcd", title="X").as_lookup()
+
+        assert (lookup["record_origin"], lookup["record_typed_catalogue"]) == (
+            RecordOrigin.TYPED_CATALOGUE,
+            "added_0123abcd",
+        )
+
+    def test_a_roster_record_names_no_typed_catalogue(self):
+        assert Record(source="dnb", title="X").as_lookup()["record_typed_catalogue"] is None
 
     def test_a_record_no_catalogue_leads_carries_no_origin(self):
         assert Record(source="marc", title="X").as_match()["record_origin"] is None
@@ -1196,9 +1207,7 @@ class TestARecordAgreesWithTheColumnsItFeeds:
     def _declared() -> dict[str, Any]:
         """What each bounded column says its own width is. `Text` says nothing,
         so the value is `None` there rather than absent."""
-        return {
-            name: getattr(Book.__table__.c[name].type, "length", None) for name in catalogue._TEXT_CEILINGS
-        }
+        return {name: getattr(BOOK_COLUMNS[name].type, "length", None) for name in catalogue._TEXT_CEILINGS}
 
     def test_only_the_description_column_declares_no_width_of_its_own(self):
         declared = self._declared()
@@ -1290,7 +1299,7 @@ class TestARecordAgreesWithTheColumnsItFeeds:
 
     def test_every_bounded_field_is_a_column_on_the_book(self):
         """A ceiling on a field no column stores would be bounding nothing."""
-        assert set(BOUNDED) <= set(Book.__table__.c.keys())
+        assert set(BOUNDED) <= set(BOOK_COLUMNS)
 
     def test_no_ceiling_is_wider_than_the_model_the_record_feeds(self):
         """The property the whole ticket is: a record never carries a value one
@@ -1426,10 +1435,12 @@ class TestARecordFromAnUploadedFile:
         assert set(catalogue._TEXT_CEILINGS) == catalogue._CUT_ON_UPLOAD | catalogue._KEPT_WHOLE_ON_UPLOAD
         assert not catalogue._CUT_ON_UPLOAD & catalogue._KEPT_WHOLE_ON_UPLOAD
 
-    def test_no_module_but_the_marc_reader_opens_this_door(self):
-        """The containment, not the behaviour. A second producer truncating a
+    def test_no_module_but_the_two_upload_readers_opens_this_door(self):
+        """The containment, not the behaviour. A third producer truncating a
         catalogue's assertion would undo the split above without any test
-        failing, so the call site is counted rather than trusted.
+        failing, so the call site is counted rather than trusted. The two are
+        `marc.py` and the harvester's Dublin Core reader, which is the same
+        upload profile in the other serialisation.
 
         **A call, not the spelling.** The first version of this searched for the
         substring and would have been tripped by `importing.py`, which names
@@ -1451,7 +1462,7 @@ class TestARecordFromAnUploadedFile:
             if relative != "catalogue.py" and _opens_the_upload_door(path.read_text())
         ]
 
-        assert callers == ["marc.py"]
+        assert sorted(callers) == ["harvester.py", "marc.py"]
 
     def test_that_guard_can_tell_a_call_from_a_mention(self):
         """The diagonal for the guard above, driving the same predicate rather

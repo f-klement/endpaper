@@ -14,15 +14,15 @@ the query's shape.
 three different facts about a catalogue, and the first target survey conflated two
 of them.
 
-**The address policy `fetch.py` grew for a typed host does not reach here, and
-the day it is needed the shape available is weaker.** `fetch.PinnedTransport`
-pins by rewriting an httpx request, and this speaks no HTTP: the only attachment
-point is `Client.open`, which takes a `Target` and hands the host to a client
-this module does not own. So the check there can classify an address and then
-ask somebody else to connect to a **name**, which is check then connect with the
-rebinding window still in it. `fetch.classify` and `fetch.AddressPolicy` are
-reusable as they stand; the pin is not. Nothing needs either today: every
-`Target` comes from `targets.SEEDED`, which is a module constant.
+**A typed host is pinned here by handing YAZ a literal, not by checking a name.**
+The only attachment point is `Client.open`, which takes a `Target` and hands the
+host to a client this module does not own, so a check on a name would be check
+then connect with the rebinding window still in it. `association` takes a
+`fetch.Admitted` instead, and `pinned` asks it for the address: a shipped door
+hands back the name, since its host is in the build, and `fetch.Door.TYPED`
+resolves once, refuses anything not public, and hands back the literal it
+classified. Whether YAZ then connects to that literal without resolving again is
+unmeasured, which is `TYPED_LITERALS_MEASURED`.
 
 The client is behind a `Session` and `Client` protocol: `z3950_yaz.py`, a binding to
 YAZ's ZOOM API, reached only through `_default_client`. The bound by bound comparison
@@ -36,10 +36,14 @@ import unicodedata
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Final, Protocol
 
+import httpx
+
+import fetch
+import logs
 from deadline import in_, left
 from enums import RecordCharset
 
@@ -74,7 +78,7 @@ TIMEOUT_SECONDS: Final = 10.0
 #:
 #: The same 2 MiB `fetch.MAX_RESPONSE_BYTES` allows, so one hostile source costs the same
 #: whichever transport it is reached over, and so the worst case `fetch.py` works out for
-#: an eight source fan out does not have to be worked out twice. It is also the ceiling on
+#: a whole search fan out does not have to be worked out twice. It is also the ceiling on
 #: a caller supplied `limit`: a bound a caller can raise is not a bound.
 #:
 #: **Counted here because the protocol's own bound is advisory.** Z39.50 negotiates
@@ -108,8 +112,8 @@ MAX_RESPONSE_BYTES: Final = 2_097_152
 #: target measured 0.82s, 1.00s and 1.35s over three runs, the difference being the open
 #: and the search.
 #:
-#: `metadata.SEARCH_DEADLINE_SECONDS` is 4.0 for the **whole fan out** across eight
-#: sources, so 5 spends 15% of it on one target and 20 would spend two thirds. And
+#: `metadata.SEARCH_DEADLINE_SECONDS` is 4.0 for the **whole fan out** across every
+#: search source, so 5 spends 15% of it on one target and 20 would spend two thirds. And
 #: `_exchange` is all or nothing, so a walk that runs out of time discards every record
 #: it already paid for.
 #:
@@ -641,7 +645,11 @@ class Association:
                 try:
                     self._executor.submit(session.close)
                 except RuntimeError:  # already shut down
-                    logger.warning("Could not close a late association with %s", self.target.host)
+                    logger.warning(
+                        "Could not close a late association with %s",
+                        self.target.host,
+                        extra=logs.event("z3950_association.close_failed", host=self.target.host),
+                    )
             finally:
                 self._executor.shutdown(wait=False)
 
@@ -690,10 +698,48 @@ class Association:
             yield
 
 
+#: Whether YAZ has been measured connecting to an IPv4 and an IPv6 literal it is
+#: handed, and never resolving a name again (owner, Q217).
+#:
+#: **`pinned` is a pin only if that holds**, since it hands YAZ the literal the
+#: typed door classified and nothing else stops YAZ resolving. Until the probe in a
+#: pod records it, `added` refuses a typed Z39.50 catalogue at the add form, at
+#: re-enabling and on load; the commit that records the probe flips this.
+TYPED_LITERALS_MEASURED: Final = False
+
+
+async def pinned(target: Target, admitted: fetch.Admitted) -> Target:
+    """`target` with its host replaced by the address `admitted` lets this module connect to.
+
+    **A literal handed to YAZ is a pin, not check then connect**, because the
+    protocol carries no `Host` and these targets no TLS, so nothing needs the name
+    after the address is chosen. A shipped door hands the name back unchanged.
+    Refusal and a name nobody answers for are both `Unreachable`: neither reached
+    the host. An IPv6 literal is bracketed, the form YAZ's address grammar gives one,
+    which is part of what `TYPED_LITERALS_MEASURED` waits on.
+    """
+    try:
+        literal = await admitted.literal(target.host, target.port)
+    except httpx.HTTPError as refused:
+        where = f"{target.host}:{target.port}"
+        raise Unreachable(f"{where} is not an address this server connects to") from refused
+    return replace(target, host=f"[{literal}]" if ":" in literal else literal)
+
+
+async def _pinned_within(target: Target, admitted: fetch.Admitted, ends: float) -> Target:
+    """`pinned`, inside the association's deadline: a resolver that hangs spends its clock."""
+    try:
+        async with asyncio.timeout(max(left(ends), 0)):
+            return await pinned(target, admitted)
+    except TimeoutError:
+        raise DeadlineExceeded(f"{target.host}:{target.port} {BEFORE_STARTING}") from None
+
+
 @asynccontextmanager
 async def association(
     target: Target,
     *,
+    admitted: fetch.Admitted,
     client: Client | None = None,
     deadline: float | None = None,
 ) -> AsyncIterator[Association]:
@@ -714,11 +760,15 @@ async def association(
     a caller can raise is not a ceiling. It also removes what actually contains a runaway
     exchange today: the client's own socket timeout is derived from this deadline, so a
     caller asking for an hour would set an hour there too.
+
+    **`admitted` is the door, and the only way to an association**: `pinned` asks it
+    for the address to connect to, so a typed host is reached at the literal its door
+    classified. See `fetch.Admitted`.
     """
     ends = in_(TIMEOUT_SECONDS) if deadline is None else deadline
     if left(ends) > TIMEOUT_SECONDS:
         raise ValueError(f"deadline must not be more than TIMEOUT_SECONDS ({TIMEOUT_SECONDS}) away")
-    open_association = Association(target, ends)
+    open_association = Association(await _pinned_within(target, admitted, ends), ends)
     await open_association._open(client or _default_client())
     try:
         yield open_association
@@ -816,7 +866,19 @@ async def _exchange(open_association: Association, pqf: str, records: int, cap: 
             continue
         total += len(record.raw)
         if total > cap:
-            logger.warning("Refused a Z39.50 answer over %d bytes at record %d", cap, index)
+            logger.warning(
+                "Refused a Z39.50 answer over %d bytes at record %d",
+                cap,
+                index,
+                extra=logs.event(
+                    "outbound_request.refused",
+                    reason="too_large",
+                    protocol="z3950",
+                    host=open_association.target.host,
+                    cap=cap,
+                    position=index,
+                ),
+            )
             raise ResponseTooLarge(f"The target answered with more than {cap} bytes")
         got.append(record)
     return Answer(hits=hits, records=tuple(got))
@@ -837,7 +899,17 @@ async def _fetched(open_association: Association, index: int, ends: float) -> Re
         return await open_association._call(run_fetch, deadline=ends)
     except Unrenderable as error:
         logger.warning(
-            "Dropped a Z39.50 record from %s at position %d: %s", open_association._where, index, error
+            "Dropped a Z39.50 record from %s at position %d: %s",
+            open_association._where,
+            index,
+            error,
+            extra=logs.event(
+                "catalogue.record_dropped",
+                reason="unrenderable",
+                protocol="z3950",
+                host=open_association.target.host,
+                position=index,
+            ),
         )
         return None
 
@@ -846,6 +918,7 @@ async def search_once(
     target: Target,
     pqf: str,
     *,
+    admitted: fetch.Admitted,
     records: int = 1,
     limit: int | None = None,
     deadline: float | None = None,
@@ -859,5 +932,5 @@ async def search_once(
     share its clock as well.
     """
     ends = in_(TIMEOUT_SECONDS) if deadline is None else deadline
-    async with association(target, client=client, deadline=ends) as open_association:
+    async with association(target, admitted=admitted, client=client, deadline=ends) as open_association:
         return await search(open_association, pqf, records=records, limit=limit)

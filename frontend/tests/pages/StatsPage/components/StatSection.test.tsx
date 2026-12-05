@@ -15,7 +15,7 @@ describe("StatSection", () => {
           { id: "Fantasy", label: "Fantasy", count: 3 },
           { id: "Horror", label: "Horror", count: 1 },
         ]}
-        colorClass="bg-accent-400"
+        colorClass="text-accent-400"
       />,
     );
     expect(screen.getByText("Fantasy")).toBeInTheDocument();
@@ -26,7 +26,7 @@ describe("StatSection", () => {
     // Returning null rather than an empty section is what keeps StatsPage from
     // showing a bare heading with nothing under it.
     const { container } = renderLocalised(
-      <StatSection title="By Genre" rows={[]} colorClass="bg-accent-400" />,
+      <StatSection title="By Genre" rows={[]} colorClass="text-accent-400" />,
     );
     expect(container).toBeEmptyDOMElement();
   });
@@ -39,12 +39,12 @@ describe("StatSection", () => {
           { id: "Fantasy", label: "Fantasy", count: 10 },
           { id: "Horror", label: "Horror", count: 5 },
         ]}
-        colorClass="bg-accent-400"
+        colorClass="text-accent-400"
       />,
     );
-    const bars = container.querySelectorAll<HTMLElement>(".bg-accent-400");
-    expect(bars[0]!.style.width).toBe("100%");
-    expect(bars[1]!.style.width).toBe("50%");
+    const bars = container.querySelectorAll(".text-accent-400 rect[fill]");
+    expect(bars[0]!.getAttribute("width")).toBe("100");
+    expect(bars[1]!.getAttribute("width")).toBe("50");
   });
 
   it("survives an all-zero group without producing NaN widths", () => {
@@ -52,11 +52,13 @@ describe("StatSection", () => {
       <StatSection
         title="By Genre"
         rows={[{ id: "Fantasy", label: "Fantasy", count: 0 }]}
-        colorClass="bg-accent-400"
+        colorClass="text-accent-400"
       />,
     );
     expect(
-      container.querySelector<HTMLElement>(".bg-accent-400")!.style.width,
-    ).toBe("0%");
+      container
+        .querySelector(".text-accent-400 rect[fill]")!
+        .getAttribute("width"),
+    ).toBe("0");
   });
 });

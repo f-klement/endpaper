@@ -25,11 +25,14 @@ puts the field in one of the two lists with a reason.
 Applying that rule, three placements are worth their sentence because they are
 the ones a reader will query.
 
-* **`location` is withheld**, although in library mode it is the shelf mark a
-  patron needs. The column is shared with household mode, where it holds
-  "bedroom", and the switch that publishes the catalogue does not change what
-  is in it. Publishing a room list is not a trade this makes on a household's
-  behalf. A shelf mark for patrons wants its own field.
+* **`location` is withheld from `PublicBookOut`**, and published only by
+  `LibraryBookOut`, as the title's `locations`, in library mode (owner, Q32 of
+  the onboarding design). The column is shared with household mode, where it
+  holds "bedroom", and the switch that publishes the catalogue does not change
+  what is in it. Publishing a room list is not a trade this makes on a
+  household's behalf, so the field is absent from a household's response, not
+  null. A reader in the building also gets it
+  on `VisitBookOut`, served only in library mode.
 * **`copy_count` is withheld** for a different reason, which is that it cannot
   be computed here. It counts the copies *the caller may see*, so it takes a
   viewer, and a public reader has none.
@@ -54,7 +57,6 @@ from categories import split_categories
 from enums import (
     BookFormat,
     BookSort,
-    ClassificationScheme,
     HeadingKind,
     LinkRelationship,
     RecordOrigin,
@@ -107,6 +109,59 @@ class PublicBookSort(StrEnum):
         return BookSort(self.value)
 
 
+class PublicAvailability(StrEnum):
+    """Whether a reader with no account could take this title off the shelf.
+
+    Three values and no fourth, and the narrowness is the owner's decision on
+    issue #29: a stranger learns whether a copy is out now, never when it is
+    due back or who has it. Asking again and again does show when the answer
+    changes, which the owner accepted; the due date was the line drawn,
+    because it says when a member will have the book at home.
+    """
+
+    ON_SHELF = "on_shelf"
+    ON_LOAN = "on_loan"
+    #: Every copy the library holds of the title stands on a shelf the library
+    #: marked reserved (owner, Q60 of ticket 824): reference, display or
+    #: closed stacks. Read off the shelf's mark only, never off a copy's
+    #: `lending = never`, which is a member's preference and stays off the
+    #: public payload.
+    NOT_FOR_LOAN = "not_for_loan"
+
+
+class PublicAvailabilityOut(BaseModel):
+    """Whether a published record is on the shelf or on loan, and nothing else.
+
+    **Its own payload at its own path, not a field on `PublicBookOut`**, so
+    the item record and the listing stay byte for byte what they were whether
+    the switch is on or off; the switch decides whether this path answers at
+    all. A field would be `null` on every record with the switch off, which is
+    a change to every public answer for a feature that is off by default.
+
+    **For the title, not for this one row.** A copy is a row of its own
+    (`docs/data-model.md`, *Copies*), so a record answers `on_shelf` when it
+    or any public copy beside it has no open loan, and `on_loan` only when
+    every one is out. Not a count either: issue #29 rules a count out beside
+    the borrower's name.
+
+    **A private copy counts for nothing either way.** Only the copies
+    `Shelf.seen_by_the_public` returns are asked, so a private copy on the
+    shelf cannot make a title read as available, and its loan cannot make one
+    read as out: either would tell a stranger the private copy exists.
+
+    **Only a copy the library owns counts**, the rule the reading room's
+    "n of m in" reads (`shelf.held_copies_of`): printed, ebook or audiobook
+    alike, but not a withdrawn copy, a `not_owned` record or an `unknown`
+    import. A title with none has no availability to give.
+
+    **`not_for_loan` before either**, when every one of those copies is on a
+    reserved shelf, whether or not one is out. A copy on a restricted shelf is
+    not public, so it is neither counted nor asked.
+    """
+
+    status: PublicAvailability
+
+
 class PublicOnlineLinkOut(BaseModel):
     """A catalogue's online link, MARC 856: a fact about the object as a record.
 
@@ -137,7 +192,9 @@ class PublicClassificationOut(BaseModel):
     argument for sharing it. What differs is who may change it without a review.
     """
 
-    scheme: ClassificationScheme
+    #: The scheme's code, and not its name: a code is what another library's
+    #: system can match on, and a name is this library's own wording.
+    scheme: str
     number: str
     #: Absent where the source carried the number alone, which is every MARC
     #: 082. A client showing a heading has to be ready for the number by itself.
@@ -228,9 +285,9 @@ class PublicBookOut(BaseModel):
 
         `cover_url` holds one of two things: an https URL at one of
         `covers.COVER_HOSTS`, which is already on the public internet and
-        discloses nothing this response does not, or `/covers/<book id>.<ext>`,
-        which is a path into **this** deployment. That path is served by
-        `routers/covers.py` behind `book_for_read`, so a public reader cannot
+        discloses nothing this response does not, or a held file's URL, which is a
+        path into **this** deployment. That path is served by
+        `routers/covers.py` behind `book_for_cover`, so a public reader cannot
         fetch it and a public payload that carried it would be advertising a
         broken image.
 
@@ -265,3 +322,53 @@ class PublicBookOut(BaseModel):
         """
         self.authors = split_authors(self.author)
         return self
+
+
+class LibraryBookOut(PublicBookOut):
+    """The published record in library mode: `PublicBookOut` and where its title stands.
+
+    **The one place `books.location` reaches the internet.** It is a subclass
+    rather than a field on `PublicBookOut`, because every other builder of that
+    model (`from_attributes` over a `Book`) would then read the column too, and a
+    household's room list would be one forgotten builder away from the wire.
+
+    **What keeps a room name off the internet is the gate**: every catalogue
+    route answers 404 unless library mode is on. `books_to_catalogue_out` is the
+    second line, by convention rather than by a check: it fills `locations` only
+    in library mode and only from held copies, and in a household leaves it
+    unset, so the routes' `response_model_exclude_unset` omits the key.
+    """
+
+    #: Where on the shelves the copies of this title the library holds stand,
+    #: each place once, sorted: the places `VisitBookOut.locations` names, read
+    #: by the same rule, so the internet and the building agree.
+    locations: list[str] = []
+
+
+class VisitBookOut(PublicBookOut):
+    """One catalogue record as a reader standing in the library sees it.
+
+    **The public record and three facts about the copies on the shelves**, and
+    nothing else (owner, Q19 of ticket 825). It extends `PublicBookOut` rather
+    than `BookOut`, so the floor is what the internet is already shown and a
+    field added to `BookOut` reaches neither. What the three add, and why each
+    is safe, is `tests/schemas/test_public.py::VISIT_ADDS`.
+
+    **For the title, as `PublicAvailabilityOut` is**: every public copy of this
+    record's work counts, and a private one counts for nothing either way. A
+    copy counts when the library owns it, in any format, so a wishlist row, an
+    unchecked import and a withdrawn copy are not copies here.
+
+    **Never a due date or a borrower.** A due date says when a person brings a
+    book home and back, which a stranger at a terminal has no business knowing.
+    """
+
+    #: How many copies of this title the library owns.
+    copies: int = 0
+    #: How many of them nobody has out now.
+    copies_in: int = 0
+    #: Where on the shelves those copies stand, each place once, sorted.
+    #: `books.location`, which holds a shelf mark in library mode and a room in
+    #: a household; `routers/visit.py` answers 404 outside library mode, so a
+    #: room name never reaches this field.
+    locations: list[str] = []

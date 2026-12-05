@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+import accession
 import csv_import
 import importing
 import tags
@@ -389,6 +390,21 @@ class TestImportedBooksAreNotAssumedOwned:
         remaining = client.get("/api/books", params={"ownership": "unknown"}, headers=admin["headers"]).json()
         assert remaining["total"] == 0
 
+    def test_an_unconfirmed_book_is_numbered_once_confirmed(self, client, admin):
+        """Another institution's record is not a copy held here, until somebody says it is."""
+        upload(client, admin["headers"], csv_bytes(goodreads_row("Imported", "read")), create_missing=True)
+        (book,) = client.get("/api/books", headers=admin["headers"]).json()["items"]
+        assert book["accession"] is None
+
+        client.post(
+            "/api/books/bulk",
+            json={"book_ids": [book["id"]], "action": "set_ownership", "value": "owned"},
+            headers=admin["headers"],
+        )
+
+        detail = client.get(f"/api/books/{book['id']}", headers=admin["headers"]).json()
+        assert detail["accession"] == accession.mint(book["id"])
+
     def test_matching_an_existing_book_does_not_change_its_ownership(self, client, admin, make_book):
         # The book was already on the shelf; an import must not cast doubt on
         # something that was previously confirmed.
@@ -493,18 +509,17 @@ class TestImportedRatingsAndDates:
 
 
 class TestAnotherMembersPrivateBook:
-    """`books.isbn` is unique across the whole table, invisible rows included.
+    """An ISBN only somebody else's private Book holds refuses nothing.
 
-    Creating a book whose ISBN belongs to somebody else's private one raises on
-    that index, and the raise is two problems at once: it aborts the
-    transaction, so the whole import silently writes nothing, and the 500
-    against a 200 is a clean oracle for "does this house hold this ISBN",
-    which is exactly what the 404-not-403 rule withholds.
+    One ISBN is one Book among the Books a member can see (owner, Q222): the
+    import creates the member's own Book, and its answer reads as the answer
+    for a row nobody holds, so it is no oracle for "does this house hold this
+    ISBN".
     """
 
     ISBN = "9780441013593"
 
-    def test_the_import_still_succeeds(self, client, admin, member, make_book):
+    def test_the_row_is_created_as_the_members_own_book(self, client, admin, member, make_book, db):
         make_book(admin["headers"], isbn=self.ISBN, title="Diary", is_private=True)
 
         res = upload(
@@ -514,50 +529,38 @@ class TestAnotherMembersPrivateBook:
             create_missing=True,
         )
 
-        assert res.status_code == 200
+        assert res.status_code == 200, res.text
+        assert (res.json()["created"], res.json()["skipped"]) == (1, 0)
+        assert {(book.title, book.added_by_user_id) for book in db.query(Book).all()} == {
+            ("Diary", admin["user"]["id"]),
+            ("Something", member["user"]["id"]),
+        }
 
-    def test_the_rest_of_the_file_is_still_imported(self, client, admin, member, make_book, db):
-        """One unusable row must not cost the other four thousand."""
+    def test_the_answer_names_nothing_of_the_private_book(self, client, admin, member, make_book):
         make_book(admin["headers"], isbn=self.ISBN, title="Diary", is_private=True)
 
         res = upload(
             client,
             member["headers"],
-            csv_bytes(
-                goodreads_row("Blocked", "read", f'="{self.ISBN}"'),
-                goodreads_row("Fine", "read"),
-            ),
+            csv_bytes(goodreads_row("Something", "read", f'="{self.ISBN}"')),
             create_missing=True,
         )
 
-        assert res.json()["created"] == 1
-        assert {book.title for book in db.query(Book).all()} == {"Diary", "Fine"}
-
-    def test_the_title_is_not_reported_back(self, client, admin, member, make_book):
-        """Naming it would disclose the row the caller may not see."""
-        make_book(admin["headers"], isbn=self.ISBN, title="Diary", is_private=True)
-
-        body = upload(
-            client,
-            member["headers"],
-            csv_bytes(goodreads_row("Blocked", "read", f'="{self.ISBN}"')),
-            create_missing=True,
-        ).json()
-
-        assert body["unmatched_titles"] == []
-        assert body["skipped"] == 1
+        assert "Diary" not in res.text
+        assert res.json()["unmatched_titles"] == []
 
     def test_the_private_book_is_untouched(self, client, admin, member, make_book, db):
-        make_book(admin["headers"], isbn=self.ISBN, title="Diary", is_private=True)
+        holder = make_book(admin["headers"], isbn=self.ISBN, title="Diary", is_private=True)
 
         upload(
             client,
             member["headers"],
-            csv_bytes(goodreads_row("Blocked", "read", f'="{self.ISBN}"')),
+            csv_bytes(goodreads_row("Something", "read", f'="{self.ISBN}"')),
             create_missing=True,
         )
 
-        assert db.query(Book).filter(Book.isbn == self.ISBN).one().title == "Diary"
+        kept = db.query(Book).filter(Book.id == holder["id"]).one()
+        assert (kept.title, kept.is_private) == ("Diary", True)
 
 
 class TestTagLimits:
@@ -653,7 +656,7 @@ class TestImportedReviews:
     def test_the_note_it_writes_is_private(self, client, admin):
         """The whole of the owner's decision, in one field. `private notes` is
         one of the header names this review is read from, so the column another
-        app called private must not arrive here as an instance-visible note
+        app called private must not arrive here as a deployment-visible note
         under the importing member's own name."""
         upload(client, admin["headers"], REVIEW_CSV, create_missing=True)
 
@@ -752,6 +755,7 @@ _NOT_READ_BACK: dict[str, str] = {
     "Purchase Currency": "no importer field",
     "Purchased On": "no importer field",
     "Purchased From": "no importer field",
+    "Acquisition": "no importer field",
 }
 
 #: Importer fields the export writes no column for.
@@ -946,7 +950,7 @@ class TestATitleTheMemberDeletedAtTheSourceDoesNotComeBack:
     A row exclusion names no field, so it cannot be a candidate header name
     under any spelling, and the mapping's only row filter was: no title, so
     skip. Left unread, `HasBeenDeleted` did nothing, and the book was then
-    created **visible to everyone on the instance**, because nothing on this
+    created **visible to everyone on the deployment**, because nothing on this
     path sets `is_private` and `Book.is_private` defaults to false.
 
     **It is the generic mapping's rule and no reader's**, so nothing here rests
@@ -981,12 +985,12 @@ class TestATitleTheMemberDeletedAtTheSourceDoesNotComeBack:
             params={"create_missing": True},
         )
 
-        assert db.query(Book).filter(Book.title == "Solaris").count() == 0
+        assert db.query(Book).join(Book.instance).filter(Book.title == "Solaris").count() == 0
 
     def test_the_result_says_how_many_rows_the_file_itself_refused(self, client, admin):
         """A member who exported 400 titles and imported 380 is owed the other
         twenty, and this number is read off their own upload, so unlike
-        `skipped` it discloses nothing about the instance."""
+        `skipped` it discloses nothing about the deployment."""
         res = client.post(
             "/api/imports/csv",
             files={"file": ("Kindle.KindleDocs.DocumentMetadata.csv", KINDLE, "text/csv")},

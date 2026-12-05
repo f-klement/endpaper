@@ -163,6 +163,9 @@ const SIE_IS_THE_THING: Record<string, string[]> = {
   "account.email.fromDirectory": ["Sie wird"],
   // "Sie versteckt keines", about the collection.
   "collections.explain": ["Sie versteckt"],
+  // "Sie lässt sich darum nur an einem öffentlichen Exemplar ändern", about
+  // the description the sentence before names.
+  "book.descriptionShared": ["Sie lässt"],
 };
 
 function openings(value: string): string[] {

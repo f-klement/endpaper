@@ -1,4 +1,4 @@
-import Bar from "./Bar";
+import { MeterBar } from "../../../components";
 
 export interface StatRow {
   /**
@@ -14,6 +14,7 @@ export interface StatRow {
 interface StatSectionProps {
   title: string;
   rows: StatRow[];
+  /** A text colour class, which the bars fill with (`MeterBar`). */
   colorClass: string;
   /** Width of the label column; month labels need less room than tag names. */
   labelWidthClass?: string;
@@ -55,7 +56,7 @@ export default function StatSection({
             >
               {row.label}
             </span>
-            <Bar value={row.count} max={max} colorClass={colorClass} />
+            <MeterBar value={row.count} max={max} colorClass={colorClass} />
             <span
               className={`text-sm font-medium text-paper-700 text-right shrink-0 dark:text-paper-200 ${countWidthClass}`}
             >

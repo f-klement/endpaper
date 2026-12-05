@@ -240,6 +240,13 @@ function Cover({
           {t("ownership.unknown")}
         </div>
       )}
+      {/* A withdrawn copy is on the shelf in nobody's sense, and the grid is
+          the default view: muted, since it is a fact rather than a doubt. */}
+      {book.ownership === OwnershipStatus.withdrawn && (
+        <div className="absolute bottom-1.5 left-1.5 bg-paper-700/90 text-white text-xs font-medium px-1.5 py-0.5 rounded-full">
+          {t("ownership.withdrawn")}
+        </div>
+      )}
 
       {book.active_loan && (
         <div className="absolute top-1.5 right-1.5 bg-orange-500 text-white text-xs font-medium px-1.5 py-0.5 rounded-full">

@@ -19,11 +19,21 @@ import {
 } from "../../../theme/patterns";
 import ChoiceTile from "./ChoiceTile";
 
-/** The order the two headings appear in, and their titles. */
-const FAMILIES: { family: PatternFamily; label: MessageKey }[] = [
-  { family: "morris", label: "appearance.family.morris" },
-  { family: "papers", label: "appearance.family.papers" },
-];
+/**
+ * Each family's heading, in the order the headings appear.
+ *
+ * A record over the family type rather than a list, so a family added to
+ * `PatternFamily` without a heading here is a compile error and not a set of
+ * tiles the picker never shows.
+ */
+const FAMILY_LABELS: Record<PatternFamily, MessageKey> = {
+  morris: "appearance.family.morris",
+  papers: "appearance.family.papers",
+  ornament: "appearance.family.ornament",
+};
+const FAMILIES = (
+  Object.entries(FAMILY_LABELS) as [PatternFamily, MessageKey][]
+).map(([family, label]) => ({ family, label }));
 
 /**
  * A tile, at the opacity it is actually painted at.
@@ -135,7 +145,7 @@ export default function WallpaperChoice() {
       {FAMILIES.map(({ family, label }) => (
         <div key={family}>
           {/* Sticky, because the grid is a 257px cell per pattern plus two, and
-              the heading is the only thing saying which half of the set you are
+              the heading is the only thing saying which part of the set you are
               looking at.
               `top-14` is the fixed bar's own height: see NavBar.BAR_STICKY.
 

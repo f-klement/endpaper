@@ -67,6 +67,16 @@ describe("BookList", () => {
     expect(screen.getByText("Not confirmed")).toBeInTheDocument();
   });
 
+  it("says when a copy is withdrawn", () => {
+    renderList({
+      books: [
+        makeBook({ title: "Dune", ownership: OwnershipStatus.withdrawn }),
+      ],
+    });
+
+    expect(screen.getByText("Withdrawn")).toBeInTheDocument();
+  });
+
   it("marks neither on an ordinary book", () => {
     /** Both are the minority of a shelf, which is what makes them a signal
      * rather than a colour field. */

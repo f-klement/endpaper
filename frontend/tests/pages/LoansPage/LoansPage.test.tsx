@@ -11,6 +11,7 @@ import {
   makeBook,
   makeLoan,
   makeLoanPage,
+  makeLoanRequest,
   makeUser,
   resetIds,
 } from "../../factories";
@@ -24,12 +25,25 @@ import { answersOf } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema } from "../../schemaPage";
 
+/** A member, whose own pending requests the approval queue lists. */
+const MEMBER = makeUser();
+
 let api: MockApi;
 
 beforeEach(() => {
   resetIds();
   api = mockApi();
+  api.on("/api/loans/requests", { body: [] });
 });
+
+/**
+ * The loans list, then an empty request queue: `/api/loans` matches the
+ * queue's path too, and the newest handler wins.
+ */
+function onLoans(respond: Parameters<MockApi["on"]>[1]) {
+  api.on("/api/loans", respond);
+  api.on("/api/loans/requests", { body: [] });
+}
 
 /** Query parameters of the most recent loans request. */
 function lastQuery(): URLSearchParams {
@@ -46,27 +60,27 @@ function lastQuery(): URLSearchParams {
 
 describe("LoansPage", () => {
   it("shows skeletons while loading", () => {
-    api.on("/api/loans", { body: makeLoanPage([]) });
-    renderWithProviders(<LoansPage />);
+    onLoans({ body: makeLoanPage([]) });
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     expect(screen.getByTestId("loan-skeletons")).toBeInTheDocument();
   });
 
   it("reassures when nothing is out", async () => {
-    api.on("/api/loans", { body: makeLoanPage([]) });
-    renderWithProviders(<LoansPage />);
+    onLoans({ body: makeLoanPage([]) });
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     expect(await screen.findByText("No active loans")).toBeInTheDocument();
   });
 
   it("asks for active loans only by default", async () => {
-    api.on("/api/loans", { body: makeLoanPage([]) });
-    renderWithProviders(<LoansPage />);
+    onLoans({ body: makeLoanPage([]) });
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     await screen.findByText("No active loans");
     expect(lastQuery().get("active_only")).toBe("true");
   });
 
   it("reports a load failure", async () => {
-    api.on("/api/loans", { status: 500, body: { detail: "Server exploded" } });
-    renderWithProviders(<LoansPage />);
+    onLoans({ status: 500, body: { detail: "Server exploded" } });
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Server exploded",
     );
@@ -74,7 +88,7 @@ describe("LoansPage", () => {
 
   describe("a listed loan", () => {
     beforeEach(() => {
-      api.on("/api/loans", {
+      onLoans({
         body: makeLoanPage([
           makeLoan({
             id: 5,
@@ -88,12 +102,12 @@ describe("LoansPage", () => {
     });
 
     it("names the book", async () => {
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       expect(await screen.findByText("Dune")).toBeInTheDocument();
     });
 
     it("names the borrower and the lender", async () => {
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("Dune");
       // One sentence now rather than a name wrapped in <strong>, because
       // "Loaned to X by Y" does not keep its word order across languages.
@@ -104,7 +118,7 @@ describe("LoansPage", () => {
       // A whole phrase of its own rather than the member sentence with a name
       // dropped in: it says the borrower is not a member, which is the thing
       // somebody reading this list needs to know.
-      api.on("/api/loans", {
+      onLoans({
         body: makeLoanPage([
           makeLoan({
             id: 6,
@@ -117,7 +131,7 @@ describe("LoansPage", () => {
           }),
         ]),
       });
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("Dune");
 
       expect(
@@ -131,7 +145,7 @@ describe("LoansPage", () => {
       // list became a link to the overdue page (#102): the test then asserted
       // about a different element and failed for a reason that had nothing to
       // do with what it is named after.
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("Dune");
       expect(screen.getAllByRole("link", { name: "Dune" })[0]).toHaveAttribute(
         "href",
@@ -143,7 +157,7 @@ describe("LoansPage", () => {
       api.on("/api/loans/5/return", {
         body: makeLoan({ returned_at: "2026-03-01T12:00:00Z" }),
       });
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
       await userEvent
         .setup()
@@ -159,7 +173,7 @@ describe("LoansPage", () => {
         status: 400,
         body: { detail: "Loan already returned" },
       });
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
       await userEvent
         .setup()
@@ -180,7 +194,7 @@ describe("LoansPage", () => {
             : { body: makeLoan({ returned_at: "2026-03-01T12:00:00Z" }) },
         "PUT",
       );
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       const button = await screen.findByRole("button", {
         name: "Mark Returned",
       });
@@ -201,7 +215,7 @@ describe("LoansPage", () => {
         { body: makeLoan({ returned_at: "2026-03-01T12:00:00Z" }) },
         "PUT",
       );
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       const button = await screen.findByRole("button", {
         name: "Mark Returned",
       });
@@ -218,7 +232,7 @@ describe("LoansPage", () => {
   describe("a loan mid return", () => {
     // The busy marker is a loan id, so a second row must stay pressable.
     it("marks the row being returned, and only that row", async () => {
-      api.on("/api/loans", {
+      onLoans({
         body: makeLoanPage([
           makeLoan({ id: 5, book: makeBook({ title: "Dune" }) }),
           makeLoan({ id: 6, book: makeBook({ title: "Emma" }) }),
@@ -226,7 +240,7 @@ describe("LoansPage", () => {
       });
       const reply = heldOpen();
       api.on("/api/loans/5/return", reply.respond, "PUT");
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("Emma");
       const [dune, emma] = screen.getAllByRole("button", {
         name: "Mark Returned",
@@ -245,7 +259,7 @@ describe("LoansPage", () => {
       // variables would unmark the first row the moment the second was
       // pressed. And a write that has failed stays in the mutation cache, so
       // only reading the pending ones lets the reader retry it.
-      api.on("/api/loans", {
+      onLoans({
         body: makeLoanPage([
           makeLoan({ id: 5, book: makeBook({ title: "Dune" }) }),
           makeLoan({ id: 6, book: makeBook({ title: "Emma" }) }),
@@ -255,7 +269,7 @@ describe("LoansPage", () => {
       const second = heldOpen();
       api.on("/api/loans/5/return", first.respond, "PUT");
       api.on("/api/loans/6/return", second.respond, "PUT");
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("Emma");
       const [dune, emma] = screen.getAllByRole("button", {
         name: "Mark Returned",
@@ -282,7 +296,7 @@ describe("LoansPage", () => {
     it("reports a failed return when another row's return was pressed after it", async () => {
       // The hook's own `error` is its latest call's, Emma's here, so Dune's
       // failure would show nothing at all.
-      api.on("/api/loans", {
+      onLoans({
         body: makeLoanPage([
           makeLoan({ id: 5, book: makeBook({ title: "Dune" }) }),
           makeLoan({ id: 6, book: makeBook({ title: "Emma" }) }),
@@ -292,7 +306,7 @@ describe("LoansPage", () => {
       const second = heldOpen();
       api.on("/api/loans/5/return", first.respond, "PUT");
       api.on("/api/loans/6/return", second.respond, "PUT");
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("Emma");
       const [dune, emma] = screen.getAllByRole("button", {
         name: "Mark Returned",
@@ -317,11 +331,11 @@ describe("LoansPage", () => {
 
   describe("history toggle", () => {
     beforeEach(() => {
-      api.on("/api/loans", { body: makeLoanPage([]) });
+      onLoans({ body: makeLoanPage([]) });
     });
 
     it("asks for every loan when switched", async () => {
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("No active loans");
 
       await userEvent
@@ -332,7 +346,7 @@ describe("LoansPage", () => {
     });
 
     it("changes the empty-state wording", async () => {
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("No active loans");
 
       await userEvent
@@ -343,7 +357,7 @@ describe("LoansPage", () => {
     });
 
     it("offers active loans only once every loan is shown, and goes back", async () => {
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
       await screen.findByText("No active loans");
       const user = userEvent.setup();
 
@@ -360,7 +374,7 @@ describe("LoansPage", () => {
     });
 
     it("offers no return action on an already-returned loan", async () => {
-      api.on("/api/loans", {
+      onLoans({
         body: makeLoanPage([
           makeLoan({
             book: makeBook({ title: "Dune" }),
@@ -368,7 +382,7 @@ describe("LoansPage", () => {
           }),
         ]),
       });
-      renderWithProviders(<LoansPage />);
+      renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
       await screen.findByText("Dune");
       expect(
@@ -403,7 +417,7 @@ describe("LoansPage overdue handling", () => {
 
   it("nudges when loans are overdue", async () => {
     stubLoans([makeLoan()], 2);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
     expect(
       await screen.findByText("2 loans need chasing."),
@@ -417,7 +431,7 @@ describe("LoansPage overdue handling", () => {
     // is every member, the two are different sets: the nudge said 2 and the
     // page showed 1.
     stubLoans([makeLoan()], 1, 9);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
     expect(
       await screen.findByText("1 loans need chasing."),
@@ -443,7 +457,7 @@ describe("LoansPage overdue handling", () => {
             },
           },
     );
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
     await screen.findByText("Dune");
     expect(screen.queryByText(/need chasing/)).not.toBeInTheDocument();
@@ -458,7 +472,7 @@ describe("LoansPage overdue handling", () => {
     api.on(/\/api\/loans\?/, {
       body: makeLoanPage([makeLoan({ book: makeBook({ title: "Dune" }) })]),
     });
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
     await screen.findByText("Dune");
     expect(screen.queryByText(/chasing/)).not.toBeInTheDocument();
@@ -469,7 +483,7 @@ describe("LoansPage overdue handling", () => {
 
   it("stays quiet when nothing is overdue", async () => {
     stubLoans([makeLoan({ book: makeBook({ title: "Dune" }) })], 0);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
     await screen.findByText("Dune");
     expect(screen.queryByText(/need chasing/)).not.toBeInTheDocument();
@@ -477,7 +491,7 @@ describe("LoansPage overdue handling", () => {
 
   it("filters to the overdue ones", async () => {
     stubLoans([makeLoan()], 2);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     await screen.findByText("2 loans need chasing.");
 
     await userEvent
@@ -491,7 +505,7 @@ describe("LoansPage overdue handling", () => {
 
   it("draws the pressed overdue filter in danger, with a frame of its own", async () => {
     stubLoans([makeLoan()], 2);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     const filter = await screen.findByRole("button", { name: "Overdue only" });
     expect(filter).not.toHaveClass("text-danger-600");
     expect(filter).not.toHaveClass("border-danger-300");
@@ -505,7 +519,7 @@ describe("LoansPage overdue handling", () => {
 
   it("lifts the overdue filter on a second press", async () => {
     stubLoans([makeLoan()], 2);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     const filter = await screen.findByRole("button", { name: "Overdue only" });
     const user = userEvent.setup();
 
@@ -523,7 +537,7 @@ describe("LoansPage overdue handling", () => {
     // the reminder channels' standing state, which the loans list does not
     // show and cannot.
     stubLoans([makeLoan()], 2);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     await screen.findByText("2 loans need chasing.");
 
     expect(screen.getByRole("link", { name: "Show them" })).toHaveAttribute(
@@ -535,7 +549,7 @@ describe("LoansPage overdue handling", () => {
   it("hides the nudge once already filtered to it", async () => {
     // It would be asking for something the reader is already looking at.
     stubLoans([makeLoan()], 2);
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
     await screen.findByText("2 loans need chasing.");
 
     await userEvent
@@ -552,7 +566,7 @@ describe("LoansPage overdue handling", () => {
       [makeLoan({ is_overdue: true, due_at: endOfDay("2026-01-05") })],
       1,
     );
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
     expect(await screen.findByText(/Overdue since/)).toBeInTheDocument();
   });
@@ -562,7 +576,7 @@ describe("LoansPage overdue handling", () => {
       [makeLoan({ is_overdue: false, due_at: endOfDay("2099-01-05") })],
       0,
     );
-    renderWithProviders(<LoansPage />);
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
 
     expect(await screen.findByText(/^Due /)).toBeInTheDocument();
     // Scoped to the row: an unscoped /Overdue/ also matches the filter button.
@@ -591,7 +605,10 @@ describe("LoansPage over any answer the schema permits", () => {
         fc.gen(),
         async (answers) => {
           try {
-            const rendered = await overSchema(<LoansPage />, answers);
+            const rendered = await overSchema(
+              <LoansPage currentUser={MEMBER} />,
+              answers,
+            );
             expect(rendered.problems).toEqual([]);
             return rendered;
           } finally {
@@ -605,5 +622,163 @@ describe("LoansPage over any answer the schema permits", () => {
         },
       ),
     ).toBe(PROFILE.runs);
+  });
+});
+
+/** The queue before the loans, since `/api/loans` also matches its path. */
+function withQueue() {
+  api.on(/\/api\/loans\?/, { body: makeLoanPage([]) });
+  api.on("/api/loans/overdue/mine", { body: { enabled: false, count: 0 } });
+  api.on("/api/loans/requests", {
+    body: [makeLoanRequest({ id: 21, book_title: "Piranesi" })],
+  });
+}
+
+describe("the approval queue on the loans page", () => {
+  const ADMIN = makeUser({ is_admin: true });
+
+  it("lists a pending request for an admin", async () => {
+    withQueue();
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+    expect(
+      await screen.findByRole("link", { name: "Piranesi" }),
+    ).toBeInTheDocument();
+  });
+
+  it("asks only for the requests still pending", async () => {
+    withQueue();
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+    await screen.findByRole("link", { name: "Piranesi" });
+    expect(api.lastCall("/api/loans/requests")!.url).toContain("pending=true");
+  });
+
+  it("approves a request from the queue", async () => {
+    withQueue();
+    api.on(
+      "/api/loans/requests/21/approve",
+      {
+        body: makeLoanRequest({ id: 21, status: "approved" }),
+      },
+      "POST",
+    );
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/loans/requests/21/approve", "POST"),
+      ).toBeDefined(),
+    );
+  });
+
+  it("lets a member withdraw their own pending request from the queue", async () => {
+    withQueue();
+    api.on("/api/loans/requests", {
+      body: [
+        makeLoanRequest({
+          id: 22,
+          book_title: "Piranesi",
+          requested_by: MEMBER,
+        }),
+      ],
+    });
+    api.on(
+      "/api/loans/requests/22/cancel",
+      { body: makeLoanRequest({ id: 22, status: "cancelled" }) },
+      "POST",
+    );
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole("button", { name: "Withdraw the request" }),
+      );
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/loans/requests/22/cancel", "POST"),
+      ).toBeDefined(),
+    );
+  });
+
+  it("offers a member no approve button", async () => {
+    withQueue();
+    api.on("/api/loans/requests", {
+      body: [makeLoanRequest({ book_title: "Piranesi", requested_by: MEMBER })],
+    });
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
+    await screen.findByRole("link", { name: "Piranesi" });
+    expect(
+      screen.queryByRole("button", { name: "Approve" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("asks again with the acknowledgement once an approval is refused as not for loan", async () => {
+    withQueue();
+    api.on(
+      "/api/loans/requests/21/approve",
+      {
+        status: 409,
+        body: { detail: { message: "Not for loan", code: "not_lendable" } },
+      },
+      "POST",
+    );
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This copy is marked not for loan. Approve again to put it aside all the same.",
+    );
+    expect(
+      api.lastCall("/api/loans/requests/21/approve", "POST")!.body,
+    ).not.toEqual({ acknowledge_not_lendable: true });
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/loans/requests/21/approve", "POST")!.body,
+      ).toEqual({ acknowledge_not_lendable: true }),
+    );
+  });
+
+  it("words an answer to a request already closed", async () => {
+    withQueue();
+    api.on(
+      "/api/loans/requests/21/decline",
+      {
+        status: 409,
+        body: { detail: { message: "Closed", code: "request_closed" } },
+      },
+      "POST",
+    );
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Decline" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This request has already been answered or withdrawn.",
+    );
+  });
+
+  it.each([
+    [
+      "copy_taken_meanwhile",
+      "This copy is out or put aside for another pickup, so it cannot be approved now.",
+    ],
+    [
+      "held_for_another",
+      "This copy is put aside for another reader, so it cannot be approved now.",
+    ],
+  ])("words an approval refused with %s", async (code, worded) => {
+    withQueue();
+    api.on(
+      "/api/loans/requests/21/approve",
+      { status: 409, body: { detail: { message: "Server words", code } } },
+      "POST",
+    );
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(worded);
   });
 });

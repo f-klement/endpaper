@@ -1,7 +1,7 @@
-import type {
-  BookCondition,
-  CollectionOut,
+import {
   OwnershipStatus,
+  type BookCondition,
+  type CollectionOut,
 } from "../../../api/generated/model";
 import { useTranslation, type MessageKey } from "../../../i18n";
 import { TEXT_CEILINGS } from "../../../lib/bookBounds";
@@ -9,13 +9,20 @@ import {
   CONDITION_LABELS,
   CONDITION_ORDER,
   OWNERSHIP_LABELS,
+  OWNERSHIP_ORDER,
 } from "../../types";
 import type { PendingBook } from "../types";
 
-/** In the label table's order, which puts owned, the default, first. */
-const OWNERSHIPS: { value: OwnershipStatus; label: MessageKey }[] = (
-  Object.keys(OWNERSHIP_LABELS) as OwnershipStatus[]
-).map((value) => ({ value, label: OWNERSHIP_LABELS[value] }));
+/**
+ * In the picker's order, which puts owned, the default, first. Withdrawn and
+ * lost are left out: a copy arriving is not one the library has lost or taken
+ * out of stock.
+ */
+const OWNERSHIPS: { value: OwnershipStatus; label: MessageKey }[] =
+  OWNERSHIP_ORDER.filter(
+    (value) =>
+      value !== OwnershipStatus.withdrawn && value !== OwnershipStatus.lost,
+  ).map((value) => ({ value, label: OWNERSHIP_LABELS[value] }));
 
 const CONDITIONS: { value: BookCondition; label: MessageKey }[] =
   CONDITION_ORDER.map((value) => ({ value, label: CONDITION_LABELS[value] }));

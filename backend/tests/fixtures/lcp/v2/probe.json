@@ -1,0 +1,31 @@
+{
+  "origin": "recorded 2026-11-30 against v2 server 27d193dcf5d5, test profile",
+  "request": {
+    "server": "license",
+    "method": "GET",
+    "path": "/publications/",
+    "query": "page=1&per_page=1",
+    "credentials": "yes",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": [
+      {
+        "created": "2026-11-30T14:09:58.801488331Z",
+        "provider": "https://library.example.org",
+        "uuid": "6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10",
+        "alt_id": "sample",
+        "content_type": "application/epub+zip",
+        "title": "Moby-Dick",
+        "authors": "Herman Melville",
+        "publishers": "Harper & Brothers, Publishers",
+        "encryption_key": "withheld by the recorder",
+        "href": "http://127.0.0.1:8080/files/6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10.epub",
+        "size": 1646335,
+        "checksum": "271d259f770926aa32b1a48a64a23ed64f963b149f5c907a0602a6546db75364"
+      }
+    ]
+  }
+}

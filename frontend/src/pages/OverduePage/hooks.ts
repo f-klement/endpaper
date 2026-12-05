@@ -11,10 +11,11 @@ import {
   useMyOverdue,
 } from "../../api/generated/endpoints/loans/loans";
 import { useGetSenderHealth } from "../../api/generated/endpoints/settings/settings";
-import type {
-  LoanOut,
-  PageLoanOut,
-  SenderHealth,
+import {
+  OverdueSender,
+  type LoanOut,
+  type PageLoanOut,
+  type SenderHealth,
 } from "../../api/generated/model";
 import { ApiError } from "../../api/mutator";
 import { useLoanReturn } from "../hooks";
@@ -120,7 +121,7 @@ function deliveryRecord(query: {
   if (query.isSuccess && query.data) {
     return {
       state: "channels",
-      channels: query.data.map((entry) => ({
+      channels: query.data.filter(isAboutOverdueLoans).map((entry) => ({
         sender: entry.sender,
         health: entry,
       })),
@@ -130,4 +131,22 @@ function deliveryRecord(query: {
     return { state: "hidden" };
   }
   return query.error == null ? { state: "hidden" } : { state: "unreadable" };
+}
+
+/**
+ * The notices the health record also carries that are not about an overdue
+ * loan (ticket 845). The ready and lapsing mails are about a copy on the
+ * counter, and the due soon mail about a loan that is not late yet. Listed
+ * under this page's "reminder channels", they would read as overdue channels
+ * and, with only one of their switches on, hide the note that nothing sends
+ * these reminders anywhere.
+ */
+const NOT_ABOUT_OVERDUE_LOANS: ReadonlySet<OverdueSender> = new Set([
+  OverdueSender.pickup_ready,
+  OverdueSender.pickup_lapsing,
+  OverdueSender.due_soon,
+]);
+
+function isAboutOverdueLoans(entry: SenderHealth): boolean {
+  return !NOT_ABOUT_OVERDUE_LOANS.has(entry.sender);
 }

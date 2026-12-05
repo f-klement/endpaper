@@ -1,4 +1,4 @@
-"""What a store calls a Book, as a request carries it and as a response does.
+"""What a store or a DOI agency calls a Book, as a request carries it and as a response does.
 
 **A Book's identifiers, not a person's.** `schemas/author.py` holds the other
 family, and the two are separate stores because they are keyed differently: an
@@ -11,9 +11,11 @@ arrangement `schemas/digital.py` states for the file references.
 """
 
 import unicodedata
+from typing import Self
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from bibliographic import as_doi
 from enums import BookIdentifierScheme
 from models import BOOK_IDENTIFIER_MAX
 
@@ -59,6 +61,10 @@ class BookIdentifierIn(BaseModel):
     so a client cannot invent one, and the value is bounded and checked. The
     producer is a member's own browser, which `lib/bookBounds.ts` and
     `models.DigitalReference` both state is not a trusted producer.
+
+    **A `doi` meets `bibliographic.as_doi`**, the rule the server's own DOI
+    writer meets: no browser reader produces one, so it has the shape and the
+    case of a DOI Crossref answered or none at all.
     """
 
     scheme: BookIdentifierScheme
@@ -93,7 +99,7 @@ class BookIdentifierIn(BaseModel):
         rewritten is worse than one declined.
 
         **Both invisible categories as well as whitespace**, because the failure
-        is the unique index rather than the display: `uq_book_identifiers_book_
+        is the unique index rather than the display: `uq_book_identifiers_instance_
         scheme_value` is on the exact characters, so a SOFT HYPHEN inside an
         ASIN earns a second row for one identifier and nothing on any screen
         shows the two apart. That is the case `ClassificationIn.tidy_number`
@@ -112,6 +118,20 @@ class BookIdentifierIn(BaseModel):
         if any(character.isspace() or unicodedata.category(character) in _INVISIBLE for character in trimmed):
             raise ValueError("An identifier holds no whitespace, control or formatting characters.")
         return trimmed
+
+    @model_validator(mode="after")
+    def a_doi_as_stored(self) -> Self:
+        """A `doi` lowercased, or refused where it is not one.
+
+        **Lowercased, because the unique index is on the exact characters**:
+        without it `10.1/A` and `10.1/a` are two rows for one DOI.
+        """
+        if self.scheme is BookIdentifierScheme.DOI:
+            stored = as_doi(self.value)
+            if stored is None:
+                raise ValueError("Not a DOI: one starts 10. and a registrant number, then a slash.")
+            self.value = stored
+        return self
 
 
 class BookIdentifierOut(BaseModel):

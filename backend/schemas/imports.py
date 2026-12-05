@@ -1,6 +1,8 @@
 from pydantic import BaseModel, Field
 
+from enums import HarvestFormat
 from import_readers import ImportReader
+from schemas.common import UtcDateTime
 
 
 class ImportResultOut(BaseModel):
@@ -16,12 +18,7 @@ class ImportResultOut(BaseModel):
     matched: int = Field(ge=0, description="Rows matched to a book already here")
     created: int = Field(ge=0, description="Books added from the file")
     statuses_updated: int = Field(ge=0, description="Statuses actually changed")
-    skipped: int = Field(
-        ge=0,
-        description=(
-            "Rows this import could not act on: no title, or an ISBN held by a book the caller cannot see"
-        ),
-    )
+    skipped: int = Field(ge=0, description="Rows this import could not act on: no title")
     excluded: int = Field(
         default=0,
         ge=0,
@@ -67,6 +64,16 @@ class ImportResultOut(BaseModel):
     # Capped like `unmatched_titles`. Every book that answered one is on the
     # caller's shelf, and the title is the row's own.
     ambiguous_titles: list[str] = []
+    descriptions_withheld: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Rows matched to the caller's private copy of a book whose description it shares with "
+            "a copy somebody else can see, where the file had a value for a gap in that "
+            "description. The file did not fill it, only the copy's own fields; edit the "
+            "description from a public copy, where there is one"
+        ),
+    )
 
 
 class ImportPreviewRow(BaseModel):
@@ -111,8 +118,8 @@ class ImportPreviewOut(BaseModel):
         ge=0,
         description=(
             "Rows the file itself marked as not wanted, such as a title deleted "
-            "at the source. Read off the uploaded file alone, so unlike "
-            "`skipped` on the result it discloses nothing about this instance"
+            "at the source. Read off the uploaded file alone, so it "
+            "discloses nothing about this deployment"
         ),
     )
     #: The header `excluded` was read from, null where the file has no such
@@ -164,52 +171,20 @@ class MarcPreviewOut(BaseModel):
     catalogue" has to be visible before the write rather than in the result
     afterwards.
 
-    **`blocked` is what makes `readable - already_held` the truth rather than an
-    overstatement.** The import has a second refusal: a record whose ISBN
-    belongs to a Book the member cannot see is neither matched nor created,
-    because the unique index is on the whole table while the shelf is not. A
-    preview that modelled only `already_held` would promise records the import
-    then refuses. It is a count and never a title, for `importing.py`'s reason:
-    naming them would be an oracle for "does a private book with this ISBN exist
-    in this house".
+    **Every count reads only Books this member can see.** A record whose ISBN
+    only Books they cannot see hold is created as their own Book, as the add
+    door does (owner, Q222), so the preview counts it with the records nothing
+    holds and no number here says such a Book exists.
 
-    **A count is still an oracle, and this one is cheaper than the import's.**
-    The same fact has been readable off `ImportResultOut.skipped` since the CSV
-    importer, and `importing.py` argues why: the alternative is letting the
-    insert reach the unique index, which raises and writes nothing for the whole
-    file. What is new is the **price**. The import pays for each probe by
-    writing a Book for every ISBN that does not collide; a preview writes
-    nothing. Measured: 20,000 records, 3,860,064 bytes, answered 200 in 1.08
-    seconds with zero books written, against a rate limit of three a minute.
-
-    Accepted rather than closed, and the reasoning is in `docs/decisions.md`
-    rather than here, because no arithmetic hides it: `readable`,
-    `already_held` and `blocked` are the three numbers the screen exists for,
-    and publishing any two publishes the third.
-
-    **It under-counts in one shape, which narrows the oracle rather than
-    widening it.** A record whose ISBN belongs to an invisible Book but whose
-    title and author match a visible one is matched, not blocked: `recognition`
-    asks the shelf on both keys before it asks the whole table. So a hit here
-    means the ISBN is held **and** nothing on this shelf matches the record,
-    which is less than "this ISBN exists". The import agrees, and drops the
-    incoming ISBN rather than writing it: see `importing._MARC_GAP_FIELDS` for
-    why that is what stops a 500.
-
-    **`in_trash` and `ambiguous` are the import's two other ways to write
-    nothing**, so `readable` less the four counts is the most the import
-    creates.
+    **`in_trash` and `ambiguous` are the import's two ways to write nothing
+    besides a match**, so `readable` less the three counts is the most the
+    import creates.
     """
 
     total_records: int = Field(ge=0, description="Records in the file")
     readable: int = Field(ge=0, description="Records with a title this app can store")
     skipped: int = Field(ge=0, description="Records with no title")
     already_held: int = Field(ge=0, description="Records matching a book this member can already see")
-    blocked: int = Field(
-        default=0,
-        ge=0,
-        description=("Records the import will refuse: their ISBN belongs to a book this member cannot see"),
-    )
     in_trash: int = Field(
         default=0,
         ge=0,
@@ -224,3 +199,68 @@ class MarcPreviewOut(BaseModel):
         ),
     )
     rows: list[MarcPreviewRow] = []
+
+
+class _HarvestRun(BaseModel):
+    """What one run of the harvester read, beside what the records then did."""
+
+    metadata_prefix: str = Field(description="The repository's name for the format this run asked for")
+    metadata_format: HarvestFormat = Field(
+        description=(
+            "Which format the run read: MARCXML where the repository offers it, else Dublin Core, "
+            "which carries no heading, no series and no role on a name"
+        )
+    )
+    pages_read: int = Field(ge=0, description="Pages the repository answered")
+    records_seen: int = Field(ge=0, description="Record headers read, deleted ones included")
+    deleted: int = Field(
+        ge=0,
+        description=(
+            "Records the repository marks deleted. Counted and acted on nowhere: "
+            "a repository withdrawing a record does not withdraw a book here"
+        ),
+    )
+    truncated: bool = Field(
+        description=(
+            "Whether the record cap, the page cap, the deadline or a busy repository "
+            "stopped the run before the repository ran out; what was read is kept"
+        )
+    )
+
+
+class HarvestPreviewOut(MarcPreviewOut, _HarvestRun):
+    """What a harvest would read and do, before anything is written.
+
+    `MarcPreviewOut`'s counts over the harvested records, asked through the same
+    index the apply asks, plus what the run itself read. `rows` carries each
+    record's headings. The apply writes none (owner, 2026-11-20): it raises
+    them as suggestions on a Book the record is, which an admin confirms or
+    discards on the Book.
+    """
+
+    repository_name: str | None = Field(description="The name the repository gives itself, if it gives one")
+
+
+class HarvestResultOut(ImportResultOut, _HarvestRun):
+    """What a harvest did, and the run it recorded."""
+
+    harvest_id: int = Field(description="The run recorded in `harvests`, which every Book it added points at")
+    headings_pending: int = Field(
+        ge=0,
+        description=(
+            "Headings this run raised as suggestions on the Books its records are, "
+            "waiting for an admin to confirm or discard them on each Book: a harvest "
+            "confirms no record, so it writes none"
+        ),
+    )
+
+
+class ResumableHarvestOut(BaseModel):
+    """The run of the stored repository a harvest may carry on from: the latest,
+    and only while a cap, the deadline or a busy repository cut it short."""
+
+    harvest_id: int = Field(description="The truncated run; pass it as `continues` to carry on from it")
+    started_at: UtcDateTime = Field(description="When the truncated run started")
+    set_spec: str | None = Field(description="The set it read, which a continuation reads too")
+    metadata_format: HarvestFormat = Field(description="The format it read, which a continuation reads too")
+    records_seen: int = Field(ge=0, description="Record headers the truncated run itself read")

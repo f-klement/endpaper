@@ -10,54 +10,97 @@ format: an entry may name any path it likes, including one outside the
 directory being written to.
 """
 
+import asyncio
+import hashlib
 import json
 import logging
 import lzma
+import threading
 import zipfile
 import zlib
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
 from typing import Any, Final, NamedTuple
 
+import httpx
 import pytest
+import respx
 from hypothesis import given
 from hypothesis import strategies as st
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
+import accession
 import backup
 import credentials
+import fees
 import filing
 import settings_store
 import targets
+import vocabulary_copy
 from authors import author_key
 from backup import RestoreError
 from config import ALLOWED_IMAGE_EXTENSIONS, COVERS_DIR
 from database import Base, SessionLocal
-from enums import CatalogueSource, ClassificationScheme, SettingKey
+from enums import (
+    AuthorityProvenance,
+    AuthorityScheme,
+    AuthoritySupplier,
+    BookIdentifierScheme,
+    CatalogueSource,
+    ClassificationScheme,
+    FilingRuleName,
+    HarvestFormat,
+    OwnershipStatus,
+    SettingKey,
+    TagCategory,
+)
+from main import seed_catalogue_targets
 from migrations.versions import (
     b7d4e6f01a95_a_catalogue_source_becomes_a_row as a_catalogue_source_becomes_a_row,
+)
+from migrations.versions.b02c2708987e_a_book_is_an_item_of_an_instance import MOVED
+from migrations.versions.d2f18f1aa623_the_cover_moves_to_the_instance import MOVED as MOVED_WITH_THE_COVER
+from migrations.versions.e5d608a3183d_the_isbn_moves_to_the_instance import MOVED as MOVED_WITH_THE_ISBN
+from migrations.versions.e8c4b19a2f6d_a_record_names_the_typed_catalogue_it_came_from import (
+    COLUMN as ADDED_WITH_THE_TYPED_CATALOGUE,
+)
+from migrations.versions.fa51feae1ebc_headings_identifiers_and_links_move_to_the_instance import (
+    KEYS as MOVED_TO_THE_INSTANCE,
 )
 from models import (
     BLANK_IS_NULL,
     AccessRequest,
     AuthorAlias,
+    AuthorIdentifier,
     Book,
+    BookIdentifier,
     CatalogueCredential,
+    CatalogueTarget,
     Classification,
+    ClassificationSchemeRow,
+    CoverImage,
+    Harvest,
+    Instance,
     Loan,
     Note,
+    OnlineLink,
     OpdsServer,
     Quote,
     Tag,
     UserBook,
+    VocabularyCopy,
+    VocabularyLabel,
+    WithdrawnCardNumber,
+    book_tags,
 )
 from tests.conftest import forget_any_encryption_key
 from tests.helpers import (
     JPEG_BYTES,
     PNG_BYTES,
     WEBP_BYTES,
+    image_bytes,
     sealed_before_the_origin_was_bound,
     store_plaintext,
 )
@@ -271,8 +314,9 @@ class TestTheArchive:
         never do. That is why it is admin only.
         """
         data = client.get("/api/backup", headers=admin["headers"]).content
-        titles = {book["title"] for book in read_manifest(data)["tables"]["books"]}
-        assert "Secret" in titles
+        tables = read_manifest(data)["tables"]
+        titles = {row["id"]: row["title"] for row in tables["instances"]}
+        assert "Secret" in {titles[book["instance_id"]] for book in tables["books"]}
 
     def test_is_admin_only(self, client, member, library):
         assert client.get("/api/backup", headers=member["headers"]).status_code == 403
@@ -307,6 +351,37 @@ class TestRoundTrip:
         assert res.status_code == 200
         assert res.json()["books"] == 2
 
+    def test_the_month_end_snapshots_come_back_with_their_ledger(self, client, admin, library, db):
+        """Without the ledger a restored month would be taken again over the
+        rows already there, and fail on their key every tick."""
+        import settings_store
+        import snapshots
+        from enums import FeeKind, SettingKey
+        from models import BalanceMonth, Fee, HoursMonth, Patron, RegisterMonth, SnapshotMonth, StockMonth
+
+        tables = (SnapshotMonth, StockMonth, RegisterMonth, HoursMonth, BalanceMonth)
+        patron = Patron(card_number="R1", surname="Lee", enrolled_at=datetime(2026, 10, 1))
+        db.add(patron)
+        db.flush()
+        owed = {"kind": FeeKind.MANUAL, "currency": "EUR", "amount_minor": 100, "reason": "Lost card"}
+        db.add(Fee(patron_id=patron.id, charged_at=datetime(2026, 10, 2), **owed))
+        monday = [{"opens": "09:00", "closes": "12:00"}]
+        settings_store.set_json(db, SettingKey.OPENING_HOURS, {"week": {"mon": monday}})
+        # Far enough ahead that every copy the fixture added is in the month.
+        snapshots.catch_up(db, datetime(2099, 1, 1, 0, 30))
+        db.commit()
+        counts = [db.query(table).count() for table in tables]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        for table in tables:
+            db.query(table).delete()
+        db.commit()
+
+        backup.restore(db, data, _RESTORER)
+
+        db.expire_all()
+        assert all(counts), counts
+        assert [db.query(table).count() for table in tables] == counts
+
     def test_the_author_merges_come_back(self, client, admin, library, db):
         """The bug this table was added for, end to end.
 
@@ -337,6 +412,49 @@ class TestRoundTrip:
         assert res.json()["author_aliases"] == 1
         restored = db.query(AuthorAlias).one()
         assert restored.canonical_name == "F. Herbert"
+
+    @staticmethod
+    def _identified(db) -> None:
+        db.add(
+            AuthorIdentifier(
+                author_key=author_key("Frank Herbert"),
+                scheme=AuthorityScheme.GND,
+                identifier="118549871",
+                provenance=AuthorityProvenance.CATALOGUE,
+                asserted_by=AuthoritySupplier.CATALOGUE,
+                checked_by=AuthoritySupplier.LOBID,
+            )
+        )
+        db.commit()
+
+    def test_an_identifier_keeps_the_supplier_its_archive_names(self, client, admin, library, db):
+        self._identified(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        restored = db.query(AuthorIdentifier).one()
+        assert (restored.asserted_by, restored.checked_by) == (
+            AuthoritySupplier.CATALOGUE,
+            AuthoritySupplier.LOBID,
+        )
+
+    def test_an_archive_written_before_suppliers_restores_them_unrecorded(self, client, admin, library, db):
+        """Decided by the key's absence, not guessed from provenance, as the
+        revision decides it for rows already stored. Without it the insert
+        fails on a column with no default and the whole restore answers 500."""
+        self._identified(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        for row in manifest["tables"]["author_identifiers"]:
+            del row["asserted_by"], row["checked_by"]
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 200, res.text
+        restored = db.query(AuthorIdentifier).one()
+        assert (restored.asserted_by, restored.checked_by) == (AuthoritySupplier.UNRECORDED, None)
 
     def test_the_opds_servers_come_back(self, client, admin, library, db):
         """The manifest guard caught the table being absent; this is what the
@@ -537,6 +655,76 @@ class TestRoundTrip:
         db.expire_all()
         assert db.query(Loan).count() == 1
 
+    def test_a_lost_loan_and_its_lost_copy_come_back(self, client, admin, library, db):
+        moment = datetime(2026, 11, 30, 9, 0)
+        loan = db.query(Loan).one()
+        loan.returned_at = loan.lost_at = moment
+        loan.lost_by_user_id = admin["user"]["id"]
+        loan.book.ownership = OwnershipStatus.LOST
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(Loan).delete()
+        db.commit()
+
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        back = db.query(Loan).one()
+        assert (back.returned_at, back.lost_at, back.lost_by_user_id, back.book.ownership) == (
+            moment,
+            moment,
+            admin["user"]["id"],
+            OwnershipStatus.LOST,
+        )
+
+    def test_a_claim_on_an_open_loan_comes_back(self, client, admin, library, db):
+        moment = datetime(2026, 11, 30, 9, 0)
+        loan = db.query(Loan).one()
+        loan.claimed_returned_at = moment
+        loan.claimed_by_user_id = admin["user"]["id"]
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(Loan).delete()
+        db.commit()
+
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        back = db.query(Loan).one()
+        assert (back.returned_at, back.claimed_returned_at, back.claimed_by_user_id) == (
+            None,
+            moment,
+            admin["user"]["id"],
+        )
+
+    def test_the_withdrawn_card_numbers_come_back(self, client, admin, library, db):
+        """A restore that dropped them would let a lost card lend again at the desk."""
+        db.add(WithdrawnCardNumber(number="C1", withdrawn_at=datetime(2026, 11, 27, 9, 0)))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(WithdrawnCardNumber).delete()
+        db.commit()
+
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        assert [row.number for row in db.query(WithdrawnCardNumber)] == ["C1"]
+
     def test_the_tags_on_a_book_come_back(self, client, admin, library, db):
         data = client.get("/api/backup", headers=admin["headers"]).content
 
@@ -567,6 +755,30 @@ class TestRoundTrip:
         assert res.json()["covers"] == 1
         assert list(covers_dir.glob("*.jpg"))
 
+    def test_a_further_image_of_a_book_comes_back(self, client, admin, library, covers_dir):
+        """Its file is named by its row, not its book, so the archive carries
+        it only because `cover_store.files` lists it and the restore accepts
+        the name."""
+        [image] = client.post(
+            f"/api/books/{library['book']['id']}/cover-images",
+            files={"file": ("back.png", PNG_BYTES, "image/png")},
+            headers=admin["headers"],
+        ).json()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        for stored in covers_dir.iterdir():
+            stored.unlink()
+
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        served = client.get(image["url"], headers=_sign_in(client, admin))
+        assert served.status_code == 200
+        assert served.content == PNG_BYTES
+
     def test_the_login_background_comes_back_too(self, client, admin, library, covers_dir):
         """It lives in the same directory and belongs to no book. Losing it on a
         restore would leave the one screen every visitor sees looking wrong."""
@@ -589,6 +801,212 @@ class TestRoundTrip:
         )
 
         assert list(covers_dir.glob("login_bg.*"))
+
+    def test_the_library_name_and_hours_come_back(self, client, admin, library):
+        """Each is a settings row, so the archive's `settings` table carries them."""
+        written = {
+            "name": "Stadtbibliothek",
+            "time_zone": "Europe/Vienna",
+            "opening_hours": {
+                "week": {"mon": [{"opens": "09:00", "closes": "18:00"}]},
+                "exceptions": [{"on": "2999-12-24", "spans": []}],
+            },
+        }
+        client.put("/api/library/profile", json=written, headers=admin["headers"])
+        before = client.get("/api/library/profile", headers=admin["headers"]).json()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        emptied = {"name": "", "opening_hours": None, "time_zone": "Asia/Tokyo"}
+        client.put("/api/library/profile", json=emptied, headers=admin["headers"])
+
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert client.get("/api/library/profile", headers=_sign_in(client, admin)).json() == before
+
+    def _welcome_screen(self, client, admin, db) -> dict:
+        """A library showing one welcome image, and the screen a terminal reads."""
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        client.post(
+            "/api/welcome/images",
+            files={"file": ("photo.jpg", image_bytes("JPEG"), "application/octet-stream")},
+            data={"fit": "fill", "focus_x": "0.25"},
+            headers=admin["headers"],
+        )
+        return client.get("/api/welcome").json()
+
+    def test_the_welcome_screens_images_and_their_bytes_come_back(
+        self, client, admin, library, db, covers_dir
+    ):
+        """The list is a settings row and the files are covers, so both ride the archive."""
+        before = self._welcome_screen(client, admin, db)
+        [image] = before["images"]
+        stored = client.get(image["url"]).content
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        for welcome in covers_dir.glob("welcome_*"):
+            welcome.unlink()
+
+        _restore(client, admin, data)
+
+        assert client.get("/api/welcome").json() == before
+        assert client.get(image["url"]).content == stored
+
+    def test_an_archive_without_the_welcome_files_restores_and_the_screen_leaves_them_out(
+        self, client, admin, library, db
+    ):
+        """So a terminal never asks for an image the restore could not put back."""
+        self._welcome_screen(client, admin, db)
+        source = zipfile.ZipFile(BytesIO(client.get("/api/backup", headers=admin["headers"]).content))
+        buffer = BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for entry in source.namelist():
+                if not entry.startswith("covers/welcome_"):
+                    archive.writestr(entry, source.read(entry))
+
+        answer = _restore(client, admin, buffer.getvalue())
+
+        assert answer.status_code == 200, answer.text
+        assert client.get("/api/welcome").json()["images"] == []
+
+    @staticmethod
+    def _typed_record(admin, make_book, key: str) -> dict:
+        """A book filed from the typed catalogue `key` names, whose row the archive then holds."""
+        return make_book(
+            admin["headers"], title="Typed", record_origin="typed_catalogue", record_typed_catalogue=key
+        )
+
+    def test_a_record_keeps_the_typed_catalogue_it_came_from(
+        self, client, admin, library, make_book, db, typed_catalogue
+    ):
+        book = self._typed_record(admin, make_book, typed_catalogue)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert db.get(Book, book["id"]).record_typed_catalogue == "added_0123abcd"
+
+    def test_a_restored_record_still_shows_its_typed_catalogues_label(
+        self, client, admin, library, make_book, db, typed_catalogue
+    ):
+        """A typed row arrives switched off; the label a member reads does not depend on the switch."""
+        book = self._typed_record(admin, make_book, typed_catalogue)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        _restore(client, admin, data)
+
+        db.expire_all()
+        assert not db.get(CatalogueTarget, typed_catalogue).enabled, "switched on, so this measures nothing"
+        res = client.get(f"/api/books/{book['id']}", headers=_sign_in(client, admin))
+        assert res.json()["record_catalogue_label"] == "A regional catalogue"
+
+    @pytest.mark.parametrize("edit", ["drop the row", "drop the column"])
+    def test_an_archive_without_the_typed_catalogue_restores_the_record_naming_none(
+        self, client, admin, library, make_book, db, typed_catalogue, edit
+    ):
+        book = self._typed_record(admin, make_book, typed_catalogue)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        if edit == "drop the row":
+            manifest["tables"]["catalogue_targets"] = [
+                row for row in manifest["tables"]["catalogue_targets"] if row["source"] != "added_0123abcd"
+            ]
+        else:
+            for row in manifest["tables"]["instances"]:
+                del row["record_typed_catalogue"]
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        restored = db.get(Book, book["id"])
+        assert (restored.record_origin, restored.record_typed_catalogue) == ("typed_catalogue", None)
+
+    @pytest.mark.parametrize(
+        ("key", "origin"),
+        [
+            (["added_0123abcd"], "typed_catalogue"),
+            ({"added_0123abcd": 1}, "typed_catalogue"),
+            ("dnb", "typed_catalogue"),
+            ("added_0123abcd", "dnb"),
+        ],
+        ids=["a list", "a dict", "a seeded catalogue", "beside another origin"],
+    )
+    def test_an_archive_naming_what_no_create_would_store_restores_the_record_naming_none(
+        self, client, admin, library, make_book, db, typed_catalogue, key, origin
+    ):
+        """`added.named`'s rule at the restore: a hand edited archive keeps only what a create keeps."""
+        seed_catalogue_targets()
+        book = self._typed_record(admin, make_book, typed_catalogue)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        assert {row["source"] for row in manifest["tables"]["catalogue_targets"]} >= {"dnb", typed_catalogue}
+        for row in manifest["tables"]["instances"]:
+            if row["record_typed_catalogue"] == typed_catalogue:
+                row.update(record_typed_catalogue=key, record_origin=origin)
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        restored = db.get(Book, book["id"])
+        assert (restored.record_origin, restored.record_typed_catalogue) == (origin, None)
+
+    def test_an_archive_whose_catalogue_key_is_not_text_is_refused_as_a_bad_archive(
+        self, client, admin, library, make_book, typed_catalogue
+    ):
+        """A list where a catalogue's key goes is the 400 a bad archive gets, never a 500.
+
+        Measured without `backup._refuse_a_structure`: 500, sqlite3's
+        `ProgrammingError` at the insert.
+        """
+        self._typed_record(admin, make_book, typed_catalogue)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        [row] = [row for row in manifest["tables"]["catalogue_targets"] if row["source"] == typed_catalogue]
+        manifest["tables"]["catalogue_targets"] = [{**row, "source": ["x"]}]
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 400, res.text
+        assert "'source'" in res.json()["detail"]
+
+    def test_a_restore_refused_after_its_deletes_leaves_every_row_it_found(
+        self, client, admin, library, make_book, typed_catalogue, db
+    ):
+        """The structure refusal fires once every table is deleted, so only the rollback keeps them."""
+        self._typed_record(admin, make_book, typed_catalogue)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        [row] = [row for row in manifest["tables"]["catalogue_targets"] if row["source"] == typed_catalogue]
+        manifest["tables"]["catalogue_targets"] = [{**row, "source": ["x"]}]
+        found = _every_row(db)
+        db.rollback()
+
+        assert _restore(client, admin, rewrite(data, manifest)).status_code == 400
+
+        assert _every_row(db) == found
+
+    def test_a_typed_row_the_session_already_holds_still_arrives_switched_off(
+        self, client, admin, typed_catalogue, db
+    ):
+        """The restore replaces the row through Core, past what the session holds."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        row = db.get(CatalogueTarget, typed_catalogue)
+        row.enabled = False
+        db.commit()
+        assert row.enabled is False  # loaded again, so the session holds it off
+
+        backup.restore(db, data, _RESTORER)
+
+        with SessionLocal() as fresh:
+            restored = fresh.get(CatalogueTarget, typed_catalogue)
+            assert restored is not None
+            assert restored.enabled is False
 
     def test_restoring_replaces_rather_than_merges(self, client, admin, library, db):
         """Merging produces a library neither the backup nor the original."""
@@ -826,6 +1244,16 @@ class ArchiveSpec:
     #: The entry's compression method, one of the four `zipfile` writes.
     method: int
     patches: tuple[tuple[int, int], ...]
+
+
+class _Restorer(NamedTuple):
+    """Who a restore called directly names in its `RESTORED` event."""
+
+    id: int
+    username: str
+
+
+_RESTORER: Final = _Restorer(id=1, username="restorer")
 
 
 #: Every entry's timestamp, so the same spec is the same bytes on every run and a
@@ -1259,7 +1687,7 @@ class TestRestoringPreHttpsCovers:
     def restore_with_cover(self, client, admin, library, cover: str | None) -> str | None:
         data = client.get("/api/backup", headers=admin["headers"]).content
         manifest = read_manifest(data)
-        for row in manifest["tables"]["books"]:
+        for row in manifest["tables"]["instances"]:
             row["cover_url"] = cover
 
         response = client.post(
@@ -1317,7 +1745,7 @@ class TestRestoringPreHttpsCovers:
 
 
 class TestRestoringABlankTextColumn:
-    """A restore inserts through Core, so `Book`'s hook that nulls a blank never
+    """A restore inserts through Core, so `Instance`'s hook that nulls a blank never
     fires. An archive taken before revision d3f8a1c6b250 holds the blanks that
     revision nulled, and restoring it must not put them back.
 
@@ -1340,7 +1768,7 @@ class TestRestoringABlankTextColumn:
         assert tuple(self.KEPT) == BLANK_IS_NULL
         data = client.get("/api/backup", headers=admin["headers"]).content
         manifest = read_manifest(data)
-        rows = sorted(manifest["tables"]["books"], key=lambda row: row["id"])
+        rows = sorted(manifest["tables"]["instances"], key=lambda row: row["id"])
         assert len(rows) > 1
         rows[0].update(dict.fromkeys(BLANK_IS_NULL, blank))
         for row in rows[1:]:
@@ -1358,11 +1786,11 @@ class TestRestoringABlankTextColumn:
         session = SessionLocal()
         try:
             restored = {
-                book.id: (
-                    book.title,
-                    {name: getattr(book, name) for name in BLANK_IS_NULL},
+                instance.id: (
+                    instance.title,
+                    {name: getattr(instance, name) for name in BLANK_IS_NULL},
                 )
-                for book in session.query(Book)
+                for instance in session.query(Instance)
             }
         finally:
             session.close()
@@ -1373,6 +1801,625 @@ class TestRestoringABlankTextColumn:
             )
             for row in rows
         }
+
+
+def taken_before_the_split(manifest: dict) -> dict:
+    """The manifest as an archive taken before revision b02c2708987e writes it:
+    each book carries its instance's columns, there is no `instances`, and its
+    headings, identifiers and links name a book, as
+    `taken_before_the_children_moved` says."""
+    tables = taken_before_the_children_moved(manifest)["tables"]
+    instances = {row["id"]: row for row in tables.pop("instances")}
+    for row in tables["books"]:
+        described = instances[row.pop("instance_id")]
+        row.update({name: value for name, value in described.items() if name != "id"})
+    return manifest
+
+
+class TestRestoringAnArchiveTakenBeforeTheSplit:
+    """An archive whose books carry their own description is collapsed by the
+    upgrade's own rule (owner, Q189: the same rule restores an old backup)."""
+
+    def restore(self, client, admin, data: bytes, manifest: dict):
+        return client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", rewrite(data, manifest), "application/zip")},
+            headers=admin["headers"],
+        )
+
+    def grouped(
+        self, client, admin, make_book, *books: tuple[dict, dict, dict]
+    ) -> tuple[bytes, dict, list[int]]:
+        """Each book made by its account, then the archive taken before the
+        split with every one of them in copy group `g` and its row overridden."""
+        ids = [make_book(account["headers"], **made)["id"] for account, made, _row in books]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_split(read_manifest(data))
+        rows = {row["id"]: row for row in manifest["tables"]["books"]}
+        for book_id, (_account, _made, row) in zip(ids, books, strict=True):
+            rows[book_id].update({"copy_group": "g", **row})
+        return data, manifest, ids
+
+    @staticmethod
+    def library() -> tuple[
+        dict[int, int], dict[int, tuple[str, str | None]], list[tuple[int, int, bool, str]]
+    ]:
+        """Each item's instance, each instance's title and description, and the notes."""
+        session = SessionLocal()
+        try:
+            items = {book.id: book.instance_id for book in session.query(Book)}
+            described = {row.id: (row.title, row.description) for row in session.query(Instance)}
+            notes = [
+                (note.book_id, note.user_id, note.is_private, note.content)
+                for note in session.query(Note).order_by(Note.book_id)
+            ]
+        finally:
+            session.close()
+        return items, described, notes
+
+    def test_a_mixed_group_is_one_instance_with_the_public_description_and_a_note_for_the_private_loser(
+        self, client, admin, member, make_book
+    ):
+        data, manifest, (public, private) = self.grouped(
+            client,
+            admin,
+            make_book,
+            (admin, {"title": "Dune"}, {"description": "Ours"}),
+            (member, {"title": "Dune", "is_private": True}, {"description": "Mine"}),
+        )
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        items, described, notes = self.library()
+        assert items == {public: public, private: public}
+        assert described == {public: ("Dune", "Ours")}
+        assert [(book, user, kept, content.splitlines()[1:]) for book, user, kept, content in notes] == [
+            (private, member["user"]["id"], True, ["Description: Mine"])
+        ]
+
+    def test_an_all_private_group_of_two_adders_is_two_instances(self, client, admin, member, make_book):
+        data, manifest, (mine, theirs) = self.grouped(
+            client,
+            admin,
+            make_book,
+            (admin, {"title": "Jingo", "is_private": True}, {"description": "A"}),
+            (member, {"title": "Jingo", "is_private": True}, {"description": "B"}),
+        )
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        items, described, notes = self.library()
+        assert items == {mine: mine, theirs: theirs}
+        assert described == {mine: ("Jingo", "A"), theirs: ("Jingo", "B")}
+        assert notes == []
+
+    def test_a_losing_value_on_a_book_nobody_added_is_a_note_for_the_lowest_id_admin(
+        self, client, admin, member, make_book
+    ):
+        data, manifest, (_kept, lost) = self.grouped(
+            client,
+            admin,
+            make_book,
+            (admin, {"title": "Eric"}, {"author": "Kept"}),
+            (member, {"title": "Eric"}, {"author": "Lost", "added_by_user_id": None}),
+        )
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        _items, _described, notes = self.library()
+        assert [(book, user, content.splitlines()[1:]) for book, user, _kept, content in notes] == [
+            (lost, admin["user"]["id"], ["Author: Lost"])
+        ]
+
+    @pytest.mark.parametrize(
+        "forged",
+        [{"instance_id": 1}, {"title": None}, {"id": "1"}, {"copy_group": ["g"]}, {"added_by_user_id": "1"}],
+        ids=["an item of an instance", "no title", "a text id", "a list group", "a text adder"],
+    )
+    def test_a_book_the_converter_cannot_read_is_refused_and_the_library_left_as_it_was(
+        self, client, admin, make_book, forged
+    ):
+        data, manifest, (book_id,) = self.grouped(client, admin, make_book, (admin, {"title": "Dune"}, {}))
+        manifest["tables"]["books"].append(manifest["tables"]["books"][0] | {"id": book_id + 1} | forged)
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 400, response.text
+        assert "a book in it cannot be read" in response.json()["detail"]
+        session = SessionLocal()
+        try:
+            assert [book.title for book in session.query(Book)] == ["Dune"]
+        finally:
+            session.close()
+
+    @pytest.mark.parametrize("forged", [7, "instance_id"], ids=["a number", "a string naming the column"])
+    def test_a_book_row_that_is_no_object_is_refused_and_the_library_left_as_it_was(
+        self, client, admin, make_book, forged
+    ):
+        """`in` raises on a number and tests a substring of a string. First, so
+        no book row before it ends the question of which side of the split it is."""
+        data, manifest, _ids = self.grouped(client, admin, make_book, (admin, {"title": "Dune"}, {}))
+        manifest["tables"]["books"].insert(0, forged)
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 400, response.text
+        assert "a book in it cannot be read" in response.json()["detail"]
+        session = SessionLocal()
+        try:
+            assert [book.title for book in session.query(Book)] == ["Dune"]
+        finally:
+            session.close()
+
+    def test_a_kept_value_takes_an_id_above_every_note_the_archive_carries(
+        self, client, admin, member, db, make_book
+    ):
+        """On Postgres the note counter is raised only after the inserts, so a
+        kept value it numbered would take the archived note's id and fail."""
+        public = make_book(admin["headers"], title="Dune")["id"]
+        private = make_book(member["headers"], title="Dune", is_private=True)["id"]
+        client.post(f"/api/books/{public}/notes", json={"content": "Lent to Ana"}, headers=admin["headers"])
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_split(read_manifest(data))
+        for row in manifest["tables"]["books"]:
+            row.update(copy_group="g", description="Ours" if row["id"] == public else "Mine")
+        (archived,) = manifest["tables"]["notes"]
+        # The id a forgotten counter issues first, so a kept value left to it collides.
+        archived["id"] = 1
+        _forget_every_id_counter(db)
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        _items, _described, notes = self.library()
+        assert [(book, content.splitlines()[-1]) for book, _user, _kept, content in notes] == [
+            (public, "Lent to Ana"),
+            (private, "Description: Mine"),
+        ]
+
+    def test_a_blank_on_the_winner_loses_to_a_value_as_it_did_at_the_upgrade(self, client, admin, make_book):
+        """The revisions before the split had nulled every blank, so the
+        upgrade never saw one win: cleaned after `collapse`, it would."""
+        data, manifest, (first, _second) = self.grouped(
+            client,
+            admin,
+            make_book,
+            (admin, {"title": "Mort"}, {"author": "  "}),
+            (admin, {"title": "Mort"}, {"author": "Pratchett"}),
+        )
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        session = SessionLocal()
+        try:
+            assert [(row.id, row.author) for row in session.query(Instance)] == [(first, "Pratchett")]
+            assert session.query(Note).count() == 0
+        finally:
+            session.close()
+
+    def test_a_book_row_gives_up_exactly_the_columns_the_split_the_isbn_and_the_cover_moved(self):
+        """`instances` holds what `collapse`, `move_isbn` and `move_cover` placed there,
+        and the column e8c4b19a2f6d added, which no book row held, and nothing more.
+        `copy_group` moved nowhere: the instance says it."""
+        moved = set(MOVED) | (set(MOVED_WITH_THE_ISBN) - {"copy_group"}) | set(MOVED_WITH_THE_COVER)
+        assert set(Instance.__table__.c.keys()) - {"id", ADDED_WITH_THE_TYPED_CATALOGUE} == moved, (
+            "`instances` gained or lost a column after revision e8c4b19a2f6d. A book row of an"
+            " archive taken before d2f18f1aa623 gives up only the `MOVED` of it and of e5d608a3183d and"
+            " b02c2708987e, so the revision that changed `instances` must chain its own conversion"
+            " after `backup._forget_a_typed_catalogue_the_archive_lacks`, and add its names to this"
+            " comparison."
+        )
+
+
+def taken_before_the_isbn_moved(manifest: dict) -> dict:
+    """The manifest as an archive taken between revisions b02c2708987e and
+    e5d608a3183d writes it: each book carries its instance's ISBN and a
+    `copy_group`, no instance carries one, and its headings, identifiers and
+    links name a book, as `taken_before_the_children_moved` says."""
+    tables = taken_before_the_children_moved(manifest)["tables"]
+    isbns = {row["id"]: row.pop("isbn") for row in tables["instances"]}
+    for row in tables["books"]:
+        row.update(isbn=isbns[row["instance_id"]], copy_group=None)
+    return manifest
+
+
+class TestRestoringAnArchiveTakenBeforeTheIsbnMoved:
+    """An archive whose books carry their own ISBN gives it to their instance by
+    the upgrade's own `move_isbn` (owner, Q189, as for the split)."""
+
+    def restore(self, client, admin, data: bytes, manifest: dict):
+        return client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", rewrite(data, manifest), "application/zip")},
+            headers=admin["headers"],
+        )
+
+    @staticmethod
+    def library() -> tuple[dict[int, str | None], list[tuple[int, int, bool, str]]]:
+        """Each instance's ISBN, and the notes."""
+        session = SessionLocal()
+        try:
+            isbns = {row.id: row.isbn for row in session.query(Instance)}
+            notes = [
+                (note.book_id, note.user_id, note.is_private, note.content)
+                for note in session.query(Note).order_by(Note.book_id)
+            ]
+        finally:
+            session.close()
+        return isbns, notes
+
+    def test_each_instance_takes_its_items_isbn(self, client, admin, make_book):
+        dune = make_book(admin["headers"], title="Dune", isbn="9780441013593")["id"]
+        mort = make_book(admin["headers"], title="Mort")["id"]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_isbn_moved(read_manifest(data))
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        assert self.library() == ({dune: "9780441013593", mort: None}, [])
+
+    def test_a_public_items_isbn_wins_and_a_private_items_own_is_its_adders_note(
+        self, client, admin, member, make_book
+    ):
+        public = make_book(admin["headers"], title="Dune", isbn="9780441013593")["id"]
+        copy = client.post(f"/api/books/{public}/copies", json={}, headers=member["headers"]).json()["id"]
+        client.patch(f"/api/books/{copy}/privacy", json={"is_private": True}, headers=member["headers"])
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_isbn_moved(read_manifest(data))
+        rows = {row["id"]: row for row in manifest["tables"]["books"]}
+        rows[copy]["isbn"] = "9780306406157"
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        isbns, notes = self.library()
+        assert isbns == {public: "9780441013593"}
+        assert [(book, user, kept, content.splitlines()[1:]) for book, user, kept, content in notes] == [
+            (copy, member["user"]["id"], True, ["ISBN: 9780306406157"])
+        ]
+
+    def test_a_private_items_isbn_never_fills_a_public_instance_that_has_none(
+        self, client, admin, member, make_book
+    ):
+        """The restore twin of the upgrade's audience arm (owner, Q189): the
+        private value stays its adder's note and never becomes public."""
+        public = make_book(admin["headers"], title="Dune")["id"]
+        copy = client.post(f"/api/books/{public}/copies", json={}, headers=member["headers"]).json()["id"]
+        client.patch(f"/api/books/{copy}/privacy", json={"is_private": True}, headers=member["headers"])
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_isbn_moved(read_manifest(data))
+        rows = {row["id"]: row for row in manifest["tables"]["books"]}
+        rows[copy]["isbn"] = "9780306406157"
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        isbns, notes = self.library()
+        assert isbns == {public: None}
+        assert [(book, user, kept, content.splitlines()[1:]) for book, user, kept, content in notes] == [
+            (copy, member["user"]["id"], True, ["ISBN: 9780306406157"])
+        ]
+
+    @pytest.mark.parametrize(
+        "forged",
+        [{"isbn": 7}, {"instance_id": "1"}, {"id": "1"}, {"added_by_user_id": "1"}],
+        ids=["a number for an isbn", "a text instance", "a text id", "a text adder"],
+    )
+    def test_a_book_the_converter_cannot_read_is_refused_and_the_library_left_as_it_was(
+        self, client, admin, make_book, forged
+    ):
+        book_id = make_book(admin["headers"], title="Dune", isbn="9780441013593")["id"]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_isbn_moved(read_manifest(data))
+        manifest["tables"]["books"][0].update(forged)
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 400, response.text
+        assert "a book in it cannot be read" in response.json()["detail"]
+        session = SessionLocal()
+        try:
+            assert [(book.id, book.isbn) for book in session.query(Book)] == [(book_id, "9780441013593")]
+        finally:
+            session.close()
+
+
+def taken_before_the_children_moved(manifest: dict) -> dict:
+    """The manifest as an archive taken before revision fa51feae1ebc writes it:
+    each heading, suggested heading, identifier and link on every item of its
+    instance, naming the Book, as that revision's downgrade puts it. The lowest
+    id item keeps the row's id; a copy onto another item takes a new one."""
+    tables = manifest["tables"]
+    items: dict[int, list[int]] = {}
+    for row in sorted(tables["books"], key=lambda row: row["id"]):
+        items.setdefault(row["instance_id"], []).append(row["id"])
+    for table in MOVED_TO_THE_INSTANCE:
+        rows = tables.get(table) or []
+        issued = max((row["id"] for row in rows), default=0)
+        moved = []
+        for row in rows:
+            first, *others = items[row.pop("instance_id")]
+            moved.append({**row, "book_id": first})
+            for offset, other in enumerate(others, start=1):
+                moved.append({**row, "id": issued + offset, "book_id": other})
+            issued += len(others)
+        tables[table] = moved
+    return manifest
+
+
+class TestRestoringAnArchiveTakenBeforeTheChildrenMoved:
+    """An archive whose headings, identifiers and links name a book moves them
+    to the instance by the upgrade's own `move_children` (owner, Q189, as for
+    the split and the ISBN)."""
+
+    def restore(self, client, admin, data: bytes, manifest: dict):
+        return client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", rewrite(data, manifest), "application/zip")},
+            headers=admin["headers"],
+        )
+
+    @staticmethod
+    def library() -> tuple[list[tuple[Any, ...]], list[tuple[int, int, bool, list[str]]]]:
+        """Each heading, identifier and link as `(id, instance, value)`, and the notes."""
+        session = SessionLocal()
+        try:
+            rows = [
+                *((row.id, row.instance_id, row.number) for row in session.query(Classification)),
+                *((row.id, row.instance_id, row.value) for row in session.query(BookIdentifier)),
+                *((row.id, row.instance_id, row.url) for row in session.query(OnlineLink)),
+            ]
+            notes = [
+                (note.book_id, note.user_id, note.is_private, note.content.splitlines()[1:])
+                for note in session.query(Note).order_by(Note.book_id)
+            ]
+        finally:
+            session.close()
+        return rows, notes
+
+    @staticmethod
+    def describe(db, book_id: int) -> None:
+        """A heading, an identifier and a link on the book's instance."""
+        instance_id = db.get_one(Book, book_id).instance_id
+        db.add(Classification(instance_id=instance_id, scheme=ClassificationScheme.DDC, number="004"))
+        db.add(BookIdentifier(instance_id=instance_id, scheme=BookIdentifierScheme.ASIN, value="B00J4YQKHY"))
+        db.add(OnlineLink(instance_id=instance_id, url="https://a.example/1"))
+        db.commit()
+
+    def test_each_row_returns_to_its_instance_with_its_id(self, client, admin, member, make_book, db):
+        """A copy carries its instance's rows in such an archive, so the
+        restore folds the repeats back into one."""
+        book_id = make_book(admin["headers"], title="Dune")["id"]
+        client.post(f"/api/books/{book_id}/copies", json={}, headers=member["headers"])
+        self.describe(db, book_id)
+        before, _notes = self.library()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_children_moved(read_manifest(data))
+        assert len(manifest["tables"]["online_links"]) == 2
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        assert self.library() == (before, [])
+
+    def test_a_private_copys_own_rows_are_its_adders_note_and_never_reach_the_public_instance(
+        self, client, admin, member, make_book, db
+    ):
+        public = make_book(admin["headers"], title="Dune")["id"]
+        copy = client.post(f"/api/books/{public}/copies", json={}, headers=member["headers"]).json()["id"]
+        client.patch(f"/api/books/{copy}/privacy", json={"is_private": True}, headers=member["headers"])
+        self.describe(db, public)
+        before, _notes = self.library()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_children_moved(read_manifest(data))
+        headings = manifest["tables"]["classifications"]
+        headings.append(
+            headings[0] | {"id": max(row["id"] for row in headings) + 1, "book_id": copy, "number": "831"}
+        )
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 200, response.text
+        assert self.library() == (before, [(copy, member["user"]["id"], True, ["Heading: ddc 831"])])
+
+    @pytest.mark.parametrize(
+        "forged",
+        [{"book_id": "1"}, {"book_id": 999_999}, {"number": 7}, {"instance_id": 1}, {"id": "1"}],
+        ids=[
+            "a text book",
+            "a book the archive lacks",
+            "a number for a number",
+            "an instance beside",
+            "a text id",
+        ],
+    )
+    def test_a_row_the_converter_cannot_read_is_refused_and_the_library_left_as_it_was(
+        self, client, admin, make_book, db, forged
+    ):
+        book_id = make_book(admin["headers"], title="Dune")["id"]
+        self.describe(db, book_id)
+        before = self.library()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_children_moved(read_manifest(data))
+        manifest["tables"]["classifications"][0].update(forged)
+
+        response = self.restore(client, admin, data, manifest)
+
+        assert response.status_code == 400, response.text
+        assert "one of them cannot be read" in response.json()["detail"]
+        assert self.library() == before
+
+
+def taken_before_the_cover_moved(manifest: dict, covers: dict[int, str]) -> dict:
+    """The manifest as an archive taken before revision d2f18f1aa623 writes it:
+    each book carries its own `cover_url`, `covers` or none, and no instance
+    carries one. The files go in beside it, named by Book."""
+    tables = manifest["tables"]
+    for row in tables["instances"]:
+        row.pop("cover_url", None)
+    for row in tables["books"]:
+        row["cover_url"] = covers.get(row["id"])
+    return manifest
+
+
+class TestRestoringAnArchiveTakenBeforeTheCoverMoved:
+    """An archive whose books carry their own cover gives it to their instance
+    by the upgrade's own `move_cover` (owner, Q189, as for the split), and
+    renames each held file from its Book to its instance before writing any."""
+
+    def restore(self, client, admin, data: bytes, manifest: dict, files: dict[str, bytes]):
+        archived = {f"{backup.COVERS_PREFIX}{name}": body for name, body in files.items()}
+        return client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", rewrite(data, manifest, archived), "application/zip")},
+            headers=admin["headers"],
+        )
+
+    @staticmethod
+    def on_disk(covers_dir) -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in sorted(covers_dir.iterdir())}
+
+    @staticmethod
+    def covers() -> dict[int, str | None]:
+        session = SessionLocal()
+        try:
+            return {row.id: row.cover_url for row in session.query(Instance)}
+        finally:
+            session.close()
+
+    def test_a_file_named_by_a_book_whose_id_another_instance_holds_is_restored_under_its_own_instance(
+        self, client, admin, member, make_book, covers_dir
+    ):
+        """Book 2 is a copy in instance 1, and instance 2 is another work whose
+        cover is Book 3's: `2.jpg`, Book 2's file in the archive, written under its own
+        name would be instance 2's cover."""
+        dune = make_book(admin["headers"], title="Dune")
+        copy = client.post(f"/api/books/{dune['id']}/copies", json={}, headers=member["headers"]).json()
+        mort = make_book(admin["headers"], title="Mort")["id"]
+        session = SessionLocal()
+        try:
+            ids = (copy["id"], mort, session.get_one(Book, mort).instance_id)
+        finally:
+            session.close()
+        assert ids == (2, 3, 2), "the ids this case is about did not arise"
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_cover_moved(
+            read_manifest(data), {1: "/covers/1.jpg", 2: "/covers/2.jpg", 3: "/covers/3.png"}
+        )
+
+        response = self.restore(
+            client, admin, data, manifest, {"1.jpg": JPEG_BYTES, "2.jpg": JPEG_BYTES, "3.png": PNG_BYTES}
+        )
+
+        assert response.status_code == 200, response.text
+        assert self.on_disk(covers_dir) == {"1.jpg": JPEG_BYTES, "2.png": PNG_BYTES}
+        version = {body: hashlib.sha256(body).hexdigest()[:8] for body in (JPEG_BYTES, PNG_BYTES)}
+        assert self.covers() == {
+            1: f"/covers/1.jpg?v={version[JPEG_BYTES]}",
+            2: f"/covers/2.png?v={version[PNG_BYTES]}",
+        }
+
+    def test_a_losing_file_whose_bytes_differ_becomes_a_further_image_of_its_item(
+        self, client, admin, member, make_book, covers_dir
+    ):
+        dune = make_book(admin["headers"], title="Dune")["id"]
+        copy = client.post(f"/api/books/{dune}/copies", json={}, headers=member["headers"]).json()["id"]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_cover_moved(
+            read_manifest(data), {dune: f"/covers/{dune}.jpg", copy: f"/covers/{copy}.png"}
+        )
+
+        response = self.restore(
+            client, admin, data, manifest, {f"{dune}.jpg": JPEG_BYTES, f"{copy}.png": PNG_BYTES}
+        )
+
+        assert response.status_code == 200, response.text
+        session = SessionLocal()
+        try:
+            [image] = session.query(CoverImage).all()
+            images = [(image.book_id, image.extension)]
+            notes = [(note.book_id, note.content.splitlines()[1:]) for note in session.query(Note)]
+        finally:
+            session.close()
+        assert images == [(copy, "png")]
+        assert self.on_disk(covers_dir) == {f"{dune}.jpg": JPEG_BYTES, f"image_{image.id}.png": PNG_BYTES}
+        assert notes == [(copy, ["Cover: an uploaded image, kept among this copy's further images"])]
+
+    def test_a_book_naming_another_books_file_takes_none_of_its_bytes(
+        self, client, admin, member, make_book, covers_dir
+    ):
+        """Dune's archived URL names the diary's file, which the route served
+        only under the diary's read rule. Dune's instance takes no file and its
+        copy keeps no image of it."""
+        dune = make_book(admin["headers"], title="Dune")["id"]
+        copy = client.post(f"/api/books/{dune}/copies", json={}, headers=admin["headers"]).json()["id"]
+        diary = make_book(member["headers"], title="A diary", is_private=True)["id"]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_cover_moved(
+            read_manifest(data),
+            {dune: f"/covers/{diary}.png", copy: f"/covers/{diary}.png", diary: f"/covers/{diary}.png"},
+        )
+
+        response = self.restore(client, admin, data, manifest, {f"{diary}.png": PNG_BYTES})
+
+        assert response.status_code == 200, response.text
+        session = SessionLocal()
+        try:
+            dunes = session.get_one(Book, dune).instance_id
+            diaries = session.get_one(Book, diary).instance_id
+            images = session.query(CoverImage).count()
+        finally:
+            session.close()
+        assert self.covers()[dunes] is None
+        assert self.on_disk(covers_dir) == {f"{diaries}.png": PNG_BYTES}
+        assert images == 0
+
+    def test_a_book_whose_cover_is_not_text_is_refused_and_the_library_left_as_it_was(
+        self, client, admin, make_book
+    ):
+        make_book(admin["headers"], title="Dune")
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = taken_before_the_cover_moved(read_manifest(data), {})
+        manifest["tables"]["books"][0]["cover_url"] = 7
+
+        response = self.restore(client, admin, data, manifest, {})
+
+        assert response.status_code == 400, response.text
+        assert "shared one cover" in response.json()["detail"]
+        assert self.covers() == {1: None}
+
+
+class TestRestoringAnInstanceNoItemHolds:
+    def test_it_is_swept(self, client, admin, library):
+        """Only a hand edited archive carries one; the restore's inserts pass no listener."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        rows = manifest["tables"]["instances"]
+        orphan = max(row["id"] for row in rows) + 1
+        rows.append(rows[0] | {"id": orphan, "title": "Nobody's"})
+
+        response = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", rewrite(data, manifest), "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert response.status_code == 200, response.text
+        session = SessionLocal()
+        try:
+            assert session.get(Instance, orphan) is None
+        finally:
+            session.close()
 
 
 class TestRestoringABlankCurrency:
@@ -1415,7 +2462,8 @@ class TestRestoringANul:
         data = client.get("/api/backup", headers=admin["headers"]).content
         manifest = read_manifest(data)
         book = next(row for row in manifest["tables"]["books"] if row["id"] == library["book"]["id"])
-        book.update(title="Du\x00ne", description="\x00")
+        instance = next(row for row in manifest["tables"]["instances"] if row["id"] == book["instance_id"])
+        instance.update(title="Du\x00ne", description="\x00")
         manifest["tables"]["notes"][0]["content"] = "Lent\x00 to Ana"
 
         response = client.post(
@@ -1439,7 +2487,8 @@ class TestRestoringANul:
         data = client.get("/api/backup", headers=admin["headers"]).content
         manifest = read_manifest(data)
         book = next(row for row in manifest["tables"]["books"] if row["id"] == library["book"]["id"])
-        book["title"] = "Du\x00ne"
+        instance = next(row for row in manifest["tables"]["instances"] if row["id"] == book["instance_id"])
+        instance["title"] = "Du\x00ne"
 
         with caplog.at_level(logging.WARNING, logger="endpaper.backup"):
             response = client.post(
@@ -1451,7 +2500,7 @@ class TestRestoringANul:
         assert response.status_code == 200, response.text
 
         dropped = [record.getMessage() for record in caplog.records if "NUL" in record.getMessage()]
-        assert dropped == ["Dropped a NUL from books.title in the archive"]
+        assert dropped == ["Dropped a NUL from instances.title in the archive"]
 
 
 class TestADecompressionBomb:
@@ -1611,6 +2660,26 @@ class TestRestoreEndsLiveSessions:
             )
         assert client.get("/auth/me", headers=admin["headers"]).status_code == 401
 
+    def test_an_archive_without_an_epoch_restores_over_a_library_with_one(self, client, admin, library):
+        """Every request reads the epoch row into the route's session, and the
+        restore replaces `settings` through Core behind it. An archive taken
+        before the first restore holds no epoch row, so a bump that trusted the
+        held row would update nothing and answer 500. Runs on the Postgres arm
+        by this node id too."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        manifest["tables"]["settings"] = [
+            row for row in manifest["tables"]["settings"] if row["key"] != SettingKey.TOKEN_EPOCH.value
+        ]
+        data = rewrite(data, manifest)
+        assert _restore(client, admin, data).status_code == 200
+        signed_in = {**admin, "headers": _sign_in(client, admin)}
+
+        again = _restore(client, signed_in, data)
+
+        assert again.status_code == 200, again.text
+        assert client.get("/auth/me", headers=signed_in["headers"]).status_code == 401
+
 
 class TestCollectionsSurvive:
     """Added after `FORMAT_VERSION` 1, so an archive predating them restores as
@@ -1637,6 +2706,48 @@ class TestCollectionsSurvive:
 
         assert [row.name for row in db.query(Collection).all()] == ["Ebooks"]
         assert db.get(Book, library["book"]["id"]).collection_id is not None
+
+    def test_a_round_trip_keeps_a_reserved_collection_reserved(self, client, admin, db):
+        """The column's server default is `open`, so a restore that dropped it
+        would reopen every reserved shelf for lending and report a clean run."""
+        from models import Collection
+
+        shelf = client.post("/api/collections", json={"name": "Reference"}, headers=admin["headers"]).json()
+        mark = f"/api/collections/{shelf['id']}/access"
+        client.put(mark, json={"access": "reserved"}, headers=admin["headers"])
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        client.put(mark, json={"access": "open"}, headers=admin["headers"])
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        assert [row.access for row in db.query(Collection).all()] == ["reserved"]
+
+    def test_a_round_trip_keeps_a_restricted_collection_restricted(self, client, admin, db):
+        """A restore that dropped the mark would show the library's private
+        shelf to every member, with a clean report."""
+        from models import Collection
+
+        shelf = client.post("/api/collections", json={"name": "Archive"}, headers=admin["headers"]).json()
+        mark = f"/api/collections/{shelf['id']}/access"
+        client.put(mark, json={"access": "restricted"}, headers=admin["headers"])
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        client.put(mark, json={"access": "open"}, headers=admin["headers"])
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        assert [row.access for row in db.query(Collection).all()] == ["restricted"]
 
     def test_the_report_counts_them(self, client, admin, library):
         """A **non-zero** assertion, deliberately. The sibling test below asks
@@ -1883,7 +2994,7 @@ class TestTheRestoreReportCannotSilentlyDropATable:
 
         data = client.get("/api/backup", headers=admin["headers"]).content
 
-        counted = backup.restore(db, data)
+        counted = backup.restore(db, data, _RESTORER)
 
         missing = set(RestoreResult.model_fields) - set(counted)
         assert not missing, (
@@ -1959,10 +3070,427 @@ class TestReadingProgressSurvives:
         assert "books" in res.json()["detail"]
 
 
+class TestFeesSurvive:
+    """`fees` is carried after `loans`, so a fee keeps its loan, and an
+    anonymised fee keeps its amount and names nobody."""
+
+    @staticmethod
+    def _fees(db) -> list[tuple]:
+        from models import Fee
+
+        return [
+            (fee.patron_id, fee.loan_id, fee.anonymised_at, fee.amount_minor, fee.fee_rule_id)
+            for fee in db.query(Fee).order_by(Fee.amount_minor)
+        ]
+
+    def test_a_round_trip_returns_a_named_and_an_anonymised_fee(self, client, admin, library, db):
+        from enums import FeeKind, FeePer
+        from models import Fee, Loan, Patron
+        from schemas.fees import FeeTermsIn
+
+        moment = datetime(2026, 3, 10, 12, 0)
+        patron = Patron(card_number="C1", surname="Lee", given_names="Pat")
+        db.add(patron)
+        db.flush()
+        loan = Loan(
+            book_id=library["book"]["id"],
+            loaned_to_patron_id=patron.id,
+            loaned_by_user_id=admin["user"]["id"],
+            loaned_at=moment - timedelta(days=20),
+            due_at=moment - timedelta(days=6),
+            returned_at=moment,
+        )
+        db.add(loan)
+        db.flush()
+        terms = FeeTermsIn(amount_minor=50, per=FeePer.DAY)
+        rule = fees.set_rule(db, (None, None), terms, admin["user"]["id"], moment)
+        overdue = {"kind": FeeKind.OVERDUE, "currency": "EUR", "fee_rule_id": rule.id, "charged_at": moment}
+        named = {"patron_id": patron.id, "loan_id": loan.id}
+        db.add(Fee(**named, amount_minor=300, late_days=6, charged_days=6, **overdue))
+        nobody = {"patron_id": None, "anonymised_at": moment}
+        db.add(Fee(**nobody, amount_minor=100, late_days=2, charged_days=2, **overdue))
+        db.commit()
+        wanted = self._fees(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(Fee).delete()
+        db.commit()
+
+        res = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert self._fees(db) == wanted
+
+    @staticmethod
+    def _ledger(db) -> list[tuple]:
+        from models import FeeSettlement, Receipt
+
+        receipts = [
+            (r.patron_id, r.total_minor, r.request_key, r.voided_by_user_id, r.void_reason)
+            for r in db.query(Receipt).order_by(Receipt.id)
+        ]
+        settled = [
+            (s.fee_id, s.receipt_id, s.kind, s.amount_minor, s.reason)
+            for s in db.query(FeeSettlement).order_by(FeeSettlement.id)
+        ]
+        return receipts + settled
+
+    def test_a_round_trip_returns_a_voided_receipt_and_a_waiver(self, client, admin, db):
+        from enums import PaymentMethod, SettingKey
+        from models import Fee, FeeSettlement, Patron, Receipt, User
+
+        for key, value in [
+            (SettingKey.LIBRARY_MODE, "true"),
+            (SettingKey.FEES_ENABLED, "true"),
+            (SettingKey.FEE_CURRENCY, "EUR"),
+            (SettingKey.LIBRARY_TIME_ZONE, "Europe/Vienna"),
+        ]:
+            settings_store.set_value(db, key, value)
+        desk = db.get(User, admin["user"]["id"])
+        moment = datetime(2026, 3, 10, 12, 0)
+        patron = Patron(card_number="C1", surname="Lee", given_names="Pat")
+        db.add(patron)
+        db.flush()
+        fee = fees.charge_by_hand(db, patron, 300, "Lost card", desk, moment)
+        payment = fees.Payment(total_minor=100, method=PaymentMethod.CASH, request_key="k-1", fee_ids=None)
+        receipt, _new = fees.pay(db, patron.id, payment, desk, False, moment)
+        fees.void(db, receipt, "Wrong patron", desk, moment)
+        fees.waive(db, fee, 50, "Hardship", desk, moment)
+        db.commit()
+        wanted = self._ledger(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(FeeSettlement).delete()
+        db.query(Receipt).delete()
+        db.query(Fee).delete()
+        db.commit()
+
+        res = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert self._ledger(db) == wanted
+        assert len(wanted) == 3
+
+    def test_a_round_trip_returns_a_moved_card_fee_and_a_superseded_card_rule(self, client, admin, db):
+        from enums import PaymentMethod, SettingKey
+        from models import CardFeeRule, Fee, FeeSettlement, Patron, Receipt, User
+        from schemas.fees import CardFeeTermsIn
+
+        for key, value in [
+            (SettingKey.LIBRARY_MODE, "true"),
+            (SettingKey.FEES_ENABLED, "true"),
+            (SettingKey.FEE_CURRENCY, "EUR"),
+            (SettingKey.LIBRARY_TIME_ZONE, "Europe/Vienna"),
+        ]:
+            settings_store.set_value(db, key, value)
+        desk = db.get(User, admin["user"]["id"])
+        moment = datetime(2026, 3, 10, 12, 0)
+        patron = Patron(card_number="C1", surname="Lee", given_names="Pat", expires_on=date(2026, 6, 30))
+        db.add(patron)
+        db.flush()
+        for amount in (1500, 2000):
+            fees.set_card_rule(db, None, CardFeeTermsIn(amount_minor=amount), desk.id, moment)
+        fees.charge_card_fee(db, patron, desk, moment)
+        payment = fees.Payment(total_minor=2000, method=PaymentMethod.CASH, request_key="k-1", fee_ids=None)
+        fees.pay(db, patron.id, payment, desk, False, moment)
+        db.commit()
+
+        def kept() -> list[tuple]:
+            ordered = db.query(CardFeeRule).order_by(CardFeeRule.id)
+            rules = [(r.amount_minor, r.superseded_at) for r in ordered]
+            moved = [
+                (f.amount_minor, f.card_fee_rule_id, f.extends_from, f.extended_to) for f in db.query(Fee)
+            ]
+            return rules + moved
+
+        wanted = kept()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        for table in (FeeSettlement, Receipt, Fee, CardFeeRule):
+            db.query(table).delete()
+        db.commit()
+
+        res = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert kept() == wanted
+        assert wanted[2][2:] == (date(2026, 6, 30), date(2027, 6, 30))
+
+    def test_a_round_trip_returns_a_found_replacement_its_settlement_and_a_voided_refund(
+        self, client, admin, library, db
+    ):
+        from enums import FeeKind, PaymentMethod, ReplacementSource, SettlementKind
+        from models import Fee, FeeSettlement, Loan, Patron, Refund
+
+        moment = datetime(2026, 3, 10, 12, 0)
+        patron = Patron(card_number="C1", surname="Lee", given_names="Pat")
+        db.add(patron)
+        db.flush()
+        loan = Loan(
+            book_id=library["book"]["id"],
+            loaned_to_patron_id=patron.id,
+            loaned_by_user_id=admin["user"]["id"],
+            loaned_at=moment - timedelta(days=20),
+            returned_at=moment,
+            lost_at=moment,
+            lost_by_user_id=admin["user"]["id"],
+        )
+        db.add(loan)
+        db.flush()
+        fee = Fee(
+            patron_id=patron.id,
+            loan_id=loan.id,
+            kind=FeeKind.REPLACEMENT,
+            currency="EUR",
+            amount_minor=1234,
+            replacement_source=ReplacementSource.PRICE,
+            charged_at=moment,
+            found_at=moment + timedelta(days=3),
+        )
+        db.add(fee)
+        db.flush()
+        db.add(
+            FeeSettlement(
+                fee_id=fee.id,
+                kind=SettlementKind.FOUND,
+                amount_minor=1234,
+                at=moment,
+                by_user_id=admin["user"]["id"],
+            )
+        )
+        db.add(
+            Refund(
+                patron_id=patron.id,
+                fee_id=fee.id,
+                currency="EUR",
+                amount_minor=500,
+                method=PaymentMethod.CASH,
+                given_at=moment + timedelta(days=4),
+                given_by_user_id=admin["user"]["id"],
+                at_station=True,
+                request_key="00000000-0000-4000-8000-000000000000",
+                voided_at=moment + timedelta(days=5),
+                voided_by_user_id=admin["user"]["id"],
+                void_reason="Gave too much",
+            )
+        )
+        db.commit()
+
+        def kept() -> list[tuple]:
+            fee = db.query(Fee).filter(Fee.kind == FeeKind.REPLACEMENT).one()
+            settlement = db.query(FeeSettlement).filter(FeeSettlement.kind == SettlementKind.FOUND).one()
+            refund = db.query(Refund).one()
+            return [
+                (fee.kind, fee.replacement_source, fee.found_at),
+                (settlement.kind, settlement.amount_minor),
+                (refund.amount_minor, refund.at_station, refund.voided_at, refund.void_reason),
+            ]
+
+        wanted = kept()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        for table in (Refund, FeeSettlement, Fee):
+            db.query(table).delete()
+        db.commit()
+
+        res = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert kept() == wanted
+
+
+class TestLoanTermsSurvive:
+    """`loan_rules` is carried after `patron_categories`, so a category's own
+    terms keep their category."""
+
+    def test_a_round_trip_returns_the_default_and_a_categorys_terms(self, client, admin, db):
+        import circulation
+        from models import LoanRule, PatronCategory
+
+        staff = PatronCategory(name="Staff", created_at=datetime(2026, 3, 10, 12, 0))
+        db.add(staff)
+        db.flush()
+        circulation.set_rule(db, circulation.Rule(14, 1, 5, None))
+        circulation.set_rule(db, circulation.Rule(90, 9, None, 10), staff.id)
+        db.commit()
+        wanted = {None: circulation.terms_for(db, None), staff.id: circulation.terms_for(db, staff.id)}
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(LoanRule).delete()
+        db.commit()
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert {key: circulation.terms_for(db, key) for key in wanted} == wanted
+        assert db.query(LoanRule).count() == 2
+
+    def test_a_round_trip_returns_a_collections_terms_and_a_cell(self, client, admin, db):
+        """`collections` is carried before `loan_rules`, so a row keeps its shelf."""
+        import circulation
+        from models import Collection, LoanRule, PatronCategory
+
+        staff = PatronCategory(name="Staff", created_at=datetime(2026, 3, 10, 12, 0))
+        shelf = Collection(name="DVDs")
+        db.add_all([staff, shelf])
+        db.flush()
+        circulation.set_rule(db, circulation.Rule(7, 0, None, None), None, shelf.id)
+        circulation.set_rule(db, circulation.Rule(21, 1, None, None), staff.id, shelf.id)
+        db.commit()
+        keys = [(None, shelf.id), (staff.id, shelf.id)]
+        wanted = [circulation.own_terms(db, *key) for key in keys]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(LoanRule).delete()
+        db.commit()
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert [circulation.own_terms(db, *key) for key in keys] == wanted
+
+    @staticmethod
+    def _restored_request_limits(client, admin, db, written_before_one_figure: bool) -> dict:
+        """A default and a category row naming no request limit, restored: each row's figure by category.
+
+        `written_before_one_figure` drops the manifest's key, as an archive
+        taken before `f841c5a2d9e7` lacks it. A collection's row rides along.
+        """
+        import circulation
+        from models import Collection, LoanRule, PatronCategory
+
+        staff = PatronCategory(name="Staff", created_at=datetime(2026, 3, 10, 12, 0))
+        shelf = Collection(name="DVDs")
+        db.add_all([staff, shelf])
+        db.flush()
+        circulation.set_rule(db, circulation.Rule(14, 1, None, None))
+        circulation.set_rule(db, circulation.Rule(90, 9, None, None), staff.id)
+        circulation.set_rule(db, circulation.Rule(7, 0, None, None), None, shelf.id)
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        if written_before_one_figure:
+            del manifest["null_request_limit_is_none"]
+        db.query(LoanRule).delete()
+        db.commit()
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        return {(row.category_id, row.collection_id): row.max_open_requests for row in db.query(LoanRule)}
+
+    def test_an_archive_from_before_one_figure_restores_a_borrower_rows_null_as_five(self, client, admin, db):
+        """Its null meant five at the patron's door, as `f841c5a2d9e7` reads it."""
+        limits = self._restored_request_limits(client, admin, db, written_before_one_figure=True)
+        assert sorted(limit for (_, shelf), limit in limits.items() if shelf is None) == [5, 5]
+
+    def test_an_archive_from_before_one_figure_leaves_a_collections_row_without_a_limit(
+        self, client, admin, db
+    ):
+        limits = self._restored_request_limits(client, admin, db, written_before_one_figure=True)
+        assert [limit for (_, shelf), limit in limits.items() if shelf is not None] == [None]
+
+    def test_an_archive_written_now_restores_null_as_no_limit(self, client, admin, db):
+        limits = self._restored_request_limits(client, admin, db, written_before_one_figure=False)
+        assert set(limits.values()) == {None}
+
+    @pytest.mark.parametrize("edit", [{"max_concurrent_loans": 2}, {"collection_id": 999}])
+    def test_a_hand_edited_collections_terms_row_is_refused_with_a_400(self, client, admin, db, edit):
+        """A limit on a collection's row, or a collection the archive lacks."""
+        import circulation
+        from models import Collection
+
+        shelf = Collection(name="DVDs")
+        db.add(shelf)
+        db.flush()
+        circulation.set_rule(db, circulation.Rule(7, 0, None, None), None, shelf.id)
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        [row] = [row for row in manifest["tables"]["loan_rules"] if row["collection_id"] is not None]
+        row.update(edit)
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 400, res.text
+
+
+class TestAReadingRoomSurvives:
+    """Ticket 848 phase 3: a reading room shelf and a loan lent from it come
+    back as they were, and an archive written before `in_building` existed
+    restores every loan as an ordinary one."""
+
+    @staticmethod
+    def _lent_in_the_building(db, admin) -> None:
+        from models import Collection, Loan
+
+        shelf = Collection(name="Study", access="reading_room")
+        db.add(shelf)
+        db.flush()
+        book = Book(title="Atlas", added_by_user_id=admin["user"]["id"], collection_id=shelf.id)
+        db.add(book)
+        db.flush()
+        db.add(
+            Loan(
+                book_id=book.id, loaned_to_name="Kim", loaned_by_user_id=admin["user"]["id"], in_building=True
+            )
+        )
+        db.commit()
+
+    @staticmethod
+    def _kept(db) -> tuple[list[str], list[bool]]:
+        from models import Collection, Loan
+
+        db.expire_all()
+        return [shelf.access for shelf in db.query(Collection)], [loan.in_building for loan in db.query(Loan)]
+
+    def test_a_round_trip_returns_the_shelfs_mark_and_the_loans(self, client, admin, db):
+        self._lent_in_the_building(db, admin)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        assert self._kept(db) == (["reading_room"], [True])
+
+    def test_an_archive_before_the_column_restores_an_ordinary_loan(self, client, admin, db):
+        self._lent_in_the_building(db, admin)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        for row in manifest["tables"]["loans"]:
+            row.pop("in_building", None)
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 200, res.text
+        assert self._kept(db)[1] == [False]
+
+
 class TestRestoringTheShelfKey:
     """`classifications.sort_key` is derived, and a restore does not derive it.
 
-    `restore()` inserts through Core, so `Classification._file_the_number` never
+    `restore()` inserts through Core, so `models._file_the_numbers` never
     fires. `_parse_row` recomputes the value instead, which is the same reason
     the `name_folded` and `cover_url` blocks beside it exist.
 
@@ -1978,7 +3506,9 @@ class TestRestoringTheShelfKey:
         book = Book(title="Filed", added_by_user_id=None)
         db.add(book)
         db.flush()
-        db.add(Classification(book_id=book.id, scheme=ClassificationScheme.LCC, number=self.NUMBER))
+        db.add(
+            Classification(instance_id=book.instance_id, scheme=ClassificationScheme.LCC, number=self.NUMBER)
+        )
         db.commit()
         return client.get("/api/backup", headers=admin["headers"]).content
 
@@ -2005,7 +3535,7 @@ class TestRestoringTheShelfKey:
 
         assert res.status_code == 200, res.text
         db.expire_all()
-        assert db.query(Classification).one().sort_key == filing.sort_key_for("lcc", self.NUMBER)
+        assert db.query(Classification).one().sort_key == filing.LIBRARY_OF_CONGRESS.sort_key(self.NUMBER)
 
     def test_a_key_that_disagrees_with_its_number_is_recomputed(self, client, admin, library, db):
         """No index can catch this one: any string is a valid key, and the row
@@ -2019,7 +3549,7 @@ class TestRestoringTheShelfKey:
         self._restore(client, admin, data, manifest)
 
         db.expire_all()
-        assert db.query(Classification).one().sort_key == filing.sort_key_for("lcc", self.NUMBER)
+        assert db.query(Classification).one().sort_key == filing.LIBRARY_OF_CONGRESS.sort_key(self.NUMBER)
 
     @pytest.mark.parametrize("scheme", ["lcc", "gnd"])
     def test_a_number_that_is_not_text_is_refused(self, client, admin, library, db, scheme):
@@ -2062,6 +3592,38 @@ class TestRestoringTheShelfKey:
         assert res.status_code == 200, res.text
         db.expire_all()
         assert db.query(Classification).one().sort_key == self.NUMBER
+
+    def test_a_library_s_own_scheme_restores_with_its_rule_and_its_key(self, client, admin, library, db):
+        """`rvk` filed like the Library of Congress, through export and restore:
+        the row keeps its name and rule, and its heading's key is recomputed
+        under that rule (`backup._insert_rows` threads it). The generic rule
+        would give another key, the silent misfiling `_file_classification`
+        warns about."""
+        db.add(
+            ClassificationSchemeRow(
+                code="rvk", name="Regensburger Verbundklassifikation", filing=FilingRuleName.LCC
+            )
+        )
+        db.flush()
+        book = Book(title="Filed", added_by_user_id=None)
+        db.add(book)
+        db.flush()
+        db.add(Classification(instance_id=book.instance_id, scheme="rvk", number=self.NUMBER))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        for row in manifest["tables"]["classifications"]:
+            row["sort_key"] = "aaa"
+
+        res = self._restore(client, admin, data, manifest)
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        restored = db.get(ClassificationSchemeRow, "rvk")
+        assert (restored.name, restored.filing) == ("Regensburger Verbundklassifikation", FilingRuleName.LCC)
+        key = filing.LIBRARY_OF_CONGRESS.sort_key(self.NUMBER)
+        assert key != filing.GENERIC.sort_key(self.NUMBER)
+        assert db.query(Classification).one().sort_key == key
 
 
 class TestTheArchiveCarriesACatalogueLoginAndNotItsPlaintext:
@@ -2152,17 +3714,13 @@ class TestTheArchiveCarriesACatalogueLoginAndNotItsPlaintext:
         assert response.status_code == 200, response.text
         db.expire_all()
 
-        # **And it opens, which it did not when this test was written.** Owner's
-        # decision, 2026-09-07: an upgrade may not cost a household its logins,
-        # so an envelope from the older scheme is opened at its own version
-        # rather than refused. Restoring an archive taken before the binding is
-        # the ordinary move-to-a-new-machine case, and it now costs nothing.
-        assert credentials.stored(db, "bne", BNE_URL) == ("alice", "hunter2")
-        assert credentials.view(db, "bne", BNE_URL).unreadable is False
-
-        # The read carried it forward, so the restored row is bound to the
-        # address like any other and the older scheme is empty again.
-        assert credentials.stored_envelope(db, "bne").split(".")[0] == credentials.VERSION
+        # **Restored, and refused at the read.** Owner's decision, 2026-11-25:
+        # a login sealed before the binding is typed again, so the row lands,
+        # reports itself unreadable, and stays as the archive carried it.
+        with pytest.raises(credentials.UnboundCredential):
+            credentials.stored(db, "bne", BNE_URL)
+        assert credentials.view(db, "bne", BNE_URL).unreadable is True
+        assert credentials.stored_envelope(db, "bne").split(".")[0] == credentials._UNBOUND_VERSION
 
     def test_an_archive_naming_a_source_shaped_like_a_path_is_refused(self, client, admin, stored):
         """The archive picks this value, and the screen now hands it to a client.
@@ -2232,7 +3790,7 @@ class TestARestoreDoesNotConfirmAnAccountTheArchiveLeftUnconfirmed:
             "the archive stopped carrying the column, so this test now checks nothing"
         )
 
-        backup.restore(db, data)
+        backup.restore(db, data, _RESTORER)
 
         restored = db.query(User).filter(User.username == "waiting").one()
         assert restored.email_verified_at is None
@@ -2247,11 +3805,35 @@ class TestARestoreDoesNotConfirmAnAccountTheArchiveLeftUnconfirmed:
             row.pop("email_verified_at", None)
             row.pop("email_verification_source", None)
 
-        backup.restore(db, rewrite(data, manifest))
+        backup.restore(db, rewrite(data, manifest), _RESTORER)
 
         restored = db.query(User).filter(User.username == "admin").one()
         assert restored.email_verified_at is not None
         assert restored.email_verification_source == VerificationProvenance.NOT_REQUIRED.value
+
+    def test_a_settle_that_fails_rolls_the_whole_restore_back(self, client, admin, db, monkeypatch):
+        """The settle is inside the epoch's commit, so it cannot fail with the library replaced."""
+        data = self._archive(client, admin)
+        manifest = read_manifest(data)
+        for row in manifest["tables"]["users"]:
+            row.pop("email_verified_at", None)
+            row.pop("email_verification_source", None)
+        db.add(Book(title="Added after the archive"))
+        db.commit()
+
+        def broken(_db: object) -> None:
+            raise _SettleRefused
+
+        monkeypatch.setattr(backup, "_settle_restored_accounts", broken)
+        with pytest.raises(_SettleRefused):
+            backup.restore(db, rewrite(data, manifest), _RESTORER)
+        db.rollback()
+
+        assert db.scalars(select(Book.title).where(Book.title == "Added after the archive")).all() != []
+
+
+class _SettleRefused(Exception):
+    """Raised in place of the settle, to fail a restore inside it."""
 
 
 class TestARestoreWritesOnlyAnImage:
@@ -2366,7 +3948,7 @@ class TestARestoreWritesOnlyAnImage:
         """The half that stops this refusing the app's own backup.
 
         Every one of these is what `uploads.read_image_upload` stores for that
-        format, so an archive of covers this instance wrote restores whole, byte
+        format, so an archive of covers this deployment wrote restores whole, byte
         for byte.
         """
         restored = self._restored_with(client, admin, library, {name: body})
@@ -2621,8 +4203,8 @@ VALID_ROWS: dict[str, dict[str, object]] = {
         "base_url": "http://192.0.2.10:8083/opds",
         "credential_key": "opds-aa00",
     },
-    "book_identifiers": {"book_id": None, "scheme": "asin", "value": "B000123456"},
-    "online_links": {"book_id": None, "url": "https://d-nb.info/1234/04", "label": "Volltext"},
+    "book_identifiers": {"instance_id": None, "scheme": "asin", "value": "B000123456"},
+    "online_links": {"instance_id": None, "url": "https://d-nb.info/1234/04", "label": "Volltext"},
 }
 
 #: A NUL, spelled once. Every case using it is a value the tree records.
@@ -2793,7 +4375,7 @@ REFUSED: tuple[Refusal, ...] = (
 )
 
 
-def attempt(table_name: str, overrides: dict[str, object], book_id: int | None) -> None:
+def attempt(table_name: str, overrides: dict[str, object], instance_id: int | None) -> None:
     """One Core insert into one table, exactly as `restore` performs it.
 
     **Through Core and not through a model**, which is the whole point: `restore`
@@ -2808,8 +4390,8 @@ def attempt(table_name: str, overrides: dict[str, object], book_id: int | None) 
     """
     table = Base.metadata.tables[table_name]
     row = dict(VALID_ROWS[table_name]) | overrides
-    if row.get("book_id") is None and "book_id" in row:
-        row["book_id"] = book_id
+    if row.get("instance_id") is None and "instance_id" in row:
+        row["instance_id"] = instance_id
     session = SessionLocal()
     try:
         session.execute(table.insert(), row)
@@ -2850,24 +4432,29 @@ class TestTheSchemaRefusesEveryRecordedHostileValue:
     """
 
     @pytest.fixture
-    def a_book_id(self, client, admin, make_book) -> int:
-        """`book_identifiers.book_id` is a foreign key, so its cases need a real
-        book or they fail on the reference rather than on the value."""
-        return make_book(admin["headers"], title="A book to hang an identifier on")["id"]
+    def an_instance_id(self, client, admin, make_book) -> int:
+        """`book_identifiers.instance_id` is a foreign key, so its cases need a
+        real instance or they fail on the reference rather than on the value."""
+        book_id = make_book(admin["headers"], title="A book to hang an identifier on")["id"]
+        session = SessionLocal()
+        try:
+            return session.get_one(Book, book_id).instance_id
+        finally:
+            session.close()
 
     @pytest.mark.parametrize("table_name", sorted(VALID_ROWS), ids=lambda name: name)
-    def test_the_valid_row_lands(self, table_name, a_book_id):
+    def test_the_valid_row_lands(self, table_name, an_instance_id):
         """The control. Each baseline row is a row this application would write,
         so a corpus whose refusals are all really NOT NULL failures fails here
         first."""
-        attempt(table_name, {}, a_book_id)
+        attempt(table_name, {}, an_instance_id)
 
         assert row_count(table_name) == 1
 
     @pytest.mark.parametrize(
         "case", REFUSED, ids=lambda case: f"{case.table}.{case.column}={case.value!r:.40}"
     )
-    def test_the_value_is_refused(self, case: Refusal, a_book_id):
+    def test_the_value_is_refused(self, case: Refusal, an_instance_id):
         """Attempted, not reasoned about, and the table checked afterwards.
 
         The second assertion is not redundant with the first: a driver that
@@ -2876,7 +4463,7 @@ class TestTheSchemaRefusesEveryRecordedHostileValue:
         green on `pytest.raises` alone.
         """
         with pytest.raises(DBAPIError):
-            attempt(case.table, {case.column: case.value}, a_book_id)
+            attempt(case.table, {case.column: case.value}, an_instance_id)
 
         assert row_count(case.table) == 0, case.why
 
@@ -2930,3 +4517,741 @@ class TestTheAppsOwnSecretsTravelSealed:
         db.expire_all()
         assert credentials.is_sealed(settings_store.get_raw(db, SettingKey.MAIL_PASSWORD))
         assert settings_store.in_force(db, SettingKey.MAIL_PASSWORD) == "hunter2"
+
+
+class TestARestoreKeepsTheHarvestHonest:
+    """A restore replaces every record a harvester reads, so it is settled as a
+    whole by `harvest.wholesale`: tombstones travel, and a public record the
+    archive does not hold answers as deleted afterwards."""
+
+    def test_a_tombstone_survives_a_round_trip(self, client, admin, library, db):
+        from models import OaiTombstone
+
+        db.add(OaiTombstone(book_id=9999, datestamp=datetime(2020, 1, 1)))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        backup.restore(db, data, _RESTORER)
+
+        assert {row.book_id for row in db.query(OaiTombstone)} == {9999}
+
+    def test_a_public_book_the_archive_lacks_is_tombstoned(self, client, admin, library, db, make_book):
+        from models import OaiTombstone
+
+        settings_store.record_oai_service(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        vanished = make_book(admin["headers"], title="Added after the backup")
+        backup.restore(db, data, _RESTORER)
+
+        assert {row.book_id for row in db.query(OaiTombstone)} == {vanished["id"]}
+
+    def test_the_first_service_here_outlives_an_archive_from_before_it(self, client, admin, library, db):
+        """Harvesters here saw what was public before the restore, so a later
+        departure is still theirs to be told about."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        settings_store.set_value(db, SettingKey.OAI_FIRST_SERVED, "2026-01-02T03:04:05")
+        backup.restore(db, data, _RESTORER)
+
+        db.expire_all()
+        assert settings_store.get_raw(db, SettingKey.OAI_FIRST_SERVED) == "2026-01-02T03:04:05"
+
+    def test_no_book_created_after_a_restore_takes_a_tombstoned_id(
+        self, client, admin, library, db, make_book
+    ):
+        """On a fresh database the archive's Books set the id counter, and a
+        record purged at head before the backup sits above every one of them."""
+        from models import OaiTombstone
+
+        kept = make_book(admin["headers"], title="Kept")
+        purged = kept["id"] + 1
+        db.add(OaiTombstone(book_id=purged, datestamp=datetime(2020, 1, 1)))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        _forget_the_book_id_counter(db)
+        backup.restore(db, data, _RESTORER)
+        # Through the session: a restore ends every session issued before it.
+        created = Book(title="After the restore", added_by_user_id=admin["user"]["id"])
+        db.add(created)
+        db.commit()
+
+        assert created.id > purged
+        db.expire_all()
+        assert purged in {row.book_id for row in db.query(OaiTombstone)}
+
+    def test_no_book_created_after_a_restore_takes_an_id_a_loan_count_names(
+        self, client, admin, library, db, make_book
+    ):
+        """A purged item's monthly loan counts outlive it by id, so a reissued
+        id would hand ten years of figures to a different item."""
+        from models import CirculationMonth
+
+        kept = make_book(admin["headers"], title="Kept")
+        purged = kept["id"] + 1
+        db.add(CirculationMonth(book_id=purged, year=2020, month=1, issued=1, renewed=0, returned_late=0))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        _forget_the_book_id_counter(db)
+        backup.restore(db, data, _RESTORER)
+        created = Book(title="After the restore", added_by_user_id=admin["user"]["id"])
+        db.add(created)
+        db.commit()
+
+        assert created.id > purged
+        db.expire_all()
+        assert {row.book_id for row in db.query(CirculationMonth)} == {purged}
+
+
+class TestARestoreOntoAFreshDatabaseIssuesFreshIds:
+    """An archive brings every row with its id and no table's id counter, so on
+    a fresh Postgres database every sequence still stands below the restored
+    rows. SQLite issues above the highest row by itself."""
+
+    def test_a_tag_created_after_the_restore_takes_a_fresh_id(self, client, admin, library, db):
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        _forget_every_id_counter(db)
+        backup.restore(db, data, _RESTORER)
+        highest = max(row.id for row in db.query(Tag))
+        created = Tag(name="Added after the restore", category=TagCategory.CUSTOM)
+        db.add(created)
+        db.commit()
+
+        assert created.id > highest
+
+    def test_a_book_created_after_the_restore_never_mints_a_code_a_merge_carried(
+        self, client, admin, db, make_book
+    ):
+        """A merge moves a deleted copy's code onto its keeper, so the archive
+        holds a code minted from an id above every restored Book. A new Book
+        given that id would mint it again, and its bulk assign would fail the
+        unique index."""
+        keeper = db.get(Book, make_book(admin["headers"], title="Keeper")["id"])
+        carried_from = keeper.id + 3
+        keeper.accession = accession.mint(carried_from)
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        _forget_the_book_id_counter(db)
+        backup.restore(db, data, _RESTORER)
+        # Through the session: a restore ends every session issued before it.
+        created = Book(title="After the restore", added_by_user_id=admin["user"]["id"])
+        db.add(created)
+        db.commit()
+
+        assert created.id > carried_from
+
+    def test_a_book_created_after_the_restore_never_mints_a_code_a_merge_kept_as_an_existing_number(
+        self, client, admin, db, make_book
+    ):
+        """A merge may keep a dropped copy's label as the survivor's existing number instead."""
+        keeper = db.get(Book, make_book(admin["headers"], title="Keeper")["id"])
+        carried_from = keeper.id + 3
+        keeper.existing_number = accession.mint(carried_from)
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        _forget_the_book_id_counter(db)
+        backup.restore(db, data, _RESTORER)
+        created = Book(title="After the restore", added_by_user_id=admin["user"]["id"])
+        db.add(created)
+        db.commit()
+
+        assert created.id > carried_from
+
+    def test_a_copys_existing_number_survives_the_round_trip(self, client, admin, db, make_book):
+        book_id = make_book(admin["headers"], title="Stamped")["id"]
+        db.get(Book, book_id).existing_number = "K-12"
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.get(Book, book_id).existing_number = None
+        db.commit()
+        backup.restore(db, data, _RESTORER)
+        db.expire_all()
+
+        assert db.get(Book, book_id).existing_number == "K-12"
+
+    @pytest.mark.parametrize("another_copy_stays", [True, False], ids=["weeded", "the last copy"])
+    def test_a_book_created_after_the_restore_never_mints_a_purged_copys_code(
+        self, client, admin, db, make_book, another_copy_stays
+    ):
+        """A purged copy leaves no row and no code in the archive, so only the
+        counter's mark it carries keeps that id from being issued again. With
+        no Book left, SQLite has no counter row for the restore to raise."""
+        if another_copy_stays:
+            make_book(admin["headers"], title="Keeper")
+        purged_id = make_book(admin["headers"], title="Weeded")["id"]
+        db.get(Book, purged_id).accession = accession.mint(purged_id)
+        db.commit()
+        client.delete(f"/api/books/{purged_id}", headers=admin["headers"])
+        assert client.delete(f"/api/books/{purged_id}/permanent", headers=admin["headers"]).status_code == 204
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        _forget_the_book_id_counter(db)
+        backup.restore(db, data, _RESTORER)
+        created = Book(title="After the restore", added_by_user_id=admin["user"]["id"])
+        db.add(created)
+        db.commit()
+
+        assert created.id > purged_id
+
+    def test_an_archive_without_the_mark_still_restores(self, client, admin, db, make_book):
+        """An archive taken before the mark existed restores, its counter
+        raised past its highest row as before."""
+        book_id = make_book(admin["headers"], title="Kept")["id"]
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = backup.read_manifest(data)
+        del manifest["highest_issued"]
+        _forget_the_book_id_counter(db)
+        backup.restore(db, _with_entry(data, backup.MANIFEST_NAME, json.dumps(manifest).encode()), _RESTORER)
+        created = Book(title="After the restore", added_by_user_id=admin["user"]["id"])
+        db.add(created)
+        db.commit()
+
+        assert created.id > book_id
+
+    @pytest.mark.parametrize(
+        "mark", [{"books": -1}, {"books": "12"}, {"books": True}, {"books": 2**31}, [["books", 3]]]
+    )
+    def test_a_malformed_mark_is_refused_before_anything_is_deleted(self, client, admin, db, make_book, mark):
+        make_book(admin["headers"], title="Kept")
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = backup.read_manifest(data)
+        manifest["highest_issued"] = mark
+        forged = _with_entry(data, backup.MANIFEST_NAME, json.dumps(manifest).encode())
+
+        with pytest.raises(backup.RestoreError):
+            backup.restore(db, forged, _RESTORER)
+        assert db.query(Book).count() == 1
+
+
+class TestARestoreNeverLowersACounter:
+    """The common restore is onto the same database: back up, label and purge a
+    copy, restore. The archive's mark then stands below the live counter, and a
+    counter lowered to it issues the purged copy's id, and its code, again."""
+
+    def test_a_book_created_after_the_restore_never_takes_an_id_purged_after_the_backup(
+        self, client, admin, db, make_book
+    ):
+        make_book(admin["headers"], title="Kept")
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        purged_id = make_book(admin["headers"], title="Weeded after the backup")["id"]
+        db.get(Book, purged_id).accession = accession.mint(purged_id)
+        db.commit()
+        client.delete(f"/api/books/{purged_id}", headers=admin["headers"])
+        assert client.delete(f"/api/books/{purged_id}/permanent", headers=admin["headers"]).status_code == 204
+        # Without this the test proves only "raised": the mark must stand below the live counter.
+        assert backup.read_manifest(data)["highest_issued"]["books"] < purged_id
+        backup.restore(db, data, _RESTORER)
+        created = Book(title="After the restore", added_by_user_id=admin["user"]["id"])
+        db.add(created)
+        db.commit()
+
+        assert created.id > purged_id
+
+
+class TestTheMarkBoundsEveryRowTheArchiveRead:
+    """The rows are read one table after another, and a copy can be created and
+    purged in between. A mark read before them stands below that copy's id, and
+    a restore onto a fresh database issues the id, and its code, again."""
+
+    def test_a_copy_created_and_purged_while_the_tables_are_read_is_under_the_mark(
+        self, db, admin, monkeypatch
+    ):
+        read_a_table = backup._stored_values
+        purged: list[int] = []
+
+        def read_after_a_purge(session, table):
+            if not purged:
+                book = Book(title="Weeded mid backup", added_by_user_id=admin["user"]["id"])
+                session.add(book)
+                session.commit()
+                purged.append(book.id)
+                session.delete(book)
+                session.commit()
+            return read_a_table(session, table)
+
+        monkeypatch.setattr(backup, "_stored_values", read_after_a_purge)
+        data = backup.build_archive(db)
+
+        assert backup.read_manifest(data)["highest_issued"].get("books", 0) >= purged[0]
+
+
+def _forget_every_id_counter(db) -> None:
+    """Every counter as a fresh installation has it."""
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("DELETE FROM sqlite_sequence"))
+    else:
+        for table in Base.metadata.sorted_tables:
+            if table.autoincrement_column is not None:
+                db.execute(
+                    text("SELECT setval(pg_get_serial_sequence(:table, :column), 1, false)"),
+                    {"table": table.name, "column": table.autoincrement_column.name},
+                )
+    db.commit()
+
+
+def _forget_the_book_id_counter(db) -> None:
+    """The counter as a fresh installation has it, which a restore never carries."""
+    if db.get_bind().dialect.name == "sqlite":
+        db.execute(text("DELETE FROM sqlite_sequence WHERE name = 'books'"))
+    else:
+        db.execute(text("SELECT setval(pg_get_serial_sequence('books', 'id'), 1, false)"))
+    db.commit()
+
+
+def _with_entry(data: bytes, name: str, body: bytes) -> bytes:
+    """The archive with entry `name` holding `body`, every other entry kept."""
+    source = zipfile.ZipFile(BytesIO(data))
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for entry in source.namelist():
+            archive.writestr(entry, body if entry == name else source.read(entry))
+    return buffer.getvalue()
+
+
+def _every_row(db) -> dict[str, list[Any]]:
+    """Every row of every table a restore deletes, by table and in key order."""
+    tables = [table for _name, _model, table in backup._TABLES] + [book_tags]
+    return {
+        table.name: [tuple(row) for row in db.execute(select(table).order_by(*table.primary_key.columns))]
+        for table in tables
+    }
+
+
+def _restore(client, admin, data: bytes):
+    return client.post(
+        "/api/backup/restore",
+        params={"confirm": True},
+        files={"file": ("backup.zip", data, "application/zip")},
+        headers=admin["headers"],
+    )
+
+
+LABELS_ENTRY = backup._LINES["vocabulary_labels"]
+
+
+@pytest.fixture
+def vocabulary(db):
+    """A loaded copy of three labels, the table `_LINES` exists for."""
+    db.add(VocabularyCopy(scheme="gnd", generation=1, entries=2, fetched_at=datetime(2026, 11, 20)))
+    db.add_all(
+        VocabularyLabel(scheme="gnd", generation=1, identifier=identifier, label=label, preferred=preferred)
+        for identifier, label, preferred in (
+            ("(DE-588)1", "Abfall", True),
+            ("(DE-588)1", "Müll", False),
+            ("(DE-588)2", "Bank <Möbel>", True),
+        )
+    )
+    db.commit()
+
+
+def _labels(db) -> list[tuple[str, str]]:
+    db.expire_all()
+    return sorted((row.identifier, row.label) for row in db.execute(select(VocabularyLabel)).scalars())
+
+
+class TestATableTooLargeToHoldWholeRidesAsLines:
+    """`vocabulary_labels` is an entry of JSON Lines that the manifest names,
+    so neither the backup nor the restore holds a million rows at once."""
+
+    def test_a_vocabulary_copy_comes_back_from_its_own_entry(self, client, admin, library, vocabulary, db):
+        before = _labels(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(VocabularyLabel).delete()
+        db.commit()
+
+        assert read_manifest(data)["tables"]["vocabulary_labels"] == {"lines": LABELS_ENTRY}
+        assert _restore(client, admin, data).status_code == 200
+        assert _labels(db) == before
+
+    def test_a_manifest_naming_another_entry_is_refused_before_anything_is_deleted(
+        self, client, admin, library, vocabulary, db
+    ):
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        manifest["tables"]["vocabulary_labels"] = {"lines": backup.MANIFEST_NAME}
+        before = _labels(db)
+
+        assert _restore(client, admin, rewrite(data, manifest)).status_code == 400
+        assert _labels(db) == before
+
+    def test_a_manifest_naming_an_entry_the_archive_lacks_is_refused_before_anything_is_deleted(
+        self, client, admin, library, vocabulary, db
+    ):
+        """The other arm, which checks the entry is there before the deletes."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        source = zipfile.ZipFile(BytesIO(data))
+        buffer = BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for entry in source.namelist():
+                if entry != LABELS_ENTRY:
+                    archive.writestr(entry, source.read(entry))
+        before = _labels(db)
+
+        assert _restore(client, admin, buffer.getvalue()).status_code == 400
+        assert _labels(db) == before
+
+    @pytest.mark.parametrize(
+        "body", [b"[1]\n", b"{not json\n", b"\n"], ids=["not a row", "not json", "blank"]
+    )
+    def test_a_line_that_is_not_a_row_refuses_the_whole_restore(
+        self, client, admin, library, vocabulary, db, body
+    ):
+        """Refused part way through the inserts, so what stands is what was there."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        good = zipfile.ZipFile(BytesIO(data)).read(LABELS_ENTRY)
+        before = _labels(db)
+
+        assert _restore(client, admin, _with_entry(data, LABELS_ENTRY, good + body)).status_code == 400
+        assert _labels(db) == before
+
+    def test_a_line_past_the_longest_is_refused_rather_than_buffered(
+        self, client, admin, library, vocabulary, db, monkeypatch
+    ):
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        monkeypatch.setattr(backup, "_LINE_MAX", 40)
+
+        assert _restore(client, admin, data).status_code == 400
+
+
+class TestARestoreWaitsForNoVocabularyDownload:
+    def test_a_restore_while_a_download_runs_is_a_409_and_changes_nothing(
+        self, client, admin, library, vocabulary, db, tmp_path, monkeypatch
+    ):
+        """The restore empties the table the load is writing, and the load's
+        swap would then make current a generation the restore had cut."""
+        monkeypatch.setattr(vocabulary_copy, "_PROGRESS", {})
+        monkeypatch.setattr(vocabulary_copy, "_THREADS", {})
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        begun, held = threading.Event(), threading.Event()
+
+        def answer(_request: httpx.Request) -> httpx.Response:
+            begun.set()
+            held.wait(30)
+            return httpx.Response(503)
+
+        with respx.mock:
+            respx.get(vocabulary_copy.scheme("gnd").origin or "").mock(side_effect=answer)
+            load = vocabulary_copy.start("gnd", tmp_path)
+            try:
+                assert begun.wait(30)
+                res = _restore(client, admin, data)
+            finally:
+                held.set()
+                load.join(timeout=30)
+
+        assert res.status_code == 409
+        assert _restore(client, admin, data).status_code == 200
+
+    def test_a_restore_while_another_runs_is_a_409_naming_the_restore(self, client, admin, library):
+        """The second restore is refused by the same lock a download takes, and
+        must not be told that a download is running."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        with vocabulary_copy.no_load():
+            res = _restore(client, admin, data)
+
+        assert res.status_code == 409
+        assert res.json()["detail"] == "Not now: another restore is under way. Restore once it ends."
+
+
+class TestARestoreLeavesTheEventLoopFree:
+    def test_the_restore_runs_where_no_event_loop_is_running(self, client, admin, library, monkeypatch):
+        """With both vocabularies loaded a restore takes minutes at the pod's
+        CPU limit, and run on the loop it starves the liveness probe."""
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        where: list[str] = []
+        restore = backup.restore
+
+        def watched(db, archive, actor):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                where.append("off the loop")
+            else:
+                where.append("on the loop")
+            return restore(db, archive, actor)
+
+        monkeypatch.setattr(backup, "restore", watched)
+
+        assert _restore(client, admin, data).status_code == 200
+        assert where == ["off the loop"]
+
+
+class TestAHarvestRunComesBack:
+    """`harvests` goes back through a Core insert, so its `DegradingEnum`
+    column is bound from the archive's string, and an archive written before
+    a run kept where it stopped has rows without those keys."""
+
+    @staticmethod
+    def _runs(db) -> list[tuple]:
+        db.expire_all()
+        return [
+            (run.id, run.metadata_format, run.resume_token, run.resume_skip, run.continues_harvest_id)
+            for run in db.scalars(select(Harvest).order_by(Harvest.id))
+        ]
+
+    def test_a_truncated_run_and_the_run_carrying_it_on_come_back(self, client, admin, library, db):
+        cut = Harvest(
+            base_url="http://10.0.9.9:8080/oai",
+            metadata_prefix="marcxml",
+            metadata_format=HarvestFormat.MARCXML,
+            resume_token="t1",
+            resume_skip=3,
+        )
+        db.add(cut)
+        db.flush()
+        db.add(
+            Harvest(
+                base_url=cut.base_url,
+                metadata_prefix="oai_dc",
+                metadata_format=HarvestFormat.DUBLIN_CORE,
+                resume_token="t2",
+                resume_skip=0,
+                continues_harvest_id=cut.id,
+            )
+        )
+        db.commit()
+        before = self._runs(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        backup.restore(db, data, _RESTORER)
+
+        assert self._runs(db) == before
+        assert [row[1] for row in before] == [HarvestFormat.MARCXML, HarvestFormat.DUBLIN_CORE]
+
+    def test_an_archive_from_before_a_run_kept_where_it_stopped_still_restores(
+        self, client, admin, library, db
+    ):
+        db.add(Harvest(base_url="http://10.0.9.9:8080/oai", metadata_prefix="marcxml"))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        new = {"metadata_format", "resume_token", "resume_skip", "continues_harvest_id"}
+        rows = manifest["tables"]["harvests"]
+        manifest["tables"]["harvests"] = [{k: v for k, v in row.items() if k not in new} for row in rows]
+
+        backup.restore(db, rewrite(data, manifest), _RESTORER)
+
+        assert [row[1:] for row in self._runs(db)] == [(None, None, None, None)]
+
+
+class TestAPatronAccountRidesTheArchive:
+    def test_an_account_and_a_waiting_code_come_back_from_a_restore(self, client, admin, library, db):
+        import patron_access
+        from accounts import now as utc_now
+        from enums import CodeDelivery, PatronCodePurpose
+        from models import Patron, PatronAccount, PatronCode, User
+
+        patron = Patron(card_number="C1", surname="Anna Kern")
+        db.add(patron)
+        db.commit()
+        desk = db.get(User, admin["user"]["id"])
+        assert desk is not None
+        _row, code = patron_access.issue_code(
+            db, patron, PatronCodePurpose.INVITE, CodeDelivery.SLIP, desk, utc_now()
+        )
+        db.commit()
+        patron_access.redeem(db, code, "anna", "lantern-oak-river", utc_now())
+        patron_access.issue_code(db, patron, PatronCodePurpose.RESET, CodeDelivery.SLIP, desk, utc_now())
+        db.commit()
+        before = _every_row(db)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+
+        assert _restore(client, admin, data).status_code == 200
+
+        db.expire_all()
+        after = _every_row(db)
+        assert after["patron_accounts"] == before["patron_accounts"] != []
+        assert after["patron_codes"] == before["patron_codes"] != []
+        assert db.scalars(select(PatronAccount)).one().username == "anna"
+        assert len(db.scalars(select(PatronCode)).all()) == 2
+
+
+class TestAPatronsNamesComeBackFolded:
+    """`_fold_patron_names`: an older archive's one name split, and the folds derived rather than trusted."""
+
+    @staticmethod
+    def _archive_with(client, admin, db, **row: Any) -> bytes:
+        from models import Patron
+
+        db.add(Patron(card_number="C1", surname="Müller", given_names="Anna"))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        [patron] = manifest["tables"]["patrons"]
+        for key in ("surname", "given_names", "surname_folded", "given_names_folded"):
+            patron.pop(key)
+        patron.update(row)
+        return rewrite(data, manifest)
+
+    def _restored(self, client, admin, db, **row: Any) -> tuple[str, str | None, str, str | None]:
+        from models import Patron
+
+        res = _restore(client, admin, self._archive_with(client, admin, db, **row))
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        patron = db.scalars(select(Patron)).one()
+        return patron.surname, patron.given_names, patron.surname_folded, patron.given_names_folded
+
+    def test_an_archive_from_before_the_split_restores_split_and_folded(self, client, admin, library, db):
+        assert self._restored(client, admin, db, name="Anna Müller") == ("Müller", "Anna", "muller", "anna")
+
+    def test_a_fold_the_archive_carries_is_recomputed(self, client, admin, library, db):
+        restored = self._restored(
+            client, admin, db, surname="Müller", given_names=None, surname_folded="nobody"
+        )
+
+        assert restored == ("Müller", None, "muller", None)
+
+    def test_a_surname_that_is_not_text_is_refused(self, client, admin, library, db):
+        res = _restore(client, admin, self._archive_with(client, admin, db, surname=1))
+
+        assert res.status_code == 400, res.text
+
+
+class TestHoldsSurvive:
+    """A patron's place in a title's queue is circulation the library promised
+    (ticket 843): a restore that dropped it would put them back at the end."""
+
+    def test_a_round_trip_returns_every_state_of_hold_and_the_pickup_a_filled_one_names(
+        self, client, admin, library, make_book, db
+    ):
+        """Design, section 9: a waiting, a suspended, a filled and an expired
+        hold, the filled one's pickup restored before it with the admin who
+        put it aside past the limit."""
+        from enums import HoldState, PickupSource
+        from models import Book, Hold, Patron, Pickup
+
+        book = db.get(Book, make_book(admin["headers"], title="Waited for")["id"])
+        patrons = [Patron(card_number=f"C{index}", surname="Lee") for index in range(4)]
+        db.add_all(patrons)
+        db.commit()
+        placed, closed = datetime(2026, 11, 2, 9, 0), datetime(2026, 11, 9, 9, 0)
+        pickup = Pickup(
+            book_id=book.id,
+            loaned_to_patron_id=patrons[2].id,
+            source=PickupSource.HOLD,
+            requested_at=closed,
+            over_limit_by_user_id=admin["user"]["id"],
+        )
+        db.add(pickup)
+        db.flush()
+        shapes: list[dict[str, Any]] = [
+            {"not_wanted_after": date(2027, 1, 8)},
+            {"suspended_until": date(2026, 12, 24)},
+            {"state": HoldState.FILLED, "closed_at": closed, "pickup_id": pickup.id},
+            {"state": HoldState.EXPIRED, "closed_at": closed, "not_wanted_after": date(2026, 11, 8)},
+        ]
+        for patron, shape in zip(patrons, shapes, strict=True):
+            db.add(
+                Hold(
+                    instance_id=book.instance_id,
+                    patron_id=patron.id,
+                    source="desk",
+                    placed_at=placed,
+                    **shape,
+                )
+            )
+        db.commit()
+
+        def stored() -> list[tuple]:
+            holds = [
+                (
+                    row.patron_id,
+                    row.state,
+                    row.not_wanted_after,
+                    row.suspended_until,
+                    row.closed_at,
+                    row.pickup_id,
+                )
+                for row in db.query(Hold).order_by(Hold.id)
+            ]
+            pickups = [(row.id, row.over_limit_by_user_id) for row in db.query(Pickup)]
+            return holds + pickups
+
+        before = stored()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(Hold).delete()
+        db.query(Pickup).delete()
+        db.commit()
+
+        res = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        assert stored() == before
+        assert before[-1] == (pickup.id, admin["user"]["id"])
+
+
+class TestPickupsSurvive:
+    """A copy put aside for a borrower is circulation the library promised, so
+    a restore that dropped it would offer the copy to the next reader."""
+
+    def test_a_round_trip_returns_a_pickup_with_its_state_borrower_and_date(
+        self, client, admin, library, make_book, db
+    ):
+        from enums import PickupState
+        from models import Pickup
+        from tests.helpers import a_pickup
+
+        held = make_book(admin["headers"], title="Held")["id"]
+        until = datetime(2027, 1, 8, 17, 0)
+        a_pickup(db, held, PickupState.READY, expires_at=until, user_id=admin["user"]["id"])
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(Pickup).delete()
+        db.commit()
+
+        res = client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        rows = [(row.book_id, row.state, row.loaned_to_user_id, row.expires_at) for row in db.query(Pickup)]
+        assert rows == [(held, PickupState.READY, admin["user"]["id"], until)]
+
+
+class TestTheTalliesRestore:
+    """Analytics A2: the tally rows travel, and counting resumes with an epoch."""
+
+    def test_a_tally_row_survives_a_round_trip(self, client, admin, library, db):
+        import tallies
+        from models import TallyDay
+
+        tallies.count(db, tallies.Measure.ISSUED, datetime(2026, 11, 30, 14, 30))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        backup.restore(db, data, _RESTORER)
+
+        # The library fixture counts its own copies and loan today; the row this test wrote is its day.
+        day = db.query(TallyDay).filter(TallyDay.day == date(2026, 11, 30))
+        assert [(row.measure, row.restricted, row.value) for row in day] == [("issued", False, 1)]
+
+    def test_an_archive_with_no_epoch_restores_with_the_restore_instant(self, client, admin, library, db):
+        import tallies
+
+        manifest = read_manifest(client.get("/api/backup", headers=admin["headers"]).content)
+        manifest["tables"]["settings"] = [
+            row for row in manifest["tables"]["settings"] if row["key"] != SettingKey.STATISTICS_EPOCH.value
+        ]
+        data = rewrite(client.get("/api/backup", headers=admin["headers"]).content, manifest)
+        before = datetime.now(UTC).replace(tzinfo=None)
+        backup.restore(db, data, _RESTORER)
+
+        db.expire_all()
+        assert (tallies.epoch(db) or datetime.min) >= before
+
+    def test_an_archive_carrying_an_epoch_keeps_it(self, client, admin, library, db):
+        import tallies
+
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, "2026-01-02T03:04:05")
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        settings_store.set_value(db, SettingKey.STATISTICS_EPOCH, "2026-06-01T00:00:00")
+        backup.restore(db, data, _RESTORER)
+
+        db.expire_all()
+        assert tallies.epoch(db) == datetime(2026, 1, 2, 3, 4, 5)

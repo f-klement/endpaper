@@ -83,6 +83,7 @@ const DRAFT: { [K in keyof BookDraft]-?: BookDraft[K] } = {
   cover_url: "https://covers.openlibrary.org/b/isbn/9780441013593-L.jpg",
   record_origin: "dnb",
   record_modified_here: false,
+  record_typed_catalogue: null,
   language: "en",
   page_count: 412,
   series_name: "Dune",
@@ -341,9 +342,11 @@ function sentNames(): string[] {
  * the other does not know about.
  */
 const NOT_SENT_BY_THE_SCAN_FLOW: Record<string, string> = {
-  // Empty, and kept: the arms below read it, and a field the endpoint gains
-  // that the scan flow should not send is a row here with its reason.
-  // `collection_id` and `ownership` were rows until the form carried them.
+  // A field the endpoint gains that the scan flow should not send is a row
+  // here with its reason.
+  acquisition:
+    "how a copy came is chosen on the book page's copy panel; a copy added " +
+    "here counts its addition under its record's origin.",
 };
 
 /**
@@ -483,6 +486,9 @@ describe("the copy request agrees with the API", () => {
       "no price on the scan screen: a price is per book, not carried along a " +
       "shelf, and is set on the book page with its currency.",
     purchase_currency: "set with the price, on the book page.",
+    acquisition:
+      "how a copy came is chosen on the book page's copy panel; a copy added " +
+      "here counts its addition under its record's origin.",
     lending:
       "willingness to lend is a property of the copy and is set on the book " +
       "page afterwards, where the rest of the lending fields live.",

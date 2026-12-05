@@ -18,22 +18,15 @@ import keyring
 import keyring.backend
 import keyring.errors
 import pytest
-from sqlalchemy.exc import OperationalError
 
 import config
 import credentials
 import targets
 from database import Base
-from enums import CatalogueSource, CredentialProvenance, SettingKey
+from enums import CatalogueSource, CredentialKind, CredentialProvenance, SettingKey
 from models import CatalogueCredential
 from tests.conftest import forget_any_encryption_key
-from tests.corpus import application_modules
 from tests.helpers import sealed_before_the_origin_was_bound, store_plaintext
-from tests.test_house_rules import _docstring_nodes
-
-TREE_GUARDS = {
-    "TestTheSupersededSchemeIsSafeOnlyWhileARosterAddressIsCode": ("application_modules",),
-}
 
 #: The address the roster holds for the source these tests use.
 #:
@@ -663,58 +656,63 @@ class TestAnEnvelopeIsBoundToTheAddressItIsFor:
         assert len({credentials._purpose(*pair) for pair in pairs}) == len(pairs)
 
 
-class TestAnEnvelopeSealedBeforeTheBindingIsOpenedAndCarriedForward:
-    """The upgrade path, and it is a product decision rather than a detail.
+class TestAnEnvelopeSealedBeforeTheBindingIsRefusedAndTypedAgain:
+    """Owner's decision, 2026-11-25: a `v1` login is typed again.
 
-    **Owner's decision, 2026-09-07: a household upgrading may not lose its
-    stored logins.** An earlier version of this work deleted every envelope
-    written before the origin binding, which is what these tests used to pin.
-
-    What makes carrying them forward safe is a split the deletion took the wrong
-    half of. A `v1` envelope is bound to its source and not to its address, so
-    being opened beside an address somebody else wrote needs somebody able to
-    write one. For a roster catalogue nobody is: the address is
-    `targets.SEEDED[...].base_url`, a module constant. For a household OPDS
-    server somebody is, which is why the binding was made, and none of those has
-    ever been released.
+    A `v1` envelope is bound to its source and not to its address. Opening one
+    was safe only while every roster address was code, and a catalogue row an
+    admin can fork or add ends that, so the scheme is recognised and refused.
     """
 
-    def test_it_opens_at_its_own_version(self, key: bytes):
+    def test_it_is_refused_at_its_own_source_and_address(self, key: bytes):
         envelope = sealed_before_the_origin_was_bound(key, "bne", "alice:hunter2")
-        assert credentials.unseal(key, "bne", BNE_URL, envelope) == "alice:hunter2"
+        with pytest.raises(credentials.UnboundCredential, match="Enter it again"):
+            credentials.unseal(key, "bne", BNE_URL, envelope)
 
-    def test_and_still_refuses_the_wrong_key(self, key: bytes):
+    def test_and_at_every_address_the_roster_publishes(self, key: bytes):
+        """Recomputed from the roster, so a source added later is covered."""
+        for source, target in targets.SEEDED.items():
+            envelope = sealed_before_the_origin_was_bound(key, source.value, "a:b")
+            with pytest.raises(credentials.UnboundCredential):
+                credentials.unseal(key, source.value, target.base_url, envelope)
+
+    def test_and_for_a_household_server(self, key: bytes):
+        source = "opds-9685983b245e650e"
+        envelope = sealed_before_the_origin_was_bound(key, source, "house:pw")
+        with pytest.raises(credentials.UnboundCredential):
+            credentials.unseal(key, source, "https://calibre.lan:8080/opds", envelope)
+
+    def test_the_refusal_names_the_retired_scheme_whatever_the_key(self, key: bytes):
+        """Checked before the generation tag, so a wrong key does not send
+        somebody looking for a recovery phrase that would not open it either."""
         envelope = sealed_before_the_origin_was_bound(key, "bne", "alice:hunter2")
         other = credentials.phrase_to_key(credentials.generate_phrase())
-        with pytest.raises(credentials.WrongKeyGeneration):
+        with pytest.raises(credentials.UnboundCredential):
             credentials.unseal(other, "bne", BNE_URL, envelope)
 
-    def test_and_still_refuses_a_damaged_row(self, key: bytes):
-        envelope = sealed_before_the_origin_was_bound(key, "bne", "alice:hunter2")
-        version, generation, nonce, sealed = envelope.split(".")
-        damaged = ".".join([version, generation, nonce, sealed[:-4] + "AAAA"])
-        with pytest.raises(credentials.UnreadableCredential):
-            credentials.unseal(key, "bne", BNE_URL, damaged)
+    def test_a_version_nobody_recognises_is_unreadable_rather_than_retired(self, key: bytes):
+        _, generation, nonce, sealed = credentials.seal(key, "bne", BNE_URL, "a:b").split(".")
+        with pytest.raises(credentials.UnreadableCredential) as refusal:
+            credentials.unseal(key, "bne", BNE_URL, ".".join(("v9", generation, nonce, sealed)))
+        assert not isinstance(refusal.value, credentials.UnboundCredential)
 
     def test_it_is_still_recognised_as_an_envelope(self, key: bytes):
-        """Or `backup._parse_row` refuses an archive taken before the upgrade.
-
-        The whole restore would fail over logins that now open perfectly well,
-        which is the failure the missing foreign key exists to avoid.
-        """
+        """Or `backup._parse_row` refuses a whole archive taken before the
+        binding over one login, which is the failure the missing foreign key
+        exists to avoid."""
         envelope = sealed_before_the_origin_was_bound(key, "bne", "alice:hunter2")
         assert credentials.generation_of(envelope) == credentials.generation_of_key(key)
 
-    def test_the_key_section_does_not_list_it_as_unreadable(self, db, key: bytes):
-        """It used to, and that was right while no key opened it."""
+    def test_the_key_section_lists_it_as_unreadable(self, db, key: bytes):
         credentials.store_key(credentials.key_to_phrase(key))
         db.add(
             CatalogueCredential(source="bne", envelope=sealed_before_the_origin_was_bound(key, "bne", "a:b"))
         )
         db.commit()
-        assert credentials.unreadable_sources(db) == []
+        assert credentials.unreadable_sources(db) == ["bne"]
 
-    def test_and_the_row_reports_itself_held_and_readable(self, db, key: bytes):
+    def test_and_the_row_reports_itself_held_and_unreadable(self, db, key: bytes):
+        """Held, so the screen keeps its Remove control and asks for the login."""
         credentials.store_key(credentials.key_to_phrase(key))
         db.add(
             CatalogueCredential(source="bne", envelope=sealed_before_the_origin_was_bound(key, "bne", "a:b"))
@@ -724,182 +722,43 @@ class TestAnEnvelopeSealedBeforeTheBindingIsOpenedAndCarriedForward:
         assert (seen.provenance, seen.has_credential, seen.unreadable) == (
             CredentialProvenance.STORED,
             True,
-            False,
+            True,
         )
 
-    def test_and_an_outbound_request_carries_it(self, db, key: bytes):
+    def test_and_no_outbound_request_carries_it(self, db, key: bytes):
         credentials.store_key(credentials.key_to_phrase(key))
         db.add(
             CatalogueCredential(source="bne", envelope=sealed_before_the_origin_was_bound(key, "bne", "a:b"))
         )
         db.commit()
-        assert credentials.for_request(db, "bne", BNE_URL) is not None
+        assert credentials.for_request(db, "bne", BNE_URL) is None
 
-    def test_reading_it_carries_it_forward_to_the_current_scheme(self, db, key: bytes):
-        """The old scheme empties itself, which is why no migration deletes.
-
-        The key is proven by the open that just succeeded, and the address is
-        the one the caller is about to use, so the re-seal binds it to that
-        rather than to anything a lookup might have disagreed about.
-        """
-        credentials.store_key(credentials.key_to_phrase(key))
-        db.add(
-            CatalogueCredential(source="bne", envelope=sealed_before_the_origin_was_bound(key, "bne", "a:b"))
-        )
-        db.commit()
-
-        assert credentials.stored(db, "bne", BNE_URL) == ("a", "b")
-        after = credentials.stored_envelope(db, "bne")
-        assert after.split(".")[0] == credentials.VERSION
-        assert credentials.stored(db, "bne", BNE_URL) == ("a", "b")
-
-    def test_a_re_seal_that_cannot_be_written_still_answers_the_read(self, db, key: bytes, monkeypatch):
-        """A failure to write is not a failure to read: the old envelope stays,
-        and the next read tries again."""
+    def test_reading_it_rewrites_nothing(self, db, key: bytes):
+        """No re-seal survives on the read path, so the row stays as the
+        archive or the old build left it until somebody types the login."""
         credentials.store_key(credentials.key_to_phrase(key))
         old = sealed_before_the_origin_was_bound(key, "bne", "a:b")
         db.add(CatalogueCredential(source="bne", envelope=old))
         db.commit()
-
-        def locked():
-            raise OperationalError("SAVEPOINT", {}, Exception("database is locked"))
-
-        monkeypatch.setattr(db, "begin_nested", locked)
-
-        assert credentials.stored(db, "bne", BNE_URL) == ("a", "b")
+        with pytest.raises(credentials.UnboundCredential):
+            credentials.stored(db, "bne", BNE_URL)
         assert credentials.stored_envelope(db, "bne") == old
 
-    def test_and_the_carried_forward_envelope_is_bound_to_the_address(self, db, key: bytes):
-        """Which is the whole point of carrying it forward rather than keeping it."""
+    def test_typing_it_again_replaces_it_with_the_current_scheme(self, db, key: bytes):
         credentials.store_key(credentials.key_to_phrase(key))
         db.add(
             CatalogueCredential(source="bne", envelope=sealed_before_the_origin_was_bound(key, "bne", "a:b"))
         )
         db.commit()
-        credentials.stored(db, "bne", BNE_URL)
-
-        after = credentials.stored_envelope(db, "bne")
-        with pytest.raises(credentials.UnreadableCredential):
-            credentials.unseal(key, "bne", "https://elsewhere.invalid", after)
-
-
-class TestTheSupersededSchemeIsRefusedWhereTheAddressIsARow:
-    """The half the acceptance was missing, found by the design seat.
-
-    **`unseal` accepted the older scheme for every source, including a household
-    OPDS server, whose address is `opds_servers.base_url` and is a row.** So the
-    acceptance was wider than the argument for it: measured, a `v1` envelope for
-    an `opds-` source opened at an address of the reader's choosing exactly as at
-    its own. That is the case the origin binding was made for.
-    """
-
-    def test_a_household_server_envelope_from_the_old_scheme_is_refused(self, key: bytes):
-        source = "opds-9685983b245e650e"
-        envelope = sealed_before_the_origin_was_bound(key, source, "house:pw")
-        with pytest.raises(credentials.UnboundCredential):
-            credentials.unseal(key, source, "https://calibre.lan:8080/opds", envelope)
-
-    def test_and_refused_at_an_address_somebody_else_chose(self, key: bytes):
-        """The arm that was open: it used to return the password here."""
-        source = "opds-9685983b245e650e"
-        envelope = sealed_before_the_origin_was_bound(key, source, "house:pw")
-        with pytest.raises(credentials.UnboundCredential):
-            credentials.unseal(key, source, "https://evil.invalid/opds", envelope)
-
-    def test_while_a_roster_envelope_from_the_old_scheme_still_opens(self, key: bytes):
-        """The control: the refusal is about the address being a row, not about
-        the version, or the upgrade path this was all built for would be gone."""
-        envelope = sealed_before_the_origin_was_bound(key, "bne", "alice:hunter2")
-        assert credentials.unseal(key, "bne", BNE_URL, envelope) == "alice:hunter2"
-
-
-class TestASupersededEnvelopeOpensAtOneAddressAndNoOther:
-    """The pair rule, over both axes at once.
-
-    **Two predicates preceded this and each covered one axis.** One asked only
-    whether the source was a household server, so a roster envelope opened at
-    any address at all; the other asked only whether the address was some roster
-    origin, so a household server's envelope opened as soon as an archive
-    pointed its row at one. The security seat measured five hostile cases
-    between them.
-    """
-
-    def _hostile(self):
-        dnb = targets.SEEDED[CatalogueSource.DNB].base_url
-        bne = targets.SEEDED[CatalogueSource.BNE].base_url
-        return [
-            ("a roster source at another roster's address", "dnb", bne),
-            ("a roster source at an address a row could supply", "dnb", "https://evil.invalid/sru"),
-            (
-                "a household server at its own address",
-                "opds-9685983b245e650e",
-                "https://calibre.lan:8080/opds",
-            ),
-            ("a household server pointed at a roster origin", "opds-9685983b245e650e", dnb),
-            ("an orphan source an archive restored", "notasource", dnb),
-        ]
-
-    def test_it_opens_at_the_address_this_build_published_for_its_source(self, key: bytes):
-        dnb = targets.SEEDED[CatalogueSource.DNB].base_url
-        envelope = sealed_before_the_origin_was_bound(key, "dnb", "alice:hunter2")
-        assert credentials.unseal(key, "dnb", dnb, envelope) == "alice:hunter2"
-
-    def test_and_nowhere_else(self, key: bytes):
-        for name, source, address in self._hostile():
-            envelope = sealed_before_the_origin_was_bound(key, source, "a:b")
-            with pytest.raises(credentials.UnboundCredential, match="cannot be opened"):
-                credentials.unseal(key, source, address, envelope)
-            # Named in the failure, because five cases in one loop otherwise
-            # report as one line that does not say which admitted the envelope.
-            assert not credentials._may_open_unbound(source, address), name
-
-    def test_and_every_roster_source_still_opens_at_its_own(self):
-        """The control. A rule that refused everything would pass the arm above
-        and lose the upgrade path this whole change exists for."""
-        opening = [
-            source.value
-            for source, target in targets.SEEDED.items()
-            if credentials._may_open_unbound(source.value, target.base_url)
-        ]
-        assert len(opening) == len(targets.SEEDED)
-
-    def test_the_address_free_question_is_the_rule_asked_at_its_own_address(self):
-        """The diagonal, recomputed from the roster rather than stated.
-
-        `_is_a_roster_source` is what `_openable_by` applies, having no address.
-        It has to be the rule and not a restatement of half of it: a restatement
-        agreed on every seeded row by accident of the data, and split the moment
-        one seeded address stopped parsing.
-        """
-        for source, target in targets.SEEDED.items():
-            assert credentials._is_a_roster_source(source.value) is (
-                credentials._may_open_unbound(source.value, target.base_url)
-            ), source.value
-        for absent in ("opds-9685983b245e650e", "notasource", ""):
-            assert credentials._is_a_roster_source(absent) is False, absent
-
-    def test_a_refused_source_is_still_reported_as_unreadable(self, db, key: bytes):
-        """Or the household gets a login that is dead and invisible at once.
-
-        `_openable_by` answers without an address, so it applies the half of the
-        rule that needs none. It briefly did not, and then `unreadable_sources`
-        listed nothing while `unseal` refused the row for every key and address.
-        """
-        credentials.store_key(credentials.key_to_phrase(key))
-        db.add(
-            CatalogueCredential(
-                source="opds-9685983b245e650e",
-                envelope=sealed_before_the_origin_was_bound(key, "opds-9685983b245e650e", "a:b"),
-            )
-        )
-        db.commit()
-        assert credentials.unreadable_sources(db) == ["opds-9685983b245e650e"]
+        credentials.put(db, "bne", BNE_URL, "alice", "hunter2")
+        assert credentials.stored(db, "bne", BNE_URL) == ("alice", "hunter2")
+        assert credentials.stored_envelope(db, "bne").split(".")[0] == credentials.VERSION
 
 
 class TestAVersionWithNoPurposeShapeIsRefusedRatherThanInvented:
     """`_purpose` was two arms over an open set with a silent default.
 
-    Anything that was not the superseded version got the current shape, so a
+    Anything that was not the version before the binding got the current shape, so a
     third version would have been sealed over a string carrying its own number
     and nothing would have failed.
     """
@@ -913,121 +772,28 @@ class TestAVersionWithNoPurposeShapeIsRefusedRatherThanInvented:
             credentials._purpose("bne", "https://h.invalid", "v3")
 
     def test_recognising_and_opening_are_asked_separately(self):
-        """They coincide today. The names exist for the day they do not, and
-        pointing `unseal` at the wrong one is the defect this pins."""
+        """The retired scheme is recognised and not opened, and pointing
+        `unseal` at the wrong set is the defect this pins."""
         assert set(credentials._OPENABLE_VERSIONS) <= set(credentials.KNOWN_VERSIONS)
+        assert credentials._UNBOUND_VERSION in credentials.KNOWN_VERSIONS
+        assert credentials._UNBOUND_VERSION not in credentials._OPENABLE_VERSIONS
 
 
-class TestTheSupersededSchemeIsSafeOnlyWhileARosterAddressIsCode:
-    """The condition under which a `v1` envelope may still be opened at all.
+class TestTheRosterIsCodeAndNotATable:
+    """`targets.SEEDED` is the measured default, and nothing writes it.
 
-    **A `v1` envelope is bound to its source and not to its address**, so opening
-    one beside an address somebody else chose needs somebody able to choose one.
-    For a roster catalogue nobody is: every address comes from `targets.SEEDED`,
-    which is a module constant. For a household OPDS server somebody is, which
-    is the case the binding was made for, and `routers/opds.py` is where that
-    lives.
-
-    **This is the guard that ends the acceptance, and it is tied to the work
-    that ends it rather than to a date.** Owner's decision, 2026-09-07. When the
-    ticket that makes a catalogue row editable lands, this fails, and the fix is
-    to stop opening `v1` rather than to adjust the test.
-
-    **It watches the table rather than the call sites, and the first version of
-    it watched the call sites and was worthless.** That one read a single file
-    and matched a single line, so it saw 1 of the 3 resolver calls that exist and
-    neither of the two written across lines; a real `#130` shaped change, taking
-    the address from `db.get(CatalogueTarget, ...)`, passed it. The signal is
-    upstream of every call site: a roster address stops being code the moment
-    anything reads that column back.
+    **`shipped` binds a shipped login to the address this mapping publishes for
+    its source**, so a write here moves the baseline and the login goes
+    wherever the write said. The seeder reconciles `catalogue_targets` from this
+    mapping and never the reverse; a fork or an added catalogue is a row read
+    beside it, never a write into it.
     """
-
-    #: Every module that may name the roster table in code.
-    #:
-    #: **This is an inclusion list and that is deliberate here**, which is the
-    #: opposite of what this repository usually wants. The set it describes is
-    #: closed by design: the model that defines the table, the seeder that
-    #: reconciles it against `targets.SEEDED` on each start, and the archive that
-    #: copies it. A fourth entry is the event being watched for, so the list
-    #: going stale **is** the signal rather than the failure.
-    #: None of the three hands a `base_url` off a row to anything.
-    #:
-    #: A fourth module using it is the roster becoming row decided, which is
-    #: `#130`. **`#131`, a typeable host, is the other trigger and these walks
-    #: cannot see it**: a typed address names no ORM class, rebinds nothing and
-    #: writes no table name. `targets.py` says either one is the day. What
-    #: covers that case is not here but in `unseal`, which refuses the
-    #: superseded scheme at any address other than the one this build published
-    #: for that very source. These three are belt to that brace, and they are
-    #: early warning rather than the guard: measured by the security seat, four
-    #: shapes `#130` could take survive all three, and the rule in `unseal` is
-    #: what refuses every one of them. Growing this list is not the fix; dropping
-    #: `_UNBOUND_VERSION` from `credentials._OPENABLE_VERSIONS` is.
-    #:
-    #: **The bound, measured rather than assumed**: this watches for the ORM
-    #: name. Attacked 2026-09-07 with four shapes, three caught, and the one that
-    #: survives is a raw `SELECT base_url FROM catalogue_targets`, which names no
-    #: identifier at all. That shape exists nowhere in this backend, whose only
-    #: raw statement is a liveness `SELECT 1`, so it is a gap and not a hole
-    #: today. Closing it means watching the table name in string literals too,
-    #: which is a second instrument rather than a further arm on this one.
-    MAY_USE_THE_ROSTER_TABLE = {"models.py", "main.py", "backup.py"}
-
-    def _modules_naming_it_in_code(self) -> set[str]:
-        """Which backend modules name `CatalogueTarget` as code, not as prose.
-
-        `ast` rather than a text search, because six modules mention it in a
-        docstring or a comment and none of those is a reader.
-        """
-        import ast
-
-        found = set()
-        read: set[str] = set()
-        for path in application_modules():
-            read.add(path.parent.name)
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                named = (
-                    (isinstance(node, ast.Name) and node.id == "CatalogueTarget")
-                    or (isinstance(node, ast.Attribute) and node.attr == "CatalogueTarget")
-                    # The definition, which `models.py` is and which is not a
-                    # `Name` node. Counted so the module holding the class is in
-                    # the set rather than exempt from it: a reader added there
-                    # would otherwise be the one place this cannot see.
-                    or (isinstance(node, ast.ClassDef) and node.name == "CatalogueTarget")
-                    or (isinstance(node, ast.alias) and node.name == "CatalogueTarget")
-                )
-                if named:
-                    found.add(path.name)
-        # **The packages it must cover, not a number.** This walk reads 81
-        # files, so a floor of `> 30` did not bind: a mutation marking `routers`
-        # and `schemas` vendored left this green, and `routers/` is the exact
-        # directory this walk's own comment records the first version missing.
-        assert {"routers", "schemas"} <= read, read
-        return found
-
-    def test_only_the_model_the_seeder_and_the_archive_use_the_roster_table(self):
-        using = self._modules_naming_it_in_code()
-        assert using == self.MAY_USE_THE_ROSTER_TABLE, (
-            f"{sorted(using - self.MAY_USE_THE_ROSTER_TABLE)} now uses the roster "
-            "table. If a catalogue address can be edited, an envelope bound to a "
-            "source alone can be opened at an address somebody chose, so "
-            "credentials.unseal must stop opening _UNBOUND_VERSION. Widening this "
-            "set is not the fix."
-        )
-
-    def test_the_walk_finds_something(self):
-        """A parse that matched nothing would make the test above pass forever."""
-        assert self._modules_naming_it_in_code(), "the ast walk found no user at all"
 
     #: What `targets.py` may not import, stated as the exclusion.
     #:
     #: **The rule underneath is that the roster cannot be built from the table**,
-    #: and this is the only arm that covers the shape the other three cannot
-    #: see: changing the initialiser inside `targets.py` itself. That is not a
-    #: rebinding, so `Final` permits it, and the rebind walk excludes that file
-    #: by name, so nothing else would look. A helper import puts the naming in an
-    #: allowlisted module and leaves all three walks green.
+    #: and the shape this covers is changing the initialiser inside `targets.py`
+    #: itself. That is not a rebinding, so `Final` permits it.
     #:
     #: Green today: `targets.py` imports `re`, `collections.abc`, `dataclasses`,
     #: `enum`, `types`, `typing`, `urllib.parse`, `z3950`, `decoders` and
@@ -1037,9 +803,8 @@ class TestTheSupersededSchemeIsSafeOnlyWhileARosterAddressIsCode:
     def test_the_roster_module_cannot_reach_the_table_it_is_seeded_into(self):
         """The arm that covers a roster built inside `targets.py`.
 
-        Found by the design seat, 2026-09-07, against a claim of mine that
-        `Final` and the rebind walk refuse serving the roster from the table.
-        Neither does, for the one shape that change would actually take.
+        Found by the design seat, 2026-09-07: `Final` does not refuse serving
+        the roster from the table, for the one shape that change would take.
         """
         import ast
 
@@ -1054,138 +819,17 @@ class TestTheSupersededSchemeIsSafeOnlyWhileARosterAddressIsCode:
         offenders = sorted(imported & set(self.CANNOT_REACH_THE_DATABASE))
         assert offenders == [], (
             f"targets.py imports {offenders}, so the roster can be built from the "
-            "table inside the module that declares it. `Final` permits that and the "
-            "rebind walk does not look here, so credentials._OPENABLE_VERSIONS must "
-            "drop _UNBOUND_VERSION."
+            "table inside the module that declares it, and a shipped login then goes "
+            "wherever a row says. Read a row beside the roster instead."
         )
-
-    def test_nothing_outside_targets_rebinds_the_roster(self):
-        """The second instrument, and it watches assignment rather than naming.
-
-        **Belt to a brace that is now self enforcing.** Both seats measured that
-        this misses the two shapes that can actually reach `main.py`, an item
-        assignment and an `update`, while the rebinding it does catch is already
-        a mypy error under `Final`. That is a guard whose own mutation test
-        picked the covered case. The roster being a `MappingProxyType` is what
-        closes it; this stays because a rebinding is still worth naming loudly.
-
-        **`main.py` is allowed to name the table, so the first arm cannot see
-        the seeder feeding rows back into `targets.SEEDED`.** Run in process,
-        2026-09-07: rebinding it from the rows the seeder had just reconciled
-        left that arm green, and "none of the three hands a `base_url` off a row
-        to anything" would have been false with nothing red.
-
-        A different question rather than a further arm on the same one, which is
-        why it is its own test.
-        """
-        import ast
-
-        offenders = []
-        read: set[str] = set()
-        for path in application_modules():
-            if path.name == "targets.py":
-                continue
-            read.add(path.parent.name)
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-                    continue
-                written = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for one in written:
-                    if isinstance(one, ast.Name) and one.id == "SEEDED":
-                        offenders.append(f"{path.name}: SEEDED")
-                    elif isinstance(one, ast.Attribute) and one.attr == "SEEDED":
-                        offenders.append(f"{path.name}: .SEEDED")
-        assert offenders == [], (
-            f"{offenders} rebinds the roster. A roster address is then whatever "
-            "was written there, so credentials._OPENABLE_VERSIONS must drop "
-            "_UNBOUND_VERSION."
-        )
-        # **The packages it must cover, not a number.** This walk reads 81
-        # files, so a floor of `> 30` did not bind: a mutation marking `routers`
-        # and `schemas` vendored left this green, and `routers/` is the exact
-        # directory this walk's own comment records the first version missing.
-        assert {"routers", "schemas"} <= read, read
-
-    def test_no_module_reaches_the_roster_table_by_name_in_sql(self):
-        """The third instrument, closing the one shape the first two miss.
-
-        A raw `SELECT base_url FROM catalogue_targets` names no identifier, so
-        the `ast` walk over `CatalogueTarget` cannot see it.
-
-        **The bound**: this recognises a statement by having whitespace in it,
-        so a query assembled from fragments across separate constants passes,
-        and so would a one word statement if SQL had one. Nothing here builds
-        SQL that way. A real docstring read back as SQL, `text(_q.__doc__)`,
-        passes as well, because docstrings are skipped; that takes writing it
-        on purpose. The failure direction is a loud false positive on prose
-        naming the table outside a docstring, of which there are none. Attacked in process,
-        2026-09-07: that shape survived both other arms.
-
-        This backend's only raw statement is a liveness `SELECT 1`, so the check
-        costs nothing today and the table name is what it watches.
-        """
-        import ast
-
-        offenders = []
-        read: set[str] = set()
-        # **Not exempting the three allowed modules, unlike the walk above.**
-        # They may name the ORM class, which is what they are allowed for;
-        # reaching the column by raw statement is a different act and none of
-        # them does it. Exempting them here was free scope given away for
-        # nothing.
-        for path in application_modules():
-            read.add(path.parent.name)
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            # Docstrings are `ast.Constant` too, and five modules discuss this
-            # table in prose. Prose is not a query, so they are collected by
-            # identity and skipped rather than matched around.
-            prose = _docstring_nodes(tree)
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    if node in prose:
-                        continue
-                    text = node.value
-                    if "catalogue_targets" not in text:
-                        continue
-                    # **A name is one token; a statement has whitespace in it.**
-                    # No module is exempt from this arm: exempting the three
-                    # that may name the ORM class was scope given away, since
-                    # none of them queries the column. But dropping the
-                    # exemption alone fires on the table's own definition, on
-                    # `__tablename__` and on four constraint names, none of
-                    # which reads anything.
-                    #
-                    # **Whitespace rather than a list of SQL verbs**, which is
-                    # what this first was. Measured 2026-09-07 over the whole
-                    # backend: the six non docstring constants naming this table
-                    # are all bare identifiers, and every statement shape tried
-                    # has a space, `REPLACE INTO` included, which the verb list
-                    # missed. So this enumerates nothing and covers more.
-                    if len(text.split()) > 1:
-                        offenders.append(f"{path.name}: {text[:60]}")
-        assert offenders == [], (
-            f"{offenders} names the roster table in SQL. See the assertion above "
-            "for what that means for _OPENABLE_VERSIONS."
-        )
-        # **The packages it must cover, not a number.** This walk reads 81
-        # files, so a floor of `> 30` did not bind: a mutation marking `routers`
-        # and `schemas` vendored left this green, and `routers/` is the exact
-        # directory this walk's own comment records the first version missing.
-        assert {"routers", "schemas"} <= read, read
 
     def test_the_roster_is_read_only_and_not_merely_a_constant_name(self):
-        """The premise `_may_open_unbound` rests on, made self enforcing.
+        """`Final` stops a rebinding and stops nothing else.
 
-        **It asserted `isinstance(dict)`, which is what the roster must not
-        behave like.** `Final` stops a rebinding and stops nothing else, and both
-        critic seats measured the same inversion independently: one subscript
-        write on the roster moves the published side of the comparison, so a
-        superseded envelope opens at whatever the write said, with the projection
-        moving along and nothing reporting anything.
-
-        A `MappingProxyType` refuses every in place write at runtime, and mypy
-        refuses the two shapes statically. The walks below are early warning
-        again rather than the control for this.
+        Both critic seats measured, 2026-09-07, that one subscript write on the
+        roster moved the published side of an address comparison with nothing
+        reporting anything. A `MappingProxyType` refuses every in place write at
+        runtime, and mypy refuses the two shapes statically.
         """
         from collections.abc import Mapping
         from types import MappingProxyType
@@ -1193,14 +837,14 @@ class TestTheSupersededSchemeIsSafeOnlyWhileARosterAddressIsCode:
         assert isinstance(targets.SEEDED, Mapping)
         assert targets.SEEDED
         assert isinstance(targets.SEEDED, MappingProxyType), (
-            "the roster is writable, so an edited row moves the address a superseded envelope opens at"
+            "the roster is writable, so an edited row moves the address a shipped login is sent to"
         )
         for target in targets.SEEDED.values():
             assert isinstance(target.base_url, str)
             assert target.base_url
 
     def test_and_no_write_to_it_is_accepted(self):
-        """The three shapes, two of which every ast walk here missed."""
+        """The three shapes a write could take, two of which an `ast` walk missed."""
         import dataclasses
 
         source, row = next(iter(targets.SEEDED.items()))
@@ -1698,14 +1342,16 @@ class TestThisBuildShipsExactlyTheDefaultsItSaysItDoes:
     def test_exactly_two_rows_ship_a_login_today(self):
         assert SHIPPING == [CatalogueSource.BNA, CatalogueSource.BNU]
 
-    def test_a_row_that_ships_one_is_a_row_that_needs_one(self):
+    def test_a_row_that_ships_one_is_a_row_whose_credential_is_a_login(self):
         for source in SHIPPING:
-            assert targets.SEEDED[source].needs_key is True
+            assert targets.SEEDED[source].credential_kind is CredentialKind.LOGIN
 
-    def test_and_the_construction_refuses_the_other_way_round(self):
-        """The rule is enforced at construction, not only true of the roster."""
-        row = targets.SEEDED[CatalogueSource.BNE]
-        with pytest.raises(ValueError, match="needs no credential"):
+    @pytest.mark.parametrize("source", [CatalogueSource.BNE, CatalogueSource.GOOGLE_BOOKS])
+    def test_and_the_construction_refuses_it_on_any_other_kind(self, source):
+        """Enforced at construction, not only true of the roster: a row needing no
+        credential, and a row whose secret is a settings row, which no ladder reads."""
+        row = targets.SEEDED[source]
+        with pytest.raises(ValueError, match="credential is not a login"):
             dataclasses.replace(row, shipped_credential=targets.ShippedCredential("u", "p"))
 
     @pytest.mark.parametrize(
@@ -2019,14 +1665,10 @@ class TestAKeyIsNotMintedOverLoginsItCannotOpen:
             credentials.generate_key(db)
         assert "recovery phrase" in str(refusal.value)
 
-    def test_a_login_from_before_the_binding_is_blamed_on_the_key_too(self, db, key: bytes):
-        """It used to get its own sentence, and that was right while no key
-        opened it. The phrase now does, so sending somebody to remove it would
-        be sending them to destroy a login that is about to work.
-
-        Reached by restoring an archive taken before the binding, which is the
-        ordinary move-to-a-new-machine case.
-        """
+    def test_a_login_from_before_the_binding_is_named_in_the_same_sentence(self, db, key: bytes):
+        """Reached by restoring an archive taken before the binding. With no key
+        it is stranded like any other, and once the phrase is in, `view` asks
+        for it to be typed again: `_stranded_refusal` says why one sentence."""
         db.add(
             CatalogueCredential(
                 source="bne",
@@ -2042,8 +1684,8 @@ class TestAKeyIsNotMintedOverLoginsItCannotOpen:
         assert "recovery phrase" in said
         assert "sealed before" not in said
 
-    def test_and_the_phrase_then_opens_it(self, db, key: bytes):
-        """The half that makes the sentence above true rather than convenient."""
+    def test_and_the_phrase_does_not_open_it(self, db, key: bytes):
+        """Owner's decision, 2026-11-25: such a login is typed again."""
         db.add(
             CatalogueCredential(
                 source="bne",
@@ -2052,11 +1694,11 @@ class TestAKeyIsNotMintedOverLoginsItCannotOpen:
         )
         db.commit()
         credentials.store_key(credentials.key_to_phrase(key))
-        assert credentials.stored(db, "bne", BNE_URL) == ("alice", "hunter2")
+        with pytest.raises(credentials.UnboundCredential):
+            credentials.stored(db, "bne", BNE_URL)
 
     def test_both_kinds_of_stranded_login_are_named_in_one_sentence(self, db, key: bytes):
-        """One cause now, so one sentence naming both sources rather than two
-        sentences splitting them."""
+        """One sentence naming both sources rather than two splitting them."""
         credentials.store_key(credentials.key_to_phrase(key))
         credentials.put(db, "bne", BNE_URL, "alice", "hunter2")
         db.add(
@@ -2281,14 +1923,13 @@ class TestASealedLoginNeedsATransportThatCarriesIt:
     `test_metadata.py::TestACatalogueLoginReachesTheRequestItWasStoredFor` is the
     send that proves it. What is left is the door a login does **not** go
     through: a row declaring `Capability.NEEDS_A_CREDENTIAL` whose secret is a
-    sealed login and whose transport is bespoke would be resolved by the router
-    and dropped by `metadata._lookup_one`, silently, exactly as before.
+    sealed login and whose transport is bespoke would have its login resolved
+    and then dropped by its door, silently, were it not refused below.
 
-    **It cannot be refused in `metadata.resolve`**, which is where a row naming a
-    capability nothing can serve is turned away at boot. Which store a source's
-    secret lives in is `settings_store._SECRET_IS_A_SETTINGS_ROW`, and #210 is
-    open to make it a capability on the row. Until it is, `resolve` cannot tell a
-    sealed login from an API key and this is the tripwire instead.
+    **Refused at boot by `metadata.resolve`**, which reads which store a row's
+    secret lives in off `targets.Target.credential_kind`. This is the same
+    question asked of the roster, so a seeded row that opens the gap is red here
+    as well as at boot.
 
     **The weakness the earlier version carried is gone.** It asserted a
     signature, which a door accepting the argument and dropping it satisfied,
@@ -2301,8 +1942,8 @@ class TestASealedLoginNeedsATransportThatCarriesIt:
         """The arm that runs today, and the reason the rule is not inline.
 
         Google Books is the roster's bespoke credentialled row. It is fine
-        because its secret is a settings row rather than a sealed login, which
-        is precisely the distinction this file cannot see and #210 exists for.
+        because its secret is a settings row rather than a sealed login, so it
+        is not in `sources.NEEDS_A_LOGIN`.
         """
         assert not _carries_a_sealed_login(CatalogueSource.GOOGLE_BOOKS)
 
@@ -2311,14 +1952,13 @@ class TestASealedLoginNeedsATransportThatCarriesIt:
         assert _carries_a_sealed_login(CatalogueSource.DNB)
 
     def test_every_source_needing_a_sealed_login_is_on_such_a_transport(self):
-        import settings_store
         import sources
 
-        sealed = sources.NEEDS_A_KEY - settings_store._SECRET_IS_A_SETTINGS_ROW
-        if not sealed:
-            pytest.skip("no roster source needs a sealed login yet")
-        stranded = sorted(source.value for source in sealed if not _carries_a_sealed_login(source))
-        assert not stranded, f"{stranded} need a sealed login on a transport that sends none. See #210."
+        assert sources.NEEDS_A_LOGIN, "no roster source needs a login, so this proves nothing"
+        stranded = sorted(
+            source.value for source in sources.NEEDS_A_LOGIN if not _carries_a_sealed_login(source)
+        )
+        assert not stranded, f"{stranded} need a sealed login on a transport that sends none"
 
 
 class TestWhatCannotBeOpenedIsCountedOffTheTableAndNotTheRoster:
@@ -2718,3 +2358,26 @@ class TestASealedSettingIsCountedWhenItIsStranded:
         with pytest.raises(credentials.KeyConfigurationError) as refusal:
             credentials.generate_key(db)
         assert "unset MAIL_PASSWORD and TELEGRAM_BOT_TOKEN where" in str(refusal.value)
+
+
+class TestAnAddressAnAdminTypedHasOneForm:
+    """`typed_address_host` is the form both typed doors share, and
+    `household_admits` the literal check the harvester adds to it."""
+
+    def test_the_host_of_an_admitted_address_is_returned(self):
+        assert credentials.typed_address_host("http://10.0.0.10:8083/opds") == "10.0.0.10"
+
+    @pytest.mark.parametrize(
+        "url",
+        ["ftp://10.0.0.10/", "http://user@10.0.0.10/", "http://", "http://10.0.0.10:99999/", "http://[::1/"],
+    )
+    def test_a_refused_form_has_no_host(self, url):
+        assert credentials.typed_address_host(url) is None
+
+    @pytest.mark.parametrize("host", ["repository.example", "10.0.0.10", "127.0.0.1"])
+    def test_a_name_or_a_household_literal_is_admitted(self, host):
+        assert credentials.household_admits(host)
+
+    @pytest.mark.parametrize("host", ["169.254.169.254", "224.0.0.1", "0.0.0.0"])
+    def test_a_literal_the_household_policy_refuses_is_refused(self, host):
+        assert not credentials.household_admits(host)

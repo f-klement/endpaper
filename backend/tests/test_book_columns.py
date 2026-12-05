@@ -43,11 +43,13 @@ then, and the suite still reports `7615 passed`.
 The other four change **none** of the doors: `id` and `added_at` into
 `COPY_STANDING`, `copy_group` and `ownership` into `ROW_KEEPING`. That they are
 observable by nothing is a derivation rather than a sample: the only names any
-module that is not a test reads are `WORK_DETAIL`, `WORK_FACTS`,
-`COPIED_FROM_THE_BOOK` and `FILLABLE_FROM_ANOTHER_ROW`, so a move leaving all
-four intact cannot change what any writer does. **That premise is an arm, not a
+module that is not a test reads are `WORK_DETAIL`, `WORK_COVER`, `WORK_FACTS`,
+`COPIED_FROM_THE_BOOK`, `FILLABLE_FROM_ANOTHER_ROW` and the instance's two,
+`DESCRIBED_BY_THE_INSTANCE` and `INSTANCE_TEXT` (`REACHABLE` says why those two
+leave the four alone), so a move leaving all of them intact cannot change what
+any writer does. **That premise is an arm, not a
 date**: `test_nothing_outside_the_tests_reaches_past_those_names` goes red the
-day a module starts reading a fifth name, which is what would turn these four
+day a module starts reading another name, which is what would turn these four
 into observable moves.
 
 **These figures were measured over six cells**, before `RECORD_PROVENANCE`
@@ -69,10 +71,10 @@ import importlib.util
 import inspect
 from pathlib import Path
 from types import ModuleType
-from typing import Final
+from typing import Any, Final
 
 import pytest
-from sqlalchemy import Column, Integer, MetaData, Table
+from sqlalchemy import Column, Integer, Table
 from sqlalchemy.sql import visitors
 
 import book_columns
@@ -90,15 +92,34 @@ WORK = set(book_columns.WORK_IDENTITY + book_columns.WORK_DETAIL + book_columns.
 
 #: The only `book_columns` names a module that is not a test may read.
 #:
-#: `WORK_DETAIL` is here because it is a cell two record writers walk directly;
-#: the other three are the doors. Everything else is this module's own vocabulary.
+#: `WORK_DETAIL` is here because it is a cell two record writers walk directly,
+#: and `WORK_COVER` because the cover routes refuse a write to the description
+#: by it (`routers/books._refuse_a_description_beyond_its_adder`); neither holds
+#: `id`, `added_at`, `copy_group` or `ownership`, so the four moves stay inert;
+#: the others are the doors. Everything else is this module's own vocabulary.
+#:
+#: `DESCRIBED_BY_THE_INSTANCE` and `INSTANCE_TEXT` leave the four inert moves
+#: inert: each is the literal `title`, `WORK_DETAIL` and, for the first,
+#: `WORK_COVER` and `RECORD_PROVENANCE`, and none of `id`, `added_at` or `ownership` is in
+#: either cell before or after its move.
+#: `test_the_instance_describes_exactly_its_own_columns` holds the first to the
+#: table, so a move into or out of it is red there.
 REACHABLE: Final = frozenset(
-    {"WORK_DETAIL", "WORK_FACTS", "COPIED_FROM_THE_BOOK", "FILLABLE_FROM_ANOTHER_ROW"}
+    {
+        "WORK_DETAIL",
+        "WORK_COVER",
+        "WORK_FACTS",
+        "COPIED_FROM_THE_BOOK",
+        "FILLABLE_FROM_ANOTHER_ROW",
+        "DESCRIBED_BY_THE_INSTANCE",
+        "INSTANCE_TEXT",
+    }
 )
 
 
 def _columns() -> list[str]:
-    return list(models.Book.__table__.c.keys())
+    """Every column of a Book, the item's and its instance's."""
+    return list(models.BOOK_COLUMNS)
 
 
 def _books_table() -> Table:
@@ -129,48 +150,6 @@ def _sets_walked_by(module: ModuleType, function: str) -> list[object]:
         except NameError:
             continue
     return walked
-
-
-def _assigned_after_the_insert(module: ModuleType, function: str, constructor: str) -> set[str]:
-    """Every attribute the named function stores on the function's single row.
-
-    The row is found by its constructor call rather than by name, and the stores
-    are collected anywhere in the function, so neither the local's spelling nor
-    the order of the writes is what this asks about. A row built inside a branch
-    is found, because the walk descends.
-
-    **Two rows in one function is a refusal, not a choice.** Taking the first in
-    walk order would let a second construction earlier in the function be read
-    instead of the real one, and the silent version of that is a decoy storing
-    exactly the column under test. Nothing else in this helper would notice, so
-    the count is asserted before the row is used and the caller is told to say
-    which row it meant.
-    """
-    tree = ast.parse(inspect.getsource(module))
-    fn = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == function)
-    rows = [
-        node.targets[0].id
-        for node in ast.walk(fn)
-        if isinstance(node, ast.Assign)
-        and isinstance(node.targets[0], ast.Name)
-        and isinstance(node.value, ast.Call)
-        and isinstance(node.value.func, ast.Name)
-        and node.value.func.id == constructor
-    ]
-    assert len(rows) == 1, (
-        f"{module.__name__}.{function} assigns {len(rows)} {constructor}(...) "
-        f"rows to a local, {sorted(rows)}, so there is no single row to read the "
-        "post insert writes off and picking one would be arbitrary. Name the row "
-        "this is about rather than letting walk order choose it."
-    )
-    return {
-        node.attr
-        for node in ast.walk(fn)
-        if isinstance(node, ast.Attribute)
-        and isinstance(node.ctx, ast.Store)
-        and isinstance(node.value, ast.Name)
-        and node.value.id == rows[0]
-    }
 
 
 def _names_read_outside_the_tests() -> set[str]:
@@ -240,19 +219,13 @@ def _load_book_columns() -> None:
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
 
 
-def _book_whose_table_has(names: list[str]) -> type:
-    """A stand in for `Book` carrying exactly these column names.
+def _named(names: list[str]) -> dict[str, Column[Any]]:
+    """A stand in for `models.BOOK_COLUMNS` carrying exactly these names.
 
     Built here and never mapped, so the real metadata is untouched. Only the
     names are read, so every column is an `Integer`.
     """
-    metadata = MetaData()
-    table = Table(
-        "books",
-        metadata,
-        *(Column(name, Integer, primary_key=name == "id") for name in names),
-    )
-    return type("BookStandIn", (), {"__table__": table})
+    return {name: Column(name, Integer) for name in names}
 
 
 class TestEveryColumnOfBooksIsClassifiedExactlyOnce:
@@ -301,13 +274,13 @@ class TestTheModuleRefusesToImport:
         so the column is simply never carried by a merge, a copy or an import.
         This one stops the test run of whoever added the column.
         """
-        monkeypatch.setattr(models, "Book", _book_whose_table_has([*_columns(), "shelf_mark"]))
+        monkeypatch.setattr(models, "BOOK_COLUMNS", _named([*_columns(), "shelf_mark"]))
         with pytest.raises(RuntimeError, match="shelf_mark"):
             _load_book_columns()
 
     def test_it_refuses_when_a_cell_names_a_column_that_is_gone(self, monkeypatch):
         """The symmetric half, through the import rather than the function."""
-        monkeypatch.setattr(models, "Book", _book_whose_table_has([c for c in _columns() if c != "location"]))
+        monkeypatch.setattr(models, "BOOK_COLUMNS", _named([c for c in _columns() if c != "location"]))
         with pytest.raises(RuntimeError, match="location"):
             _load_book_columns()
 
@@ -318,8 +291,8 @@ class TestTheModuleRefusesToImport:
         because "this one is bookkeeping, it needs no home" is the reasoning the
         refusal exists to refuse.
         """
-        monkeypatch.setattr(models, "Book", _book_whose_table_has([*_columns(), "shelf_mark"]))
-        with pytest.raises(RuntimeError, match="The column partition and `books` disagree") as raised:
+        monkeypatch.setattr(models, "BOOK_COLUMNS", _named([*_columns(), "shelf_mark"]))
+        with pytest.raises(RuntimeError, match="partition and a Book's columns disagree") as raised:
             _load_book_columns()
         message = str(raised.value)
         assert "shelf_mark" in message
@@ -385,38 +358,10 @@ class TestEachCellIsDerivableFromSomethingThatIsNotItself:
             "cell that is not written from a record."
         )
 
-    def test_the_cover_is_what_the_copy_route_cannot_carry_in_the_constructor(self):
-        """`WORK_COVER` is the columns `add_copy` has to write after the insert.
-
-        Every other work fact goes in the `Book(...)` call. This one cannot: a
-        cover this app holds is a file named by the new row's id, and that id
-        does not exist until the row does, so the route inserts first and then
-        calls `covers.duplicate`. That is the cell's stated reason, read back off
-        the route rather than off the cell, and it is what closes the border with
-        `WORK_DETAIL` in both directions: a cover moved into `WORK_DETAIL` leaves
-        this set short, and any other column moved into `WORK_COVER` leaves it
-        long.
-
-        `& set(_columns())` drops `copy.tags`, which is a relationship rather
-        than a column and is carried by the same post insert write for an
-        unrelated reason.
-
-        **The fragility, stated rather than found later**: moving the cover
-        handling out of `add_copy` into a helper turns this red even though
-        nothing about the columns changed. That is the same exposure
-        `_sets_walked_by` carries three arms below, and the answer is the same,
-        follow it to the new site rather than deleting the arm.
-        """
-        import routers.books
-
-        assigned = _assigned_after_the_insert(routers.books, "add_copy", "Book")
-
-        assert assigned & set(_columns()) == set(book_columns.WORK_COVER)
-
     def test_no_column_a_member_edits_as_a_detail_is_row_keeping_or_a_claim(self):
         """`BookDetailsUpdate` is the ordinary edit form. Nothing on it is about
         the row rather than the book, and nothing on it is a standing claim:
-        privacy, ownership and the copy group each have an endpoint of their own
+        privacy, ownership and a copy each have an endpoint of their own
         because each is a different decision from correcting a publisher."""
         kept = set(book_columns.ROW_KEEPING + book_columns.COPY_STANDING)
         edited = set(BookDetailsUpdate.model_fields)
@@ -434,6 +379,12 @@ class TestEachCellIsDerivableFromSomethingThatIsNotItself:
         Read off the compiled predicate rather than off `models.py`'s source,
         which makes it a second instrument: a rule rewritten to read a fourth
         column is followed without anybody editing this.
+
+        **`collection_id` is the one column read that a merge may fill**, and
+        it is named here rather than moved into `ROW_KEEPING`: the restricted
+        arm (ticket 824) reads it, but a merge fills only a survivor's empty
+        shelf and never from a restricted one (`folding._fill_from`), so a
+        fill changes nobody's sight.
         """
         reads = {
             node.name
@@ -442,7 +393,9 @@ class TestEachCellIsDerivableFromSomethingThatIsNotItself:
         }
 
         assert reads, "the visibility predicate reads no column of `books`"
-        assert reads <= set(book_columns.ROW_KEEPING)
+        assert "collection_id" in reads, "the restricted arm no longer reads the shelf"
+        assert reads - {"collection_id"} <= set(book_columns.ROW_KEEPING)
+        assert "collection_id" in book_columns.COPY_DETAIL
 
     def test_a_column_pointing_at_a_user_is_row_keeping(self):
         """Who added a row is not a losing row's to hand over.
@@ -457,7 +410,7 @@ class TestEachCellIsDerivableFromSomethingThatIsNotItself:
         """
         pointing_at_a_user = {
             column.key
-            for column in _books_table().c
+            for column in models.BOOK_COLUMNS.values()
             for key in column.foreign_keys
             if key.column.table.name == models.User.__tablename__
         }
@@ -470,13 +423,13 @@ class TestEachCellIsDerivableFromSomethingThatIsNotItself:
         column that cannot be null is a line that never runs.
 
         One direction only, deliberately. Nullable columns are fillable by
-        nothing where each refusal is a decision rather than an omission, `isbn`
-        and `copy_group` among them, each with the cell docstring saying what it
-        would break. Asserting the converse would assert that no such decision
+        nothing where each refusal is a decision rather than an omission, the
+        accession among them, each with the cell docstring saying what it would
+        break. Asserting the converse would assert that no such decision
         may be taken, which is the accident the old tuples ran on rather than the
         rule replacing it. No count here: the set is the partition's to state.
         """
-        not_null = {c.key for c in _books_table().c if not c.nullable}
+        not_null = {c.key for c in models.BOOK_COLUMNS.values() if not c.nullable}
 
         assert set(book_columns.FILLABLE_FROM_ANOTHER_ROW) & not_null == set()
 
@@ -490,6 +443,24 @@ class TestEachCellIsDerivableFromSomethingThatIsNotItself:
 
         assert unique, "no unique index on `books`, so this arm asserts nothing"
         assert set(book_columns.FILLABLE_FROM_ANOTHER_ROW) & unique == set()
+
+    def test_the_copy_identity_is_every_column_unique_over_every_row(self):
+        """A column no two rows may share names one object, which is what a copy
+        identity is. The ISBN's index is partial, unique only among rows that
+        are no one's second copy, so it names the work and stays outside: the
+        `where` clause is what tells the two apart, not the column's name. Each
+        engine's is read: an index partial on either engine is not unique over
+        every row on both, so it names no object."""
+        unconditional = {
+            column.name
+            for index in _books_table().indexes
+            if index.unique
+            and index.dialect_kwargs.get("sqlite_where") is None
+            and index.dialect_kwargs.get("postgresql_where") is None
+            for column in index.columns
+        }
+
+        assert set(book_columns.COPY_IDENTITY) == unconditional
 
 
 class TestTheDoorsAreWhatTheWritersWalk:
@@ -516,6 +487,14 @@ class TestTheDoorsAreWhatTheWritersWalk:
             walked is book_columns.FILLABLE_FROM_ANOTHER_ROW
             for walked in _sets_walked_by(folding, "_absorb_fields")
         )
+
+    def test_the_instance_describes_exactly_its_own_columns(self):
+        """`DESCRIBED_BY_THE_INSTANCE` is read off nothing at import, so the
+        table is asked here: a column added to `instances` and not to the cell
+        would be written through `Book` by no writer that reads the cell."""
+        held = set(models.Instance.__table__.c.keys()) - {"id"}
+
+        assert set(book_columns.DESCRIBED_BY_THE_INSTANCE) == held
 
     def test_a_copy_takes_the_work_facts_and_the_records_provenance(self):
         import routers.books

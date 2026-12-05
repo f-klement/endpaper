@@ -1,0 +1,1177 @@
+/**
+ * The circulation desk page: a scan sent as the mode says, the copies a scan
+ * names offered to pick from, refusals worded by their code or status, a
+ * repeated read acted on once, and a held card's fees due mark with the
+ * payment panel behind it.
+ */
+
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { Locale, type DeskCopyOut } from "../../../src/api/generated/model";
+import { de } from "../../../src/i18n/de";
+import { hourMinute } from "../../../src/lib/date";
+import DeskPage from "../../../src/pages/DeskPage";
+import { installCamera } from "../../doubles/camera";
+import { decodeFromStream, emitBarcode } from "../../doubles/zxing";
+import { mockApi, renderWithProviders, type MockApi } from "../../utils";
+import { loadLazyImportsOf } from "../../lazyImports";
+
+let api: MockApi;
+
+/** An issued library card number, from the conformance case file. */
+const CARD = "41234567895";
+/** A second sound card: lead `4`, nine zeros, Damm check digit `5`. */
+const OTHER_CARD = "40000000005";
+const ISBN = "9780306406157";
+
+function copy(overrides: Partial<DeskCopyOut> = {}): DeskCopyOut {
+  return { book_id: 1, title: "Piranesi", is_out: false, ...overrides };
+}
+
+async function scan(code: string) {
+  const user = userEvent.setup();
+  await user.type(
+    screen.getByLabelText("Accession number or ISBN"),
+    `${code}{Enter}`,
+  );
+  return user;
+}
+
+/** Opens check out as an admin, who alone passes a loan limit. */
+async function checkout() {
+  renderWithProviders(<DeskPage canCheckOut isAdmin />);
+  await userEvent.setup().click(screen.getByRole("tab", { name: "Check out" }));
+}
+
+/** A wedge scan into the code field, by `fireEvent`, for a test on a fake clock. */
+function wedge(code: string) {
+  const field = screen.getByLabelText("Accession number or ISBN");
+  fireEvent.change(field, { target: { value: code } });
+  fireEvent.submit(field.closest("form")!);
+}
+
+/** The desk refusing a renewal because the loan is a reading room loan. */
+function refuseRenewal() {
+  api.on("/api/loans/desk/renew", {
+    status: 409,
+    body: {
+      detail: {
+        message: "A reading room loan is not renewed.",
+        code: "reading_room",
+      },
+    },
+  });
+}
+
+const checkouts = () =>
+  api.calls.filter((call) => call.url.includes("/desk/checkout"));
+
+beforeEach(() => {
+  api = mockApi();
+  // A held card is read for its fees due mark; owing nothing unless a test says.
+  api.on("/api/loans/desk/card", { body: { patron_id: 7, fees_due: false } });
+  installCamera();
+});
+
+// The scanner's decoder loads on the first camera press; pay for that load here,
+// not inside a test's waitFor (see lazyImports.ts).
+beforeAll(() => loadLazyImportsOf("pages/DeskPage/DeskPage.tsx"));
+
+describe("DeskPage", () => {
+  it("draws the scanning strip with the desk as the current mode", () => {
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+
+    const current = within(
+      screen.getByRole("navigation", { name: "What a scan does here" }),
+    )
+      .getAllByRole("link")
+      .filter((link) => link.getAttribute("aria-current") === "page");
+    expect(current.map((link) => link.textContent)).toEqual(["Desk"]);
+  });
+
+  it("sends a scanned code as a return and shows the copy back on the shelf", async () => {
+    api.on("/api/loans/desk/return", {
+      body: { outcome: "done", copies: [copy()] },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan("9780306406157");
+
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(screen.getByText("On the shelf")).toBeInTheDocument();
+    expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+      scanned: "9780306406157",
+    });
+  });
+
+  it("says a returned copy is held for the next in line by surname and initial alone", async () => {
+    api.on("/api/loans/desk/return", {
+      body: {
+        outcome: "held",
+        copies: [copy()],
+        held: { pickup_id: 3, surname: "Lindqvist", initial: "A" },
+      },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+
+    expect(
+      await screen.findByText(
+        "Put the copy aside for collection: held for LINDQVIST, A.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("uppercases a held copy's surname in the app's language, not the browser's", async () => {
+    api.on("/api/loans/desk/return", {
+      body: {
+        outcome: "held",
+        copies: [copy()],
+        held: { pickup_id: 3, surname: "Lindqvist", initial: "A" },
+      },
+    });
+    // No runtime here is Turkish, so the argument is the only witness.
+    const upper = vi.spyOn(String.prototype, "toLocaleUpperCase");
+    try {
+      renderWithProviders(<DeskPage canCheckOut={false} />);
+      await scan(ISBN);
+      await screen.findByText(/LINDQVIST/);
+
+      expect(upper).toHaveBeenCalledWith(Locale.en);
+    } finally {
+      upper.mockRestore();
+    }
+  });
+
+  it("names a held copy's patron known by one name by the surname alone", async () => {
+    api.on("/api/loans/desk/return", {
+      body: {
+        outcome: "held",
+        copies: [copy()],
+        held: { pickup_id: 3, surname: "Lindqvist", initial: null },
+      },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+
+    expect(
+      await screen.findByText(
+        "Put the copy aside for collection: held for LINDQVIST.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("puts a held copy on the counter from the desk's answer with one request", async () => {
+    api.on("/api/loans/desk/return", {
+      body: {
+        outcome: "held",
+        copies: [copy()],
+        held: { pickup_id: 3, surname: "Lindqvist", initial: "A" },
+      },
+    });
+    api.on(
+      "/api/pickups/3/ready",
+      {
+        body: {
+          id: 3,
+          book_id: 1,
+          state: "ready",
+          ready_at: "2026-12-02T10:00:00Z",
+          expires_at: "2026-12-09T10:00:00Z",
+          put_back_at: null,
+          passed_on_to_book_id: null,
+          held_for: null,
+        },
+      },
+      "POST",
+    );
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Ready" }));
+
+    expect(await screen.findByText(/^Ready until /)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ready" })).toBeNull();
+    expect(
+      api.calls.filter((call) => call.url.includes("/api/pickups/3/ready")),
+    ).toHaveLength(1);
+  });
+
+  it("offers the copies a scan names and sends the one picked", async () => {
+    api.on("/api/loans/desk/return", {
+      body: {
+        outcome: "choose",
+        copies: [copy({ is_out: true }), copy({ book_id: 2, is_out: true })],
+      },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    const user = await scan("9780306406157");
+    const picks = await screen.findAllByRole("button", { name: "This one" });
+    await user.click(picks[1]!);
+
+    expect(api.lastCall("/api/loans/desk/return", "POST")?.body).toEqual({
+      book_id: 2,
+    });
+  });
+
+  it("words a refusal by the code the server sent", async () => {
+    api.on("/api/loans/desk/return", {
+      status: 409,
+      body: { detail: { message: "x", code: "not_out" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This copy is not out.",
+    );
+  });
+
+  it("words a 403 on renew as another member's loan", async () => {
+    api.on("/api/loans/desk/renew", {
+      status: 403,
+      body: { detail: "A member renews only a loan made to them." },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You may renew only a loan made to you.",
+    );
+  });
+
+  it("words a renewal refused for a waiting queue without naming anybody", async () => {
+    api.on("/api/loans/desk/renew", {
+      status: 409,
+      body: {
+        detail: {
+          message: "Somebody is waiting for this title.",
+          code: "wanted",
+        },
+      },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Somebody is waiting for this title, so this loan cannot be renewed.",
+    );
+  });
+
+  describe("a reading room loan", () => {
+    const CLOSING = "2026-08-19T16:00:00Z";
+
+    it("words a renewal refused for a reading room loan", async () => {
+      refuseRenewal();
+      renderWithProviders(<DeskPage canCheckOut={false} />);
+      await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+      await scan(ISBN);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "A reading room loan is for the day and is not renewed.",
+      );
+    });
+
+    it("words a renewal refused for a reading room loan in German", async () => {
+      refuseRenewal();
+      renderWithProviders(<DeskPage canCheckOut={false} />, {
+        locale: Locale.de,
+      });
+      await userEvent
+        .setup()
+        .click(screen.getByRole("tab", { name: de["desk.mode.renew"] }));
+      await userEvent
+        .setup()
+        .type(screen.getByLabelText(de["desk.code"]), `${ISBN}{Enter}`);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Eine Lesesaalausleihe gilt für den Tag und wird nicht verlängert.",
+      );
+    });
+
+    it("says a copy held for a reading room shelf is read in the room", async () => {
+      api.on("/api/loans/desk/return", {
+        body: {
+          outcome: "held",
+          copies: [copy()],
+          held: {
+            pickup_id: 3,
+            surname: "Lindqvist",
+            initial: "A",
+            in_building: true,
+          },
+        },
+      });
+      renderWithProviders(<DeskPage canCheckOut={false} />);
+      await scan(ISBN);
+
+      expect(
+        await screen.findByText(
+          "Put the copy aside for collection: held for LINDQVIST, A. It is to be read in the reading room: lent for the day once collected.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("says nothing of the reading room for a copy held to go home", async () => {
+      api.on("/api/loans/desk/return", {
+        body: {
+          outcome: "held",
+          copies: [copy()],
+          held: {
+            pickup_id: 3,
+            surname: "Lindqvist",
+            initial: "A",
+            in_building: false,
+          },
+        },
+      });
+      renderWithProviders(<DeskPage canCheckOut={false} />);
+      await scan(ISBN);
+
+      await screen.findByText(/LINDQVIST/);
+      expect(screen.queryByText(/reading room/)).not.toBeInTheDocument();
+    });
+
+    it("gives an out reading room copy the hour it is back by", async () => {
+      api.on("/api/loans/desk/return", {
+        body: {
+          outcome: "choose",
+          copies: [
+            copy({ is_out: true, in_building: true, due_at: CLOSING }),
+            copy({ book_id: 2 }),
+          ],
+        },
+      });
+      renderWithProviders(<DeskPage canCheckOut={false} />);
+      await scan(ISBN);
+
+      expect(
+        await screen.findByText(
+          new RegExp(`Reading room, back by ${hourMinute(CLOSING, Locale.en)}`),
+        ),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("words a renewal refused for a loan claimed returned", async () => {
+    api.on("/api/loans/desk/renew", {
+      status: 409,
+      body: { detail: { message: "x", code: "claimed_returned" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This loan is claimed returned: withdraw the claim before renewing it.",
+    );
+  });
+
+  it("leaves a 403 on checkout in the server's own words", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 403,
+      body: { detail: "Admin access required" },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Admin access required");
+    expect(alert).not.toHaveTextContent(
+      "You may renew only a loan made to you.",
+    );
+  });
+
+  it("words a code nothing on the shelf carries", async () => {
+    api.on("/api/loans/desk/return", {
+      status: 404,
+      body: { detail: "Book not found" },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Nothing on the shelf carries that code",
+    );
+  });
+
+  it("acts once on a code the scanner types twice", async () => {
+    // A handheld scanner that double reads ends each read with Enter, and the
+    // server refuses nothing about a second renewal.
+    api.on("/api/loans/desk/renew", {
+      body: { outcome: "done", copies: [copy({ is_out: true })] },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+    await scan("9780306406157");
+    await scan("9780306406157");
+
+    await screen.findByText("Done.");
+    const renewals = api.calls.filter((call) =>
+      call.url.includes("/desk/renew"),
+    );
+    expect(renewals).toHaveLength(1);
+  });
+
+  it("words a station's refusal of a copy on a reserved shelf", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 409,
+      body: { detail: { message: "x", code: "reserved_at_a_station" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This copy is on a reserved shelf and is not lent at a station.",
+    );
+  });
+
+  it("says a member's checkout of an approval copy went to an admin rather than out", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 202,
+      body: { outcome: "requested", copies: [copy()], request: null },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), CARD);
+    await scan(ISBN);
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Sent to an admin for approval.",
+    );
+  });
+
+  it("words a station's refusal of a copy on an approval shelf", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 409,
+      body: { detail: { message: "x", code: "approval_at_a_station" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This copy is lent only with an admin's approval and not at a station.",
+    );
+  });
+
+  it("words a checkout of a copy the member already asked an admin for", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 409,
+      body: { detail: { message: "x", code: "loan_already_requested" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A request to lend this copy is already waiting for an admin.",
+    );
+  });
+
+  it("words the refusal of a copy on a restricted shelf", async () => {
+    api.on("/api/loans/desk/checkout", {
+      status: 409,
+      body: { detail: { message: "x", code: "restricted" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This copy is on a restricted shelf and is not lent.",
+    );
+  });
+
+  it.each([
+    [
+      "already_out",
+      "This copy is still on loan. Return it before lending it again.",
+    ],
+    ["held_for_another", "This copy is set aside for another reader."],
+  ])("words the %s refusal at checkout", async (code, worded) => {
+    api.on("/api/loans/desk/checkout", {
+      status: 409,
+      body: { detail: { message: "x", code } },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(worded);
+  });
+
+  it("offers check out to an admin alone", () => {
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    expect(screen.queryByRole("tab", { name: "Check out" })).toBeNull();
+  });
+
+  it("sends the card with a check out", async () => {
+    api.on("/api/loans/desk/checkout", {
+      body: { outcome: "done", copies: [copy({ is_out: true })] },
+    });
+    renderWithProviders(<DeskPage canCheckOut />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Check out" }));
+    await user.type(screen.getByLabelText("Library card"), "C1");
+    await scan("9780306406157");
+
+    expect(await screen.findByText("Out")).toBeInTheDocument();
+    expect(api.lastCall("/api/loans/desk/checkout", "POST")?.body).toEqual({
+      scanned: "9780306406157",
+      card_number: "C1",
+      acknowledge_not_lendable: false,
+      acknowledge_fees_due: false,
+      acknowledge_limit: false,
+    });
+  });
+
+  it("acts once on a label the camera keeps reporting", async () => {
+    // The camera reports a barcode on every frame it stays in view; acting on
+    // each report would renew one loan several times.
+    api.on("/api/loans/desk/renew", {
+      body: { outcome: "done", copies: [copy({ is_out: true })] },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Renew" }));
+    await user.click(screen.getByRole("button", { name: "Use the camera" }));
+    await waitFor(() => expect(decodeFromStream).toHaveBeenCalled());
+
+    act(() => {
+      emitBarcode("9780306406157");
+      emitBarcode("9780306406157");
+    });
+
+    await screen.findByText("Done.");
+    const renewals = api.calls.filter((call) =>
+      call.url.includes("/desk/renew"),
+    );
+    expect(renewals).toHaveLength(1);
+  });
+
+  describe("the library card", () => {
+    it("sends one check out carrying a card a wedge typed into the code field", async () => {
+      api.on("/api/loans/desk/checkout", {
+        body: { outcome: "done", copies: [copy({ is_out: true })] },
+      });
+      await checkout();
+      await scan(CARD);
+      await scan(ISBN);
+
+      await screen.findByText("Out");
+      expect(checkouts().map((call) => call.body)).toEqual([
+        {
+          scanned: ISBN,
+          card_number: CARD,
+          acknowledge_not_lendable: false,
+          acknowledge_fees_due: false,
+          acknowledge_limit: false,
+        },
+      ]);
+    });
+
+    it("holds a card the camera reads", async () => {
+      await checkout();
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Use the camera" }));
+      await waitFor(() => expect(decodeFromStream).toHaveBeenCalled());
+
+      act(() => emitBarcode(CARD));
+
+      expect(await screen.findByText("Card ending 7895")).toBeInTheDocument();
+      expect(checkouts()).toHaveLength(0);
+    });
+
+    it("moves to the code field on Enter in the card field", async () => {
+      await checkout();
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText("Library card"), `${CARD}{Enter}`);
+
+      expect(screen.getByLabelText("Accession number or ISBN")).toHaveFocus();
+      expect(screen.getByText("Card ending 7895")).toBeInTheDocument();
+      expect(checkouts()).toHaveLength(0);
+    });
+
+    it("drops a held card after two minutes without a scan", async () => {
+      await checkout();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        wedge(CARD);
+        act(() => {
+          vi.advanceTimersByTime(2 * 60 * 1000 - 1);
+        });
+        expect(screen.getByText("Card ending 7895")).toBeInTheDocument();
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+        expect(screen.queryByText("Card ending 7895")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops a held card on a change of mode", async () => {
+      await checkout();
+      await scan(CARD);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("tab", { name: "Return" }));
+      await user.click(screen.getByRole("tab", { name: "Check out" }));
+
+      expect(screen.queryByText("Card ending 7895")).toBeNull();
+    });
+
+    it("refuses a copy in check out before a card is held", async () => {
+      await checkout();
+      await scan(ISBN);
+
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Scan the card first.",
+      );
+      expect(checkouts()).toHaveLength(0);
+    });
+
+    it("refuses a card in return without asking the server", async () => {
+      renderWithProviders(<DeskPage canCheckOut />);
+      await scan(CARD);
+
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "That is a library card.",
+      );
+      expect(
+        api.calls.filter((call) => call.url.includes("/desk/")),
+      ).toHaveLength(0);
+    });
+
+    it("shows a held card by its last four digits and asks for no patron", async () => {
+      await checkout();
+      await scan(CARD);
+
+      expect(screen.getByText("Card ending 7895")).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent(CARD);
+      expect(
+        api.calls.filter((call) => call.url.includes("/api/patrons")),
+      ).toHaveLength(0);
+    });
+
+    it("words a held card in German", async () => {
+      renderWithProviders(<DeskPage canCheckOut />, { locale: Locale.de });
+      await userEvent
+        .setup()
+        .click(screen.getByRole("tab", { name: "Ausleihen" }));
+      await userEvent
+        .setup()
+        .type(
+          screen.getByLabelText("Zugangsnummer oder ISBN"),
+          `${CARD}{Enter}`,
+        );
+
+      expect(screen.getByText("Ausweis mit Endung 7895")).toBeInTheDocument();
+    });
+
+    it("lends on a second card scanned in place of the first", async () => {
+      api.on("/api/loans/desk/checkout", {
+        body: { outcome: "done", copies: [copy({ is_out: true })] },
+      });
+      await checkout();
+      await scan(CARD);
+      await scan(OTHER_CARD);
+      await scan(ISBN);
+
+      await screen.findByText("Out");
+      expect(checkouts().map((call) => call.body)).toEqual([
+        {
+          scanned: ISBN,
+          card_number: OTHER_CARD,
+          acknowledge_not_lendable: false,
+          acknowledge_fees_due: false,
+          acknowledge_limit: false,
+        },
+      ]);
+    });
+
+    it("lets go of a held card once another is being typed into the card field", async () => {
+      // A camera scan lands while the typed card is not yet committed, so
+      // lending then would lend on the card held before it.
+      await checkout();
+      await scan(CARD);
+      fireEvent.change(screen.getByLabelText("Library card"), {
+        target: { value: OTHER_CARD },
+      });
+      wedge(ISBN);
+
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Scan the card first.",
+      );
+      expect(checkouts()).toHaveLength(0);
+    });
+
+    it("counts the two minutes from the last scan, not from the card", async () => {
+      api.on("/api/loans/desk/checkout", {
+        body: { outcome: "done", copies: [copy({ is_out: true })] },
+      });
+      await checkout();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        wedge(CARD);
+        act(() => {
+          vi.advanceTimersByTime(90 * 1000);
+        });
+        wedge(ISBN);
+        act(() => {
+          vi.advanceTimersByTime(90 * 1000);
+        });
+        expect(screen.getByText("Card ending 7895")).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("takes the request for a card down once the card is scanned", async () => {
+      await checkout();
+      await scan(ISBN);
+      await scan(CARD);
+
+      expect(screen.getByText("Card ending 7895")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("lends a copy rescanned at once after it was refused for want of a card", async () => {
+      api.on("/api/loans/desk/checkout", {
+        body: { outcome: "done", copies: [copy({ is_out: true })] },
+      });
+      await checkout();
+      await scan(ISBN);
+      await userEvent
+        .setup()
+        .type(screen.getByLabelText("Library card"), `${CARD}{Enter}`);
+      await scan(ISBN);
+
+      await screen.findByText("Out");
+      expect(checkouts().map((call) => call.body)).toEqual([
+        {
+          scanned: ISBN,
+          card_number: CARD,
+          acknowledge_not_lendable: false,
+          acknowledge_fees_due: false,
+          acknowledge_limit: false,
+        },
+      ]);
+    });
+
+    it("leaves the last answer off the screen beside a refusal made here", async () => {
+      api.on("/api/loans/desk/return", {
+        body: { outcome: "done", copies: [copy()] },
+      });
+      renderWithProviders(<DeskPage canCheckOut />);
+      await scan(ISBN);
+      await screen.findByText("Done.");
+      await scan(CARD);
+
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "That is a library card.",
+      );
+      expect(screen.queryByText("Done.")).toBeNull();
+      expect(screen.queryByText("Piranesi")).toBeNull();
+    });
+
+    describe("lending a copy not for lending", () => {
+      beforeEach(() => {
+        api.on("/api/loans/desk/checkout", (_url, init) =>
+          JSON.parse(String(init.body)).acknowledge_not_lendable
+            ? { body: { outcome: "done", copies: [copy({ is_out: true })] } }
+            : {
+                status: 409,
+                body: { detail: { message: "x", code: "not_lendable" } },
+              },
+        );
+      });
+
+      it("lends anyway on the card still held", async () => {
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: "Lend it anyway" }));
+
+        await screen.findByText("Out");
+        expect(checkouts().map((call) => call.body)).toEqual([
+          {
+            scanned: ISBN,
+            card_number: CARD,
+            acknowledge_not_lendable: false,
+            acknowledge_fees_due: false,
+            acknowledge_limit: false,
+          },
+          {
+            scanned: ISBN,
+            card_number: CARD,
+            acknowledge_not_lendable: true,
+            acknowledge_fees_due: false,
+            acknowledge_limit: false,
+          },
+        ]);
+      });
+
+      it("offers no lending anyway once the next patron's card is held", async () => {
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+        await screen.findByRole("button", { name: "Lend it anyway" });
+        await scan(OTHER_CARD);
+
+        expect(screen.getByText("Card ending 0005")).toBeInTheDocument();
+        expect(
+          screen.queryByRole("button", { name: "Lend it anyway" }),
+        ).toBeNull();
+      });
+    });
+
+    describe("lending past a loan limit", () => {
+      beforeEach(() => {
+        api.on("/api/loans/desk/checkout", (_url, init) =>
+          JSON.parse(String(init.body)).acknowledge_limit
+            ? { body: { outcome: "done", copies: [copy({ is_out: true })] } }
+            : {
+                status: 409,
+                body: { detail: { message: "x", code: "loan_limit" } },
+              },
+        );
+      });
+
+      it("lends past the limit for an admin on the card still held", async () => {
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+        await userEvent
+          .setup()
+          .click(await screen.findByRole("button", { name: "Lend it anyway" }));
+
+        await screen.findByText("Out");
+        expect(checkouts().map((call) => call.body)).toEqual([
+          {
+            scanned: ISBN,
+            card_number: CARD,
+            acknowledge_not_lendable: false,
+            acknowledge_fees_due: false,
+            acknowledge_limit: false,
+          },
+          {
+            scanned: ISBN,
+            card_number: CARD,
+            acknowledge_not_lendable: false,
+            acknowledge_fees_due: false,
+            acknowledge_limit: true,
+          },
+        ]);
+      });
+
+      it("offers an admin's station no lending past the limit", async () => {
+        renderWithProviders(<DeskPage canCheckOut isAdmin atStation />);
+        await userEvent
+          .setup()
+          .click(screen.getByRole("tab", { name: "Check out" }));
+        await scan(CARD);
+        await scan(ISBN);
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Ask an admin to lend past the loan limit.",
+        );
+        expect(
+          screen.queryByRole("button", { name: "Lend it anyway" }),
+        ).toBeNull();
+      });
+
+      it("offers no lending past the limit once the next patron's card is held", async () => {
+        await checkout();
+        await scan(CARD);
+        await scan(ISBN);
+        await screen.findByRole("button", { name: "Lend it anyway" });
+        await scan(OTHER_CARD);
+
+        expect(screen.getByText("Card ending 0005")).toBeInTheDocument();
+        expect(
+          screen.queryByRole("button", { name: "Lend it anyway" }),
+        ).toBeNull();
+      });
+
+      it("tells a member to ask an admin and offers no lending anyway", async () => {
+        // A member keeps the mode an admin chose when demoted mid session;
+        // the server refuses a member's acknowledgement whatever is offered.
+        const { rerender } = renderWithProviders(
+          <DeskPage canCheckOut isAdmin />,
+        );
+        const user = userEvent.setup();
+        await user.click(screen.getByRole("tab", { name: "Check out" }));
+        rerender(<DeskPage canCheckOut isAdmin={false} />);
+        await scan(CARD);
+        await scan(ISBN);
+
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          "Ask an admin to lend past the loan limit.",
+        );
+        expect(
+          screen.queryByRole("button", { name: "Lend it anyway" }),
+        ).toBeNull();
+      });
+    });
+  });
+});
+
+const payments = () =>
+  api.calls.filter((call) => call.url.includes("/payments"));
+const cardReads = () =>
+  api.calls.filter((call) => call.url.includes("/desk/card"));
+
+/**
+ * Holds `CARD` at a member's desk: check out and the fee panel are every
+ * member's in library mode (Q231), so these tests drive them as no admin.
+ */
+async function holdCard(locale: Locale = Locale.en) {
+  const english = locale === Locale.en;
+  renderWithProviders(<DeskPage canCheckOut isAdmin={false} />, { locale });
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("tab", { name: english ? "Check out" : "Ausleihen" }),
+  );
+  await user.type(
+    screen.getByLabelText(
+      english ? "Accession number or ISBN" : "Zugangsnummer oder ISBN",
+    ),
+    `${CARD}{Enter}`,
+  );
+  return user;
+}
+
+describe("a card owing fees", () => {
+  const PATRON = 7;
+  const BILL = {
+    currency: "EUR",
+    currency_exponent: 2,
+    owed_minor: 1250,
+    fees: [],
+    receipts: [],
+    refunds: [],
+  };
+
+  beforeEach(() => {
+    api.on("/api/loans/desk/card", {
+      body: { patron_id: PATRON, fees_due: true },
+    });
+    api.on(`/api/patrons/${PATRON}/fees`, { body: BILL }, "GET");
+  });
+
+  it("marks the card with no amount and no name", async () => {
+    await holdCard();
+
+    const mark = await screen.findByText("Fees due");
+    const status = mark.closest("[role=status]")!;
+    expect(status.textContent).not.toMatch(/\d/);
+    expect(cardReads().map((call) => call.body)).toEqual([
+      { card_number: CARD },
+    ]);
+    expect(api.calls.some((call) => call.url.includes("/fees"))).toBe(false);
+  });
+
+  it("shows no mark for a card owing nothing", async () => {
+    api.on("/api/loans/desk/card", {
+      body: { patron_id: PATRON, fees_due: false },
+    });
+    await holdCard();
+    await waitFor(() => expect(cardReads()).toHaveLength(1));
+
+    expect(screen.queryByText("Fees due")).toBeNull();
+  });
+
+  it("marks the card in German", async () => {
+    await holdCard(Locale.de);
+
+    expect(await screen.findByText("Gebühren offen")).toBeInTheDocument();
+  });
+
+  it("lends anyway by resending once with the fees acknowledged", async () => {
+    api.on("/api/loans/desk/checkout", (_url, init) =>
+      JSON.parse(String(init.body)).acknowledge_fees_due
+        ? { body: { outcome: "done", copies: [copy({ is_out: true })] } }
+        : { status: 409, body: { detail: { message: "x", code: "fees_due" } } },
+    );
+    const user = await holdCard();
+    await scan(ISBN);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This card owes fees at the library's limit.",
+    );
+    await user.click(screen.getByRole("button", { name: "Lend it anyway" }));
+
+    await screen.findByText("Out");
+    expect(checkouts().map((call) => call.body)).toEqual([
+      {
+        scanned: ISBN,
+        card_number: CARD,
+        acknowledge_not_lendable: false,
+        acknowledge_fees_due: false,
+        acknowledge_limit: false,
+      },
+      {
+        scanned: ISBN,
+        card_number: CARD,
+        acknowledge_not_lendable: false,
+        acknowledge_fees_due: true,
+        acknowledge_limit: false,
+      },
+    ]);
+  });
+
+  it("drops the mark when the card is replaced by one whose read fails", async () => {
+    api.on("/api/loans/desk/card", (_url, init) =>
+      JSON.parse(String(init.body)).card_number === CARD
+        ? { body: { patron_id: PATRON, fees_due: true } }
+        : { status: 404, body: { detail: "No such card" } },
+    );
+    await holdCard();
+    await screen.findByText("Fees due");
+    await scan(OTHER_CARD);
+
+    await waitFor(() => expect(cardReads()).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText("Fees due")).toBeNull());
+  });
+
+  it("words a bill that could not be read as such, not as a failed payment", async () => {
+    api.on(`/api/patrons/${PATRON}/fees`, { status: 500, body: {} }, "GET");
+    const user = await holdCard();
+    await user.click(await screen.findByRole("button", { name: "Pay fees" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The bill could not be read.",
+    );
+  });
+
+  it("shows the amount in the panel, and Cancel sends nothing", async () => {
+    const user = await holdCard();
+    await user.click(await screen.findByRole("button", { name: "Pay fees" }));
+
+    expect(await screen.findByText(/Owed: EUR.12\.50/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Amount paid")).toHaveValue("12.50");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("region", { name: "Payment" })).toBeNull();
+    expect(payments()).toHaveLength(0);
+  });
+
+  it("takes one payment with its key and reads the card again", async () => {
+    api.on(
+      `/api/patrons/${PATRON}/payments`,
+      { status: 201, body: {} },
+      "POST",
+    );
+    const user = await holdCard();
+    await user.click(await screen.findByRole("button", { name: "Pay fees" }));
+    const amount = await screen.findByLabelText("Amount paid");
+    await user.clear(amount);
+    await user.type(amount, "5,00");
+    await user.selectOptions(screen.getByLabelText("Paid by"), "card");
+    await user.click(screen.getByRole("button", { name: "Take payment" }));
+
+    await waitFor(() => expect(cardReads()).toHaveLength(2));
+    expect(payments()).toHaveLength(1);
+    expect(payments()[0]!.body).toEqual({
+      total_minor: 500,
+      method: "card",
+      request_key: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      ),
+    });
+  });
+
+  it("refuses an amount finer than the currency and sends nothing", async () => {
+    const user = await holdCard();
+    await user.click(await screen.findByRole("button", { name: "Pay fees" }));
+    const amount = await screen.findByLabelText("Amount paid");
+    await user.clear(amount);
+    await user.type(amount, "1.005");
+    await user.click(screen.getByRole("button", { name: "Take payment" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Type an amount above zero",
+    );
+    expect(payments()).toHaveLength(0);
+  });
+});
+
+function stubLibraryMode(libraryMode: boolean) {
+  api.on("/api/settings/features", {
+    body: {
+      google_books_ready: false,
+      goodreads_lookup_enabled: false,
+      default_locale: "en",
+      library_mode: libraryMode,
+    },
+  });
+}
+
+describe("the way to the fetch inbox", () => {
+  it("says how many copies and titles to fill wait in library mode", async () => {
+    stubLibraryMode(true);
+    api.on("/api/pickups/counts", {
+      body: { to_fetch: 2, on_the_counter: 4, to_put_back: 1, to_fill: 2 },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+
+    expect(
+      await screen.findByRole("link", { name: "Pickups: 5 waiting" }),
+    ).toHaveAttribute("href", "/desk/pickups");
+  });
+
+  it("leads a joined station to its own inbox route", async () => {
+    stubLibraryMode(true);
+    api.on("/api/pickups/counts", {
+      body: { to_fetch: 0, on_the_counter: 0, to_put_back: 0, to_fill: 0 },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} atStation />);
+
+    expect(
+      await screen.findByRole("link", { name: "Pickups" }),
+    ).toHaveAttribute("href", "/pickups");
+  });
+
+  it("offers a household no fetch inbox", async () => {
+    stubLibraryMode(false);
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await waitFor(() =>
+      expect(
+        api.calls.some((call) => call.url.includes("/api/settings/features")),
+      ).toBe(true),
+    );
+
+    expect(screen.queryByRole("link", { name: /Pickups/ })).toBeNull();
+    expect(
+      api.calls.some((call) => call.url.includes("/api/pickups/counts")),
+    ).toBe(false);
+  });
+});

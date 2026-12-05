@@ -186,13 +186,11 @@ def edit_server(
     **Moving it to a different origin drops the stored login**, and what that
     buys changed when the envelope started carrying its origin: the login can no
     longer be sent to the new address, because it does not open there. That is
-    true of a household server's envelope at every version, because the
-    superseded scheme is refused outright for one: `credentials._may_open_unbound`
-    opens such an envelope only at the address this build published for its own
-    roster source, and a household server has neither. What this
-    still does is make the row honest. A login left behind would report as held
-    and unreadable for the rest of its life, which reads as a damaged row and
-    sends somebody to the recovery phrase. The response reports the credential
+    true of an envelope at every version, because the scheme before the binding
+    is refused outright: `credentials.UnboundCredential`. What this still does
+    is make the row honest. A login left behind would report as held and
+    unreadable for the rest of its life, which reads as a damaged row and sends
+    somebody to the recovery phrase. The response reports the credential
     as gone, so nothing has to be inferred from silence.
 
     A rename, or an edit that keeps the same scheme, host and port, keeps the
@@ -334,13 +332,12 @@ async def sync_server(
     cannot supply, measured across seven servers rather than read off the
     specification, is an identifier, a series, a publisher, a year, a language
     and a page count. A description arrives later from the catalogue chain, and
-    **the chain may have none for a born digital title**: of the eight
-    catalogues a title search asks, six refuse a record that says it is
-    electronic. Five decide it from codes, the four MARC ones on their carrier
-    codes and the Library of Congress on its MODS form, and the BnF decides it
-    from the format prose alone. Only Open Library and Google Books apply no
-    such rule. So a row with no description is this route working, not failing,
-    and it is reported under `created` for that reason.
+    **the chain may have none for a born digital title**: most catalogues a
+    title search asks refuse a record that says it is electronic, the MARC ones
+    on their carrier codes, the Library of Congress on its MODS form and the BnF
+    on its format prose. Only Open Library and Google Books apply no such rule.
+    So a row with no description is this route working, not failing, and it is
+    reported under `created` for that reason.
     """
     import_limiter.check(current_user.username)
     row = _server(db, server_id)

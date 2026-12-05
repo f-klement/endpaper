@@ -22,20 +22,72 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  CategoryTermsOut,
+  CirculationOut,
+  CirculationStatisticsOut,
+  ClosedDaysIn,
+  ClosedDaysOut,
+  DeclareLostIn,
+  DeskCardIn,
+  DeskCardOut,
+  DeskCheckoutIn,
+  DeskResultOut,
+  DeskScanIn,
+  GetCirculationStatisticsParams,
   HTTPValidationError,
+  ListLoanRequestsParams,
   ListLoansParams,
   ListOverdueParams,
   LoanCreate,
   LoanOut,
+  LoanRequestApproval,
+  LoanRequestOut,
+  LoanRuleIn,
+  MemberCategory,
   MyOverdueOut,
   OverdueNotifyResult,
   PageLoanOut,
+  PruneOut,
   Refusal,
+  ReplacementOut,
+  RetentionIn,
+  ShelfTermsIn,
+  ShelfTermsOut,
 } from "../../model";
 
 import { customFetch } from "../../../mutator.ts";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+const getHeaders = (
+  ...sources: (RequestInit["headers"] | Record<string, string | undefined>)[]
+) => {
+  const seen = new Set<string>();
+  const layers: [string, string | readonly string[]][][] = [];
+  for (const source of sources.reverse()) {
+    if (!source) continue;
+    const entries =
+      source instanceof Headers
+        ? source.entries()
+        : Symbol.iterator in source
+          ? Array.from(
+              source as Iterable<Iterable<string>>,
+              (entry) => Array.from(entry) as [string, string],
+            )
+          : Object.entries<string | readonly string[] | undefined>(source);
+    const layer: [string, string | readonly string[]][] = [];
+    for (const [name, value] of entries) {
+      if (value !== undefined && !seen.has(name.toLowerCase()))
+        layer.push([name, value]);
+    }
+    for (const [name] of layer) seen.add(name.toLowerCase());
+    layers.push(layer);
+  }
+  return Object.fromEntries(layers.reverse().flat()) as Extract<
+    RequestInit["headers"],
+    Record<string, unknown>
+  >;
+};
 
 const withQueryKey = <T extends object, K>(
   query: T,
@@ -232,40 +284,22 @@ export const getCreateLoanUrl = () => {
  * between two people rather than a rule, and `happy` is a yes.
  *
  * The flag is not stored: see `LoanCreate.acknowledge_not_lendable`.
+ *
+ * **A member's lend of a copy on an approval shelf answers 202** with the
+ * `LoanRequestOut` it filed, and lends nothing until an admin approves it.
  * @summary Create Loan
  */
 export const createLoan = async (
   loanCreate: LoanCreate,
   options?: Parameters<typeof customFetch>[1],
-): Promise<LoanOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
-  return customFetch<LoanOut>(getCreateLoanUrl(), {
+): Promise<LoanOut | LoanRequestOut> => {
+  return customFetch<LoanOut | LoanRequestOut>(getCreateLoanUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(loanCreate),
   });
 };
@@ -335,6 +369,9 @@ export type CreateLoanMutationVariables = { data: LoanCreate };
  * between two people rather than a rule, and `happy` is a yes.
  *
  * The flag is not stored: see `LoanCreate.acknowledge_not_lendable`.
+ *
+ * **A member's lend of a copy on an approval shelf answers 202** with the
+ * `LoanRequestOut` it filed, and lends nothing until an admin approves it.
  * @summary Create Loan
  */
 export const useCreateLoan = <
@@ -358,6 +395,2740 @@ export const useCreateLoan = <
   TContext
 > => {
   return useMutation(getCreateLoanMutationOptions(options), queryClient);
+};
+export const getGetCirculationUrl = () => {
+  return `/api/loans/circulation`;
+};
+
+/**
+ * The default loan terms and the retention in force, with how many loans the
+ * retention would delete now.
+ * @summary Get Circulation
+ */
+export const getCirculation = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CirculationOut> => {
+  return customFetch<CirculationOut>(getGetCirculationUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetCirculationQueryKey = () => {
+  return [`/api/loans/circulation`] as const;
+};
+
+export const getGetCirculationQueryOptions = <
+  TData = Awaited<ReturnType<typeof getCirculation>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof getCirculation>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetCirculationQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getCirculation>>> = ({
+    signal,
+  }) => getCirculation({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getCirculation>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetCirculationQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getCirculation>>
+>;
+export type GetCirculationQueryError = Refusal;
+
+/**
+ * The default loan terms and the retention in force, with how many loans the
+ * retention would delete now.
+ * @summary Get Circulation
+ */
+export function useGetCirculation<
+  TData = Awaited<ReturnType<typeof getCirculation>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCirculation>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCirculation>>,
+          TError,
+          Awaited<ReturnType<typeof getCirculation>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The default loan terms and the retention in force, with how many loans the
+ * retention would delete now.
+ * @summary Get Circulation
+ */
+export function useGetCirculation<
+  TData = Awaited<ReturnType<typeof getCirculation>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCirculation>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCirculation>>,
+          TError,
+          Awaited<ReturnType<typeof getCirculation>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The default loan terms and the retention in force, with how many loans the
+ * retention would delete now.
+ * @summary Get Circulation
+ */
+export function useGetCirculation<
+  TData = Awaited<ReturnType<typeof getCirculation>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCirculation>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The default loan terms and the retention in force, with how many loans the
+ * retention would delete now.
+ * @summary Get Circulation
+ */
+export function useGetCirculation<
+  TData = Awaited<ReturnType<typeof getCirculation>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCirculation>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetCirculationQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getDeleteCategoryTermsUrl = (categoryId: number) => {
+  return `/api/loans/circulation/categories/${categoryId}`;
+};
+
+/**
+ * Return a category to the default terms. A category with none of its own answers 204 too.
+ * @summary Delete Category Terms
+ */
+export const deleteCategoryTerms = async (
+  categoryId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getDeleteCategoryTermsUrl(categoryId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getDeleteCategoryTermsMutationKey = () =>
+  ["deleteCategoryTerms"] as const;
+
+export const getDeleteCategoryTermsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deleteCategoryTerms>>,
+    TError,
+    DeleteCategoryTermsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deleteCategoryTerms>>,
+  TError,
+  DeleteCategoryTermsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeleteCategoryTermsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deleteCategoryTerms>>,
+    DeleteCategoryTermsMutationVariables
+  > = (props) => {
+    const { categoryId } = props ?? {};
+
+    return deleteCategoryTerms(categoryId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeleteCategoryTermsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deleteCategoryTerms>>
+>;
+
+export type DeleteCategoryTermsMutationError = Refusal | HTTPValidationError;
+export type DeleteCategoryTermsMutationVariables = { categoryId: number };
+
+/**
+ * Return a category to the default terms. A category with none of its own answers 204 too.
+ * @summary Delete Category Terms
+ */
+export const useDeleteCategoryTerms = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deleteCategoryTerms>>,
+      TError,
+      DeleteCategoryTermsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deleteCategoryTerms>>,
+  TError,
+  DeleteCategoryTermsMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getDeleteCategoryTermsMutationOptions(options),
+    queryClient,
+  );
+};
+export const getGetCategoryTermsUrl = (categoryId: number) => {
+  return `/api/loans/circulation/categories/${categoryId}`;
+};
+
+/**
+ * The terms one category borrows under: its own, or the default it falls back to.
+ * @summary Get Category Terms
+ */
+export const getCategoryTerms = async (
+  categoryId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CategoryTermsOut> => {
+  return customFetch<CategoryTermsOut>(getGetCategoryTermsUrl(categoryId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetCategoryTermsQueryKey = (categoryId: number) => {
+  return [`/api/loans/circulation/categories/${categoryId}`] as const;
+};
+
+export const getGetCategoryTermsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getCategoryTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCategoryTerms>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetCategoryTermsQueryKey(categoryId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getCategoryTerms>>
+  > = ({ signal }) =>
+    getCategoryTerms(categoryId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: categoryId !== null && categoryId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getCategoryTerms>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetCategoryTermsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getCategoryTerms>>
+>;
+export type GetCategoryTermsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The terms one category borrows under: its own, or the default it falls back to.
+ * @summary Get Category Terms
+ */
+export function useGetCategoryTerms<
+  TData = Awaited<ReturnType<typeof getCategoryTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCategoryTerms>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCategoryTerms>>,
+          TError,
+          Awaited<ReturnType<typeof getCategoryTerms>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The terms one category borrows under: its own, or the default it falls back to.
+ * @summary Get Category Terms
+ */
+export function useGetCategoryTerms<
+  TData = Awaited<ReturnType<typeof getCategoryTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCategoryTerms>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCategoryTerms>>,
+          TError,
+          Awaited<ReturnType<typeof getCategoryTerms>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The terms one category borrows under: its own, or the default it falls back to.
+ * @summary Get Category Terms
+ */
+export function useGetCategoryTerms<
+  TData = Awaited<ReturnType<typeof getCategoryTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCategoryTerms>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The terms one category borrows under: its own, or the default it falls back to.
+ * @summary Get Category Terms
+ */
+export function useGetCategoryTerms<
+  TData = Awaited<ReturnType<typeof getCategoryTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCategoryTerms>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetCategoryTermsQueryOptions(categoryId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPutCategoryTermsUrl = (categoryId: number) => {
+  return `/api/loans/circulation/categories/${categoryId}`;
+};
+
+/**
+ * Give a category terms of its own, a whole set, replacing any it had.
+ *
+ * **409** `category_retired` for a retired category, whose patrons have all
+ * moved and whose row retirement deleted. A loan already out keeps its due
+ * date and takes the new renewals cap at its next renewal.
+ * @summary Put Category Terms
+ */
+export const putCategoryTerms = async (
+  categoryId: number,
+  loanRuleIn: LoanRuleIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CategoryTermsOut> => {
+  return customFetch<CategoryTermsOut>(getPutCategoryTermsUrl(categoryId), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(loanRuleIn),
+  });
+};
+
+export const getPutCategoryTermsMutationKey = () =>
+  ["putCategoryTerms"] as const;
+
+export const getPutCategoryTermsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof putCategoryTerms>>,
+    TError,
+    PutCategoryTermsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof putCategoryTerms>>,
+  TError,
+  PutCategoryTermsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPutCategoryTermsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof putCategoryTerms>>,
+    PutCategoryTermsMutationVariables
+  > = (props) => {
+    const { categoryId, data } = props ?? {};
+
+    return putCategoryTerms(categoryId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PutCategoryTermsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof putCategoryTerms>>
+>;
+export type PutCategoryTermsMutationBody = LoanRuleIn;
+export type PutCategoryTermsMutationError = Refusal | HTTPValidationError;
+export type PutCategoryTermsMutationVariables = {
+  categoryId: number;
+  data: LoanRuleIn;
+};
+
+/**
+ * Give a category terms of its own, a whole set, replacing any it had.
+ *
+ * **409** `category_retired` for a retired category, whose patrons have all
+ * moved and whose row retirement deleted. A loan already out keeps its due
+ * date and takes the new renewals cap at its next renewal.
+ * @summary Put Category Terms
+ */
+export const usePutCategoryTerms = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof putCategoryTerms>>,
+      TError,
+      PutCategoryTermsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof putCategoryTerms>>,
+  TError,
+  PutCategoryTermsMutationVariables,
+  TContext
+> => {
+  return useMutation(getPutCategoryTermsMutationOptions(options), queryClient);
+};
+export const getDeleteCellTermsUrl = (
+  categoryId: number,
+  collectionId: number,
+) => {
+  return `/api/loans/circulation/categories/${categoryId}/collections/${collectionId}`;
+};
+
+/**
+ * Return a cell to what it falls back to. A cell with none of its own answers 204 too.
+ * @summary Delete Cell Terms
+ */
+export const deleteCellTerms = async (
+  categoryId: number,
+  collectionId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getDeleteCellTermsUrl(categoryId, collectionId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getDeleteCellTermsMutationKey = () => ["deleteCellTerms"] as const;
+
+export const getDeleteCellTermsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deleteCellTerms>>,
+    TError,
+    DeleteCellTermsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deleteCellTerms>>,
+  TError,
+  DeleteCellTermsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeleteCellTermsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deleteCellTerms>>,
+    DeleteCellTermsMutationVariables
+  > = (props) => {
+    const { categoryId, collectionId } = props ?? {};
+
+    return deleteCellTerms(categoryId, collectionId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeleteCellTermsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deleteCellTerms>>
+>;
+
+export type DeleteCellTermsMutationError = Refusal | HTTPValidationError;
+export type DeleteCellTermsMutationVariables = {
+  categoryId: number;
+  collectionId: number;
+};
+
+/**
+ * Return a cell to what it falls back to. A cell with none of its own answers 204 too.
+ * @summary Delete Cell Terms
+ */
+export const useDeleteCellTerms = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deleteCellTerms>>,
+      TError,
+      DeleteCellTermsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deleteCellTerms>>,
+  TError,
+  DeleteCellTermsMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeleteCellTermsMutationOptions(options), queryClient);
+};
+export const getGetCellTermsUrl = (
+  categoryId: number,
+  collectionId: number,
+) => {
+  return `/api/loans/circulation/categories/${categoryId}/collections/${collectionId}`;
+};
+
+/**
+ * The period and renewals a borrower in this category is lent a copy on
+ * this collection under: the cell's own, or what it falls back to.
+ * @summary Get Cell Terms
+ */
+export const getCellTerms = async (
+  categoryId: number,
+  collectionId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ShelfTermsOut> => {
+  return customFetch<ShelfTermsOut>(
+    getGetCellTermsUrl(categoryId, collectionId),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getGetCellTermsQueryKey = (
+  categoryId: number,
+  collectionId: number,
+) => {
+  return [
+    `/api/loans/circulation/categories/${categoryId}/collections/${collectionId}`,
+  ] as const;
+};
+
+export const getGetCellTermsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getCellTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCellTerms>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetCellTermsQueryKey(categoryId, collectionId);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getCellTerms>>> = ({
+    signal,
+  }) => getCellTerms(categoryId, collectionId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled:
+      categoryId !== null &&
+      categoryId !== undefined &&
+      collectionId !== null &&
+      collectionId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getCellTerms>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetCellTermsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getCellTerms>>
+>;
+export type GetCellTermsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The period and renewals a borrower in this category is lent a copy on
+ * this collection under: the cell's own, or what it falls back to.
+ * @summary Get Cell Terms
+ */
+export function useGetCellTerms<
+  TData = Awaited<ReturnType<typeof getCellTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  collectionId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCellTerms>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCellTerms>>,
+          TError,
+          Awaited<ReturnType<typeof getCellTerms>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The period and renewals a borrower in this category is lent a copy on
+ * this collection under: the cell's own, or what it falls back to.
+ * @summary Get Cell Terms
+ */
+export function useGetCellTerms<
+  TData = Awaited<ReturnType<typeof getCellTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCellTerms>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCellTerms>>,
+          TError,
+          Awaited<ReturnType<typeof getCellTerms>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The period and renewals a borrower in this category is lent a copy on
+ * this collection under: the cell's own, or what it falls back to.
+ * @summary Get Cell Terms
+ */
+export function useGetCellTerms<
+  TData = Awaited<ReturnType<typeof getCellTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCellTerms>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The period and renewals a borrower in this category is lent a copy on
+ * this collection under: the cell's own, or what it falls back to.
+ * @summary Get Cell Terms
+ */
+export function useGetCellTerms<
+  TData = Awaited<ReturnType<typeof getCellTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  categoryId: number,
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getCellTerms>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetCellTermsQueryOptions(
+    categoryId,
+    collectionId,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPutCellTermsUrl = (
+  categoryId: number,
+  collectionId: number,
+) => {
+  return `/api/loans/circulation/categories/${categoryId}/collections/${collectionId}`;
+};
+
+/**
+ * Give one category a period and renewals of its own on one collection,
+ * the first key a loan asks. **409** `category_retired` for a retired category.
+ * @summary Put Cell Terms
+ */
+export const putCellTerms = async (
+  categoryId: number,
+  collectionId: number,
+  shelfTermsIn: ShelfTermsIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ShelfTermsOut> => {
+  return customFetch<ShelfTermsOut>(
+    getPutCellTermsUrl(categoryId, collectionId),
+    {
+      ...options,
+      method: "PUT",
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
+      body: JSON.stringify(shelfTermsIn),
+    },
+  );
+};
+
+export const getPutCellTermsMutationKey = () => ["putCellTerms"] as const;
+
+export const getPutCellTermsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof putCellTerms>>,
+    TError,
+    PutCellTermsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof putCellTerms>>,
+  TError,
+  PutCellTermsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPutCellTermsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof putCellTerms>>,
+    PutCellTermsMutationVariables
+  > = (props) => {
+    const { categoryId, collectionId, data } = props ?? {};
+
+    return putCellTerms(categoryId, collectionId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PutCellTermsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof putCellTerms>>
+>;
+export type PutCellTermsMutationBody = ShelfTermsIn;
+export type PutCellTermsMutationError = Refusal | HTTPValidationError;
+export type PutCellTermsMutationVariables = {
+  categoryId: number;
+  collectionId: number;
+  data: ShelfTermsIn;
+};
+
+/**
+ * Give one category a period and renewals of its own on one collection,
+ * the first key a loan asks. **409** `category_retired` for a retired category.
+ * @summary Put Cell Terms
+ */
+export const usePutCellTerms = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof putCellTerms>>,
+      TError,
+      PutCellTermsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof putCellTerms>>,
+  TError,
+  PutCellTermsMutationVariables,
+  TContext
+> => {
+  return useMutation(getPutCellTermsMutationOptions(options), queryClient);
+};
+export const getMoveOffClosedDaysUrl = () => {
+  return `/api/loans/circulation/closed-days`;
+};
+
+/**
+ * Move the loans out that fall due on days the library is closed on
+ * to the next open day, and answer how many moved.
+ *
+ * **Called by the hours form for the closed days ahead**: only a day closed in
+ * the hours as stored moves a loan, so a second call moves nothing. An overdue
+ * loan keeps its date, and so does a loan of a member's private copy, which the
+ * admin does not see. Admin only, and refused to a station; 404 in a household.
+ * `circulation.move_off_closed_days` has the rule.
+ * @summary Move Off Closed Days
+ */
+export const moveOffClosedDays = async (
+  closedDaysIn: ClosedDaysIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ClosedDaysOut> => {
+  return customFetch<ClosedDaysOut>(getMoveOffClosedDaysUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(closedDaysIn),
+  });
+};
+
+export const getMoveOffClosedDaysMutationKey = () =>
+  ["moveOffClosedDays"] as const;
+
+export const getMoveOffClosedDaysMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof moveOffClosedDays>>,
+    TError,
+    MoveOffClosedDaysMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof moveOffClosedDays>>,
+  TError,
+  MoveOffClosedDaysMutationVariables,
+  TContext
+> => {
+  const mutationKey = getMoveOffClosedDaysMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof moveOffClosedDays>>,
+    MoveOffClosedDaysMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return moveOffClosedDays(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type MoveOffClosedDaysMutationResult = NonNullable<
+  Awaited<ReturnType<typeof moveOffClosedDays>>
+>;
+export type MoveOffClosedDaysMutationBody = ClosedDaysIn;
+export type MoveOffClosedDaysMutationError = Refusal | HTTPValidationError;
+export type MoveOffClosedDaysMutationVariables = { data: ClosedDaysIn };
+
+/**
+ * Move the loans out that fall due on days the library is closed on
+ * to the next open day, and answer how many moved.
+ *
+ * **Called by the hours form for the closed days ahead**: only a day closed in
+ * the hours as stored moves a loan, so a second call moves nothing. An overdue
+ * loan keeps its date, and so does a loan of a member's private copy, which the
+ * admin does not see. Admin only, and refused to a station; 404 in a household.
+ * `circulation.move_off_closed_days` has the rule.
+ * @summary Move Off Closed Days
+ */
+export const useMoveOffClosedDays = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof moveOffClosedDays>>,
+      TError,
+      MoveOffClosedDaysMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof moveOffClosedDays>>,
+  TError,
+  MoveOffClosedDaysMutationVariables,
+  TContext
+> => {
+  return useMutation(getMoveOffClosedDaysMutationOptions(options), queryClient);
+};
+export const getDeleteCollectionTermsUrl = (collectionId: number) => {
+  return `/api/loans/circulation/collections/${collectionId}`;
+};
+
+/**
+ * Return a collection to what it falls back to. One with none of its own answers 204 too.
+ * @summary Delete Collection Terms
+ */
+export const deleteCollectionTerms = async (
+  collectionId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getDeleteCollectionTermsUrl(collectionId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getDeleteCollectionTermsMutationKey = () =>
+  ["deleteCollectionTerms"] as const;
+
+export const getDeleteCollectionTermsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deleteCollectionTerms>>,
+    TError,
+    DeleteCollectionTermsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deleteCollectionTerms>>,
+  TError,
+  DeleteCollectionTermsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeleteCollectionTermsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deleteCollectionTerms>>,
+    DeleteCollectionTermsMutationVariables
+  > = (props) => {
+    const { collectionId } = props ?? {};
+
+    return deleteCollectionTerms(collectionId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeleteCollectionTermsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deleteCollectionTerms>>
+>;
+
+export type DeleteCollectionTermsMutationError = Refusal | HTTPValidationError;
+export type DeleteCollectionTermsMutationVariables = { collectionId: number };
+
+/**
+ * Return a collection to what it falls back to. One with none of its own answers 204 too.
+ * @summary Delete Collection Terms
+ */
+export const useDeleteCollectionTerms = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deleteCollectionTerms>>,
+      TError,
+      DeleteCollectionTermsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deleteCollectionTerms>>,
+  TError,
+  DeleteCollectionTermsMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getDeleteCollectionTermsMutationOptions(options),
+    queryClient,
+  );
+};
+export const getGetCollectionTermsUrl = (collectionId: number) => {
+  return `/api/loans/circulation/collections/${collectionId}`;
+};
+
+/**
+ * The period and renewals a copy on this collection is lent under, for a
+ * borrower with no category terms and no cell here: its own, or what it falls back to.
+ * @summary Get Collection Terms
+ */
+export const getCollectionTerms = async (
+  collectionId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ShelfTermsOut> => {
+  return customFetch<ShelfTermsOut>(getGetCollectionTermsUrl(collectionId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetCollectionTermsQueryKey = (collectionId: number) => {
+  return [`/api/loans/circulation/collections/${collectionId}`] as const;
+};
+
+export const getGetCollectionTermsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getCollectionTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCollectionTerms>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetCollectionTermsQueryKey(collectionId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getCollectionTerms>>
+  > = ({ signal }) =>
+    getCollectionTerms(collectionId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: collectionId !== null && collectionId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getCollectionTerms>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetCollectionTermsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getCollectionTerms>>
+>;
+export type GetCollectionTermsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The period and renewals a copy on this collection is lent under, for a
+ * borrower with no category terms and no cell here: its own, or what it falls back to.
+ * @summary Get Collection Terms
+ */
+export function useGetCollectionTerms<
+  TData = Awaited<ReturnType<typeof getCollectionTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  collectionId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCollectionTerms>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCollectionTerms>>,
+          TError,
+          Awaited<ReturnType<typeof getCollectionTerms>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The period and renewals a copy on this collection is lent under, for a
+ * borrower with no category terms and no cell here: its own, or what it falls back to.
+ * @summary Get Collection Terms
+ */
+export function useGetCollectionTerms<
+  TData = Awaited<ReturnType<typeof getCollectionTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCollectionTerms>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCollectionTerms>>,
+          TError,
+          Awaited<ReturnType<typeof getCollectionTerms>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The period and renewals a copy on this collection is lent under, for a
+ * borrower with no category terms and no cell here: its own, or what it falls back to.
+ * @summary Get Collection Terms
+ */
+export function useGetCollectionTerms<
+  TData = Awaited<ReturnType<typeof getCollectionTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCollectionTerms>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The period and renewals a copy on this collection is lent under, for a
+ * borrower with no category terms and no cell here: its own, or what it falls back to.
+ * @summary Get Collection Terms
+ */
+export function useGetCollectionTerms<
+  TData = Awaited<ReturnType<typeof getCollectionTerms>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  collectionId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCollectionTerms>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetCollectionTermsQueryOptions(collectionId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPutCollectionTermsUrl = (collectionId: number) => {
+  return `/api/loans/circulation/collections/${collectionId}`;
+};
+
+/**
+ * Give a collection a period and renewals of its own, a whole set,
+ * outranking every category's (owner, Q192). A loan already out keeps its
+ * due date and takes the new renewals cap at its next renewal.
+ * @summary Put Collection Terms
+ */
+export const putCollectionTerms = async (
+  collectionId: number,
+  shelfTermsIn: ShelfTermsIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ShelfTermsOut> => {
+  return customFetch<ShelfTermsOut>(getPutCollectionTermsUrl(collectionId), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(shelfTermsIn),
+  });
+};
+
+export const getPutCollectionTermsMutationKey = () =>
+  ["putCollectionTerms"] as const;
+
+export const getPutCollectionTermsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof putCollectionTerms>>,
+    TError,
+    PutCollectionTermsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof putCollectionTerms>>,
+  TError,
+  PutCollectionTermsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPutCollectionTermsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof putCollectionTerms>>,
+    PutCollectionTermsMutationVariables
+  > = (props) => {
+    const { collectionId, data } = props ?? {};
+
+    return putCollectionTerms(collectionId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PutCollectionTermsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof putCollectionTerms>>
+>;
+export type PutCollectionTermsMutationBody = ShelfTermsIn;
+export type PutCollectionTermsMutationError = Refusal | HTTPValidationError;
+export type PutCollectionTermsMutationVariables = {
+  collectionId: number;
+  data: ShelfTermsIn;
+};
+
+/**
+ * Give a collection a period and renewals of its own, a whole set,
+ * outranking every category's (owner, Q192). A loan already out keeps its
+ * due date and takes the new renewals cap at its next renewal.
+ * @summary Put Collection Terms
+ */
+export const usePutCollectionTerms = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof putCollectionTerms>>,
+      TError,
+      PutCollectionTermsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof putCollectionTerms>>,
+  TError,
+  PutCollectionTermsMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getPutCollectionTermsMutationOptions(options),
+    queryClient,
+  );
+};
+export const getGetMemberCategoryUrl = () => {
+  return `/api/loans/circulation/member-category`;
+};
+
+/**
+ * The category members and admins borrow under in library mode; null for the default terms.
+ * @summary Get Member Category
+ */
+export const getMemberCategory = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<MemberCategory> => {
+  return customFetch<MemberCategory>(getGetMemberCategoryUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetMemberCategoryQueryKey = () => {
+  return [`/api/loans/circulation/member-category`] as const;
+};
+
+export const getGetMemberCategoryQueryOptions = <
+  TData = Awaited<ReturnType<typeof getMemberCategory>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof getMemberCategory>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetMemberCategoryQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getMemberCategory>>
+  > = ({ signal }) => getMemberCategory({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getMemberCategory>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetMemberCategoryQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getMemberCategory>>
+>;
+export type GetMemberCategoryQueryError = Refusal;
+
+/**
+ * The category members and admins borrow under in library mode; null for the default terms.
+ * @summary Get Member Category
+ */
+export function useGetMemberCategory<
+  TData = Awaited<ReturnType<typeof getMemberCategory>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getMemberCategory>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMemberCategory>>,
+          TError,
+          Awaited<ReturnType<typeof getMemberCategory>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The category members and admins borrow under in library mode; null for the default terms.
+ * @summary Get Member Category
+ */
+export function useGetMemberCategory<
+  TData = Awaited<ReturnType<typeof getMemberCategory>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getMemberCategory>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMemberCategory>>,
+          TError,
+          Awaited<ReturnType<typeof getMemberCategory>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The category members and admins borrow under in library mode; null for the default terms.
+ * @summary Get Member Category
+ */
+export function useGetMemberCategory<
+  TData = Awaited<ReturnType<typeof getMemberCategory>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getMemberCategory>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The category members and admins borrow under in library mode; null for the default terms.
+ * @summary Get Member Category
+ */
+export function useGetMemberCategory<
+  TData = Awaited<ReturnType<typeof getMemberCategory>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getMemberCategory>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetMemberCategoryQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPutMemberCategoryUrl = () => {
+  return `/api/loans/circulation/member-category`;
+};
+
+/**
+ * Name the category members and admins borrow under in library mode, or
+ * null to return them to the default terms. A loan already out keeps its due
+ * date and takes the category's renewals cap at its next renewal.
+ *
+ * **404** for an unknown category, **409** `category_retired` for a retired one.
+ * While named, the category cannot be retired (`routers/fees.py`).
+ * @summary Put Member Category
+ */
+export const putMemberCategory = async (
+  memberCategory: MemberCategory,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<MemberCategory> => {
+  return customFetch<MemberCategory>(getPutMemberCategoryUrl(), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(memberCategory),
+  });
+};
+
+export const getPutMemberCategoryMutationKey = () =>
+  ["putMemberCategory"] as const;
+
+export const getPutMemberCategoryMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof putMemberCategory>>,
+    TError,
+    PutMemberCategoryMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof putMemberCategory>>,
+  TError,
+  PutMemberCategoryMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPutMemberCategoryMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof putMemberCategory>>,
+    PutMemberCategoryMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return putMemberCategory(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PutMemberCategoryMutationResult = NonNullable<
+  Awaited<ReturnType<typeof putMemberCategory>>
+>;
+export type PutMemberCategoryMutationBody = MemberCategory;
+export type PutMemberCategoryMutationError = Refusal | HTTPValidationError;
+export type PutMemberCategoryMutationVariables = { data: MemberCategory };
+
+/**
+ * Name the category members and admins borrow under in library mode, or
+ * null to return them to the default terms. A loan already out keeps its due
+ * date and takes the category's renewals cap at its next renewal.
+ *
+ * **404** for an unknown category, **409** `category_retired` for a retired one.
+ * While named, the category cannot be retired (`routers/fees.py`).
+ * @summary Put Member Category
+ */
+export const usePutMemberCategory = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof putMemberCategory>>,
+      TError,
+      PutMemberCategoryMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof putMemberCategory>>,
+  TError,
+  PutMemberCategoryMutationVariables,
+  TContext
+> => {
+  return useMutation(getPutMemberCategoryMutationOptions(options), queryClient);
+};
+export const getPruneLoansUrl = () => {
+  return `/api/loans/circulation/prune`;
+};
+
+/**
+ * Delete now the returned loans the retention no longer keeps, as the ticker would.
+ *
+ * Deletes nothing until an admin has applied a period: a mode's default never
+ * deletes. The one prune left where `ENABLE_OVERDUE_TICKER=false` stops the
+ * ticker, which carries the scheduled one. **It runs the ticker's patron
+ * access purge too** (`patron_access.purge`), so a cron deployment calling it
+ * drops spent codes and lets a name's quiet failure count lapse, as the
+ * ticker would. `removed` counts loans alone.
+ * @summary Prune Loans
+ */
+export const pruneLoans = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PruneOut> => {
+  return customFetch<PruneOut>(getPruneLoansUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getPruneLoansMutationKey = () => ["pruneLoans"] as const;
+
+export const getPruneLoansMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof pruneLoans>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof pruneLoans>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getPruneLoansMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof pruneLoans>>,
+    void
+  > = () => {
+    return pruneLoans(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PruneLoansMutationResult = NonNullable<
+  Awaited<ReturnType<typeof pruneLoans>>
+>;
+
+export type PruneLoansMutationError = Refusal;
+
+/**
+ * Delete now the returned loans the retention no longer keeps, as the ticker would.
+ *
+ * Deletes nothing until an admin has applied a period: a mode's default never
+ * deletes. The one prune left where `ENABLE_OVERDUE_TICKER=false` stops the
+ * ticker, which carries the scheduled one. **It runs the ticker's patron
+ * access purge too** (`patron_access.purge`), so a cron deployment calling it
+ * drops spent codes and lets a name's quiet failure count lapse, as the
+ * ticker would. `removed` counts loans alone.
+ * @summary Prune Loans
+ */
+export const usePruneLoans = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof pruneLoans>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof pruneLoans>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getPruneLoansMutationOptions(options), queryClient);
+};
+export const getPutRetentionUrl = () => {
+  return `/api/loans/circulation/retention`;
+};
+
+/**
+ * Keep returned loans for `days`, or for ever when null.
+ *
+ * **A period shorter than the one in force that would delete loans is refused
+ * with a 409 carrying `code: retention_unconfirmed` and the `count` it would
+ * delete**, until it is sent again with that count as `confirm_count`:
+ * `circulation.set_retention`. Setting a period deletes nothing by itself;
+ * the ticker or `POST /circulation/prune` does.
+ * @summary Put Retention
+ */
+export const putRetention = async (
+  retentionIn: RetentionIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CirculationOut> => {
+  return customFetch<CirculationOut>(getPutRetentionUrl(), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(retentionIn),
+  });
+};
+
+export const getPutRetentionMutationKey = () => ["putRetention"] as const;
+
+export const getPutRetentionMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof putRetention>>,
+    TError,
+    PutRetentionMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof putRetention>>,
+  TError,
+  PutRetentionMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPutRetentionMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof putRetention>>,
+    PutRetentionMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return putRetention(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PutRetentionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof putRetention>>
+>;
+export type PutRetentionMutationBody = RetentionIn;
+export type PutRetentionMutationError = Refusal | HTTPValidationError;
+export type PutRetentionMutationVariables = { data: RetentionIn };
+
+/**
+ * Keep returned loans for `days`, or for ever when null.
+ *
+ * **A period shorter than the one in force that would delete loans is refused
+ * with a 409 carrying `code: retention_unconfirmed` and the `count` it would
+ * delete**, until it is sent again with that count as `confirm_count`:
+ * `circulation.set_retention`. Setting a period deletes nothing by itself;
+ * the ticker or `POST /circulation/prune` does.
+ * @summary Put Retention
+ */
+export const usePutRetention = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof putRetention>>,
+      TError,
+      PutRetentionMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof putRetention>>,
+  TError,
+  PutRetentionMutationVariables,
+  TContext
+> => {
+  return useMutation(getPutRetentionMutationOptions(options), queryClient);
+};
+export const getPutLoanRuleUrl = () => {
+  return `/api/loans/circulation/rule`;
+};
+
+/**
+ * Replace the default loan terms, which every borrower whose category has
+ * no terms of its own borrows under. Loans already out keep the due date
+ * they were issued with.
+ * @summary Put Loan Rule
+ */
+export const putLoanRule = async (
+  loanRuleIn: LoanRuleIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CirculationOut> => {
+  return customFetch<CirculationOut>(getPutLoanRuleUrl(), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(loanRuleIn),
+  });
+};
+
+export const getPutLoanRuleMutationKey = () => ["putLoanRule"] as const;
+
+export const getPutLoanRuleMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof putLoanRule>>,
+    TError,
+    PutLoanRuleMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof putLoanRule>>,
+  TError,
+  PutLoanRuleMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPutLoanRuleMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof putLoanRule>>,
+    PutLoanRuleMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return putLoanRule(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PutLoanRuleMutationResult = NonNullable<
+  Awaited<ReturnType<typeof putLoanRule>>
+>;
+export type PutLoanRuleMutationBody = LoanRuleIn;
+export type PutLoanRuleMutationError = Refusal | HTTPValidationError;
+export type PutLoanRuleMutationVariables = { data: LoanRuleIn };
+
+/**
+ * Replace the default loan terms, which every borrower whose category has
+ * no terms of its own borrows under. Loans already out keep the due date
+ * they were issued with.
+ * @summary Put Loan Rule
+ */
+export const usePutLoanRule = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof putLoanRule>>,
+      TError,
+      PutLoanRuleMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof putLoanRule>>,
+  TError,
+  PutLoanRuleMutationVariables,
+  TContext
+> => {
+  return useMutation(getPutLoanRuleMutationOptions(options), queryClient);
+};
+export const getGetCirculationStatisticsUrl = (
+  params?: GetCirculationStatisticsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/loans/circulation/statistics?${stringifiedParams}`
+    : `/api/loans/circulation/statistics`;
+};
+
+/**
+ * What deleted loans left behind, by year, by month and by item. Admin only.
+ *
+ * `year` picks the year the months and items are for; absent, the newest
+ * counted. `analytics.loan_history` says what is counted and what is not.
+ * @summary Get Circulation Statistics
+ */
+export const getCirculationStatistics = async (
+  params?: GetCirculationStatisticsParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CirculationStatisticsOut> => {
+  return customFetch<CirculationStatisticsOut>(
+    getGetCirculationStatisticsUrl(params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getGetCirculationStatisticsQueryKey = (
+  params?: GetCirculationStatisticsParams,
+) => {
+  return [
+    `/api/loans/circulation/statistics`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getGetCirculationStatisticsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getCirculationStatistics>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: GetCirculationStatisticsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCirculationStatistics>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetCirculationStatisticsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getCirculationStatistics>>
+  > = ({ signal }) =>
+    getCirculationStatistics(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getCirculationStatistics>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetCirculationStatisticsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getCirculationStatistics>>
+>;
+export type GetCirculationStatisticsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * What deleted loans left behind, by year, by month and by item. Admin only.
+ *
+ * `year` picks the year the months and items are for; absent, the newest
+ * counted. `analytics.loan_history` says what is counted and what is not.
+ * @summary Get Circulation Statistics
+ */
+export function useGetCirculationStatistics<
+  TData = Awaited<ReturnType<typeof getCirculationStatistics>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: undefined | GetCirculationStatisticsParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCirculationStatistics>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCirculationStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getCirculationStatistics>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What deleted loans left behind, by year, by month and by item. Admin only.
+ *
+ * `year` picks the year the months and items are for; absent, the newest
+ * counted. `analytics.loan_history` says what is counted and what is not.
+ * @summary Get Circulation Statistics
+ */
+export function useGetCirculationStatistics<
+  TData = Awaited<ReturnType<typeof getCirculationStatistics>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: GetCirculationStatisticsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCirculationStatistics>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getCirculationStatistics>>,
+          TError,
+          Awaited<ReturnType<typeof getCirculationStatistics>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What deleted loans left behind, by year, by month and by item. Admin only.
+ *
+ * `year` picks the year the months and items are for; absent, the newest
+ * counted. `analytics.loan_history` says what is counted and what is not.
+ * @summary Get Circulation Statistics
+ */
+export function useGetCirculationStatistics<
+  TData = Awaited<ReturnType<typeof getCirculationStatistics>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: GetCirculationStatisticsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCirculationStatistics>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What deleted loans left behind, by year, by month and by item. Admin only.
+ *
+ * `year` picks the year the months and items are for; absent, the newest
+ * counted. `analytics.loan_history` says what is counted and what is not.
+ * @summary Get Circulation Statistics
+ */
+export function useGetCirculationStatistics<
+  TData = Awaited<ReturnType<typeof getCirculationStatistics>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: GetCirculationStatisticsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getCirculationStatistics>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetCirculationStatisticsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getDeskCardUrl = () => {
+  return `/api/loans/desk/card`;
+};
+
+/**
+ * Read a scanned card: whose it is, as an id, and whether they owe fees.
+ *
+ * **Whoever may check out** (`_desk_lender`): an admin, and in library mode
+ * every member, who takes a fee at the desk (Q231) and so needs the mark that
+ * opens the payment panel; a station may, since a station takes payments. A
+ * member already reads the id at the desk search and the balance on the
+ * bill. The card is in the body and never a path or a query, so the number
+ * stays out of the access log. The answer names nobody and states no amount
+ * (`DeskCardOut`). **403** for a member in a household, **404** for an
+ * unknown card, **409** `card_withdrawn` for a replaced one, as at checkout.
+ * @summary Desk Card
+ */
+export const deskCard = async (
+  deskCardIn: DeskCardIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskCardOut> => {
+  return customFetch<DeskCardOut>(getDeskCardUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskCardIn),
+  });
+};
+
+export const getDeskCardMutationKey = () => ["deskCard"] as const;
+
+export const getDeskCardMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deskCard>>,
+    TError,
+    DeskCardMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deskCard>>,
+  TError,
+  DeskCardMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeskCardMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deskCard>>,
+    DeskCardMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return deskCard(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeskCardMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deskCard>>
+>;
+export type DeskCardMutationBody = DeskCardIn;
+export type DeskCardMutationError = Refusal | HTTPValidationError;
+export type DeskCardMutationVariables = { data: DeskCardIn };
+
+/**
+ * Read a scanned card: whose it is, as an id, and whether they owe fees.
+ *
+ * **Whoever may check out** (`_desk_lender`): an admin, and in library mode
+ * every member, who takes a fee at the desk (Q231) and so needs the mark that
+ * opens the payment panel; a station may, since a station takes payments. A
+ * member already reads the id at the desk search and the balance on the
+ * bill. The card is in the body and never a path or a query, so the number
+ * stays out of the access log. The answer names nobody and states no amount
+ * (`DeskCardOut`). **403** for a member in a household, **404** for an
+ * unknown card, **409** `card_withdrawn` for a replaced one, as at checkout.
+ * @summary Desk Card
+ */
+export const useDeskCard = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deskCard>>,
+      TError,
+      DeskCardMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deskCard>>,
+  TError,
+  DeskCardMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeskCardMutationOptions(options), queryClient);
+};
+export const getDeskCheckoutUrl = () => {
+  return `/api/loans/desk/checkout`;
+};
+
+/**
+ * Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.
+ *
+ * **An admin's, and in library mode every member's** (`_desk_lender`). The
+ * card resolves to an id and no name, so the screen the queue reads shows
+ * nobody. A member's checkout of a copy on an approval shelf answers 202
+ * with `outcome: requested`, unless an approval put it aside for this patron,
+ * when it lends due as the request asked (`_due_on_collection`). The
+ * loan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for
+ * loan and already out refusals hold here exactly as at `POST /api/loans`,
+ * and so does the admin's `acknowledge_limit`, refused 403 from a station
+ * whoever it was enrolled for. A station
+ * reads a private copy as absent, as `_scanned` says, and refuses a copy on
+ * a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
+ * and `_refuse_approval_at_a_station` say. A
+ * balance at the fee limit is a 409 `fees_due` until the same request comes
+ * again with `acknowledge_fees_due`, as `_refuse_fees_due` says.
+ * @summary Desk Checkout
+ */
+export const deskCheckout = async (
+  deskCheckoutIn: DeskCheckoutIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskResultOut> => {
+  return customFetch<DeskResultOut>(getDeskCheckoutUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskCheckoutIn),
+  });
+};
+
+export const getDeskCheckoutMutationKey = () => ["deskCheckout"] as const;
+
+export const getDeskCheckoutMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deskCheckout>>,
+    TError,
+    DeskCheckoutMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deskCheckout>>,
+  TError,
+  DeskCheckoutMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeskCheckoutMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deskCheckout>>,
+    DeskCheckoutMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return deskCheckout(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeskCheckoutMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deskCheckout>>
+>;
+export type DeskCheckoutMutationBody = DeskCheckoutIn;
+export type DeskCheckoutMutationError = Refusal | HTTPValidationError;
+export type DeskCheckoutMutationVariables = { data: DeskCheckoutIn };
+
+/**
+ * Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.
+ *
+ * **An admin's, and in library mode every member's** (`_desk_lender`). The
+ * card resolves to an id and no name, so the screen the queue reads shows
+ * nobody. A member's checkout of a copy on an approval shelf answers 202
+ * with `outcome: requested`, unless an approval put it aside for this patron,
+ * when it lends due as the request asked (`_due_on_collection`). The
+ * loan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for
+ * loan and already out refusals hold here exactly as at `POST /api/loans`,
+ * and so does the admin's `acknowledge_limit`, refused 403 from a station
+ * whoever it was enrolled for. A station
+ * reads a private copy as absent, as `_scanned` says, and refuses a copy on
+ * a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
+ * and `_refuse_approval_at_a_station` say. A
+ * balance at the fee limit is a 409 `fees_due` until the same request comes
+ * again with `acknowledge_fees_due`, as `_refuse_fees_due` says.
+ * @summary Desk Checkout
+ */
+export const useDeskCheckout = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deskCheckout>>,
+      TError,
+      DeskCheckoutMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deskCheckout>>,
+  TError,
+  DeskCheckoutMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeskCheckoutMutationOptions(options), queryClient);
+};
+export const getDeskRenewUrl = () => {
+  return `/api/loans/desk/renew`;
+};
+
+/**
+ * Give the scanned copy's open loan another loan period, as the borrower's terms allow.
+ *
+ * The terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),
+ * so a category, a shelf or their terms changed while the loan is out apply
+ * from this renewal (owner, Q70 A); a typed name, and a member in a
+ * household, renew under `circulation.fallback_terms`.
+ *
+ * **A member renews only a loan made to them; an admin renews any** (owner,
+ * 2026-11-23). Membership may be open to anybody, and a patron's loan is one
+ * only an admin could have issued, so another member may not change what the
+ * patron owes. What the rule refuses, and why an overdue loan may be
+ * renewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;
+ * another member's loan is a 403. A station reads a private copy as absent,
+ * as `_scanned` says.
+ * @summary Desk Renew
+ */
+export const deskRenew = async (
+  deskScanIn: DeskScanIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskResultOut> => {
+  return customFetch<DeskResultOut>(getDeskRenewUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskScanIn),
+  });
+};
+
+export const getDeskRenewMutationKey = () => ["deskRenew"] as const;
+
+export const getDeskRenewMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deskRenew>>,
+    TError,
+    DeskRenewMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deskRenew>>,
+  TError,
+  DeskRenewMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeskRenewMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deskRenew>>,
+    DeskRenewMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return deskRenew(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeskRenewMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deskRenew>>
+>;
+export type DeskRenewMutationBody = DeskScanIn;
+export type DeskRenewMutationError = Refusal | HTTPValidationError;
+export type DeskRenewMutationVariables = { data: DeskScanIn };
+
+/**
+ * Give the scanned copy's open loan another loan period, as the borrower's terms allow.
+ *
+ * The terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),
+ * so a category, a shelf or their terms changed while the loan is out apply
+ * from this renewal (owner, Q70 A); a typed name, and a member in a
+ * household, renew under `circulation.fallback_terms`.
+ *
+ * **A member renews only a loan made to them; an admin renews any** (owner,
+ * 2026-11-23). Membership may be open to anybody, and a patron's loan is one
+ * only an admin could have issued, so another member may not change what the
+ * patron owes. What the rule refuses, and why an overdue loan may be
+ * renewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;
+ * another member's loan is a 403. A station reads a private copy as absent,
+ * as `_scanned` says.
+ * @summary Desk Renew
+ */
+export const useDeskRenew = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deskRenew>>,
+      TError,
+      DeskRenewMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deskRenew>>,
+  TError,
+  DeskRenewMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeskRenewMutationOptions(options), queryClient);
+};
+export const getDeskReturnUrl = () => {
+  return `/api/loans/desk/return`;
+};
+
+/**
+ * Close the open loan on the scanned copy: a return is one gesture.
+ *
+ * A shelf action, as `return_loan` is, so any member may do it, and it
+ * needs no patron: a library returns books before it registers anybody. A
+ * scan naming several copies that are out closes none of them (ticket 25).
+ *
+ * **A station takes the return of a private copy that is out**, which
+ * checkout and renewal refuse it: the loan is one the member already made,
+ * and refusing its return would strand the book out. `_returnable` says when.
+ *
+ * **A lost copy scanned is found** (ticket 844): back on the shelf as owned,
+ * answered `found`, and its lost loan stays lost. Any member and a station may
+ * record it, as a return, of a copy the scanner sees: at a station a private
+ * lost copy is the 404 an absent one is, as `_returnable` says. A copy on
+ * loan is preferred to a lost one the same scan names (`_narrowed`).
+ *
+ * **A copy a patron waits for is held** (ticket 843): put aside for the
+ * first in its title's queue (`lending.capture`) and answered `held`, naming
+ * them by the slip's form, so the desk taps Ready with the book in hand
+ * (owner, Q200).
+ * @summary Desk Return
+ */
+export const deskReturn = async (
+  deskScanIn: DeskScanIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskResultOut> => {
+  return customFetch<DeskResultOut>(getDeskReturnUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskScanIn),
+  });
+};
+
+export const getDeskReturnMutationKey = () => ["deskReturn"] as const;
+
+export const getDeskReturnMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deskReturn>>,
+    TError,
+    DeskReturnMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deskReturn>>,
+  TError,
+  DeskReturnMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeskReturnMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deskReturn>>,
+    DeskReturnMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return deskReturn(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeskReturnMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deskReturn>>
+>;
+export type DeskReturnMutationBody = DeskScanIn;
+export type DeskReturnMutationError = Refusal | HTTPValidationError;
+export type DeskReturnMutationVariables = { data: DeskScanIn };
+
+/**
+ * Close the open loan on the scanned copy: a return is one gesture.
+ *
+ * A shelf action, as `return_loan` is, so any member may do it, and it
+ * needs no patron: a library returns books before it registers anybody. A
+ * scan naming several copies that are out closes none of them (ticket 25).
+ *
+ * **A station takes the return of a private copy that is out**, which
+ * checkout and renewal refuse it: the loan is one the member already made,
+ * and refusing its return would strand the book out. `_returnable` says when.
+ *
+ * **A lost copy scanned is found** (ticket 844): back on the shelf as owned,
+ * answered `found`, and its lost loan stays lost. Any member and a station may
+ * record it, as a return, of a copy the scanner sees: at a station a private
+ * lost copy is the 404 an absent one is, as `_returnable` says. A copy on
+ * loan is preferred to a lost one the same scan names (`_narrowed`).
+ *
+ * **A copy a patron waits for is held** (ticket 843): put aside for the
+ * first in its title's queue (`lending.capture`) and answered `held`, naming
+ * them by the slip's form, so the desk taps Ready with the book in hand
+ * (owner, Q200).
+ * @summary Desk Return
+ */
+export const useDeskReturn = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deskReturn>>,
+      TError,
+      DeskReturnMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deskReturn>>,
+  TError,
+  DeskReturnMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeskReturnMutationOptions(options), queryClient);
 };
 export const getListOverdueUrl = (params?: ListOverdueParams) => {
   const normalizedParams = new URLSearchParams();
@@ -998,8 +3769,8 @@ export const getNotifyOverdueUrl = () => {
  *
  * This is what makes the feature testable by a person, and it is the endpoint
  * an external cron would call instead of the in-process ticker. Running it by
- * hand stamps `notified_at` exactly as a tick does, so a manual run also
- * quiets the next scheduled one for the interval.
+ * hand stamps `notified_at` and `patron_notified_at` exactly as a tick does,
+ * so a manual run also quiets the next scheduled one for the interval.
  * @summary Notify Overdue
  */
 export const notifyOverdue = async (
@@ -1069,8 +3840,8 @@ export type NotifyOverdueMutationError = Refusal;
  *
  * This is what makes the feature testable by a person, and it is the endpoint
  * an external cron would call instead of the in-process ticker. Running it by
- * hand stamps `notified_at` exactly as a tick does, so a manual run also
- * quiets the next scheduled one for the interval.
+ * hand stamps `notified_at` and `patron_notified_at` exactly as a tick does,
+ * so a manual run also quiets the next scheduled one for the interval.
  * @summary Notify Overdue
  */
 export const useNotifyOverdue = <TError = Refusal, TContext = unknown>(
@@ -1092,6 +3863,1076 @@ export const useNotifyOverdue = <TError = Refusal, TContext = unknown>(
 > => {
   return useMutation(getNotifyOverdueMutationOptions(options), queryClient);
 };
+export const getListLoanRequestsUrl = (params?: ListLoanRequestsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/loans/requests?${stringifiedParams}`
+    : `/api/loans/requests`;
+};
+
+/**
+ * The requests to lend an approval copy the caller is party to, newest first.
+ *
+ * A member reads their own; an admin reads every one. `book_id` narrows to
+ * one copy, `pending` to the ones still waiting.
+ * @summary List Loan Requests
+ */
+export const listLoanRequests = async (
+  params?: ListLoanRequestsParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanRequestOut[]> => {
+  return customFetch<LoanRequestOut[]>(getListLoanRequestsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListLoanRequestsQueryKey = (
+  params?: ListLoanRequestsParams,
+) => {
+  return [`/api/loans/requests`, ...(params ? [params] : [])] as const;
+};
+
+export const getListLoanRequestsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listLoanRequests>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ListLoanRequestsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listLoanRequests>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListLoanRequestsQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listLoanRequests>>
+  > = ({ signal }) => listLoanRequests(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listLoanRequests>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListLoanRequestsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listLoanRequests>>
+>;
+export type ListLoanRequestsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The requests to lend an approval copy the caller is party to, newest first.
+ *
+ * A member reads their own; an admin reads every one. `book_id` narrows to
+ * one copy, `pending` to the ones still waiting.
+ * @summary List Loan Requests
+ */
+export function useListLoanRequests<
+  TData = Awaited<ReturnType<typeof listLoanRequests>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: undefined | ListLoanRequestsParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listLoanRequests>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listLoanRequests>>,
+          TError,
+          Awaited<ReturnType<typeof listLoanRequests>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The requests to lend an approval copy the caller is party to, newest first.
+ *
+ * A member reads their own; an admin reads every one. `book_id` narrows to
+ * one copy, `pending` to the ones still waiting.
+ * @summary List Loan Requests
+ */
+export function useListLoanRequests<
+  TData = Awaited<ReturnType<typeof listLoanRequests>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ListLoanRequestsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listLoanRequests>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listLoanRequests>>,
+          TError,
+          Awaited<ReturnType<typeof listLoanRequests>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The requests to lend an approval copy the caller is party to, newest first.
+ *
+ * A member reads their own; an admin reads every one. `book_id` narrows to
+ * one copy, `pending` to the ones still waiting.
+ * @summary List Loan Requests
+ */
+export function useListLoanRequests<
+  TData = Awaited<ReturnType<typeof listLoanRequests>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ListLoanRequestsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listLoanRequests>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The requests to lend an approval copy the caller is party to, newest first.
+ *
+ * A member reads their own; an admin reads every one. `book_id` narrows to
+ * one copy, `pending` to the ones still waiting.
+ * @summary List Loan Requests
+ */
+export function useListLoanRequests<
+  TData = Awaited<ReturnType<typeof listLoanRequests>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ListLoanRequestsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listLoanRequests>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListLoanRequestsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getApproveLoanRequestUrl = (requestId: number) => {
+  return `/api/loans/requests/${requestId}/approve`;
+};
+
+/**
+ * Approve a pending request, putting its copy aside for the borrower asked for.
+ *
+ * **Approval files a pickup and lends nothing** (owner, Q96 of ticket 824,
+ * replacing Q91's loan at once): the copy waits to be fetched, and the loan
+ * is issued when the borrower collects it, through `_lend` with every
+ * refusal checked again then and, unless the lender types a date, the
+ * period asked for counted from that day (`_due_on_collection`).
+ *
+ * **Refused where the lend would be refused now** (`_refuse_to_lend`, as
+ * this admin): out, put aside for another, withdrawn, digital, restricted.
+ * So a pickup never waits on a copy nobody could lend. The loan limit is
+ * the exception: it counts open loans and no pickup, and it counts a typed
+ * name against this admin, who counts against nobody, where the member's
+ * own lend counted it against the member; collection counts it again.
+ * **A `lending = never` copy asks this admin once**, with `not_lendable`,
+ * and `payload` carries the acknowledgement: an owner may mark it never
+ * while the request waits. **A patron at their request limit is never
+ * refused here**: the pickup stores this admin as its trace
+ * (`_past_the_request_limit`).
+ * @summary Approve Loan Request
+ */
+export const approveLoanRequest = async (
+  requestId: number,
+  loanRequestApprovalNull?: LoanRequestApproval | null,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanRequestOut> => {
+  return customFetch<LoanRequestOut>(getApproveLoanRequestUrl(requestId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(loanRequestApprovalNull),
+  });
+};
+
+export const getApproveLoanRequestMutationKey = () =>
+  ["approveLoanRequest"] as const;
+
+export const getApproveLoanRequestMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof approveLoanRequest>>,
+    TError,
+    ApproveLoanRequestMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof approveLoanRequest>>,
+  TError,
+  ApproveLoanRequestMutationVariables,
+  TContext
+> => {
+  const mutationKey = getApproveLoanRequestMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof approveLoanRequest>>,
+    ApproveLoanRequestMutationVariables
+  > = (props) => {
+    const { requestId, data } = props ?? {};
+
+    return approveLoanRequest(requestId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ApproveLoanRequestMutationResult = NonNullable<
+  Awaited<ReturnType<typeof approveLoanRequest>>
+>;
+export type ApproveLoanRequestMutationBody =
+  | LoanRequestApproval
+  | null
+  | undefined;
+export type ApproveLoanRequestMutationError = Refusal | HTTPValidationError;
+export type ApproveLoanRequestMutationVariables = {
+  requestId: number;
+  data?: LoanRequestApproval | null;
+};
+
+/**
+ * Approve a pending request, putting its copy aside for the borrower asked for.
+ *
+ * **Approval files a pickup and lends nothing** (owner, Q96 of ticket 824,
+ * replacing Q91's loan at once): the copy waits to be fetched, and the loan
+ * is issued when the borrower collects it, through `_lend` with every
+ * refusal checked again then and, unless the lender types a date, the
+ * period asked for counted from that day (`_due_on_collection`).
+ *
+ * **Refused where the lend would be refused now** (`_refuse_to_lend`, as
+ * this admin): out, put aside for another, withdrawn, digital, restricted.
+ * So a pickup never waits on a copy nobody could lend. The loan limit is
+ * the exception: it counts open loans and no pickup, and it counts a typed
+ * name against this admin, who counts against nobody, where the member's
+ * own lend counted it against the member; collection counts it again.
+ * **A `lending = never` copy asks this admin once**, with `not_lendable`,
+ * and `payload` carries the acknowledgement: an owner may mark it never
+ * while the request waits. **A patron at their request limit is never
+ * refused here**: the pickup stores this admin as its trace
+ * (`_past_the_request_limit`).
+ * @summary Approve Loan Request
+ */
+export const useApproveLoanRequest = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof approveLoanRequest>>,
+      TError,
+      ApproveLoanRequestMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof approveLoanRequest>>,
+  TError,
+  ApproveLoanRequestMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getApproveLoanRequestMutationOptions(options),
+    queryClient,
+  );
+};
+export const getCancelLoanRequestUrl = (requestId: number) => {
+  return `/api/loans/requests/${requestId}/cancel`;
+};
+
+/**
+ * Withdraw a pending request, by the member who asked alone.
+ *
+ * 404 for another member, who reads only their own requests (`_requests`), so
+ * an id probe learns nothing; 403 for an admin, who reads every one.
+ * @summary Cancel Loan Request
+ */
+export const cancelLoanRequest = async (
+  requestId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanRequestOut> => {
+  return customFetch<LoanRequestOut>(getCancelLoanRequestUrl(requestId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getCancelLoanRequestMutationKey = () =>
+  ["cancelLoanRequest"] as const;
+
+export const getCancelLoanRequestMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof cancelLoanRequest>>,
+    TError,
+    CancelLoanRequestMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof cancelLoanRequest>>,
+  TError,
+  CancelLoanRequestMutationVariables,
+  TContext
+> => {
+  const mutationKey = getCancelLoanRequestMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof cancelLoanRequest>>,
+    CancelLoanRequestMutationVariables
+  > = (props) => {
+    const { requestId } = props ?? {};
+
+    return cancelLoanRequest(requestId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CancelLoanRequestMutationResult = NonNullable<
+  Awaited<ReturnType<typeof cancelLoanRequest>>
+>;
+
+export type CancelLoanRequestMutationError = Refusal | HTTPValidationError;
+export type CancelLoanRequestMutationVariables = { requestId: number };
+
+/**
+ * Withdraw a pending request, by the member who asked alone.
+ *
+ * 404 for another member, who reads only their own requests (`_requests`), so
+ * an id probe learns nothing; 403 for an admin, who reads every one.
+ * @summary Cancel Loan Request
+ */
+export const useCancelLoanRequest = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof cancelLoanRequest>>,
+      TError,
+      CancelLoanRequestMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof cancelLoanRequest>>,
+  TError,
+  CancelLoanRequestMutationVariables,
+  TContext
+> => {
+  return useMutation(getCancelLoanRequestMutationOptions(options), queryClient);
+};
+export const getDeclineLoanRequestUrl = (requestId: number) => {
+  return `/api/loans/requests/${requestId}/decline`;
+};
+
+/**
+ * Decline a pending request. Nothing is lent and the copy is unchanged.
+ * @summary Decline Loan Request
+ */
+export const declineLoanRequest = async (
+  requestId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanRequestOut> => {
+  return customFetch<LoanRequestOut>(getDeclineLoanRequestUrl(requestId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getDeclineLoanRequestMutationKey = () =>
+  ["declineLoanRequest"] as const;
+
+export const getDeclineLoanRequestMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof declineLoanRequest>>,
+    TError,
+    DeclineLoanRequestMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof declineLoanRequest>>,
+  TError,
+  DeclineLoanRequestMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeclineLoanRequestMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof declineLoanRequest>>,
+    DeclineLoanRequestMutationVariables
+  > = (props) => {
+    const { requestId } = props ?? {};
+
+    return declineLoanRequest(requestId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeclineLoanRequestMutationResult = NonNullable<
+  Awaited<ReturnType<typeof declineLoanRequest>>
+>;
+
+export type DeclineLoanRequestMutationError = Refusal | HTTPValidationError;
+export type DeclineLoanRequestMutationVariables = { requestId: number };
+
+/**
+ * Decline a pending request. Nothing is lent and the copy is unchanged.
+ * @summary Decline Loan Request
+ */
+export const useDeclineLoanRequest = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof declineLoanRequest>>,
+      TError,
+      DeclineLoanRequestMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof declineLoanRequest>>,
+  TError,
+  DeclineLoanRequestMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getDeclineLoanRequestMutationOptions(options),
+    queryClient,
+  );
+};
+export const getWithdrawClaimUrl = (loanId: number) => {
+  return `/api/loans/${loanId}/claim`;
+};
+
+/**
+ * Take back a claim on an open loan: the chase and the late days resume
+ * from the due date, as though it was never made (owner, Q189).
+ *
+ * 409 `not_out` for a loan that came back, whose claim is now its record, and
+ * `not_claimed` for one with no claim.
+ * @summary Withdraw Claim
+ */
+export const withdrawClaim = async (
+  loanId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanOut> => {
+  return customFetch<LoanOut>(getWithdrawClaimUrl(loanId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getWithdrawClaimMutationKey = () => ["withdrawClaim"] as const;
+
+export const getWithdrawClaimMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof withdrawClaim>>,
+    TError,
+    WithdrawClaimMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof withdrawClaim>>,
+  TError,
+  WithdrawClaimMutationVariables,
+  TContext
+> => {
+  const mutationKey = getWithdrawClaimMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof withdrawClaim>>,
+    WithdrawClaimMutationVariables
+  > = (props) => {
+    const { loanId } = props ?? {};
+
+    return withdrawClaim(loanId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type WithdrawClaimMutationResult = NonNullable<
+  Awaited<ReturnType<typeof withdrawClaim>>
+>;
+
+export type WithdrawClaimMutationError = Refusal | HTTPValidationError;
+export type WithdrawClaimMutationVariables = { loanId: number };
+
+/**
+ * Take back a claim on an open loan: the chase and the late days resume
+ * from the due date, as though it was never made (owner, Q189).
+ *
+ * 409 `not_out` for a loan that came back, whose claim is now its record, and
+ * `not_claimed` for one with no claim.
+ * @summary Withdraw Claim
+ */
+export const useWithdrawClaim = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof withdrawClaim>>,
+      TError,
+      WithdrawClaimMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof withdrawClaim>>,
+  TError,
+  WithdrawClaimMutationVariables,
+  TContext
+> => {
+  return useMutation(getWithdrawClaimMutationOptions(options), queryClient);
+};
+export const getClaimReturnedUrl = (loanId: number) => {
+  return `/api/loans/${loanId}/claim`;
+};
+
+/**
+ * Record that the borrower says this open loan came back, which nobody found.
+ *
+ * **The loan stays open** (owner, Q189): it leaves the overdue list, the
+ * digest and the patron's mail, and its late days stop at the claim, but it
+ * still counts toward the borrower's open loans. A return ends it, counted to
+ * the claim date; so do a declare lost and withdrawing the claim.
+ *
+ * 409 `not_out` for a loan that came back, `claimed` for one already claimed.
+ * Under `lending.hold_open`, so a return racing the claim runs first or second
+ * and never beside it.
+ * @summary Claim Returned
+ */
+export const claimReturned = async (
+  loanId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanOut> => {
+  return customFetch<LoanOut>(getClaimReturnedUrl(loanId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getClaimReturnedMutationKey = () => ["claimReturned"] as const;
+
+export const getClaimReturnedMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof claimReturned>>,
+    TError,
+    ClaimReturnedMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof claimReturned>>,
+  TError,
+  ClaimReturnedMutationVariables,
+  TContext
+> => {
+  const mutationKey = getClaimReturnedMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof claimReturned>>,
+    ClaimReturnedMutationVariables
+  > = (props) => {
+    const { loanId } = props ?? {};
+
+    return claimReturned(loanId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ClaimReturnedMutationResult = NonNullable<
+  Awaited<ReturnType<typeof claimReturned>>
+>;
+
+export type ClaimReturnedMutationError = Refusal | HTTPValidationError;
+export type ClaimReturnedMutationVariables = { loanId: number };
+
+/**
+ * Record that the borrower says this open loan came back, which nobody found.
+ *
+ * **The loan stays open** (owner, Q189): it leaves the overdue list, the
+ * digest and the patron's mail, and its late days stop at the claim, but it
+ * still counts toward the borrower's open loans. A return ends it, counted to
+ * the claim date; so do a declare lost and withdrawing the claim.
+ *
+ * 409 `not_out` for a loan that came back, `claimed` for one already claimed.
+ * Under `lending.hold_open`, so a return racing the claim runs first or second
+ * and never beside it.
+ * @summary Claim Returned
+ */
+export const useClaimReturned = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof claimReturned>>,
+      TError,
+      ClaimReturnedMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof claimReturned>>,
+  TError,
+  ClaimReturnedMutationVariables,
+  TContext
+> => {
+  return useMutation(getClaimReturnedMutationOptions(options), queryClient);
+};
+export const getDeclareLostUrl = (loanId: number) => {
+  return `/api/loans/${loanId}/lost`;
+};
+
+/**
+ * Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.
+ *
+ * **One transaction, under `lending.hold_open`**, so a return racing the
+ * declare runs second and finds the loan closed, and the declare racing a
+ * return answers 409 `not_out`. The overdue fee is frozen at the declare
+ * first and kept (owner, Q185); nothing accrues after it, since the loan is
+ * closed. The copy becomes `lost` until a desk return or the book page finds it.
+ *
+ * **A patron's loan is charged its replacement** and the processing fee
+ * beside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,
+ * or the one an admin typed or cleared in the body (`DeclareLostIn`). 409
+ * `fees_not_in_force` for a typed amount that nobody can owe.
+ * **Charged before the close**, as the overdue fee is frozen before it: the
+ * close takes a patron who asked to be forgotten off the loan, and a charge
+ * after it would find nobody to name.
+ *
+ * An admin's, and any joined station's whoever enrolled it (owner, Q187 and
+ * Q233); in a household, also the member's who lent it (owner, Q191).
+ * `_refuse_a_declare_by` says so.
+ *
+ * **The copy moves by `lending.lose`**, conditional on the ownership read, so
+ * an ownership edit committing between the read and the write answers the
+ * same 409 rather than being overwritten.
+ * @summary Declare Lost
+ */
+export const declareLost = async (
+  loanId: number,
+  declareLostInNull?: DeclareLostIn | null,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LoanOut> => {
+  return customFetch<LoanOut>(getDeclareLostUrl(loanId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(declareLostInNull),
+  });
+};
+
+export const getDeclareLostMutationKey = () => ["declareLost"] as const;
+
+export const getDeclareLostMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof declareLost>>,
+    TError,
+    DeclareLostMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof declareLost>>,
+  TError,
+  DeclareLostMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeclareLostMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof declareLost>>,
+    DeclareLostMutationVariables
+  > = (props) => {
+    const { loanId, data } = props ?? {};
+
+    return declareLost(loanId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeclareLostMutationResult = NonNullable<
+  Awaited<ReturnType<typeof declareLost>>
+>;
+export type DeclareLostMutationBody = DeclareLostIn | null | undefined;
+export type DeclareLostMutationError = Refusal | HTTPValidationError;
+export type DeclareLostMutationVariables = {
+  loanId: number;
+  data?: DeclareLostIn | null;
+};
+
+/**
+ * Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.
+ *
+ * **One transaction, under `lending.hold_open`**, so a return racing the
+ * declare runs second and finds the loan closed, and the declare racing a
+ * return answers 409 `not_out`. The overdue fee is frozen at the declare
+ * first and kept (owner, Q185); nothing accrues after it, since the loan is
+ * closed. The copy becomes `lost` until a desk return or the book page finds it.
+ *
+ * **A patron's loan is charged its replacement** and the processing fee
+ * beside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,
+ * or the one an admin typed or cleared in the body (`DeclareLostIn`). 409
+ * `fees_not_in_force` for a typed amount that nobody can owe.
+ * **Charged before the close**, as the overdue fee is frozen before it: the
+ * close takes a patron who asked to be forgotten off the loan, and a charge
+ * after it would find nobody to name.
+ *
+ * An admin's, and any joined station's whoever enrolled it (owner, Q187 and
+ * Q233); in a household, also the member's who lent it (owner, Q191).
+ * `_refuse_a_declare_by` says so.
+ *
+ * **The copy moves by `lending.lose`**, conditional on the ownership read, so
+ * an ownership edit committing between the read and the write answers the
+ * same 409 rather than being overwritten.
+ * @summary Declare Lost
+ */
+export const useDeclareLost = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof declareLost>>,
+      TError,
+      DeclareLostMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof declareLost>>,
+  TError,
+  DeclareLostMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeclareLostMutationOptions(options), queryClient);
+};
+export const getLostChargeUrl = (loanId: number) => {
+  return `/api/loans/${loanId}/replacement`;
+};
+
+/**
+ * What declaring this loan lost would charge with no amount typed: the
+ * replacement, where its figure comes from, and the processing fee beside it
+ * (ticket 844). Read by whoever may declare it (`_refuse_a_declare_by`);
+ * nothing is written.
+ * @summary Lost Charge
+ */
+export const lostCharge = async (
+  loanId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ReplacementOut> => {
+  return customFetch<ReplacementOut>(getLostChargeUrl(loanId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getLostChargeQueryKey = (loanId: number) => {
+  return [`/api/loans/${loanId}/replacement`] as const;
+};
+
+export const getLostChargeQueryOptions = <
+  TData = Awaited<ReturnType<typeof lostCharge>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof lostCharge>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getLostChargeQueryKey(loanId);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof lostCharge>>> = ({
+    signal,
+  }) => lostCharge(loanId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: loanId !== null && loanId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof lostCharge>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type LostChargeQueryResult = NonNullable<
+  Awaited<ReturnType<typeof lostCharge>>
+>;
+export type LostChargeQueryError = Refusal | HTTPValidationError;
+
+/**
+ * What declaring this loan lost would charge with no amount typed: the
+ * replacement, where its figure comes from, and the processing fee beside it
+ * (ticket 844). Read by whoever may declare it (`_refuse_a_declare_by`);
+ * nothing is written.
+ * @summary Lost Charge
+ */
+export function useLostCharge<
+  TData = Awaited<ReturnType<typeof lostCharge>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof lostCharge>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof lostCharge>>,
+          TError,
+          Awaited<ReturnType<typeof lostCharge>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What declaring this loan lost would charge with no amount typed: the
+ * replacement, where its figure comes from, and the processing fee beside it
+ * (ticket 844). Read by whoever may declare it (`_refuse_a_declare_by`);
+ * nothing is written.
+ * @summary Lost Charge
+ */
+export function useLostCharge<
+  TData = Awaited<ReturnType<typeof lostCharge>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof lostCharge>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof lostCharge>>,
+          TError,
+          Awaited<ReturnType<typeof lostCharge>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What declaring this loan lost would charge with no amount typed: the
+ * replacement, where its figure comes from, and the processing fee beside it
+ * (ticket 844). Read by whoever may declare it (`_refuse_a_declare_by`);
+ * nothing is written.
+ * @summary Lost Charge
+ */
+export function useLostCharge<
+  TData = Awaited<ReturnType<typeof lostCharge>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof lostCharge>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What declaring this loan lost would charge with no amount typed: the
+ * replacement, where its figure comes from, and the processing fee beside it
+ * (ticket 844). Read by whoever may declare it (`_refuse_a_declare_by`);
+ * nothing is written.
+ * @summary Lost Charge
+ */
+export function useLostCharge<
+  TData = Awaited<ReturnType<typeof lostCharge>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof lostCharge>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getLostChargeQueryOptions(loanId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getReturnLoanUrl = (loanId: number) => {
   return `/api/loans/${loanId}/return`;
 };
@@ -1099,6 +4940,10 @@ export const getReturnLoanUrl = (loanId: number) => {
 /**
  * Recording a return is a shelf action, not an ownership one, so any member
  * may do it, for any book they can see.
+ *
+ * A copy a patron waits for is put aside for the first in its title's queue
+ * (`lending.capture`, ticket 843). The answer is the loan's: the copy may
+ * not be in this member's hand, so the pickup waits to be fetched.
  * @summary Return Loan
  */
 export const returnLoan = async (
@@ -1161,6 +5006,10 @@ export type ReturnLoanMutationVariables = { loanId: number };
 /**
  * Recording a return is a shelf action, not an ownership one, so any member
  * may do it, for any book they can see.
+ *
+ * A copy a patron waits for is put aside for the first in its title's queue
+ * (`lending.capture`, ticket 843). The answer is the loan's: the copy may
+ * not be in this member's hand, so the pickup waits to be fetched.
  * @summary Return Loan
  */
 export const useReturnLoan = <

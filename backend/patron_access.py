@@ -1,0 +1,1238 @@
+"""Patron accounts: the invite, redeeming it, signing in, a forgotten password, the validation door, SIP2.
+
+The writer of `patron_accounts`, `patron_codes`, `patron_sessions`,
+`patron_sign_in_failures` and `validation_callers`; deleting a patron's rows
+is `patrons.forget_accounts`, which the erasure and the desk's close both
+call. A patron account is a username and a password held by this application
+in every auth mode (owner, Q27): a staff directory or an SSO portal has no
+patrons in it. Under proxy auth it is off altogether (Q50), which `offered`
+answers.
+
+**Nobody registers themselves** (Q28): an account exists only because an admin
+issued an invite on a patron record, so nobody opens an account in another
+person's name. The card number is a name the desk lends against and never a
+credential; nothing here reads it except to refuse it as a password and to
+find the account a proxy names at the validation door.
+
+**The plaintext of a code exists in `issue_code`'s return value and in the mail
+or slip it is drawn into, and nowhere else.** The row keeps a keyed digest
+(`code_digest`; `models.PatronCode` says why not bcrypt), and an account keeps
+a bcrypt hash.
+
+**The common password list** is SecLists' `10k-most-common.txt`, vendored
+with its MIT licence in `common_passwords/`, less four entries the licence
+heading says are withheld. It is the defence an
+internet facing sign in needs against one common password sprayed over many
+names, which no per name hold sees. No composition rules beside it.
+"""
+
+import hashlib
+import hmac
+import logging
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Final, Literal, cast
+
+from sqlalchemy import CursorResult, case, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
+
+import fees
+import mail_text
+import mailer
+import notifications
+import settings_store
+import sip2
+import tallies
+from accounts import RESET_CODE_TTL, generate_code, normalise_code, spend_a_comparison
+from auth import hash_password, verify_password
+from config import auth_mode, secret_key
+from database import SessionLocal
+from enums import AuthMode, CodeDelivery, PasswordSetVia, PatronCodePurpose, SettingKey
+from models import (
+    Patron,
+    PatronAccount,
+    PatronCode,
+    PatronSession,
+    PatronSignInFailure,
+    User,
+    ValidationCaller,
+)
+
+logger = logging.getLogger("endpaper.auth")
+
+#: How long an invite stays redeemable, mailed or printed. A patron reads mail
+#: once a day and may not open the slip till the weekend.
+INVITE_TTL: Final = timedelta(days=7)
+
+#: How long a reset the patron asked for stays redeemable:
+#: `accounts.RESET_CODE_TTL`'s reasoning, a credential the patron is waiting for.
+#: A code from the desk lives `INVITE_TTL`, for the invite's reason.
+RESET_TTL: Final = RESET_CODE_TTL
+
+#: At most one reset mail per account in this long, counted on
+#: `patron_codes.created_at`, so the forgotten password form floods no inbox.
+RESET_MAIL_EVERY: Final = timedelta(minutes=15)
+
+#: The page under the library's web address that redeems each kind of code. The
+#: code rides in the fragment, which a browser never sends, so no server or
+#: proxy log keeps it.
+CODE_PATHS: Final = {PatronCodePurpose.INVITE: "/patron/join", PatronCodePurpose.RESET: "/patron/reset"}
+
+
+_COMMON_PASSWORDS: Final = frozenset(
+    line.strip().casefold()
+    for line in (Path(__file__).parent / "common_passwords" / "10k-most-common.txt").read_text().splitlines()
+    if line.strip()
+)
+
+#: Why a password was refused, for the join form to say which rule it broke.
+PasswordRefusal = Literal["too_common", "is_username", "is_card_number"]
+
+#: A message ready for `routers.auth.post_mail`: the transport, the subject, the body.
+MailParts = tuple[mailer.MailConfig, mail_text.Said, mail_text.Said]
+
+
+@dataclass(frozen=True)
+class Refused:
+    """Why a redemption opened nothing.
+
+    `code` covers a code unknown, used, expired or superseded alike, so the
+    route is no oracle for which. `taken` is answered only past a valid code.
+    """
+
+    reason: Literal["code", "taken"] | PasswordRefusal
+
+
+@dataclass(frozen=True)
+class AccountState:
+    """What the desk's Account box shows for one patron. Either may be None."""
+
+    account: PatronAccount | None
+    live_code: PatronCode | None
+
+
+def offered(db: Session, *, secure: bool) -> bool:
+    """Whether patron accounts exist here at all: library mode, HTTPS, and not proxy auth.
+
+    Off answers 404 at every route that asks, so a household is told nothing.
+    Plain HTTP is off for the station's reason: a password or a code would
+    cross the network in the clear. Proxy auth is off by ruling (Q50): the
+    upstream owns identity, and a second password store behind it is a hole
+    the operator did not ask for.
+    """
+    return secure and auth_mode() is not AuthMode.PROXY and settings_store.library_mode(db)
+
+
+def code_digest(code: str) -> str:
+    """What `patron_codes.code_digest` stores for `code`, normalised as a member's code is.
+
+    **An HMAC under `SECRET_KEY`, never a bare SHA-256**: the backup archive
+    carries this column and never the key, and a bare digest of a 60 bit code
+    can be searched offline at GPU speed within the code's seven days. A
+    deployment whose key changes, or a restore onto another one, keeps every
+    row and ends every live code, which the desk issues again.
+    """
+    message = b"patron code\0" + normalise_code(code).encode()
+    return hmac.new(secret_key().encode(), message, hashlib.sha256).hexdigest()
+
+
+def password_refusal(password: str, username: str, card_number: str) -> PasswordRefusal | None:
+    """The rule a new patron password breaks, or None. Case folded throughout.
+
+    The length floor and the 72 byte ceiling are the request body's, from
+    `schemas/user.py`. Sign in applies none of this, as a member's does.
+    """
+    folded = password.casefold()
+    if folded in _COMMON_PASSWORDS:
+        return "too_common"
+    if folded == username.casefold():
+        return "is_username"
+    if folded == card_number.casefold():
+        return "is_card_number"
+    return None
+
+
+def issue_code(
+    db: Session,
+    patron: Patron,
+    purpose: PatronCodePurpose,
+    delivery: CodeDelivery,
+    admin: User | None,
+    now: datetime,
+) -> tuple[PatronCode, str]:
+    """A fresh code for `patron`, and its plaintext, once. Flushes and does not commit.
+
+    `admin` is None for a reset the patron asked for, which lives `RESET_TTL`;
+    a code from the desk lives `INVITE_TTL`. **A code from the desk ends the
+    previous unused one the desk issued**, so a slip printed twice leaves only
+    the second working. **A reset the patron asked for ends nothing**: anybody
+    who knows a username can ask for one, so asking must change nothing the
+    patron holds, or a stranger could keep a desk slip dead. Redeeming any
+    reset ends the rest (`redeem_reset`). The desk leaves a mailed reset live
+    too, so it does not reopen `RESET_MAIL_EVERY`'s quiet.
+    """
+    unused = select(PatronCode).where(PatronCode.patron_id == patron.id, PatronCode.used_at.is_(None))
+    for earlier in db.scalars(unused) if admin is not None else ():
+        if not _asked_by_patron(earlier):
+            db.delete(earlier)
+    code = generate_code()
+    row = PatronCode(
+        patron_id=patron.id,
+        purpose=purpose.value,
+        code_digest=code_digest(code),
+        delivery=delivery.value,
+        issued_by_user_id=admin.id if admin is not None else None,
+        created_at=now,
+        expires_at=now + (INVITE_TTL if admin is not None else RESET_TTL),
+    )
+    db.add(row)
+    db.flush()
+    issuer = repr(admin.username) if admin is not None else "the patron"
+    logger.info("%s issued a %s code by %s for patron id %d", issuer, purpose, delivery, patron.id)
+    return row, code
+
+
+def _asked_by_patron(code: PatronCode) -> bool:
+    """Whether the patron asked for this code at the form, rather than the desk issuing it.
+
+    **Read off its lifetime, never off `issued_by_user_id`**: that column is
+    nulled when the issuing admin is deleted, which would make a desk slip
+    read as a reset the patron asked for and tell them so. The lifetime is set
+    at issue and nothing changes it.
+    """
+    return code.expires_at - code.created_at < INVITE_TTL
+
+
+def _live_code(db: Session, digest: str, purpose: PatronCodePurpose, now: datetime) -> PatronCode | None:
+    """The unused, unexpired code of this purpose with this digest, or None."""
+    row = db.scalars(
+        select(PatronCode).where(PatronCode.code_digest == digest, PatronCode.purpose == purpose.value)
+    ).one_or_none()
+    if row is None or row.used_at is not None or row.expires_at <= now:
+        return None
+    return row
+
+
+def redeem(db: Session, code: str, username: str, password: str, now: datetime) -> PatronAccount | Refused:
+    """The account an invite opens, with this username and password, or why not. Commits.
+
+    **The code is judged before anything else is said**, so "that name is
+    taken" reaches only the holder of a live invite, one name at a time.
+
+    **Spent by compare and set**: the UPDATE still requires the code unused and
+    unexpired, and only the caller whose UPDATE changed one row goes on. Two
+    tabs racing with one code open one account, on either engine, without a
+    lock. A username lost to a race with another patron rolls the spend back
+    with it, so the code still works for a second try.
+    """
+    invite = _live_code(db, code_digest(code), PatronCodePurpose.INVITE, now)
+    patron = db.get(Patron, invite.patron_id) if invite is not None else None
+    if invite is None or patron is None:
+        return Refused("code")
+    refusal = password_refusal(password, username, patron.card_number)
+    if refusal is not None:
+        return Refused(refusal)
+    if db.scalar(select(PatronAccount.id).where(PatronAccount.username == username)) is not None:
+        return Refused("taken")
+    if not _spend(db, invite, now):
+        db.rollback()
+        return Refused("code")
+    account = PatronAccount(
+        patron_id=patron.id,
+        username=username,
+        password_hash=hash_password(password),
+        password_set_at=now,
+        password_set_via=PasswordSetVia.INVITE.value,
+        created_at=now,
+    )
+    db.add(account)
+    try:
+        # Inside the `try`: the count flushes the account, so a username lost
+        # to a race is refused here rather than at the commit.
+        tallies.count(db, tallies.Measure.ACCOUNT_CREATED, now, tallies.of_category(patron.category_id))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return Refused("taken")
+    logger.info("Patron id %d joined as account id %d", patron.id, account.id)
+    return account
+
+
+def _spend(db: Session, invite: PatronCode, now: datetime) -> bool:
+    """Mark `invite` used if it still is unused and unexpired. Whether this call did."""
+    spent = cast(
+        CursorResult[Any],
+        db.execute(
+            update(PatronCode)
+            .where(PatronCode.id == invite.id, PatronCode.used_at.is_(None), PatronCode.expires_at > now)
+            .values(used_at=now)
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    return spent.rowcount == 1
+
+
+#: Reset mails the forgotten password form sends across the whole install in a
+#: `PAGE_WINDOW`. Past it nothing more goes that hour, and the admins are paged
+#: once. One address may ask 300 times an hour (`ratelimit.PATRON_RESET_REQUEST_LIMIT`)
+#: and many addresses more, so this is what bounds the mail the form can make
+#: the library's own server send. A busy small library sends a few an hour.
+RESET_MAIL_CEILING: Final = 100
+
+#: The `patron_sign_in_failures` row the hour's reset mails are counted on. No
+#: name key collides: those carry the `name:` prefix.
+_RESET_MAILS_KEY: Final = "reset mails"
+
+
+@dataclass(frozen=True)
+class AskedResets:
+    """What a forgotten password request leaves to send: the mails, and whether to page."""
+
+    mails: list[MailParts]
+    #: This request's mail reached `RESET_MAIL_CEILING`.
+    page: bool = False
+
+
+def request_reset(db: Session, name_or_address: str, now: datetime) -> AskedResets:
+    """The reset mails to send for a username or an email address, one per account. Commits.
+
+    **For a task after the response, never the request**: what it reads and
+    writes differs with what matched, so the route answers before it runs and
+    neither the body nor the clock tells a stranger whether a name is held. An
+    address several accounts share (a family) gets one mail per account, each
+    naming its username. Nothing for an account whose record has no address,
+    while mail is not set up, when its last reset mail went within
+    `RESET_MAIL_EVERY`, or past the install's `RESET_MAIL_CEILING`.
+    """
+    wanted = name_or_address.strip().lower()
+    # The address is folded here and not in SQL: SQLite's `lower()` folds
+    # ASCII only, so `Ärzte@` would never match `ärzte@`. Every account with
+    # an address is read, which is affordable off the request path.
+    rows = db.execute(
+        select(PatronAccount, Patron)
+        .join(Patron, Patron.id == PatronAccount.patron_id)
+        .where(or_(PatronAccount.username == wanted, Patron.email.is_not(None)))
+        .order_by(PatronAccount.id)
+    ).all()
+    held = [
+        (account, patron)
+        for account, patron in rows
+        if account.username == wanted or (patron.email or "").strip().lower() == wanted
+    ]
+    mails: list[MailParts] = []
+    page = False
+    for account, patron in held:
+        mail, reached = _reset_mail(db, account, patron, now)
+        page = page or reached
+        mails.extend([mail] if mail is not None else [])
+    db.commit()
+    return AskedResets(mails, page)
+
+
+def _reset_mail(
+    db: Session, account: PatronAccount, patron: Patron, now: datetime
+) -> tuple[MailParts | None, bool]:
+    """A fresh reset code mailed to this account's patron, or None; and whether to page. Flushes."""
+    if _mailed_lately(db, patron.id, now) or _mail_to(db, patron) is None:
+        return None, False
+    sent, reached = _count_in_window(db, _RESET_MAILS_KEY, RESET_MAIL_CEILING, now)
+    if sent > RESET_MAIL_CEILING:
+        return None, False
+    row, code = issue_code(db, patron, PatronCodePurpose.RESET, CodeDelivery.MAIL, None, now)
+    return code_mail(db, patron, row, code, account.username), reached
+
+
+def _mailed_lately(db: Session, patron_id: int, now: datetime) -> bool:
+    """Whether a reset went to this patron's mailbox within `RESET_MAIL_EVERY`, spent or not."""
+    return (
+        db.scalar(
+            select(PatronCode.id)
+            .where(
+                PatronCode.patron_id == patron_id,
+                PatronCode.purpose == PatronCodePurpose.RESET.value,
+                PatronCode.delivery == CodeDelivery.MAIL.value,
+                PatronCode.created_at > now - RESET_MAIL_EVERY,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def redeem_reset(db: Session, code: str, password: str, now: datetime) -> PatronAccount | Refused:
+    """Set a new password with a reset code, or say why not. Commits.
+
+    **The code is judged before the password**, so a password rule is said only
+    to the holder of a live code. Spent by compare and set, as an invite is, so
+    two tabs racing with one code set one password. Ends every session of the
+    account and clears its sign in rest and hold (826 design, section 5: a
+    held name's remedy is this), and ends the patron's other unused codes,
+    which asking for one left live (`issue_code`). `password_set_via` says
+    `desk` for a code the desk issued and `mail` for one the patron asked for.
+    """
+    row = _live_code(db, code_digest(code), PatronCodePurpose.RESET, now)
+    account = account_of(db, row.patron_id) if row is not None else None
+    patron = db.get(Patron, account.patron_id) if account is not None else None
+    if row is None or account is None or patron is None:
+        return Refused("code")
+    refusal = password_refusal(password, account.username, patron.card_number)
+    if refusal is not None:
+        return Refused(refusal)
+    if not _spend(db, row, now):
+        db.rollback()
+        return Refused("code")
+    account.password_hash = hash_password(password)
+    account.password_set_at = now
+    via = PasswordSetVia.MAIL if _asked_by_patron(row) else PasswordSetVia.DESK
+    account.password_set_via = via.value
+    # Marked used rather than deleted, so a spent mail still holds
+    # `RESET_MAIL_EVERY`'s quiet until the purge.
+    db.execute(
+        update(PatronCode)
+        .where(PatronCode.patron_id == patron.id, PatronCode.used_at.is_(None))
+        .values(used_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(PatronSession)
+        .where(PatronSession.account_id == account.id, PatronSession.ended_at.is_(None))
+        .values(ended_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == _name_key(account.username)))
+    db.commit()
+    logger.info("Patron account id %d set its password with a reset code", account.id)
+    return account
+
+
+def states(db: Session, patron_ids: list[int], now: datetime) -> dict[int, AccountState]:
+    """Each patron's account and live code, in two statements for them all.
+
+    A patron may hold a desk code and resets they asked for at once
+    (`issue_code`); the desk is shown its own newest code before any they asked for.
+    """
+    if not patron_ids:
+        return {}
+    held = {
+        row.patron_id: row
+        for row in db.scalars(select(PatronAccount).where(PatronAccount.patron_id.in_(patron_ids)))
+    }
+    live = db.scalars(
+        select(PatronCode).where(
+            PatronCode.patron_id.in_(patron_ids),
+            PatronCode.used_at.is_(None),
+            PatronCode.expires_at > now,
+        )
+    )
+    # Later wins in the dict, so the order puts the code to show last.
+    codes = {
+        row.patron_id: row
+        for row in sorted(live, key=lambda row: (not _asked_by_patron(row), row.created_at))
+    }
+    return {pid: AccountState(account=held.get(pid), live_code=codes.get(pid)) for pid in patron_ids}
+
+
+def account_of(db: Session, patron_id: int) -> PatronAccount | None:
+    """The account this patron holds, or None."""
+    return db.scalars(select(PatronAccount).where(PatronAccount.patron_id == patron_id)).one_or_none()
+
+
+def code_link(db: Session, code: PatronCode, plaintext: str) -> mail_text.Link | None:
+    """The link that opens the page redeeming `code` with it filled in, or None with no address set.
+
+    Built from the address an admin typed (owner, Q49), never from the request.
+    """
+    address = settings_store.get_raw(db, SettingKey.LIBRARY_WEB_ADDRESS).strip()
+    page = CODE_PATHS[PatronCodePurpose(code.purpose)]
+    return mail_text.link(f"{address}{page}#code={plaintext}") if address else None
+
+
+def code_mail(
+    db: Session, patron: Patron, code: PatronCode, plaintext: str, username: str
+) -> MailParts | None:
+    """The message that carries a code to the patron's own address, or None if it cannot go.
+
+    None for no address on the record and for no mail server; the desk offers
+    mail only when neither applies. Returns the parts rather than sending, so
+    the route hands them to a background task: SMTP is blocking. The code is
+    always printed, with the link beside it when the library's web address is
+    set. A reset names the account's username, so a family sharing one
+    address knows whose each mail is. In the library's default language, its
+    sentences under `mail_text`'s `invite.` and `reset.` keys.
+    """
+    config = _mail_to(db, patron)
+    if config is None:
+        return None
+    subject, body = code_mail_text(
+        mail_text.voice(db),
+        PatronCodePurpose(code.purpose),
+        username=mail_text.datum(username),
+        code=mail_text.datum(plaintext),
+        link=code_link(db, code, plaintext),
+        ends=None if _asked_by_patron(code) else code.expires_at.date(),
+    )
+    return config, subject, body
+
+
+def code_mail_text(
+    voice: mail_text.Voice,
+    purpose: PatronCodePurpose,
+    *,
+    username: mail_text.Datum,
+    code: mail_text.Datum,
+    link: mail_text.Link | None,
+    ends: date | None,
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """An invite or reset mail's subject and body in `voice`, from plain values.
+
+    `ends` None says the code ends in an hour, the life of one the patron asked for.
+    """
+    where = (
+        mail_text.say(voice, f"{purpose}.whereLink", link=link)
+        if link
+        else mail_text.say(voice, f"{purpose}.whereNoLink")
+    )
+    lapses = (
+        mail_text.say(voice, "code.endsInAnHour")
+        if ends is None
+        else mail_text.say(voice, "code.endsOn", date=mail_text.long_date(voice, ends))
+    )
+    body = mail_text.say(voice, f"{purpose}.body", username=username, code=code, where=where, ends=lapses)
+    return mail_text.say(voice, f"{purpose}.subject"), body
+
+
+def password_notice(db: Session, account: PatronAccount) -> MailParts | None:
+    """Tell the patron their password changed, at their own address alone, or None if it cannot go.
+
+    **The patron's address and nobody else's**: not the admins, not the
+    household mailbox. It is how a patron learns of a reset they did not ask
+    for, so it goes to the address on the record at the time, which is the
+    known limit an admin editing that address can get past (826 design, 9).
+    """
+    patron = db.get(Patron, account.patron_id)
+    config = _mail_to(db, patron) if patron is not None else None
+    if config is None:
+        return None
+    subject, body = password_notice_text(mail_text.voice(db), mail_text.datum(account.username))
+    return config, subject, body
+
+
+def password_notice_text(
+    voice: mail_text.Voice, username: mail_text.Datum
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """The changed password notice's subject and body in `voice`."""
+    body = mail_text.say(voice, "passwordChanged.body", username=username)
+    return mail_text.say(voice, "passwordChanged.subject"), body
+
+
+def _mail_to(db: Session, patron: Patron) -> mailer.MailConfig | None:
+    """The transport for a mail to this patron's own address, or None for no address or no server."""
+    address = patron.email
+    if not address:
+        return None
+    try:
+        return mailer.checked_config(db, recipients=(address,))
+    except mailer.MailRefused as refusal:
+        logger.info("No mail for patron id %d: %s", patron.id, refusal)
+        return None
+
+
+#: A stand in recipient, so the transport can be judged once for a whole page of
+#: records rather than once per patron. `.invalid` is reserved and never resolves,
+#: and nothing is sent to it: only `checked_config` sees it.
+_PROBE_RECIPIENT: Final = "probe@example.invalid"
+
+
+def mail_ready(db: Session) -> bool:
+    """Whether a mail server is configured, so the desk may offer an invite by mail."""
+    try:
+        mailer.checked_config(db, recipients=(_PROBE_RECIPIENT,))
+    except mailer.MailRefused:
+        return False
+    return True
+
+
+# ── Signing in ────────────────────────────────────────────────────────────────
+#
+# Patron sign in faces the internet (Q26), so the bounds assume an attacker who
+# is not in the building (826 design, section 5). **Every count that decides a
+# rest or a hold is a `patron_sign_in_failures` row**, never the in process
+# limiter, which a restart clears.
+
+#: Wrong guesses in a row before a name rests.
+REST_AFTER: Final = 10
+REST_FOR: Final = timedelta(minutes=15)
+#: The validation door's rest at one name doubles from `REST_FOR` with each
+#: further `REST_AFTER` wrong since its last right answer, up to this (owner,
+#: Q235): about 70 guesses the first day and 10 a day after.
+DOOR_REST_CAP: Final = timedelta(hours=24)
+#: How long a door count that has rested is kept quiet before the purge
+#: forgets it. Were it `KEPT_FOR`, a day, a guesser waiting out the day's
+#: rest would find the doubling forgotten and start again at 15 minutes.
+DOOR_REMEMBERS: Final = timedelta(days=30)
+#: Wrong guesses since the last success before a name is held until a reset.
+HOLD_AFTER: Final = 50
+#: How long a hold lasts with no reset: the row is forgotten after this, as a
+#: purge would, and the count starts again.
+HOLD_LASTS: Final = timedelta(days=30)
+#: Failures across sign in and refused codes, deployment wide, that page the admins.
+PAGE_AFTER: Final = 100
+PAGE_WINDOW: Final = timedelta(hours=1)
+#: A session from home ends after this long unused, and this long after it
+#: began whatever its use (Q52).
+HOME_IDLE: Final = timedelta(minutes=30)
+HOME_CAP: Final = timedelta(hours=12)
+
+#: The one row the deployment wide count lives on. No name key collides: those
+#: carry the `name:` or `door:` prefix.
+_DEPLOYMENT_KEY: Final = "deployment"
+
+
+@dataclass(frozen=True)
+class SignInRefused:
+    """Why no session was opened.
+
+    `unrecognised` answers an unknown name, a wrong password and a patron
+    invited but not joined alike. `resting` and `held` are said of a name
+    **whether or not an account holds it**, so neither is a roster. `page` is
+    whether this failure reached the deployment's ceiling, for the route to
+    page the admins off the request path.
+    """
+
+    reason: Literal["unrecognised", "resting", "held"]
+    page: bool = False
+
+
+def sign_in(db: Session, username: str, password: str, now: datetime) -> PatronSession | SignInRefused:
+    """A new session for this username and password, or why not. Commits.
+
+    **The guess is counted before the password is compared** (`_claim`), so a
+    resting or held name is refused even with the right one, and guesses in
+    flight together cannot each pass a check that none of them has counted
+    yet. Nothing past the count differs between a name an account holds and
+    one it does not: an unknown name spends a dummy bcrypt, and fails as a
+    wrong password does. A success forgets the name's counts.
+    """
+    name = username.strip().lower()
+    key = _name_key(name)
+    standing = _claim(db, key, now)
+    if standing is not None:
+        return SignInRefused(standing)
+    account = db.scalars(select(PatronAccount).where(PatronAccount.username == name)).one_or_none()
+    if account is None:
+        spend_a_comparison(password)
+        return _failed(db, now)
+    if not verify_password(password, account.password_hash):
+        return _failed(db, now)
+    db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
+    session = PatronSession(account_id=account.id, started_at=now, last_seen_at=now)
+    account.last_sign_in_at = now
+    db.add(session)
+    db.commit()
+    logger.info("Patron account id %d signed in, session id %d", account.id, session.id)
+    return session
+
+
+def session_ends_at(session: PatronSession) -> datetime:
+    """When this session ends whatever its use: the cap, naive UTC."""
+    return session.started_at + HOME_CAP
+
+
+def live_session(db: Session, account_id: int, session_id: int, now: datetime) -> PatronSession | None:
+    """The session a genuine token names, if it may still act; touches it. Commits.
+
+    Not ended, of the account the token names, not idle past `HOME_IDLE` and
+    not past the cap. A session idle or capped is ended here, so the row says
+    so. **A session bound to a Lectern is refused** until the device check
+    lands with the Lectern panel (826 phase 5): nothing opens one yet, and
+    trusting one without its device's token would let a copy work from home.
+    """
+    session = db.get(PatronSession, session_id)
+    if session is None or session.account_id != account_id or session.ended_at is not None:
+        return None
+    if session.device_id is not None:
+        return None
+    if now - session.last_seen_at > HOME_IDLE or now >= session_ends_at(session):
+        session.ended_at = now
+        db.commit()
+        return None
+    session.last_seen_at = now
+    db.commit()
+    return session
+
+
+def end(db: Session, session: PatronSession, now: datetime) -> None:
+    """Sign out: the token naming this session is refused from now on. Commits."""
+    session.ended_at = now
+    db.commit()
+    logger.info("Patron session id %d signed out", session.id)
+
+
+def change_password(
+    db: Session, session: PatronSession, old: str, new: str, now: datetime
+) -> SignInRefused | Refused | None:
+    """Set a new password, given the old one; ends every other session. Commits.
+
+    **The old password is guessed against the name's own counts**, counted
+    before it is compared as a sign in's is, so a stolen session cannot try
+    passwords faster than the sign in form allows, and a resting or held name
+    cannot change it either. The right old password forgets the counts, as a
+    sign in does. A new password meets the join's rules (`password_refusal`).
+    """
+    account = db.get(PatronAccount, session.account_id)
+    patron = db.get(Patron, account.patron_id) if account is not None else None
+    if account is None or patron is None:
+        return SignInRefused("unrecognised")
+    key = _name_key(account.username)
+    standing = _claim(db, key, now)
+    if standing is not None:
+        return SignInRefused(standing)
+    if not verify_password(old, account.password_hash):
+        return _failed(db, now)
+    db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
+    refusal = password_refusal(new, account.username, patron.card_number)
+    if refusal is not None:
+        return Refused(refusal)
+    account.password_hash = hash_password(new)
+    account.password_set_at = now
+    account.password_set_via = PasswordSetVia.SELF.value
+    db.execute(
+        update(PatronSession)
+        .where(
+            PatronSession.account_id == account.id,
+            PatronSession.id != session.id,
+            PatronSession.ended_at.is_(None),
+        )
+        .values(ended_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    logger.info("Patron account id %d changed its password", account.id)
+    return None
+
+
+def failed_code(db: Session, now: datetime) -> bool:
+    """Count a refused invite or reset code toward the deployment's ceiling. Commits.
+
+    Whether it reached the ceiling, for the route to page the admins.
+    """
+    page = _deployment_failure(db, now)
+    db.commit()
+    return page
+
+
+def _name_key(name: str) -> str:
+    """The row key of a normalised name: a digest, so its length is fixed.
+
+    Not the name itself: `PatronSignIn` takes 32 characters of anything, and
+    lower casing can lengthen one (U+0130 becomes two code points), so a raw
+    name overflowed the column on PostgreSQL, a 500 on the sign in form.
+    """
+    return f"name:{hashlib.sha256(name.encode()).hexdigest()}"
+
+
+def _claim(db: Session, key: str, now: datetime, *, door: bool = False) -> Literal["resting", "held"] | None:
+    """Count one guess under `key` before its password is compared, or say why not. Commits.
+
+    **Counted first, by one conditional update under the row**, so guesses in
+    flight together each take a slot or are refused, and none passes a check
+    the others have not yet counted. The guess that reaches `REST_AFTER` in a
+    row starts the rest, and the one that reaches `HOLD_AFTER` the hold, in
+    that same update: a wrong one then needs nothing more, and a right one
+    deletes the row, as any success does. Committed before the comparison, so
+    no transaction stays open across a bcrypt. Forgets a lapsed hold. The
+    door's count (`door`) never holds, and its rest doubles (`_rest_until`).
+    """
+    table = PatronSignInFailure
+    for _ in range(2):
+        row = _failures(db, key)
+        if row is not None and row.held_at is not None and now >= row.held_at + HOLD_LASTS:
+            db.delete(row)
+            db.flush()
+        row = _failure_row(db, key, now)
+        in_a_row = table.in_a_row + 1
+        since_success = table.since_success + 1
+        claimed = cast(
+            CursorResult[Any],
+            db.execute(
+                update(table)
+                .where(
+                    table.id == row.id,
+                    table.held_at.is_(None),
+                    or_(table.resting_until.is_(None), table.resting_until <= now),
+                )
+                .values(
+                    in_a_row=case((in_a_row >= REST_AFTER, 0), else_=in_a_row),
+                    resting_until=_rest_until(in_a_row, since_success, now, door=door),
+                    since_success=since_success,
+                    held_at=_held_at(since_success, now, holds=not door),
+                    last_failed_at=now,
+                )
+                .execution_options(synchronize_session=False)
+            ),
+        )
+        db.commit()
+        if claimed.rowcount == 1:
+            return None
+        row = _failures(db, key)
+        if row is not None:
+            return "held" if row.held_at is not None else "resting"
+        # A success on this name deleted the row between the two statements;
+        # the second pass counts this guess on a fresh one.
+    return "resting"
+
+
+def _door_rests() -> tuple[tuple[int, timedelta], ...]:
+    """Each door rest past the first as (wrong since a success, its length), longest first."""
+    rests: list[tuple[int, timedelta]] = []
+    after, length = REST_AFTER, REST_FOR
+    while length < DOOR_REST_CAP:
+        after, length = after + REST_AFTER, min(length * 2, DOOR_REST_CAP)
+        rests.append((after, length))
+    return tuple(reversed(rests))
+
+
+#: Read in SQL by `_rest_until`, longest first so the first match is the one.
+_DOOR_RESTS: Final = _door_rests()
+
+
+def _rest_until(in_a_row: Any, since_success: Any, now: datetime, *, door: bool) -> Any:
+    """What a guess sets `resting_until` to: a rest's end at `REST_AFTER` in a row, else as it was.
+
+    **The door's rest is read off `since_success` in the same update**, not
+    from a count read before it, so guesses in flight together agree on which
+    rest they start. A sign in rests `REST_FOR` every time: it holds instead.
+    """
+    table = PatronSignInFailure
+    length = case(
+        *((since_success >= after, now + rest) for after, rest in _DOOR_RESTS), else_=now + REST_FOR
+    )
+    return case((in_a_row >= REST_AFTER, length if door else now + REST_FOR), else_=table.resting_until)
+
+
+def _held_at(since_success: Any, now: datetime, *, holds: bool) -> Any:
+    """What a guess sets `held_at` to: `now` at `HOLD_AFTER` since a success, else as it was."""
+    table = PatronSignInFailure
+    return case((since_success >= HOLD_AFTER, now), else_=table.held_at) if holds else table.held_at
+
+
+def _failed(db: Session, now: datetime) -> SignInRefused:
+    """A wrong guess, already counted under its name: the deployment's count. Commits."""
+    page = _deployment_failure(db, now)
+    db.commit()
+    return SignInRefused("unrecognised", page=page)
+
+
+def _deployment_failure(db: Session, now: datetime) -> bool:
+    """Count one failure deployment wide; whether this one should page. Flushes."""
+    _count, page = _count_in_window(db, _DEPLOYMENT_KEY, PAGE_AFTER, now)
+    return page
+
+
+def page_if(db: Session, page: bool) -> None:
+    """Page the admins, off the request path, if this failure reached the ceiling.
+
+    Here rather than in a router so SIP2, which has no request, pages as a
+    wrong sign in and the HTTP door do. The page names nobody: the count is
+    across every name, and a log line already holds the detail. In the
+    library's default language.
+    """
+    if page:
+        voice = mail_text.voice(db)
+        text = mail_text.say(
+            voice,
+            "page.patronSignIn.text",
+            page_after=PAGE_AFTER,
+            rest_after=REST_AFTER,
+            hold_after=HOLD_AFTER,
+        )
+        notifications.page_admins_off_the_request(mail_text.say(voice, "page.patronSignIn.subject"), text)
+
+
+def _count_in_window(db: Session, key: str, ceiling: int, now: datetime) -> tuple[int, bool]:
+    """Count one under `key` in its hour: the count, and whether this one should page. Flushes.
+
+    The window is a fixed `PAGE_WINDOW` from its first count. The page comes
+    at `ceiling` and is claimed by compare and set on `window_paged`, so two
+    requests crossing it at once page once.
+    """
+    row = _failure_row(db, key, now)
+    table = PatronSignInFailure
+    stale = row.window_started_at is None or now - row.window_started_at >= PAGE_WINDOW
+    values: dict[str, Any] = (
+        {"window_started_at": now, "in_window": 1, "window_paged": False}
+        if stale
+        else {"in_window": table.in_window + 1}
+    )
+    db.execute(
+        update(table)
+        .where(table.id == row.id)
+        .values(last_failed_at=now, **values)
+        .execution_options(synchronize_session=False)
+    )
+    db.refresh(row)
+    if row.in_window < ceiling or row.window_paged:
+        return row.in_window, False
+    claimed = cast(
+        CursorResult[Any],
+        db.execute(
+            update(table)
+            .where(table.id == row.id, table.window_paged.is_(False))
+            .values(window_paged=True)
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    return row.in_window, claimed.rowcount == 1
+
+
+def _failures(db: Session, key: str) -> PatronSignInFailure | None:
+    return db.scalars(select(PatronSignInFailure).where(PatronSignInFailure.key == key)).one_or_none()
+
+
+def _failure_row(db: Session, key: str, now: datetime) -> PatronSignInFailure:
+    """The row counting under `key`, made if there is none.
+
+    In a savepoint, so a second request making the same row at once loses the
+    insert to the unique index and reads the winner's instead of failing.
+    """
+    row = _failures(db, key)
+    if row is not None:
+        return row
+    try:
+        with db.begin_nested():
+            row = PatronSignInFailure(key=key, last_failed_at=now)
+            db.add(row)
+    except IntegrityError:
+        row = _failures(db, key)
+        if row is None:
+            raise
+    return row
+
+
+# ── The validation door ───────────────────────────────────────────────────────
+#
+# EZproxy asks whether a patron's card number or username and
+# password are valid before it serves licensed content (owner, Q206). **The
+# answer is yes or no and never the reason**: a caller is a third party, so it
+# learns neither the name nor whether the card exists or has expired.
+
+#: How many callers may exist at once. A library has a proxy or two; the bound
+#: keeps the list an admin reads short.
+MAX_CALLERS: Final = 20
+
+
+def door_open(db: Session, *, secure: bool) -> bool:
+    """Whether the validation door answers: patron accounts offered and its switch on.
+
+    Read with `offered`, so the door is shut outside library mode, over plain
+    HTTP, where a password would cross in the clear, and under proxy auth,
+    where no patron password is held.
+    """
+    return offered(db, secure=secure) and settings_store.get_bool(db, SettingKey.PATRON_VALIDATION_ENABLED)
+
+
+def callers(db: Session) -> list[ValidationCaller]:
+    """Every caller, by name."""
+    return list(db.scalars(select(ValidationCaller).order_by(ValidationCaller.name, ValidationCaller.id)))
+
+
+def add_caller(
+    db: Session, name: str, now: datetime
+) -> tuple[ValidationCaller, str] | Literal["name_taken", "too_many"]:
+    """A new caller and its secret, or why not. Commits.
+
+    **The secret is returned once and kept as a digest**: an admin who loses
+    it removes the caller and adds another. 256 random bits, so a digest
+    needs no key and no bcrypt (`models.ValidationCaller`).
+    """
+    if (db.scalar(select(func.count()).select_from(ValidationCaller)) or 0) >= MAX_CALLERS:
+        return "too_many"
+    secret = secrets.token_urlsafe(32)
+    caller = ValidationCaller(name=name, secret_hash=_caller_digest(secret), created_at=now)
+    db.add(caller)
+    try:
+        db.commit()
+    except IntegrityError:
+        # The unique name, which two admins adding one name at once both pass
+        # a read for; the secret's digest cannot collide.
+        db.rollback()
+        return "name_taken"
+    return caller, secret
+
+
+def remove_caller(db: Session, caller_id: int) -> bool:
+    """Withdraw a caller, so its secret opens nothing from now on. Commits.
+
+    Whether there was one.
+    """
+    statement = delete(ValidationCaller).where(ValidationCaller.id == caller_id)
+    removed = cast(CursorResult[Any], db.execute(statement))
+    db.commit()
+    return removed.rowcount == 1
+
+
+def caller_for(db: Session, secret: str) -> ValidationCaller | None:
+    """The caller this secret is, or None: one indexed read of its digest."""
+    digest = _caller_digest(secret)
+    return db.scalars(select(ValidationCaller).where(ValidationCaller.secret_hash == digest)).one_or_none()
+
+
+@dataclass(frozen=True)
+class DoorAnswer:
+    """What the door says, and whether this check's failure reached the deployment's ceiling."""
+
+    valid: bool
+    #: For the route to page the admins off the request path, as a sign in's.
+    page: bool = False
+
+
+def validate(db: Session, caller: ValidationCaller, user: str, password: str, now: datetime) -> DoorAnswer:
+    """Whether `user` and `password` open a patron account whose card has not expired. Commits.
+
+    `user` is the patron's card number or their account's username, the card
+    first, since that is what EZproxy's form asks for. **Each guess counts
+    under the account's own door key** (`_door_key`), never the row its sign
+    in uses, and that count rests the door after `REST_AFTER` wrong in a row
+    but never holds it. A card number is printed on the card and read at the
+    desk, so anybody may know one: on the sign in's row a stranger could hold
+    the patron's own sign in for `HOLD_LASTS`. **The rest doubles instead**
+    (`_rest_until`), from `REST_FOR` up to `DOOR_REST_CAP`, so the worst a
+    stranger does is a day without the door (owner, Q235); `docs/security.md`
+    measures the guesses that leaves. Neither count reads the other. Every
+    wrong check counts toward the deployment's page, as a wrong sign in does.
+    A right password forgets the door's count and its doubling. A no is one
+    answer for every reason; the log names the caller and the reason and
+    nothing typed.
+    """
+    caller.last_asked_at = now
+    name = user.strip()
+    account = _door_account(db, name)
+    key = _door_key(account.username if account is not None else name.lower())
+    if _claim(db, key, now, door=True) is not None:
+        return _door_refused(caller, "resting")
+    if account is None:
+        spend_a_comparison(password)
+        return _door_failed(db, caller, now)
+    if not verify_password(password, account.password_hash):
+        return _door_failed(db, caller, now)
+    db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
+    db.commit()
+    if _expired(db, account.patron_id, now):
+        return _door_refused(caller, "expired")
+    return DoorAnswer(valid=True)
+
+
+def _door_key(name: str) -> str:
+    """The row key the door counts a normalised name under, apart from its sign in's `_name_key`."""
+    return f"door:{hashlib.sha256(name.encode()).hexdigest()}"
+
+
+def _door_failed(db: Session, caller: ValidationCaller, now: datetime) -> DoorAnswer:
+    """A wrong check, already counted under its door key: the deployment's count. Commits."""
+    page = _deployment_failure(db, now)
+    db.commit()
+    return replace(_door_refused(caller, "unrecognised"), page=page)
+
+
+def _door_refused(caller: ValidationCaller, reason: str) -> DoorAnswer:
+    """A no, logged by caller and reason and never by anything the patron typed."""
+    logger.info("Validation caller id %d was answered no: %s", caller.id, reason)
+    return DoorAnswer(valid=False)
+
+
+def _caller_digest(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def _door_account(db: Session, name: str) -> PatronAccount | None:
+    """The account a proxy's `user` names: by card number, else by username.
+
+    The card upper cased, as `schemas.patron.CardNumber` stores it and the
+    desk compares it, so `ab123` is `AB123`. **The card wins**: a username
+    equal to another patron's card number is never found here, and its
+    guesses count on the card holder's door key.
+    """
+    by_card = db.scalars(
+        select(PatronAccount)
+        .join(Patron, Patron.id == PatronAccount.patron_id)
+        .where(Patron.card_number == name.upper())
+    ).one_or_none()
+    if by_card is not None:
+        return by_card
+    return db.scalars(select(PatronAccount).where(PatronAccount.username == name.lower())).one_or_none()
+
+
+def _expired(db: Session, patron_id: int, now: datetime) -> bool:
+    """Whether the patron's card has expired, on the library's date. A patron gone is expired.
+
+    **Expiry is a bar here though it is none at the desk** (`routers/loans.py`):
+    a licence for e-content is for the library's current members, and the desk
+    shows the date to a person who can renew on the spot, which a proxy cannot.
+    **The fee block is no bar** (owner, Q236): it stops borrowing stock, and a
+    database licence is not stock. The date is the library's, in its time
+    zone where one is set.
+    """
+    patron = db.get(Patron, patron_id)
+    if patron is None:
+        return True
+    return patron.expires_on is not None and patron.expires_on < _library_today(db, now)
+
+
+def _library_today(db: Session, now: datetime) -> date:
+    """Today in the library's time zone, or in UTC where none is set. `now` is naive UTC."""
+    zone = fees.zone(db)
+    return now.date() if zone is None else fees.local_date(now, zone)
+
+
+# ── SIP2 ──────────────────────────────────────────────────────────────────────
+#
+# A vendor that speaks SIP2 asks the validation door's one question over its
+# own TLS port (owner, Q207). `sip2.py` is the protocol; this is the door
+# behind it, the same door: one caller list, one verdict, one door key per
+# card, one page. Its own switch, so an admin opens only the protocol a vendor
+# needs. The caller's window is spent by `sip2.Session` under the HTTP door's
+# key, so one caller has one window over both.
+
+
+def sip2_open(db: Session) -> bool:
+    """Whether SIP2 answers: patron accounts offered and its switch on.
+
+    Read with `offered` as `door_open` is, and always as secure, since SIP2
+    has no plain listener.
+    """
+    return offered(db, secure=True) and settings_store.get_bool(db, SettingKey.SIP2_ENABLED)
+
+
+def caller_named(db: Session, name: str, secret: str) -> ValidationCaller | None:
+    """The caller with this name and secret, or None: SIP2's login sends both.
+
+    Found by the secret's digest, as `caller_for`, then the name compared,
+    so a wrong name costs what a wrong secret does.
+    """
+    caller = caller_for(db, secret)
+    return caller if caller is not None and caller.name == name else None
+
+
+@dataclass(frozen=True)
+class Sip2Door:
+    """`sip2.Door` over this module, one database session per answer.
+
+    A session per answer rather than one per connection, since a connection
+    lives for hours and the listener asks from a worker thread.
+    """
+
+    sessions: Callable[[], Session] = SessionLocal
+
+    def open(self) -> bool:
+        with self.sessions() as db:
+            return sip2_open(db)
+
+    def login(self, user: str, password: str, now: datetime) -> sip2.Caller | None:
+        """The caller, named by its id and its secret's digest, which `validate` checks again."""
+        with self.sessions() as db:
+            caller = caller_named(db, user, password)
+            return None if caller is None else sip2.Caller(caller.id, caller.secret_hash)
+
+    def validate(self, caller: sip2.Caller, patron: str, password: str, now: datetime) -> sip2.Verdict:
+        """The verdict for a caller reloaded now: one withdrawn since its login or during the check closes.
+
+        Pages the admins as the HTTP door does when the check's failure
+        reached the deployment's ceiling.
+        """
+        with self.sessions() as db:
+            row = _reloaded(db, caller)
+            answer = None if row is None else _checked(db, row, patron, password, now)
+            if answer is None:
+                return sip2.Verdict.CLOSE
+            page_if(db, answer.page)
+            return sip2.Verdict.VALID if answer.valid else sip2.Verdict.NOT_VALID
+
+
+def _reloaded(db: Session, caller: sip2.Caller) -> ValidationCaller | None:
+    """The row the connection logged in as, or None once it is withdrawn.
+
+    **Compares the digest as well as the id.** SQLite gives a deleted top id to
+    the next caller added, so a reload by id alone would carry a withdrawn
+    caller's connection over to the new one, its window and its `last_asked_at`.
+    """
+    row = db.get(ValidationCaller, caller.id)
+    return row if row is not None and row.secret_hash == caller.identity else None
+
+
+def _checked(
+    db: Session, row: ValidationCaller, patron: str, password: str, now: datetime
+) -> DoorAnswer | None:
+    """`validate` for a reloaded caller, or None when the caller was withdrawn before the check wrote.
+
+    `validate` writes the caller's `last_asked_at`, and a `remove_caller`
+    landing between the reload and that write leaves the UPDATE matching no
+    row, which SQLAlchemy raises as `StaleDataError`. It is the first write of
+    the check, so rolling back loses nothing committed, and the connection
+    closes as for a caller withdrawn before the reload. Uncaught it would
+    reach the listener as a failed message.
+    """
+    try:
+        return validate(db, row, patron, password, now)
+    except StaleDataError:
+        db.rollback()
+        return None
+
+
+# ── Housekeeping ──────────────────────────────────────────────────────────────
+
+#: How long a row nothing needs any more is kept: a spent session, or a failure
+#: count that never reached a hold. Long enough to read in a log beside it.
+KEPT_FOR: Final = timedelta(days=1)
+
+
+def purge(db: Session, now: datetime) -> None:
+    """Delete the rows nothing reads any more. Flushes; the caller commits.
+
+    On the overdue ticker's beat, and from `POST /api/loans/circulation/prune`
+    where `ENABLE_OVERDUE_TICKER=false` stops the ticker. Without either a
+    name's quiet failure count never lapses, so typos add up toward a hold.
+
+    Used and expired codes, **but none within `RESET_MAIL_EVERY` of its
+    issue**: `_mailed_lately` reads those to bound a mailbox, and deleting a
+    spent one early would let the form mail again at once. Failure counts
+    quiet for `KEPT_FOR` that never reached a hold, and holds past
+    `HOLD_LASTS`, which `_claim` already treats as gone. **A door count that
+    has rested is kept `DOOR_REMEMBERS` quiet**, or its doubling would lapse
+    the day its longest rest ends (`DOOR_REST_CAP`). Sessions ended
+    `KEPT_FOR` ago, and those past the cap by as long that nothing ended,
+    since a session idle or capped is marked ended only when its token is
+    next shown.
+    """
+    stale = now - KEPT_FOR
+    failure = PatronSignInFailure
+    rested_door = failure.key.startswith("door:") & (failure.since_success >= REST_AFTER)
+    db.execute(
+        delete(PatronCode)
+        .where(
+            or_(PatronCode.used_at.is_not(None), PatronCode.expires_at <= now),
+            PatronCode.created_at <= now - RESET_MAIL_EVERY,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        delete(PatronSignInFailure)
+        .where(
+            or_(
+                failure.held_at.is_(None) & (failure.last_failed_at <= stale) & ~rested_door,
+                rested_door & (failure.last_failed_at <= now - DOOR_REMEMBERS),
+                failure.held_at <= now - HOLD_LASTS,
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        delete(PatronSession)
+        .where(or_(PatronSession.ended_at <= stale, PatronSession.started_at <= stale - HOME_CAP))
+        .execution_options(synchronize_session=False)
+    )
+    db.flush()

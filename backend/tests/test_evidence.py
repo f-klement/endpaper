@@ -130,6 +130,15 @@ class TestMergeInto:
         assert book.cover_url == "https://books.google.com/cover.jpg"
         assert "cover_url" in changed
 
+    def test_never_takes_a_held_cover_from_a_record(self):
+        """A held URL names an instance's file, so taken from `enrich/apply` it
+        would let a merge copy a cover the member may not see."""
+        book = Book(title="Dune", cover_url=None)
+        changed = _apply_match(book, BookMatch(cover_url="/covers/77.jpg"), Policy.OVERWRITE)
+
+        assert book.cover_url is None
+        assert "cover_url" not in changed
+
     def test_does_not_touch_the_title(self):
         """Deliberately excluded from the merge list.
 
@@ -415,7 +424,7 @@ def _stored_blank(value: str) -> Book:
     construction: a row from before revision d3f8a1c6b250 is the shape that
     still reaches evidence holding one."""
     book = Book(title="Dune")
-    set_committed_value(book, "publisher", value)
+    set_committed_value(book.instance, "publisher", value)
     return book
 
 
@@ -451,6 +460,23 @@ class TestEmptyIsNoneOrABlankString:
 
         assert book.author is None
         assert "author" not in evidence.apply_record(book, Record(author=blank), Policy.REFRESH)
+
+    def test_a_withheld_name_is_not_written(self):
+        """How an importer skips the shared description of a private copy."""
+        book = Book(title="Dune")
+
+        filled = evidence.fill_gaps(book, {"publisher": "Ace", "year": 1965}, withheld={"publisher"})
+
+        assert filled == ["year"]
+        assert book.publisher is None
+
+    def test_would_fill_names_a_gap_with_a_value_and_writes_nothing(self):
+        """How an importer counts only a withheld name that cost the file a value."""
+        book = Book(title="Dune", publisher="Ace")
+
+        would = evidence.would_fill(book, {"publisher": "Chilton", "year": 1965, "page_count": None})
+
+        assert (would, book.year) == (["year"], None)
 
     @pytest.mark.parametrize(("column", "value"), [("isbn", "9780441013593"), ("collection_id", 1)])
     def test_an_importer_may_not_name_a_column_no_file_may_fill(self, column, value):
@@ -563,6 +589,23 @@ class TestWhatAnAppliedRecordDoesToProvenance:
 
         assert (book.record_origin, book.record_modified_here) == (RecordOrigin.DNB, False)
 
+    def test_a_refresh_from_a_typed_catalogue_names_which_one(self):
+        book = Book(**_HELD, record_origin=RecordOrigin.DNB, record_modified_here=True)
+
+        evidence.apply_record(book, Record(**{**_ASSERTED, "source": "added_0123abcd"}), Policy.REFRESH)
+
+        assert book.record_origin is RecordOrigin.TYPED_CATALOGUE
+        assert book.record_typed_catalogue == "added_0123abcd"
+
+    def test_a_refresh_from_the_roster_forgets_the_typed_catalogue(self):
+        book = Book(
+            **_HELD, record_origin=RecordOrigin.TYPED_CATALOGUE, record_typed_catalogue="added_0123abcd"
+        )
+
+        evidence.apply_record(book, Record(**{**_ASSERTED, "source": "dnb"}), Policy.REFRESH)
+
+        assert book.record_typed_catalogue is None
+
     def test_a_refresh_from_a_record_no_catalogue_leads_keeps_the_origin(self):
         book = Book(**_HELD, record_origin=RecordOrigin.MANUAL, record_modified_here=False)
 
@@ -665,9 +708,16 @@ HEADING_WRITES: Final[dict[str, dict[str, dict[str, int]]]] = {
         # The owner's ruling on the MARC importer: choosing the file is the
         # confirmation.
         "confirm_file_headings": {"classifications.add_headings": 1},
+        # A harvested Book's pending set, which an admin confirmed.
+        "confirm_harvested_headings": {"classifications.add_headings": 1},
+        # A heading a Member picked on the Book's heading field.
+        "confirm_picked_heading": {"classifications.add_headings": 1},
     },
-    # A MARC file a Member chose to import, through its door.
-    "importing.py": {"MarcImport._apply_one": {"evidence.confirm_file_headings": 1}},
+    # A MARC file a Member chose to import, through its door. A harvest's
+    # headings take the other branch, to `pending_headings.raise_on`.
+    "importing.py": {"MarcImport._keep_headings": {"evidence.confirm_file_headings": 1}},
+    # `POST /{book_id}/pending-headings/confirm`, through its door.
+    "pending_headings.py": {"confirm": {"evidence.confirm_harvested_headings": 1}},
     "routers/books.py": {
         # For `_create_book` alone, the one function here that calls it.
         "<module>": {"classifications.add_headings": 1},
@@ -678,6 +728,8 @@ HEADING_WRITES: Final[dict[str, dict[str, dict[str, int]]]] = {
         "_create_book": {"classifications.add_headings": 1},
         # `POST /{book_id}/enrich/apply`: the record row a Member selected.
         "apply_enrichment": {"evidence.confirm": 1},
+        # `POST /{book_id}/headings`: the heading a Member picked.
+        "add_heading": {"evidence.confirm_picked_heading": 1},
     },
 }
 
@@ -688,6 +740,8 @@ _NAMED: Final[tuple[tuple[object, str], ...]] = (
     (classifications.add_headings, "classifications.add_headings"),
     (evidence.confirm, "evidence.confirm"),
     (evidence.confirm_file_headings, "evidence.confirm_file_headings"),
+    (evidence.confirm_harvested_headings, "evidence.confirm_harvested_headings"),
+    (evidence.confirm_picked_heading, "evidence.confirm_picked_heading"),
 )
 #: Called, because most names of the model are reads: a query's entity, a
 #: column, the restore's table list.

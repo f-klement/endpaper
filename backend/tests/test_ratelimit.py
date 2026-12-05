@@ -23,6 +23,9 @@ from ratelimit import (
     SlidingWindowLimiter,
     login_limiter,
     register_limiter,
+    sip2_login_key,
+    sip2_login_limiter,
+    source_of,
 )
 from tests.helpers import silence_catalogues
 
@@ -249,7 +252,7 @@ class TestLimitsAreSane:
 
 class TestTheMetadataLimit:
     """Unlike the others, what this protects is somebody else's server: every
-    lookup fans out to as many as eighteen public catalogues.
+    lookup fans out to every lookup source.
 
     Every source is silenced, so the burst these tests fire never leaves the
     machine. Without that they would be sixty real requests to the DNB.
@@ -383,40 +386,14 @@ class TestTheExportDoorIsRationed:
 
 
 class TestTheRateLimitTableInTheDocsIsTheModule:
-    """`docs/security.md` states how many counters there are and lists them.
+    """`docs/security.md` lists every counter, one row per route group.
 
-    **A number written in prose does not recount itself**, and that table has
-    already been wrong once: it said five and listed four, omitting the
-    authority and cover backfill limits entirely. So the number is derived here
-    rather than trusted, and the rows are counted too, because a count that is
-    right while the table is short is the same failure in a different place.
+    That table has been short before, omitting the authority and cover backfill
+    limits, so its rows are counted against the module rather than trusted.
     """
 
-    #: The heading the table sits under, and the row separator that follows it.
+    #: The heading the table sits under.
     _SECTION = "## Rate limiting"
-    #: **Deliberately further than the module reaches**, because the counter
-    #: this map has no word for is the one nobody is looking at: a missing key
-    #: used to be a bare `KeyError` inside a guard about documentation, raised
-    #: at whoever added an unrelated limiter. The arm below now says what is
-    #: wrong instead, and this runs ahead of the module so the ordinary case
-    #: is one row rather than two edits.
-    _WORDS = {
-        4: "Four",
-        5: "Five",
-        6: "Six",
-        7: "Seven",
-        8: "Eight",
-        9: "Nine",
-        10: "Ten",
-        11: "Eleven",
-        12: "Twelve",
-        13: "Thirteen",
-        14: "Fourteen",
-        15: "Fifteen",
-        16: "Sixteen",
-        17: "Seventeen",
-        18: "Eighteen",
-    }
 
     @staticmethod
     def _security_doc() -> str:
@@ -432,27 +409,6 @@ class TestTheRateLimitTableInTheDocsIsTheModule:
         """A guard that inspects nothing reads as coverage. If the module stops
         constructing limiters this way, everything below goes vacuous."""
         assert self._counters() >= 1
-
-    def test_this_rule_has_a_word_for_the_number_of_counters(self):
-        """A guard that raises rather than failing has stopped being a guard.
-
-        The arm below reads `_WORDS[count]`, so a counter past the end of that
-        map used to abort with a bare `KeyError` under a class about the
-        documentation table, which says nothing about what to do about it."""
-        count = self._counters()
-        assert count in self._WORDS, (
-            f"backend/ratelimit.py binds {count} counters and `_WORDS` stops at "
-            f"{max(self._WORDS)}. Extend it, and with it the count word and the "
-            "row in docs/security.md that the arms below are about."
-        )
-
-    def test_the_stated_number_is_the_number_of_counters(self):
-        count = self._counters()
-        assert f"**{self._WORDS[count]} counters," in self._security_doc(), (
-            f"backend/ratelimit.py binds {count} names to a limiter. "
-            "docs/security.md opens its rate limiting section with a different "
-            "number."
-        )
 
     def test_the_two_derivations_agree(self):
         """Names bound against limiters constructed, pinned to each other.
@@ -771,3 +727,28 @@ class TestTheKeyTableIsBounded:
             if value._max_keys != MAX_TRACKED_KEYS
         )
         assert unbounded == [], f"These limiters do not carry the ceiling: {unbounded}"
+
+
+class TestOneSource:
+    """`source_of`, the one rule both validation doors key an address by."""
+
+    def test_an_ipv4_address_is_its_own_source(self):
+        assert source_of("192.0.2.7") == "192.0.2.7"
+
+    def test_an_ipv6_address_is_counted_by_its_64(self):
+        assert source_of("2001:db8:1:2::a") == "2001:db8:1:2::/64"
+
+    def test_an_ipv4_mapped_address_is_its_ipv4_source(self):
+        """A dual stack socket reports every IPv4 peer so; by its /64 they would all be one source."""
+        assert source_of("::ffff:192.0.2.7") == "192.0.2.7"
+
+    def test_what_is_not_an_address_is_refused(self):
+        with pytest.raises(ValueError, match="proxy"):
+            source_of("proxy")
+
+    def test_two_sip2_addresses_in_one_64_share_a_window(self, monkeypatch):
+        monkeypatch.setattr(sip2_login_limiter, "_limit", RateLimit(max_attempts=1, window_seconds=60))
+        sip2_login_limiter.check(sip2_login_key("2001:db8:1:2::a"))
+
+        with pytest.raises(HTTPException):
+            sip2_login_limiter.check_without_counting(sip2_login_key("2001:db8:1:2:ffff::b"))

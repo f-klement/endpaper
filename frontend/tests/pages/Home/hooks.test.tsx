@@ -5,24 +5,33 @@
  * shapes and pagination assertions here are the ones the app actually makes.
  */
 
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   BookSort,
+  BulkAction,
   LendingWillingness,
   OwnershipStatus,
   ReadStatus,
+  VocabularyLoadPhase,
+  type VocabularyOut,
+  type VocabularyProgressOut,
 } from "../../../src/api/generated/model";
 import {
   PAGE_SIZE,
   useBookSelection,
   useColumnChoice,
   useLibrary,
+  useMyOverdue,
   useSavedSearches,
   useUnconfirmedCount,
   useViewChoice,
+  useVocabularyOffer,
 } from "../../../src/pages/Home/hooks";
+import { getGetSettingsQueryKey } from "../../../src/api/generated/endpoints/settings/settings";
+import { ToastProvider } from "../../../src/app/toast";
 import { DEFAULT_FILTERS } from "../../../src/lib/bookFilters";
 import {
   DEFAULT_COLUMNS,
@@ -37,8 +46,10 @@ import {
   resetIds,
 } from "../../factories";
 import {
+  createTestQueryClient,
   mockApi,
   renderHookWithProviders,
+  renderWithProviders,
   type MockApi,
   type StubResponse,
 } from "../../utils";
@@ -61,6 +72,13 @@ beforeEach(() => {
     body: makeBookPage([makeBook({ title: "Dune" })]),
   });
 });
+
+/** The query string of every books listing request so far, in order. */
+function booksListings(): URLSearchParams[] {
+  return api.calls
+    .filter((call) => /\/api\/books(\?|$)/.test(call.url))
+    .map((call) => new URL(call.url, "http://localhost").searchParams);
+}
 
 /** The query string of the most recent books listing request. */
 function lastQuery(): URLSearchParams {
@@ -112,6 +130,62 @@ describe("useLibrary", () => {
       expect(query.get("q")).toBeNull();
       expect(query.get("status")).toBeNull();
       expect(query.get("tags")).toBeNull();
+    });
+
+    it("sends the origin a link names in library mode", async () => {
+      inLibraryMode(true);
+      const { result } = renderLibrary("/?origin=harvested");
+
+      await waitFor(() => expect(result.current.offersOrigin).toBe(true));
+      await waitFor(() => expect(lastQuery().get("origin")).toBe("harvested"));
+    });
+
+    it("holds the origin back in a household, where the API refuses it", async () => {
+      inLibraryMode(false);
+      const { result } = renderLibrary("/?origin=harvested");
+
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(lastQuery().get("origin")).toBeNull();
+      expect(result.current.filters.origin).toBeNull();
+      expect(result.current.offersOrigin).toBe(false);
+    });
+
+    it("sends the harvest run a link names in library mode", async () => {
+      inLibraryMode(true);
+      const { result } = renderLibrary("/?harvest=12");
+
+      await waitFor(() => expect(result.current.offersOrigin).toBe(true));
+      await waitFor(() => expect(lastQuery().get("harvest")).toBe("12"));
+    });
+
+    it("asks for no unfiltered listing while a deep link waits on the flags", async () => {
+      const release = heldFlags();
+      const { result } = renderLibrary("/?harvest=12");
+      await waitFor(() => expect(result.current.isLoading).toBe(true));
+      expect(booksListings()).toEqual([]);
+
+      await act(async () => release(true));
+
+      await waitFor(() => expect(booksListings()).not.toEqual([]));
+      expect(booksListings().map((query) => query.get("harvest"))).toEqual([
+        "12",
+      ]);
+    });
+
+    it("lets a listing naming no origin go before the flags answer", async () => {
+      heldFlags();
+      renderLibrary();
+
+      await waitFor(() => expect(booksListings()).toHaveLength(1));
+    });
+
+    it("holds the harvest run back in a household, where the API refuses it", async () => {
+      inLibraryMode(false);
+      const { result } = renderLibrary("/?harvest=12");
+
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(lastQuery().get("harvest")).toBeNull();
+      expect(result.current.filters.harvest).toBeNull();
     });
 
     it("sends a search term", async () => {
@@ -906,6 +980,8 @@ describe("a write reaches every reader", () => {
  * once, the page and two panels paid a prop each, and every one of them worked,
  * so no other test saw them. They live behind `useViewChoice`,
  * `useColumnChoice` and `useSavedSearches`, which is where a sixth goes too.
+ * `offersOrigin` belongs: it is the library mode flag, a request, and it says
+ * which filters the request above was allowed to send.
  */
 describe("useLibrary returns the library and nothing a browser remembered", () => {
   it("offers exactly the members that are requests or derived from one", async () => {
@@ -924,6 +1000,7 @@ describe("useLibrary returns the library and nothing a browser remembered", () =
       "isStale",
       "loadMore",
       "locations",
+      "offersOrigin",
       "refetch",
       "tags",
       "total",
@@ -1080,6 +1157,139 @@ describe("useBookSelection", () => {
       await waitFor(() => expect(result.current.error).toBeTruthy());
       expect(result.current.selectedIds).toEqual([4]);
     });
+
+    it("sends the value a verb carries", async () => {
+      api.on("/api/books/bulk", {
+        body: { updated: 1, unchanged: 0, skipped: 0 },
+      });
+      const { result } = renderSelection();
+      act(() => result.current.toggle(4));
+
+      act(() => result.current.run(BulkAction.add_tag, 12));
+
+      await waitFor(() =>
+        expect(api.lastCall("/books/bulk", "POST")?.body).toEqual({
+          book_ids: [4],
+          action: "add_tag",
+          value: 12,
+        }),
+      );
+    });
+
+    it("names the verb its counts answer", async () => {
+      api.on("/api/books/bulk", {
+        body: { updated: 0, unchanged: 1, skipped: 0 },
+      });
+      const { result } = renderSelection();
+      act(() => result.current.toggle(4));
+
+      act(() => result.current.run(BulkAction.delete));
+
+      await waitFor(() =>
+        expect(result.current.resultOf).toBe(BulkAction.delete),
+      );
+    });
+
+    it("names no verb while no write has succeeded", async () => {
+      api.on("/api/books/bulk", {
+        status: 400,
+        body: { detail: "Too many" },
+      });
+      const { result } = renderSelection();
+      act(() => result.current.toggle(4));
+
+      act(() => result.current.run(BulkAction.delete));
+
+      await waitFor(() => expect(result.current.error).toBeTruthy());
+      expect(result.current.resultOf).toBeNull();
+    });
+
+    it("forgets the counts and their verb once dismissed", async () => {
+      api.on("/api/books/bulk", {
+        body: { updated: 1, unchanged: 0, skipped: 0 },
+      });
+      const { result } = renderSelection();
+      act(() => result.current.toggle(4));
+      act(() => result.current.run(BulkAction.delete));
+      await waitFor(() => expect(result.current.result).not.toBeNull());
+
+      act(() => result.current.dismissResult());
+
+      await waitFor(() => expect(result.current.result).toBeNull());
+      expect(result.current.resultOf).toBeNull();
+    });
+  });
+
+  describe("the trash toast", () => {
+    it("offers the trash once a bulk delete moves a book there", async () => {
+      api.on("/api/books/bulk", {
+        body: { updated: 1, unchanged: 0, skipped: 0 },
+      });
+
+      await deleteBookFour();
+
+      expect(
+        await screen.findByText("1 books moved to the trash."),
+      ).toBeInTheDocument();
+    });
+
+    it("offers no trash when every copy was out on loan and stayed", async () => {
+      api.on("/api/books/bulk", {
+        body: { updated: 0, unchanged: 1, skipped: 0 },
+      });
+
+      await deleteBookFour();
+
+      expect(screen.queryByText(/moved to the trash/)).not.toBeInTheDocument();
+    });
+
+    it("offers no trash for a verb other than delete", async () => {
+      api.on("/api/books/bulk", {
+        body: { updated: 1, unchanged: 0, skipped: 0 },
+      });
+      renderWithProviders(
+        <ToastProvider>
+          <TagsBookFour />
+        </ToastProvider>,
+      );
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "pick" }));
+      await user.click(screen.getByRole("button", { name: "tag" }));
+
+      await screen.findByText("answers add_tag");
+      expect(screen.queryByText(/moved to the trash/)).not.toBeInTheDocument();
+    });
+  });
+});
+
+describe("useMyOverdue", () => {
+  const MINE = "/api/loans/overdue/mine";
+
+  async function overdueOnceAnswered(reply: StubResponse) {
+    api.on(MINE, reply, "GET");
+    const rendered = renderHookWithProviders(() => useMyOverdue());
+    await waitFor(() =>
+      expect(rendered.queryClient.getQueryState([MINE])?.status).toBe(
+        "success",
+      ),
+    );
+    return rendered.result;
+  }
+
+  it("counts the reader's overdue loans while the channel is on", async () => {
+    const result = await overdueOnceAnswered({
+      body: { enabled: true, count: 3 },
+    });
+
+    expect(result.current).toBe(3);
+  });
+
+  it("is zero while the household has switched the channel off", async () => {
+    const result = await overdueOnceAnswered({
+      body: { enabled: false, count: 3 },
+    });
+
+    expect(result.current).toBe(0);
   });
 });
 
@@ -1105,3 +1315,203 @@ describe("useUnconfirmedCount", () => {
     expect(result.current).toBe(0);
   });
 });
+
+const GND: VocabularyOut = {
+  scheme: "gnd",
+  name: "GND subjects",
+  licence: "CC0-1.0",
+  copyable: true,
+  entries: null,
+  fetched_at: null,
+  released: null,
+  progress: null,
+};
+const LCSH: VocabularyOut = {
+  ...GND,
+  scheme: "lcsh",
+  name: "Library of Congress Subject Headings",
+  licence: null,
+  copyable: false,
+};
+
+/** A load under way; a case sets its phase. */
+const PROGRESS: VocabularyProgressOut = {
+  done: 0,
+  error: null,
+  phase: VocabularyLoadPhase.fetching,
+  total: null,
+};
+
+/** The settings record as far as the offer reads it. */
+const UNDISMISSED: StubResponse = {
+  body: { vocabulary_offer_dismissed: false },
+};
+const DISMISSED: StubResponse = { body: { vocabulary_offer_dismissed: true } };
+const SETTINGS = /\/api\/settings$/;
+
+/** One timer: TanStack tells the hook of an answer on one, after the cache holds it. */
+function aTick(): Promise<void> {
+  return act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+}
+
+/**
+ * The offer once every request it makes has answered. Read before then, every
+ * case would be false, so a test that wants false waits for the answers first.
+ * The settings record is asked only once the list would offer, so a test whose
+ * list offers passes the record's reply, and only then is it waited for: a
+ * query that is never asked stays pending, so waiting for it in every case
+ * would hang the ones that ask nothing.
+ */
+async function offerOnceAnswered(reply: StubResponse, settings?: StubResponse) {
+  api.on("/api/settings/vocabularies", reply, "GET");
+  api.on(SETTINGS, settings ?? UNDISMISSED, "GET");
+  const rendered = renderHookWithProviders(() => useVocabularyOffer());
+  const { queryClient } = rendered;
+  const answered = async (key: string) => {
+    await waitFor(() =>
+      expect(queryClient.getQueryState([key])?.status).not.toBe("pending"),
+    );
+    await aTick();
+  };
+  await answered("/api/settings/vocabularies");
+  if (settings) await answered("/api/settings");
+  return rendered;
+}
+
+describe("useVocabularyOffer", () => {
+  it("offers a copy while a vocabulary may be copied and none is", async () => {
+    const { result } = await offerOnceAnswered(
+      { body: [GND, LCSH] },
+      UNDISMISSED,
+    );
+    expect(result.current.offer).toBe("download");
+  });
+
+  it("stops offering once any copy is loaded", async () => {
+    const loaded = { ...GND, fetched_at: "2026-11-20T10:00:00", entries: 5 };
+    const { result } = await offerOnceAnswered({ body: [loaded, LCSH] });
+    expect(result.current.offer).toBeNull();
+    // The record is never asked for: without this, the answer could simply not
+    // have reached the hook yet, and the gate would go unpinned.
+    expect(api.lastCall(SETTINGS)).toBeUndefined();
+  });
+
+  it("offers nothing over a loaded copy even with the settings record already held", async () => {
+    // The settings pages share this key, so an admin who opened them holds the
+    // record. The rule must hold by the outcome, not by the fetch never going out.
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(getGetSettingsQueryKey(), {
+      vocabulary_offer_dismissed: false,
+    });
+    const loaded = { ...GND, fetched_at: "2026-11-20T10:00:00", entries: 5 };
+    api.on("/api/settings/vocabularies", { body: [loaded, LCSH] }, "GET");
+    const { result } = renderHookWithProviders(() => useVocabularyOffer(), {
+      queryClient,
+    });
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(["/api/settings/vocabularies"])?.status,
+      ).toBe("success"),
+    );
+    await aTick();
+    expect(result.current.offer).toBeNull();
+  });
+
+  it("offers nothing when no vocabulary may be copied", async () => {
+    const { result } = await offerOnceAnswered({ body: [LCSH] });
+    expect(result.current.offer).toBeNull();
+    expect(api.lastCall(SETTINGS)).toBeUndefined();
+  });
+
+  it("says a copy is being made while a load runs", async () => {
+    const running = {
+      ...GND,
+      progress: { ...PROGRESS, phase: VocabularyLoadPhase.loading },
+    };
+    const { result } = await offerOnceAnswered(
+      { body: [running] },
+      UNDISMISSED,
+    );
+    expect(result.current.offer).toBe("loading");
+  });
+
+  it("offers the download again once a load has failed", async () => {
+    const failed = {
+      ...GND,
+      progress: {
+        ...PROGRESS,
+        phase: VocabularyLoadPhase.failed,
+        error: "refused",
+      },
+    };
+    const { result } = await offerOnceAnswered({ body: [failed] }, UNDISMISSED);
+    expect(result.current.offer).toBe("download");
+  });
+
+  it("offers nothing to a member, whom the list refuses", async () => {
+    const { result } = await offerOnceAnswered({
+      status: 403,
+      body: { detail: "Admins only" },
+    });
+    expect(result.current.offer).toBeNull();
+  });
+
+  it("offers nothing once an admin has dismissed it", async () => {
+    const { result } = await offerOnceAnswered({ body: [GND] }, DISMISSED);
+    expect(result.current.offer).toBeNull();
+  });
+
+  it("asks for the settings record only when the list would offer", async () => {
+    await offerOnceAnswered({ status: 403, body: { detail: "Admins only" } });
+    expect(api.lastCall(SETTINGS)).toBeUndefined();
+  });
+
+  it("stores the dismissal for the installation and stops offering", async () => {
+    const { result } = await offerOnceAnswered({ body: [GND] }, UNDISMISSED);
+    expect(result.current.offer).toBe("download");
+    api.on(SETTINGS, DISMISSED, "PUT");
+
+    act(() => result.current.dismiss());
+
+    await waitFor(() => expect(result.current.offer).toBeNull());
+    expect(api.lastCall(SETTINGS, "PUT")?.body).toEqual({
+      vocabulary_offer_dismissed: true,
+    });
+  });
+});
+
+// The hook raises the toast, so it renders under a ToastProvider, which
+// the hook render helper does not carry.
+function DeletesBookFour() {
+  const selection = useBookSelection();
+  return (
+    <>
+      <button onClick={() => selection.toggle(4)}>pick</button>
+      <button onClick={() => selection.run(BulkAction.delete)}>delete</button>
+      <p>answers {selection.resultOf ?? "nothing"}</p>
+    </>
+  );
+}
+
+async function deleteBookFour() {
+  renderWithProviders(
+    <ToastProvider>
+      <DeletesBookFour />
+    </ToastProvider>,
+  );
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "pick" }));
+  await user.click(screen.getByRole("button", { name: "delete" }));
+  await screen.findByText("answers delete");
+}
+
+function TagsBookFour() {
+  const selection = useBookSelection();
+  return (
+    <>
+      <button onClick={() => selection.toggle(4)}>pick</button>
+      <button onClick={() => selection.run(BulkAction.add_tag, 1)}>tag</button>
+      <p>answers {selection.resultOf ?? "nothing"}</p>
+    </>
+  );
+}

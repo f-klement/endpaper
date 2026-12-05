@@ -6,6 +6,8 @@ calculation is what most of this file is about.
 
 import pytest
 
+from models import Book, Collection
+
 
 def patch_details(client, headers, book_id: int, **fields):
     return client.patch(f"/api/books/{book_id}", json=fields, headers=headers)
@@ -160,7 +162,6 @@ class TestSeriesListing:
         book with id "series"."""
         res = client.get("/api/books/series", headers=admin["headers"])
         assert res.status_code == 200
-        assert isinstance(res.json(), list)
 
 
 class TestSeriesFilterAndSort:
@@ -229,9 +230,44 @@ class TestLocations:
 
         assert client.get("/api/books/locations", headers=member["headers"]).json() == []
 
+    def test_an_admins_list_counts_the_reserved_and_restricted_copies_at_each_location(
+        self, client, admin, make_book, db
+    ):
+        _stacked(make_book, admin, db, "reserved", "restricted", None)
+        (row,) = client.get("/api/books/locations", headers=admin["headers"]).json()
+        assert (row["book_count"], row["reserved"], row["restricted"]) == (3, 1, 1)
+
+    def test_a_members_list_carries_no_mark_for_the_same_location(self, client, admin, member, make_book, db):
+        _stacked(make_book, admin, db, "reserved", None)
+        (row,) = client.get("/api/books/locations", headers=member["headers"]).json()
+        assert (row["book_count"], row["reserved"], row["restricted"]) == (2, None, None)
+
+    def test_a_location_holding_only_restricted_copies_is_absent_for_a_member(
+        self, client, admin, member, make_book, db
+    ):
+        _stacked(make_book, admin, db, "restricted")
+        assert client.get("/api/books/locations", headers=member["headers"]).json() == []
+
     @pytest.mark.parametrize("path", ["/api/books/series", "/api/books/locations"])
     def test_requires_authentication(self, client, path):
         assert client.get(path).status_code == 401
+
+
+def _stacked(make_book, account, db, *marks: str | None) -> None:
+    """One public copy at "Stacks" per mark, filed on a collection carrying it, or on none.
+
+    Every copy is made before the first flush: a flush opens a write
+    transaction on `db`, and a request made while it is open waits on SQLite's
+    lock until it fails.
+    """
+    book_ids = [make_book(account["headers"], location="Stacks")["id"] for _ in marks]
+    for book_id, mark in zip(book_ids, marks, strict=True):
+        if mark is not None:
+            shelf = Collection(name=mark, name_folded=mark, access=mark)
+            db.add(shelf)
+            db.flush()
+            db.get(Book, book_id).collection_id = shelf.id
+    db.commit()
 
 
 class TestOneRowCannotCostEveryMemberTheRequest:

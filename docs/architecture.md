@@ -18,6 +18,7 @@ flowchart LR
   subgraph clients ["Inbound"]
     browser["Browser or installed PWA"]
     koreader["KOReader, progress sync"]
+    readers["Reader apps, the OPDS feed of file loans"]
     library["Library clients, SRU"]
     proxy["Reverse proxy, optionally asserting identity"]
   end
@@ -26,7 +27,7 @@ flowchart LR
   end
   subgraph stores ["State"]
     db["SQLite file in DATA_DIR, or a Postgres server"]
-    data["DATA_DIR: covers, the login background"]
+    data["DATA_DIR: covers, the login background, the welcome images"]
   end
   subgraph outbound ["Outbound"]
     catalogues["National catalogues, Open Library, Google Books"]
@@ -34,9 +35,11 @@ flowchart LR
     directory["LDAP directory"]
     channels["Mail, Telegram, a webhook"]
     readwise["Readwise"]
+    lcp["The library's Readium LCP servers"]
   end
   browser --> proxy
   koreader --> proxy
+  readers --> proxy
   library --> proxy
   proxy --> app
   app --> db
@@ -46,6 +49,7 @@ flowchart LR
   app --> directory
   app --> channels
   app --> readwise
+  app --> lcp
 ```
 
 The reverse proxy is optional for a LAN install and required for anything exposed: the
@@ -58,7 +62,7 @@ request meets them, and the order is load bearing.
 flowchart TB
   request["A request on port 8000"]
   middleware["Middleware: CORS when set, security headers, body size limit, unhandled errors"]
-  routers["Routers: the API, KOReader sync, SRU, the public catalogue, health"]
+  routers["Routers: the API, KOReader sync, the reader feed, SRU, the public catalogue, health"]
   fallback["Fallback router: JSON 404 for unknown API paths"]
   covers["Cover router"]
   spa["The compiled app, mounted last"]
@@ -102,6 +106,7 @@ pass.
 ```mermaid
 sequenceDiagram
   participant B as Browser
+  participant L as logs.RequestLog
   participant M as Middleware
   participant R as routers/books.py get_book
   participant D as dependencies.book_for_read
@@ -109,11 +114,12 @@ sequenceDiagram
   participant S as Shelf
   participant Z as serialisation.book_to_out
   participant E as errors
-  B->>M: GET with a bearer token
+  B->>L: GET with a bearer token
+  L->>M: opens the log context with the request id
   M->>R: refuse_a_nul has run, as every route's first dependency
   R->>D: resolve BookForRead
   D->>A: who is asking
-  A-->>D: the member, or 401
+  A-->>D: the member, bound to the log context, or 401
   D->>S: Shelf.seen_by(member).where(id).first()
   alt absent, private to someone else, or trashed
     S-->>D: None
@@ -126,6 +132,7 @@ sequenceDiagram
     Z-->>R: BookOut, with the viewer's own fields batched
     R-->>B: 200 JSON
   end
+  Note over L: one request.completed record, and X-Request-ID on the answer
 ```
 
 **A book the member may not see answers exactly as a book that does not exist**, 404 with
@@ -136,7 +143,8 @@ and each of them starts from a Shelf.
 The Starlette middleware order is in `main.py` beside each `add_middleware`: the unhandled
 error answer is added first, so it sits innermost and answers a route's exception before the
 server sees it, and the body size limit sits just outside it so a refusal still carries the
-security headers.
+security headers. The request log is added last, so it sits outermost: every record the request causes carries its
+context, and its duration is what the caller waited.
 
 ## The components
 
@@ -149,8 +157,8 @@ which. The layers group them:
 | Routers | one module per area of the API. A router declares routes and their refusals, resolves the caller and the book, and calls down. It holds no query over many Books |
 | Request support | `dependencies.py` (who is asking, which book, pagination) and `serialisation.py` (rows to payloads) |
 | Identity | accounts, sessions and the three sign in backends |
-| Protocols and notifications | what speaks a protocol other than this API: the SRU server, KOReader sync, the OPDS and Readwise readers, the overdue digest and mail |
-| Imports and files | applying a parsed export, reading one service's export, backup and restore, and the covers directory |
+| Protocols and notifications | what speaks a protocol other than this API: the SRU server, KOReader sync, the OPDS and Readwise readers, the OAI-PMH harvester, the overdue digest and mail |
+| Imports and files | applying a parsed export, reading one service's export, backup and restore, the covers directory, and label sheets drawn as a PDF |
 | Domain | the rules about Books, Members and their records: the Shelf, reading status, lending, merging two Books, tags, categories, classifications, custom fields, highlights |
 | Settings | runtime settings and sealed catalogue logins |
 | Catalogue | asking outside catalogues: targets as data, the order, the fetch, the decoders and the record type |
@@ -171,19 +179,33 @@ The pages, read from `src/pages/`:
 - [`AppearancePage`](../frontend/src/pages/AppearancePage)
 - [`AuthorsPage`](../frontend/src/pages/AuthorsPage)
 - [`BookDetail`](../frontend/src/pages/BookDetail)
+- [`CashUpPage`](../frontend/src/pages/CashUpPage)
 - [`CollectionsPage`](../frontend/src/pages/CollectionsPage)
+- [`DeskPage`](../frontend/src/pages/DeskPage)
+- [`DeviceLandingPage`](../frontend/src/pages/DeviceLandingPage)
 - [`DuplicatesPage`](../frontend/src/pages/DuplicatesPage)
+- [`FirstRunPage`](../frontend/src/pages/FirstRunPage)
 - [`Home`](../frontend/src/pages/Home)
+- [`LibraryStatisticsPage`](../frontend/src/pages/LibraryStatisticsPage)
 - [`LoansPage`](../frontend/src/pages/LoansPage)
 - [`LoginPage`](../frontend/src/pages/LoginPage)
+- [`MaintainPage`](../frontend/src/pages/MaintainPage)
 - [`OverduePage`](../frontend/src/pages/OverduePage)
+- [`PatronJoinPage`](../frontend/src/pages/PatronJoinPage)
+- [`PatronPage`](../frontend/src/pages/PatronPage)
+- [`PatronResetPage`](../frontend/src/pages/PatronResetPage)
+- [`PatronsPage`](../frontend/src/pages/PatronsPage)
+- [`PickupsPage`](../frontend/src/pages/PickupsPage)
 - [`PublicCataloguePage`](../frontend/src/pages/PublicCataloguePage)
 - [`QuotesPage`](../frontend/src/pages/QuotesPage)
 - [`ScanPage`](../frontend/src/pages/ScanPage)
 - [`SeriesPage`](../frontend/src/pages/SeriesPage)
 - [`SettingsPage`](../frontend/src/pages/SettingsPage)
+- [`StationPage`](../frontend/src/pages/StationPage)
 - [`StatsPage`](../frontend/src/pages/StatsPage)
+- [`StocktakePage`](../frontend/src/pages/StocktakePage)
 - [`TrashPage`](../frontend/src/pages/TrashPage)
+- [`VisitPage`](../frontend/src/pages/VisitPage)
 - [`errors`](../frontend/src/pages/errors)
 <!-- pages: end -->
 
@@ -200,57 +222,104 @@ listed.
 | App | [`main.py`](../backend/main.py) | The FastAPI application: startup and seeding, the middleware and routers it mounts, the health check, and the frontend it serves. |
 | App | [`middleware.py`](../backend/middleware.py) | Response headers that constrain what a browser will do with our pages. |
 | App | [`recover.py`](../backend/recover.py) | Set a password from the container's command line. |
+| Routers | [`routers/added_catalogues.py`](../backend/routers/added_catalogues.py) | The catalogues an admin typed: the list, adding one, switching it on or off, removing it. |
 | Routers | [`routers/auth.py`](../backend/routers/auth.py) | Signing in and out, registration, password resets, address verification and switching accounts. |
 | Routers | [`routers/backup.py`](../backend/routers/backup.py) | Downloading the whole catalogue, and putting one back. |
 | Routers | [`routers/books.py`](../backend/routers/books.py) | The book routes: listing, adding and editing, the trash, merging duplicates, lookup and search, exports, tags, custom fields, notes, series and authors. |
 | Routers | [`routers/collections.py`](../backend/routers/collections.py) | Named parts of the shelf: physical and ebook, kept and sold, yours and mine. |
 | Routers | [`routers/covers.py`](../backend/routers/covers.py) | Uploaded cover images, served only to members allowed to see the book. |
+| Routers | [`routers/digital_copies.py`](../backend/routers/digital_copies.py) | The admin's editor for the files library mode may lend: where each is in the lending store, and the rights basis it is lent on. `digital_copies.py` holds the rules. |
+| Routers | [`routers/digital_loans.py`](../backend/routers/digital_loans.py) | Loans of the files library mode lends: borrowing, giving back early, the borrower's own list, the staff's list, and the loan period. `digital_loans.py` holds the rules. |
+| Routers | [`routers/fees.py`](../backend/routers/fees.py) | Fees: the settings, the patron categories and the rules an admin sets. `fees.py` holds the rules and the ledger; this is their admin's editor, and the desk's door to a patron's bill: paying, waiving, charging by hand, charging the card fee, voiding, the receipt, refunds and the fee log. |
 | Routers | [`routers/imports.py`](../backend/routers/imports.py) | Bulk import from other services. |
 | Routers | [`routers/kosync.py`](../backend/routers/kosync.py) | KOReader's progress sync: the device protocol, and the member's screens for it. |
+| Routers | [`routers/labels.py`](../backend/routers/labels.py) | Spine and item labels for the copies a member selected: the plan and the PDF, and the sheets and printers a library keeps for them. |
+| Routers | [`routers/lcp.py`](../backend/routers/lcp.py) | The library's Readium LCP servers: their settings, a test of them, and the link from a lendable file to the content its encryption is held by. |
+| Routers | [`routers/library.py`](../backend/routers/library.py) | The library's name, its opening hours and its legal pages: the admin's editors, and the reads anybody may make while library mode is on. |
 | Routers | [`routers/loans.py`](../backend/routers/loans.py) | Lending: lending a book, returning it, and the overdue lists and reminders. |
+| Routers | [`routers/oai.py`](../backend/routers/oai.py) | The OAI-PMH base URL: one route, and the two gates in front of it. |
 | Routers | [`routers/opds.py`](../backend/routers/opds.py) | The household's own OPDS servers: configuring them, and syncing what they hold. |
+| Routers | [`routers/open_access.py`](../backend/routers/open_access.py) | An admin's run of open access offers over the library, and the accepting of them. |
+| Routers | [`routers/patron.py`](../backend/routers/patron.py) | A patron's own door: joining with the desk's invite, signing in, and what a session reaches. |
+| Routers | [`routers/patron_validation.py`](../backend/routers/patron_validation.py) | The patron validation door: EZproxy asks whether a patron is valid, and an admin names its callers. |
+| Routers | [`routers/patrons.py`](../backend/routers/patrons.py) | Patrons: the admin's register of borrowers who are not members, and the member's search at the desk. |
 | Routers | [`routers/public.py`](../backend/routers/public.py) | The catalogue as a reader with no account sees it. |
+| Routers | [`routers/reader_apps.py`](../backend/routers/reader_apps.py) | The OPDS 2.0 feed for a member's reader apps: their loans, the files they may borrow, a borrow, and a download. `reader_feed.py` holds what each document says and who is asking. |
 | Routers | [`routers/readwise.py`](../backend/routers/readwise.py) | A member's Readwise token and their pull, behind the ordinary session. |
 | Routers | [`routers/settings.py`](../backend/routers/settings.py) | *No module docstring.* |
 | Routers | [`routers/sru.py`](../backend/routers/sru.py) | The SRU base URL: one route, and everything it has to pass first. |
+| Routers | [`routers/stations.py`](../backend/routers/stations.py) | Joined devices: the admin's list, showing a code, revoking, and each device's side. |
+| Routers | [`routers/statistics.py`](../backend/routers/statistics.py) | The library statistics page's API, in library mode only. |
 | Routers | [`routers/stats.py`](../backend/routers/stats.py) | A member's reading statistics, over the books that member can see. |
+| Routers | [`routers/stocktakes.py`](../backend/routers/stocktakes.py) | Stocktaking: walk one shelf location or one collection and learn what is missing, misfiled or unknown. |
 | Routers | [`routers/users.py`](../backend/routers/users.py) | Members: the list, test accounts, each member's appearance, email and security, and the admin's reset and verification queues. |
-| Request support | [`dependencies.py`](../backend/dependencies.py) | Reusable request dependencies: book access control, pagination, and the NUL refusal every published route takes. |
+| Routers | [`routers/visit.py`](../backend/routers/visit.py) | The catalogue as a reader standing in the library sees it (ticket 825). |
+| Routers | [`routers/welcome.py`](../backend/routers/welcome.py) | The Lectern's welcome screen: the admin's editor, and the read anybody may make while library mode is on. |
+| Request support | [`dependencies.py`](../backend/dependencies.py) | Reusable request dependencies: book access control, pagination, the library mode gate, and the NUL refusal every published route takes. |
 | Request support | [`serialisation.py`](../backend/serialisation.py) | Turning ORM rows into the payloads the API returns. |
 | Identity | [`accounts.py`](../backend/accounts.py) | The account lifecycle: proving an address, and getting back in. |
-| Identity | [`auth.py`](../backend/auth.py) | Passwords and tokens: hashing, the session and cover tokens, and the dependencies that resolve the signed in member. |
+| Identity | [`auth.py`](../backend/auth.py) | Passwords and tokens: hashing, the session, cover, station and patron tokens, and the dependencies that resolve the signed in member. |
 | Identity | [`auth_backends.py`](../backend/auth_backends.py) | Where "who is this?" gets answered. |
+| Identity | [`patron_access.py`](../backend/patron_access.py) | Patron accounts: the invite, redeeming it, signing in, a forgotten password, the validation door, SIP2. |
+| Identity | [`stations.py`](../backend/stations.py) | Joined devices, scanning stations and Lecterns: showing a code, redeeming it, revoking one. |
+| Protocols and notifications | [`harvester.py`](../backend/harvester.py) | The OAI-PMH harvester: another repository's records, read in as a bulk import. |
 | Protocols and notifications | [`kosync.py`](../backend/kosync.py) | KOReader's progress sync, served from this library. |
+| Protocols and notifications | [`lcp.py`](../backend/lcp.py) | The client for a library's own Readium LCP servers, behind a seam, and its settings. |
+| Protocols and notifications | [`mail_text.py`](../backend/mail_text.py) | The words of every message the server writes to a person, in each language the app speaks. |
 | Protocols and notifications | [`mailer.py`](../backend/mailer.py) | Sending one mail, over SMTP, with the refusals that belong to that transport. |
-| Protocols and notifications | [`notifications.py`](../backend/notifications.py) | Chasing overdue loans, by sending one digest on every channel that is on. |
+| Protocols and notifications | [`notifications.py`](../backend/notifications.py) | Chasing overdue loans, by sending one digest on every channel that is on, and paging the admins on the same channels. |
+| Protocols and notifications | [`oai.py`](../backend/oai.py) | OAI-PMH, served: an aggregator harvests the published catalogue by date. |
 | Protocols and notifications | [`opds.py`](../backend/opds.py) | One reader for the self hosted OPDS servers, and it runs here rather than in the browser. |
+| Protocols and notifications | [`reader_feed.py`](../backend/reader_feed.py) | The OPDS 2.0 feed a member's reader app reads: their file loans, and the files they may borrow, each with its availability. |
 | Protocols and notifications | [`readwise.py`](../backend/readwise.py) | Pulling a member's Readwise highlights into `highlights`, and nothing back. |
+| Protocols and notifications | [`sip2.py`](../backend/sip2.py) | SIP2, the validation subset: login, patron status and patron information, as pure functions over one line. |
+| Protocols and notifications | [`sip2_listener.py`](../backend/sip2_listener.py) | The SIP2 listener: TLS on its own port, one `sip2.Session` a connection, and every bound on them. |
 | Protocols and notifications | [`sru.py`](../backend/sru.py) | SRU, served rather than consumed, which is the other direction from `targets.py`. |
 | Imports and files | [`backup.py`](../backend/backup.py) | Taking the whole catalogue out, and putting it back. |
 | Imports and files | [`cover_store.py`](../backend/cover_store.py) | The covers directory, and the only door into it. |
 | Imports and files | [`csv_import.py`](../backend/csv_import.py) | Reading a library export from any of the services people leave. |
 | Imports and files | [`import_readers.py`](../backend/import_readers.py) | What an import reader is, and it is never told how the file arrived. |
 | Imports and files | [`importing.py`](../backend/importing.py) | Applying a parsed export to a Library: the half of importing that writes. |
+| Imports and files | [`labels.py`](../backend/labels.py) | Spine and item labels and library cards: where each one goes on a sheet, and the sheet as a PDF. |
 | Imports and files | [`uploads.py`](../backend/uploads.py) | Validation for uploaded images, and the two ways bytes reach a file. |
+| Imports and files | [`welcome.py`](../backend/welcome.py) | The Lectern's welcome screen: its settings row, its images in order, and the sweep of files no entry names. |
+| Domain | [`added.py`](../backend/added.py) | The catalogues an admin typed, and how they reach a request's plan. |
+| Domain | [`analytics.py`](../backend/analytics.py) | What every library statistic means, and the one module that reads them. |
 | Domain | [`authorship.py`](../backend/authorship.py) | Who wrote what: the half of author identity that touches the database. |
-| Domain | [`book_columns.py`](../backend/book_columns.py) | What each column of `books` is about, for every writer that needs a set of them. |
+| Domain | [`book_columns.py`](../backend/book_columns.py) | What each column of a Book is about, for every writer that needs a set of them. |
 | Domain | [`catalogue_access.py`](../backend/catalogue_access.py) | Whether this Library may ask an outside catalogue, and what a Member is told if not. |
+| Domain | [`circulation.py`](../backend/circulation.py) | The circulation desk's rules: which copies a scan names, the loan terms, and how long loan history is kept. |
+| Domain | [`classification_schemes.py`](../backend/classification_schemes.py) | The classification schemes a library's headings may quote, as rows. |
 | Domain | [`classifications.py`](../backend/classifications.py) | The classifications table: what may be written to it, and how much. |
 | Domain | [`custom_fields.py`](../backend/custom_fields.py) | The facts a Library keeps about its Books that this schema does not know. |
+| Domain | [`digital_copies.py`](../backend/digital_copies.py) | The files library mode may lend: where the server reads each one, its rights basis, and how many may borrow it at once. |
+| Domain | [`digital_loans.py`](../backend/digital_loans.py) | Loans of the files library mode lends: borrowing one, giving it back early, and its end. |
 | Domain | [`disclosure.py`](../backend/disclosure.py) | Who may be told a Library wide vocabulary entry exists, for any vocabulary. |
 | Domain | [`evidence.py`](../backend/evidence.py) | Applying outside evidence to a Book that already exists, under a named policy. |
+| Domain | [`fees.py`](../backend/fees.py) | Overdue fees: which rule a loan follows, what a late return owes, and the rule writes. |
 | Domain | [`fields.py`](../backend/fields.py) | Which of the Library's own fields one Member may be told exist, and which they may name by id. |
 | Domain | [`file_references.py`](../backend/file_references.py) | What one look at a file may write to its reference, and which Books hold a file. |
 | Domain | [`folding.py`](../backend/folding.py) | What becomes of everything pointing at a Book when two Books turn out to be one. |
+| Domain | [`forks.py`](../backend/forks.py) | A library's forks of seeded catalogue sources, and how they reach a request's plan. |
+| Domain | [`harvest.py`](../backend/harvest.py) | What a harvester can see change: the OAI-PMH datestamp and the tombstone. |
 | Domain | [`highlights.py`](../backend/highlights.py) | The highlight ledger: what every source's import does once it has a key. |
 | Domain | [`identifiers.py`](../backend/identifiers.py) | The `book_identifiers` table: what may be written to it, and how much. |
 | Domain | [`koreader_highlights.py`](../backend/koreader_highlights.py) | A KOReader sidecar's highlights as the ledger's marks: how each is keyed. |
 | Domain | [`lending.py`](../backend/lending.py) | The lending desk: which Loans a reader may see, when one closes, and what a Loan is at a given moment. |
+| Domain | [`marking.py`](../backend/marking.py) | The marks a lent file carries: the copy of an EPUB or a PDF a delivery streams, with its loan's opaque mark written into it on the fly. |
+| Domain | [`patrons.py`](../backend/patrons.py) | Patrons: finding one, issuing and replacing their card, and erasing one so that no loan keeps their name. |
+| Domain | [`pending_headings.py`](../backend/pending_headings.py) | A harvest's headings, held on the Book until an admin confirms or discards them. |
 | Domain | [`reading.py`](../backend/reading.py) | One Member's reading of the Books in this Library, and the only place a `user_books` row is read or written. |
 | Domain | [`recognition.py`](../backend/recognition.py) | Which existing Book a record is, as one Member sees it. |
+| Domain | [`registry.py`](../backend/registry.py) | The curated catalogue registry this build ships, what picking an entry writes, and the picks a lookup plan asks at its tail. |
+| Domain | [`roster_log.py`](../backend/roster_log.py) | The history of this library's catalogue configuration: one writer, one reader. |
 | Domain | [`shelf.py`](../backend/shelf.py) | Every query that returns or counts many Books, and the only place the privacy predicate is applied. |
 | Domain | [`shelving.py`](../backend/shelving.py) | Which named parts of the shelf one Member may be told exist, and which they may file a Book into. |
+| Domain | [`snapshots.py`](../backend/snapshots.py) | The month end snapshots: what the library held, who was on its register, the hours it kept and what it was owed, at each month end. |
+| Domain | [`stocktaking.py`](../backend/stocktaking.py) | What a stocktake found: the shelf as catalogued against the shelf as walked. |
 | Domain | [`tags.py`](../backend/tags.py) | Deciding a tag from a name, how many one Book may carry, and who may be told one exists. |
+| Domain | [`tallies.py`](../backend/tallies.py) | The library statistics' event counts: the only writer of the tally tables. |
+| Domain | [`vocabulary_copy.py`](../backend/vocabulary_copy.py) | The local copy of each declared subject vocabulary: filled in the background, read by exact label. |
 | Settings | [`credentials.py`](../backend/credentials.py) | A login at somebody else's catalogue: sealed at rest, bound to one origin. |
 | Settings | [`settings_store.py`](../backend/settings_store.py) | Admin-editable settings that survive a restart. |
 | Catalogue | [`authority.py`](../backend/authority.py) | The authority files, read for a person rather than for a book. |
@@ -263,12 +332,16 @@ listed.
 | Catalogue | [`marc.py`](../backend/marc.py) | MARC21 records in and out, as pure functions over bytes. |
 | Catalogue | [`marc_fields.py`](../backend/marc_fields.py) | How MARC21 spells a bibliographic value, and nothing about where it came from. |
 | Catalogue | [`metadata.py`](../backend/metadata.py) | Turning a scanned ISBN into a book, across several catalogues. |
+| Catalogue | [`open_access.py`](../backend/open_access.py) | Open access copies of a held book: Crossref for its DOI, Unpaywall for a free copy. |
 | Catalogue | [`sources.py`](../backend/sources.py) | Which catalogues are asked about a book, and in what order. |
 | Catalogue | [`targets.py`](../backend/targets.py) | One catalogue target as data: where it is, how it is asked, what reads it back. |
+| Catalogue | [`vocabularies.py`](../backend/vocabularies.py) | The subject vocabularies this application knows, as ADR 0009 declares them. |
+| Catalogue | [`vocabulary_dumps.py`](../backend/vocabulary_dumps.py) | Turning a vocabulary's upstream release into its JSON Lines data file. |
 | Catalogue | [`xml_parse.py`](../backend/xml_parse.py) | What turning a stranger's XML into a tree may cost, and the one builder that holds it. |
 | Catalogue | [`z3950.py`](../backend/z3950.py) | One door for the Z39.50 requests this app makes, and every bound on them. |
 | Catalogue | [`z3950_yaz.py`](../backend/z3950_yaz.py) | The Z39.50 client: a `ctypes` binding to the ZOOM C API in the `libyaz` the image ships. |
 | Contracts | [`schemas/`](../backend/schemas/) | Request and response contracts. |
+| Foundations | [`accession.py`](../backend/accession.py) | The accession number: the code that names one physical copy, and its rules. |
 | Foundations | [`authors.py`](../backend/authors.py) | Who wrote what, read out of one free text column. |
 | Foundations | [`categories.py`](../backend/categories.py) | A Book's Categories: the stored form of `books.categories`, its bounds, and the four producer policies. |
 | Foundations | [`config.py`](../backend/config.py) | Runtime configuration, resolved from the environment. |
@@ -282,8 +355,11 @@ listed.
 | Foundations | [`filing.py`](../backend/filing.py) | How a classification scheme's call numbers sort. |
 | Foundations | [`identity.py`](../backend/identity.py) | What makes two books the same book. |
 | Foundations | [`isbn.py`](../backend/isbn.py) | Parsing, validation and canonicalisation of ISBNs. |
+| Foundations | [`logs.py`](../backend/logs.py) | What a log record is: one structured shape, the context it was written in, and what it never carries. |
 | Foundations | [`logvalues.py`](../backend/logvalues.py) | How much of an untrusted value reaches a log line. |
 | Foundations | [`models.py`](../backend/models.py) | The ORM: every table as a SQLAlchemy model, with the constraints the database holds. |
+| Foundations | [`money.py`](../backend/money.py) | Money: which currencies a library may charge in, and how many decimals each carries. |
+| Foundations | [`openurl.py`](../backend/openurl.py) | OpenURL 1.0 links out to a library's link resolver, in the KEV form of Z39.88-2004. |
 | Foundations | [`ratelimit.py`](../backend/ratelimit.py) | Rate limiting for the credential endpoints, bulk import and metadata lookups. |
 | Foundations | [`refusals.py`](../backend/refusals.py) | The refusals a route declares in the schema, read off what the route runs. |
 | Foundations | [`schema.py`](../backend/schema.py) | Bringing the database up to date at startup. |
@@ -300,16 +376,16 @@ one. Generated from the import statements, function local imports included.
 ```mermaid
 flowchart TB
   app["App, 3 modules"]
-  routers["Routers, 15 modules"]
+  routers["Routers, 33 modules"]
   request["Request support, 2 modules"]
-  identity["Identity, 3 modules"]
-  protocols["Protocols and notifications, 6 modules"]
-  files["Imports and files, 6 modules"]
-  domain["Domain, 19 modules"]
+  identity["Identity, 5 modules"]
+  protocols["Protocols and notifications, 13 modules"]
+  files["Imports and files, 8 modules"]
+  domain["Domain, 37 modules"]
   settings["Settings, 2 modules"]
-  catalogue["Catalogue, 15 modules"]
+  catalogue["Catalogue, 18 modules"]
   contracts["Contracts, 1 module"]
-  foundations["Foundations, 18 modules"]
+  foundations["Foundations, 22 modules"]
   app --> routers
   routers --> request
   request --> identity
@@ -320,31 +396,92 @@ flowchart TB
   settings --> catalogue
   catalogue --> contracts
   contracts --> foundations
+  protocols -.->|"1"| request
   files -.->|"1"| app
-  domain -.->|"1"| protocols
+  domain -.->|"4"| protocols
+  domain -.->|"1"| files
   catalogue -.->|"2"| files
   catalogue -.->|"1"| domain
   contracts -.->|"1"| protocols
-  contracts -.->|"1"| files
-  contracts -.->|"2"| catalogue
+  contracts -.->|"2"| files
+  contracts -.->|"2"| domain
+  contracts -.->|"5"| catalogue
+  foundations -.->|"1"| files
+  foundations -.->|"2"| domain
   foundations -.->|"1"| catalogue
   foundations -.->|"1"| contracts
 ```
 
 | Module | Imports, up the stack |
 |---|---|
+| `analytics.py` | `cover_store.py` |
+| `analytics.py` | `notifications.py` |
 | `backup.py` | `main.py` |
 | `catalogue.py` | `custom_fields.py` |
 | `covers.py` | `cover_store.py` |
 | `covers.py` | `uploads.py` |
+| `digital_loans.py` | `mail_text.py` |
+| `digital_loans.py` | `mailer.py` |
 | `lending.py` | `notifications.py` |
+| `models.py` | `cover_store.py` |
 | `models.py` | `covers.py` |
+| `models.py` | `harvest.py` |
+| `models.py` | `shelf.py` |
+| `oai.py` | `serialisation.py` |
 | `refusals.py` | `schemas/` |
 | `schemas/` | `bibliographic.py` |
 | `schemas/` | `covers.py` |
+| `schemas/` | `decoders.py` |
 | `schemas/` | `import_readers.py` |
+| `schemas/` | `labels.py` |
 | `schemas/` | `mailer.py` |
+| `schemas/` | `open_access.py` |
+| `schemas/` | `patrons.py` |
+| `schemas/` | `stocktaking.py` |
+| `schemas/` | `targets.py` |
 <!-- layers: end -->
+
+**Two of those pairs are the OAI-PMH provider's.** `models.py` imports `harvest.py` at its foot
+so that any process able to name a Book has the session events that keep the datestamp and the
+tombstones current; a write path added later cannot then forget them. `oai.py` imports
+`serialisation.py` for `books_to_public_out`, the one builder of `PublicBookOut`, so `oai_dc`
+crosses the same column boundary as the JSON catalogue rather than a second copy of it.
+
+**`models.py` imports `shelf.py` for the instance sweep.** The session listeners that delete an
+instance once its last item goes ask `shelf.instances_still_held` and
+`shelf.instances_no_item_holds` which instances some item still holds. The question reads past
+every viewer, since another member's private item keeps the instance too, and every query over
+books belongs to `shelf.py`, so the import is local to the listeners rather than a second query
+in the model.
+
+**`schemas/stocktake.py` imports `stocktaking.py` for `StocktakeMatch`**, the kind a report gives
+for how a scan matched a copy, so the reconcile and the response name one enum rather than two.
+
+**`analytics.py` imports `notifications.py` for `overdue_clauses`**, as `lending.py` does, so the
+library's overdue figure and the digest it would chase agree on what overdue means.
+
+**`analytics.py` imports `cover_store.py` for `bytes_used`**, the storage figure's covers half.
+The covers directory has one door, which measures once per `BYTES_MEASURED_FOR` in a process, so
+opening the statistics tab does not stat every cover file again.
+
+**`schemas/labels.py` imports `labels.py` for `MAX_PER_SHEET`**, which bounds a stock's columns
+and rows and a print job's `start_at`, so the body a request may carry and the sheet the layout
+draws are held to one figure rather than two.
+
+**`models.py` imports `cover_store.py` for the same sweep.** A cover file is named by its
+instance, and an instance is deleted only by that listener, so the listener unlinks the file once
+the delete commits (`_its_cover_goes_with_it`) rather than at each door that removes an item.
+
+**`digital_loans.py` imports `mailer.py` and `mail_text.py` for the file loan mail.**
+`link_mail` decides whether a mail can go, which needs the mailer's checked configuration, and
+writes it from the catalogue in the library's language, so the router that posts it after a
+borrow holds no rule about either.
+
+**One import the diagram leaves out, since it reads no revision, is from the application into a
+migration**: `backup.py` restores a backup taken before copies shared one description through
+`collapse` in revision `b02c2708987e`, the rule that upgrade applied, and `test_schema.py` holds
+that revision to importing only the standard library, `sqlalchemy` and `alembic`, so no
+application module can change the rule under either.
 
 ## The privacy rule as a seam
 
@@ -360,20 +497,29 @@ flowchart TB
   many["Shelf.seen_by(member)"]
   trash["Shelf.trashed_by(member)"]
   public["Shelf.seen_by_the_public()"]
+  lent["Shelf.lent_to_patron, held_for_patron and charged_to_patron(patron), for the patron's own page"]
+  library["Shelf.of_the_library() and Shelf.trashed_of_the_library()"]
+  analytics["analytics.py: the library statistics"]
+  snapshots["snapshots.py: the month end snapshots"]
   one["dependencies.book_for_read and its siblings"]
   cover["routers/covers.py, through book_for_cover"]
   predicate["models.visible_to(member): on the shelf, and public or added by them"]
   intrash["models.in_trash_for(member)"]
   publicp["on the shelf and public, with no ownership arm"]
+  libraryp["not private, on any shelf, with no viewer"]
   routes --> many
   routes --> trash
   routes --> public
+  routes --> lent
   one --> many
   one --> trash
   cover --> many
   many --> predicate
   trash --> intrash
   public --> publicp
+  analytics --> library
+  snapshots --> library
+  library --> libraryp
 ```
 
 **`backend/shelf.py` is how the application queries many Books, with two exceptions.** The
@@ -383,23 +529,53 @@ viewer, and leaves private Books out of every channel it pushes to, by a clause 
 allowlists in [`backend/tests/test_shelf.py`](../backend/tests/test_shelf.py) name every module
 that reads Books past the Shelf, each with its reason.
 
-The Shelf's three class methods are its only constructors, and each applies its predicate
-before a caller can narrow anything. A caller narrows a Shelf with `where` and `matching`, and
+The Shelf's class methods are its only constructors, and each applies its predicate
+before a caller can narrow anything. `seen_by` and `trashed_by` also leave the member's private
+Books out when a joined station's token marked the request's Session (`shelf.join_station`);
+`at_the_desk` is `seen_by` without that narrowing, for the station's desk return alone.
+The three patron roots are the ones whose viewer is no member. `lent_to_patron` reads a signed
+in patron's own loans, the copies with a loan naming them, private and trashed ones included,
+since the patron holds the book; `held_for_patron` the copies of each title they hold a place
+for; `charged_to_patron` the copies their own fees are for, a forgotten loan's while its fee is
+unsettled. Each one's viewer is a `shelf.Borrower`, never an int in the member slot, so it mints no
+`Outbound` and reads no member's reading state; the patron card sends a copy's title and author
+and nothing of where it stands. A caller narrows a Shelf with `where` and `matching`, and
 every narrowing returns a new Shelf, so the predicate cannot be dropped on the way.
 
 **One Book goes through the same door.** `book_for_read`, `book_for_write`, `book_for_owner`,
 `book_in_trash` and `book_for_cover` in `dependencies.py` each start from a Shelf, and each
 answers 404 for a Book the caller may not see.
 
+**An instance is seen through its items.** The description copies share lives in `instances`,
+which has no privacy column of its own: `Shelf` joins it to every Book it returns, so a member
+reads an instance only through an item `visible_to` lets them see. The MARC export, the one
+surface that writes a record per instance, pages the member's items through their Shelf in
+instance order and rereads the last instance of a full page whole, so a record names only the
+copies they see and an instance with none is not written. The rule is in
+[data-model.md](data-model.md), *Instances and items*.
+
 **Covers are a router, not a static mount**, for this reason. A mount has no dependencies, so
-nothing would authenticate it, and a cover's file name is its Book's id: any member could read
-another member's private cover by counting. The cover route resolves the Book through
-`book_for_cover`, which accepts a path scoped cookie as well as the header because an `<img>`
-cannot send one.
+nothing would authenticate it, and a cover's file name is a number: any member could read
+another member's private cover by counting. The cover file is named by its instance and its URL by
+the item (owner, Q225): the route resolves the item through `book_for_cover` and serves its
+instance's file, as the further image route does for an image of the item. Both accept a path
+scoped cookie as well as the header because an `<img>` cannot send one.
 
 **The public catalogue has no ownership arm at all.** `Shelf.seen_by_the_public` is
 `visible_to` with its second clause removed rather than called with a sentinel id, so no input
 can make a private Book match.
+
+**The library's statistics count `Shelf.of_the_library`** and its trashed twin: every copy
+that is not private, of any ownership and on a restricted shelf too. An admin's figures count
+the restricted copies; a member's leave them out (`analytics._for_the_reader`), since a
+restricted collection is a privacy boundary. Like the public shelf it has no viewer, so the two
+per member narrowings refuse it; unlike it, it may not leave the deployment, so `outbound_page`
+and `outbound_first` refuse it, and it hands out no Book at all: `all`, `limited`, `first` and
+`page` refuse it, so it answers counts only. Only `seen_by_the_public` sets the flag they read.
+`snapshots.py` counts it too, once a month for the month end stock, and writes each cell with
+whether its copies stood on a restricted shelf, so a member's reading of the history leaves them
+out as a member's live figure does.
+The callers of both are counted in [`backend/tests/test_shelf.py`](../backend/tests/test_shelf.py).
 
 ## The catalogue lookup
 
@@ -427,6 +603,7 @@ flowchart TB
     sbn["SBN, Z3950, MARC_GND, only 978-88"]
     porbase["PORBASE, Z3950, UNIMARC, only 978-972 and 978-989"]
     oszk["OSZK, Z3950, MARC_GND, only 978-615 and 978-963"]
+    snk["SNK, Z3950, MARC_GND, only 978-80"]
     open_library["OPEN_LIBRARY, BESPOKE, OPEN_LIBRARY"]
     oenb["OENB, SRU, MARC_GND, only 978-3"]
     nkp["NKP, SRU, DUBLIN_CORE_BARE"]
@@ -449,7 +626,8 @@ flowchart TB
   kb_dk --> sbn
   sbn --> porbase
   porbase --> oszk
-  oszk --> open_library
+  oszk --> snk
+  snk --> open_library
   open_library --> oenb
   oenb --> nkp
   nkp --> bne
@@ -491,9 +669,107 @@ harder" with a longer one.
 renders each record as MARCXML so the SRU door's readers read it. A Z39.50 row is a
 `z3950://host:port/database` address, a record syntax, the character set its records arrive
 in and a use attribute, and `targets.Target` refuses one missing any of them or naming a
-credential, which that door cannot carry. Three seeded targets use it, the SBN, PORBASE and
-the OSZK, each for ISBN lookups only. PORBASE answers in UNIMARC alone, which
+credential, which that door cannot carry. Four seeded targets use it, the SBN, PORBASE, the
+OSZK and the SNK, each for ISBN lookups only. PORBASE answers in UNIMARC alone, which
 `metadata._marc21_from_unimarc` maps onto MARC21 before the MARC21 reader sees it.
+
+### The curated registry and the source test
+
+`registry.py` is a second, closed list of catalogues the build ships, `registry.ENTRIES`,
+keyed by `enums.RegisteredCatalogue` rather than `CatalogueSource`, so no entry is in a
+library's plan until somebody chooses it. `targets.Target.source` is the union of the two
+enums; `targets.SEEDED` holds the first kind only. Each entry is a `targets.Target` and the
+evidence of the probe it shipped on, and the module refuses at import an entry whose evidence
+is not `answered`, a bespoke, metered or credentialled one, and a snapshot not dated by its
+newest probe. Nothing in it opens a connection: the snapshot changes by a commit.
+
+**A pick is a name, never an address.** `registry.pick` writes `RegisteredCatalogue` values
+into one settings row, `SettingKey.PICKED_CATALOGUES`, and wherever a picked entry is reached
+its target is read from `ENTRIES`. No `catalogue_targets` row holds an entry.
+
+**A pick is asked at the tail of a lookup, and nowhere else.** `catalogue_access` builds the
+request's plan and `registry.with_picks` puts the picked entries' targets in
+`sources.Plan.picked`; `metadata.lookup` asks them one at a time after every seeded source in
+`lookup_in_turn` missed. A pick is never in the leading tier, a title search or a narrowed
+lookup, and carries no login. `Plan.lookup_roster`, the chain and then the picks, is the
+lookup cache's key and the roster whose emptiness is `NO_SOURCES`. A record a pick supplies
+carries its `RecordOrigin`, since every `RegisteredCatalogue` is one, and the frontend names
+it under the same `providers.name.` key as a seeded source, so a new entry is refused by the
+import check and by the frontend's catalogue name test until both exist. The client's type check
+does not refuse it: `catalogueName` builds its key from a template.
+
+The admin's **test** action asks one source, seeded or from the registry, and returns how it
+answered and never what it said:
+
+```mermaid
+sequenceDiagram
+  participant A as admin
+  participant R as routers/settings.probe_catalogue_source
+  participant C as catalogue_access.probe
+  participant M as metadata.probe
+  participant D as the row's door
+  A->>R: POST /api/settings/catalogue-sources/name/test
+  R->>R: _testable, a CatalogueSource or else a RegisteredCatalogue, or 404
+  R->>C: source and ISBN
+  C->>C: charge source_test_limiter, then resolve the access
+  C->>M: target, ISBN, access
+  M->>D: _lookup_one, the scan's own call
+  D-->>M: Lookup, with refused
+  M-->>C: Disposition
+  C-->>R: registry.Evidence
+  R-->>A: date, ISBN asked, disposition
+```
+
+`metadata.probe` reads the key and the login off the access and does not consult its plan,
+because an admin tests a catalogue to decide whether to switch it on. Its four dispositions
+are `enums.Disposition`; `Lookup.refused` is what separates a host that replied with a no
+from one that never replied, at every door.
+
+### Library forks and typed catalogues
+
+A library may change a seeded source for itself, a **fork**, and an admin may add a catalogue
+the build does not ship, a **typed catalogue**. Both reach a request the way a pick does:
+`catalogue_access._resolved_access` reads the stored plan and passes it through three
+loaders, each filling one field of `sources.Plan`.
+
+```mermaid
+flowchart LR
+  stored["settings_store.catalogue_sources"] --> forks["forks.with_forks, Plan.forked"]
+  forks --> picks["registry.with_picks, Plan.picked"]
+  picks --> added["added.with_added, Plan.added"]
+  added --> access["metadata.Access"]
+```
+
+`sources.in_force` keeps the forks and drops the picks and the typed rows, so a narrowed lookup
+asks a source it names under the library's own bound and asks no pick and no typed row.
+
+**A fork is an overlay.** It holds only its edits, the timeout alone, and never an address.
+A request to a seeded source reads its target through `sources.Plan.target`, which returns
+the fork's effective target, the seeded row with the edits over it, or else
+`targets.SEEDED`'s row: the lookup tiers, the title search and the admin's test all read it.
+A fork keeps its seeded
+`CatalogueSource`, and so its address, its measured waivers and its door. `forks.with_forks`
+reads the overlays in library mode only. The settings screen reads the same forked plan through
+`sources.describe`, so a row shows the bound in force beside the shipped one, and
+`sources.is_measured` says when the shipped order and bounds no longer describe the list. Every
+fork, revert, list reset, plan change, pick and drop is recorded by `roster_log.record` before
+the change commits.
+
+**A typed catalogue goes through its own door.** Its key is a `targets.AddedCatalogue`, and
+`targets.Target.door` derives the door from that identity type alone: `fetch.Door.TYPED` for a
+typed catalogue, `fetch.Door.SHIPPED` for a seeded row, a fork or a pick. No column or flag
+decides it, so no stored or restored row can claim the shipped door for a host somebody typed.
+`metadata._in_turn` asks typed catalogues last, after the picks, with no login, for ISBN
+lookups only. `fetch.admit` is the only handle to a catalogue client or a Z39.50 address, so no
+SRU or Z39.50 request can be written without naming a door; the bespoke door needs none, since
+`ck_catalogue_targets_typed` refuses a typed bespoke row.
+
+`added.py` is the typed catalogues' one writer and `routers/added_catalogues.py` their routes,
+both behind `ALLOW_TYPED_CATALOGUES` and library mode. Adding one, or switching one on, builds
+the `Target`, checks the address as text and resolves it once through the typed door;
+`added.with_added` rebuilds each switched on row per request and skips one that no longer
+builds. A restore switches every typed row off inside `backup.restore`, so switching it on is
+where its checks rerun. `docs/security.md` has the bounds.
 
 ## Imports and files
 
@@ -512,8 +788,9 @@ flowchart LR
   end
   subgraph server ["Server"]
     books["routers/books.py: add a Book, or a file's reference"]
-    exports["routers/imports.py: an export file"]
+    exports["routers/imports.py: an export file or a harvest"]
     importreaders["import_readers.py and csv_import.py: a reader per service"]
+    harvester["harvester.py: an OAI-PMH repository, in library mode"]
     marc["marc.py: a MARC file, in library mode"]
     recognition["recognition.Index: which Book is this"]
     importing["importing.py: write the rows"]
@@ -522,6 +799,9 @@ flowchart LR
   readers -->|"metadata and a fingerprint"| books --> recognition
   exports --> importreaders --> recognition
   exports --> marc --> recognition
+  exports --> harvester
+  harvester -->|"MARCXML"| marc
+  harvester -->|"Dublin Core, where no MARCXML is offered"| recognition
   recognition --> importing
 ```
 
@@ -531,9 +811,19 @@ it per source kind with its own key ladder, and is built once per import, so a f
 thousands of rows costs no query per row. The Readwise pull uses the same index, and adding
 one Book asks `recognition.recognise_one` instead.
 
-**The OPDS reader is the one parser that runs on the server**, because a self hosted OPDS
+**The OPDS reader reads a feed on the server rather than in the browser**, because a self hosted OPDS
 server rarely sends the headers a browser needs to read it, and an OPDS feed is a catalogue
 rather than a file. `opds.py` says why at length.
+
+**The OAI-PMH harvester fetches on the server too**, from the one repository an admin names.
+It reads MARCXML wherever the repository offers it, each page's records through `marc.read`, so
+a harvested record is read exactly as a file's. Where the repository offers none it reads
+Dublin Core, which every repository must offer, through `harvester._dublin_core_record` and the
+value rules in `bibliographic.py`; such a record carries no heading.
+`importing.MarcImport.for_harvest` applies them as Books nobody added, public,
+pointing at the run recorded in `harvests`. A record's headings are not written: on a Book the
+record created, or one keyed by its identifier, `pending_headings.raise_on` keeps them as
+suggestions an admin confirms or discards on the Book. `harvester.py` holds its bounds.
 
 ## Identity and sessions
 
@@ -583,11 +873,53 @@ drops its login form entirely under `proxy`.
 account it names is still a test account (`models.is_switch_target`), so no token can override
 the proxy's identity for a real member.
 
+**A scanning station holds a scoped token** for the member an admin joined it for, minted
+by `routers/stations.py` from a one time code that `stations.py` spends. `get_current_user`
+asks for it only after a full token is refused, outside proxy auth, and only when the matched
+handler carries `auth.station_route`; it reads the `stations` row on every request, so a
+revocation takes effect at once. Accepting one marks the request's Session, so every Shelf the
+request builds reads the member's private Books as absent. [security.md](security.md) has the rest.
+
+**A patron signs in apart from all of this**, at `POST /api/patron/sign-in`, in every mode
+where patron accounts are on, never through `auth_backends`. `patron_access.sign_in` counts the
+guess against the name in `patron_sign_in_failures` before the password, then opens a
+`patron_sessions` row, and the token names that row under `scope: patron`. The session routes
+of `routers/patron.py` resolve it with `signed_in_patron`, which returns the session and never
+a `User`, so the token reaches no member route, and no Shelf but the three patron roots, which read
+that patron's own loans, holds and fees, and `Shelf.seen_by_the_public`, for the public copy a
+hold is asked through. In the browser the sign in form is
+`PatronPage`, at `/patron`, and `api/mutator.ts` holds the token and sends it under
+`/api/patron/` alone. [security.md](security.md) has the bounds and where the browser keeps it.
+
+**EZproxy asks about a patron without a session**, at `POST /api/patron-validation/check` in
+`routers/patron_validation.py`, by a caller's own secret from `validation_callers`.
+`patron_access.validate` counts the check in `patron_sign_in_failures` under a door key of
+its own, never the row the patron's sign in uses, compares the password, and answers yes or
+no; it opens no session and issues no token. A wrong check counts toward the deployment's page
+as a wrong sign in does, and the route pages through `routers.patron.page_if`.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant R as routers.patron
+  participant PA as patron_access
+  participant DB as patron tables
+  B->>R: POST /api/patron/sign-in
+  R->>PA: sign_in
+  PA->>DB: the guess counted against the name, then the password hash
+  PA->>DB: a new patron_sessions row and the count forgotten, or the failure counted deployment wide
+  R-->>B: a token naming the session, or 401, or 429
+  B->>R: later requests to the session routes
+  R->>R: signed_in_patron reads auth.patron_claims
+  R->>PA: live_session
+  PA->>DB: the row, ended if idle or past the cap
+```
+
 ## Startup and migrations
 
 `main.py` runs `init_db()` at import, before the app object exists, then registers the
-middleware and the routers, checks them, and mounts the frontend. The tickers start with the
-app's lifespan.
+middleware and the routers, checks them, and mounts the frontend. The tickers and the SIP2
+listener start with the app's lifespan.
 
 ```mermaid
 flowchart TB
@@ -599,7 +931,7 @@ flowchart TB
   targets["seed_catalogue_targets"]
   routes["Routers registered, then assert_unique_operation_ids and refusals.declare"]
   mount["mount_frontend_if_enabled"]
-  lifespan["Lifespan: start the enabled tickers"]
+  lifespan["Lifespan: start the enabled tickers, then sip2_listener.serving"]
   secret --> authcfg --> dirs --> upgrade --> tags --> targets --> routes --> mount --> lifespan
 ```
 
@@ -613,10 +945,18 @@ flowchart TB
 4. `upgrade_to_head()`: create or migrate the database with Alembic (see below).
 5. `seed_tags()`: insert any predefined tag that is missing.
 6. `seed_catalogue_targets()`: write the catalogue roster `targets.SEEDED` holds, updating
-   any row whose constants have moved.
+   any row whose constants have moved, and run `metadata.resolve` over every
+   `registry.ENTRIES` target, so an entry no reader can read fails the boot. An entry gets
+   no row.
 
 Steps 3 to 6 are idempotent, so a restart is always safe and a fresh volume
 self-initialises. There is no bootstrap command.
+
+The lifespan starts the SIP2 listener through `sip2_listener.serving` when `SIP2_PORT` and its
+certificate and key are set, and **refuses to boot** on one or two of them or on a certificate
+that does not load. It runs in the app's process, over `patron_access.Sip2Door`, because the
+rate windows it spends with the HTTP door are this process's memory
+([security.md](security.md#sip2-asks-the-same-question-over-tls)).
 
 `assert_unique_operation_ids()` runs after the last router is registered and fails startup if
 two handlers share a name. [decisions.md](decisions.md) covers why that matters, and how its
@@ -660,8 +1000,9 @@ Everything mutable lives under `DATA_DIR`, unless `DATABASE_URL` names a Postgre
 $DATA_DIR/
 ├── library.db          SQLite: every table, unless DATABASE_URL points elsewhere
 └── covers/
-    ├── 12.jpg          uploaded cover, named by book id
-    └── login_bg.png    the admin-set login background
+    ├── 12.jpg          stored cover, named by instance id
+    ├── login_bg.png    the admin-set login background
+    └── welcome_<token>.webp  a welcome screen image, re-encoded, named by a random token
 ```
 
 **SQLite is the default and Postgres is the one other engine**, reached through the pg8000
@@ -674,7 +1015,7 @@ With SQLite, backing up means copying that directory. There is no cache and no e
 service to keep in step. With Postgres the database is backed up on its own, beside the
 covers.
 
-Cover files are named by book id, so a book has at most one uploaded cover and re-uploading
+Cover files are named by instance id, so every copy of an edition shows one cover and re-uploading
 replaces it. The handler deletes any existing file with a different extension first, or
 `12.jpg` and `12.png` could both exist and which one won would depend on lookup order.
 
@@ -724,11 +1065,12 @@ The key comes from the deployment and is never a default.
 
 ## Outbound work
 
-Three things leave the container without a member waiting on the answer.
+Four things leave the container without a member waiting on the answer.
 
 | Work | Started by | Module | What leaves |
 |---|---|---|---|
 | The overdue digest | a ticker, hourly, and an admin's "Send now" | `notifications.py` | one digest per enabled channel: mail, Telegram, a webhook. Private Books are left out of every channel that pushes |
+| A page to the admins | the hundredth failed patron sign in or invite code in an hour | `notifications.py` | one message on each channel the digest pushes on, from a thread of its own, since a route that raises drops its `BackgroundTasks`. It names nobody |
 | The Readwise pull | a ticker, hourly, pulling each member at most daily | `readwise.py` | the member's own token and Readwise's own cursor. No passage, note or Book goes back |
 | Cover fetch | adding a Book, a lookup, or a member's cover backfill | `covers.py` | a request to the image hosts `covers.py` names, checked before a cover is stored |
 
@@ -736,6 +1078,14 @@ Three things leave the container without a member waiting on the answer.
 there is exactly one of each. Several workers would race on the same rows; a deployment
 that needs them switches a ticker off (`ENABLE_OVERDUE_TICKER=false`) and calls
 `POST /api/loans/overdue/notify` from outside instead.
+
+The overdue ticker also prunes returned loans the retention period no longer keeps,
+`circulation.prune`, and purges the patron codes, sessions and failure counts nothing reads,
+`patron_access.purge`, after each digest. Nothing leaves the container, so it is not a row
+above; but a deployment that switches the ticker off calls `POST /api/loans/circulation/prune`,
+which runs both, from outside as well, or nothing is pruned. The same tick takes the month end
+snapshots, `snapshots.catch_up`, and such a deployment in library mode calls
+`POST /api/statistics/snapshots` for them, or no month is recorded.
 
 ## Development runs as two processes
 
@@ -768,7 +1118,9 @@ is this table.
 | `/covers/*` | a FastAPI router | Uploaded cover images, from `DATA_DIR/covers` |
 | `/api/healthz` | a FastAPI route | Liveness and readiness. Runs a query **and** stats the data directory under its own timeout |
 | `/kosync/*` | a FastAPI router | KOReader's progress sync protocol |
-| `/sru` | a FastAPI route | The SRU server, behind the public catalogue's gate |
+| `/opds`, `/opds/*` | a FastAPI router | The reader apps' OPDS 2.0 feed of file loans, signed in with Basic, library mode only |
+| `/sru` | a FastAPI route | The SRU server, behind the public catalogue's gate and its own switch |
+| `/oai` | a FastAPI route | The OAI-PMH provider, behind the same gate and a switch of its own |
 | everything else | `StaticFiles(html=True)` | The compiled React bundle |
 
 **`SERVE_FRONTEND=false` skips that mount**, leaving the API on its own. The shipped image
@@ -812,12 +1164,22 @@ flowchart LR
   frontend["frontend: install from the lockfile, build dist"]
   venv["venv: the locked runtime dependencies, no dev tools"]
   appstage["app: the backend sources, compiled"]
+  notices["notices: one third party notices file"]
   final["final: Python Alpine base, uid 1000"]
   yaz -->|"/opt/yaz-runtime"| final
   frontend -->|"dist as static"| final
   venv -->|"/app/.venv"| final
   appstage -->|"/app"| final
+  frontend -->|"the bundle's packages and their licence texts"| notices
+  venv -->|"every installed distribution's metadata"| notices
+  yaz -->|"YAZ's LICENSE"| notices
+  notices -->|"static/licences/third-party.txt"| final
 ```
+
+The notices stage writes one file naming every third party package the image ships, with its
+licence text: the JavaScript the bundle carries (read from the build's module graph, not from
+`package.json`), every distribution installed in the virtualenv, and YAZ. A package with no
+licence text fails the build. The Appearance page links the file.
 
 Only the compiled assets cross from the frontend stage, so Bun, `node_modules` and the
 TypeScript sources are absent from the shipped image. Only the virtualenv crosses from the
@@ -842,7 +1204,7 @@ surveyed run YAZ as their server.
 **What uses it.** `backend/z3950.py` is the transport and `backend/z3950_yaz.py` is the
 client behind its seam, binding `libyaz.so.5` through `ctypes` by the absolute path the
 image puts it at, and no other: a library loaded by `ctypes` runs code, so the path is not
-configurable. The image smoke test loads it that way in the finished image. Three seeded
+configurable. The image smoke test loads it that way in the finished image. Four seeded
 targets use the transport ([The catalogue lookup](#the-catalogue-lookup)).
 
 **Alpine packages no YAZ.** Checked across edge, v3.22, v3.21 and the pinned base's own
@@ -898,9 +1260,10 @@ dependency bot watching upstream's release tags, and the version and its hash ar
 bumped by hand together.
 
 **What that TLS is worth is worth knowing.** YAZ verifies the peer's certificate only
-when asked: the ZOOM option `check_cert` arrived in 5.38.0, defaults to off, and this
-application does not set it. An `ssl:` target is therefore encrypted against a passive
-listener and not authenticated against anyone able to answer for the address.
+when asked: the ZOOM option `check_cert` arrived in 5.38.0 and defaults to off, and this
+application sets it on every connection, with no switch to turn it off. An `ssl:` target
+whose certificate does not verify against the system trust fails its connect, and a `tcp:`
+target never reaches the check.
 
 **The install prefix is load bearing.** libtool records `/opt/yaz/lib` as `yaz-client`'s
 RUNPATH, which is why the binary resolves its library with no `LD_LIBRARY_PATH` and no

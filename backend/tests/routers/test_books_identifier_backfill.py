@@ -22,8 +22,10 @@ from collections.abc import Awaitable
 import httpx
 import pytest
 import respx
+from sqlalchemy import update
 
 import sources
+from models import Book
 from tests.helpers import GOOGLE_BOOKS, silence_catalogues
 from tests.routers.test_concurrency_bounds import _built_to, _the_bound
 
@@ -254,10 +256,8 @@ class TestWhatOneImportedBookCosts:
 
         assert res.status_code == 200
         # **Derived from the roster rather than written down.** A literal here
-        # would be a roster sized number in a test file, which is the shape
-        # `tests/test_roster_counts.py` exists to refuse: it goes stale the day
-        # a catalogue joins, and a smaller literal is a weaker assertion that
-        # would pass on a fan out that had quietly shrunk.
+        # goes stale the day a catalogue joins, and a smaller literal is a
+        # weaker assertion that would pass on a fan out that had quietly shrunk.
         assert catalogues.calls.call_count == len(sources.DEFAULT_PLAN.searched)
 
     def test_with_the_identifier_it_is_one_request_and_an_exact_record(
@@ -287,10 +287,15 @@ class TestWhatOneImportedBookCosts:
 
 
 def statements_for(client, url: str, headers: dict[str, str]) -> int:
-    """SELECTs issued while one POST is served.
+    """SELECTs issued while one POST is served, row locks left out.
 
     `tests.helpers.select_count` is the same instrument for a GET and takes no
     body; this is the POST it does not cover.
+
+    **A row lock is not a read, and only Postgres takes one.** The write's
+    flush holds its instances first (`database.hold_instances`), one
+    `SELECT ... FOR NO KEY UPDATE` whatever the batch size, and SQLite takes
+    none. Counted, the one figure below holds on one engine and not the other.
     """
     from sqlalchemy import event
 
@@ -306,7 +311,9 @@ def statements_for(client, url: str, headers: dict[str, str]) -> int:
         client.post(url, headers=headers)
     finally:
         event.remove(engine, "before_cursor_execute", record)
-    return len([row for row in seen if row.lstrip().upper().startswith("SELECT")])
+    return len(
+        [row for row in seen if row.lstrip().upper().startswith("SELECT") and " FOR NO KEY UPDATE" not in row]
+    )
 
 
 class TestWhatABatchCostsTheDatabase:
@@ -340,9 +347,9 @@ class TestWhatABatchCostsTheDatabase:
         four = self._measure(client, admin["headers"], make_book, LIBRARY_VOLUME_IDS[2:4])
 
         # Eleven of the thirteen are fixed. Among them is a credential read for
-        # each sealed source in `settings_store.ready_sources`, so a source that
-        # joins `NEEDS_A_KEY` with a secret outside the settings row moves this
-        # figure by one, as the Uruguayan national library did.
+        # each login source in `settings_store.ready_sources`, so a source that
+        # joins `NEEDS_A_LOGIN` moves this figure by one, as the Uruguayan
+        # national library did.
         assert (two, four) == (13, 13), (
             f"a batch of two costs {two} SELECTs and the next two cost {four}. "
             "Both are the same batch size, so the two figures must agree; they "
@@ -574,6 +581,40 @@ class TestTheBackfill:
 
         assert body["examined"] == 0
         assert route.call_count == 0
+
+    def test_a_private_copy_sharing_its_description_is_not_a_candidate(
+        self, client, admin, member, make_book, google_enabled, catalogues, db
+    ):
+        """Owner, Q207 and Q208: its write would reach a copy another member
+        sees, and withheld it would stay a candidate costing a request on
+        every press."""
+        book = imported_book(client, admin["headers"], make_book)
+        copy = client.post(f"/api/books/{book['id']}/copies", json={}, headers=admin["headers"]).json()
+        db.execute(update(Book).where(Book.id == book["id"]).values(is_private=True))
+        db.execute(
+            update(Book)
+            .where(Book.id == copy["id"])
+            .values(is_private=True, added_by_user_id=member["user"]["id"])
+        )
+        db.commit()
+        route = volume_route(catalogues)
+
+        body = client.post("/api/books/identifiers/backfill", headers=admin["headers"]).json()
+
+        assert body["examined"] == 0
+        assert route.call_count == 0
+
+    def test_a_private_book_its_adder_alone_describes_is_a_candidate(
+        self, client, admin, make_book, google_enabled, catalogues, db
+    ):
+        book = imported_book(client, admin["headers"], make_book)
+        db.execute(update(Book).where(Book.id == book["id"]).values(is_private=True))
+        db.commit()
+        volume_route(catalogues)
+
+        body = client.post("/api/books/identifiers/backfill", headers=admin["headers"]).json()
+
+        assert body["examined"] == 1
 
     def test_running_it_twice_examines_nothing_the_second_time(
         self, client, admin, make_book, google_enabled, catalogues

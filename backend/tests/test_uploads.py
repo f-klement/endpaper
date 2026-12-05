@@ -6,6 +6,7 @@ app's own origin.
 """
 
 import ast
+import io
 import pathlib
 from pathlib import Path
 
@@ -14,9 +15,11 @@ from fastapi import HTTPException, UploadFile
 
 import uploads
 from config import ALLOWED_IMAGE_EXTENSIONS, MAX_UPLOAD_BYTES
-from tests.helpers import JPEG_BYTES, NOT_AN_IMAGE, PNG_BYTES, WEBP_BYTES
+from tests.helpers import JPEG_BYTES, NOT_AN_IMAGE, PNG_BYTES, WEBP_BYTES, image_bytes
 from uploads import (
+    NORMALISED_EDGE_MAX,
     SNIFF_BYTES,
+    normalise_image,
     read_image_upload,
     replace_image,
     sniff_image_extension,
@@ -322,3 +325,133 @@ class TestTheSniffWindow:
         assert sniff_image_extension(JPEG_BYTES[:3]) == "jpg"
         assert sniff_image_extension(b"") is None
         assert sniff_image_extension(NOT_AN_IMAGE[:SNIFF_BYTES]) is None
+
+
+def _decoded(data: bytes):
+    from PIL import Image
+
+    opened = Image.open(io.BytesIO(data))
+    opened.load()
+    return opened
+
+
+def _png_header_claiming(width: int, height: int) -> bytes:
+    """A PNG whose header claims this size and whose pixels are not there."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", b"\x00") + chunk(b"IEND", b"")
+
+
+class TestNormaliseImage:
+    def test_a_jpeg_with_gps_and_orientation_is_stored_upright_with_no_metadata(self):
+        from PIL import ExifTags, Image
+
+        exif = Image.Exif()
+        exif[ExifTags.Base.Orientation] = 6
+        exif.get_ifd(ExifTags.IFD.GPSInfo)[ExifTags.GPS.GPSLatitude] = (48.0, 12.0, 30.0)
+        photo = image_bytes("JPEG", size=(40, 20), exif=exif, icc_profile=b"a profile", xmp=b"<x:xmpmeta/>")
+        assert _decoded(photo).getexif().get_ifd(ExifTags.IFD.GPSInfo)
+
+        stored = _decoded(normalise_image(photo))
+
+        assert stored.format == "WEBP"
+        assert stored.size == (20, 40)
+        assert not stored.getexif()
+        assert not {"exif", "icc_profile", "xmp"} & set(stored.info)
+
+    @pytest.mark.parametrize("kind", ["PNG", "WEBP"])
+    def test_a_png_and_a_webp_become_webp(self, kind):
+        assert _decoded(normalise_image(image_bytes(kind))).format == "WEBP"
+
+    def test_a_trailer_after_the_image_is_not_stored(self):
+        trailer = b"<script>alert(1)</script>"
+        stored = normalise_image(image_bytes("JPEG") + trailer)
+
+        assert trailer not in stored
+        assert _decoded(stored).size == (40, 20)
+
+    @pytest.mark.parametrize("kind", ["GIF", "BMP"])
+    def test_a_format_pillow_reads_and_the_sniff_refuses_is_400(self, kind):
+        with pytest.raises(HTTPException) as refused:
+            normalise_image(image_bytes(kind))
+        assert refused.value.status_code == 400
+
+    def test_a_jpeg_whose_exif_block_is_not_tiff_is_stored_without_it(self):
+        jpeg = image_bytes("JPEG")
+        broken = jpeg[:2] + b"\xff\xe1\x00\x0eExif\x00\x00XXXXXX" + jpeg[2:]
+
+        stored = _decoded(normalise_image(broken))
+
+        assert stored.size == (40, 20)
+        assert not stored.getexif()
+
+    def test_two_uploads_decode_one_after_the_other(self, monkeypatch):
+        import threading
+        import time
+
+        from PIL import ImageOps
+
+        transpose = ImageOps.exif_transpose
+        lock = threading.Lock()
+        decoding = {"now": 0, "most": 0}
+
+        def slow(image, **kwargs):
+            with lock:
+                decoding["now"] += 1
+                decoding["most"] = max(decoding["most"], decoding["now"])
+            time.sleep(0.2)
+            with lock:
+                decoding["now"] -= 1
+            return transpose(image, **kwargs)
+
+        monkeypatch.setattr(ImageOps, "exif_transpose", slow)
+        both = [threading.Thread(target=normalise_image, args=(image_bytes(),)) for _ in range(2)]
+        for thread in both:
+            thread.start()
+        for thread in both:
+            thread.join()
+
+        assert decoding["most"] == 1
+
+    def test_a_header_claiming_41_megapixels_is_400_and_never_decoded(self, monkeypatch):
+        from PIL import ImageFile
+
+        def decoded(*_args, **_kwargs):
+            raise AssertionError("the pixels were decoded")
+
+        monkeypatch.setattr(ImageFile.ImageFile, "load", decoded)
+        with pytest.raises(HTTPException) as refused:
+            normalise_image(_png_header_claiming(6404, 6404))
+        assert refused.value.status_code == 400
+
+    def test_an_animated_webp_keeps_one_frame(self):
+        from PIL import Image
+
+        frames = [Image.new("RGB", (20, 20), colour) for colour in ("red", "blue")]
+        animated = io.BytesIO()
+        frames[0].save(animated, format="WEBP", save_all=True, append_images=frames[1:], duration=100)
+        assert _decoded(animated.getvalue()).n_frames == 2
+
+        assert _decoded(normalise_image(animated.getvalue())).n_frames == 1
+
+    def test_transparency_is_kept(self):
+        from PIL import Image
+
+        clear = io.BytesIO()
+        Image.new("RGBA", (20, 20), (255, 0, 0, 0)).save(clear, format="PNG")
+
+        assert _decoded(normalise_image(clear.getvalue())).getpixel((0, 0))[3] == 0
+
+    def test_the_longest_edge_is_cut_to_the_bound_keeping_the_shape(self):
+        stored = _decoded(normalise_image(image_bytes("PNG", size=(NORMALISED_EDGE_MAX * 2, 40))))
+        assert stored.size == (NORMALISED_EDGE_MAX, 20)
+
+    def test_bytes_the_sniff_passes_and_pillow_cannot_decode_are_400(self):
+        with pytest.raises(HTTPException) as refused:
+            normalise_image(PNG_BYTES)
+        assert refused.value.status_code == 400

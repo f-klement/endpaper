@@ -20,12 +20,17 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { Locale } from "../../../src/api/generated/model";
+import { getGetFeatureFlagsQueryKey } from "../../../src/api/generated/endpoints/settings/settings";
+import { Locale, type FeatureFlagsOut } from "../../../src/api/generated/model";
 import { en } from "../../../src/i18n/en";
 import SettingsPage from "../../../src/pages/SettingsPage";
 import { SETTINGS_ROUTES } from "../../../src/pages/SettingsPage/types";
 import { makeUser } from "../../factories";
-import { mockApi, renderWithProviders } from "../../utils";
+import {
+  createTestQueryClient,
+  mockApi,
+  renderWithProviders,
+} from "../../utils";
 
 beforeEach(() => {
   localStorage.clear();
@@ -40,10 +45,29 @@ beforeEach(() => {
  * auth `localStorage["user"]` is not the identity. Whether the prop is right in
  * each auth mode is `AppRoutes`' business and is tested in `tests/app/`.
  */
-function render(isAdmin: boolean) {
+function render(isAdmin: boolean, libraryMode = true) {
   return renderWithProviders(
     <SettingsPage currentUser={makeUser({ is_admin: isAdmin })} />,
+    { queryClient: answered(libraryMode) },
   );
+}
+
+/**
+ * A client holding the flags answer, as the shell's does before this draws.
+ *
+ * **Library mode by default**, so an admin is offered every route in the table
+ * and the counts below can be its length. Seeded rather than stubbed, because
+ * the shell asks before any route draws and this index asks nothing itself.
+ */
+function answered(libraryMode: boolean) {
+  const client = createTestQueryClient();
+  const flags: FeatureFlagsOut = {
+    default_locale: Locale.en,
+    goodreads_lookup_enabled: false,
+    library_mode: libraryMode,
+  };
+  client.setQueryData(getGetFeatureFlagsQueryKey(), flags);
+  return client;
 }
 
 /**
@@ -119,6 +143,22 @@ describe("SettingsPage", () => {
     }
   });
 
+  it("offers a household admin no library only screen", () => {
+    // The welcome screen sets up a Lectern, which a household has none of,
+    // and its endpoints answer 404 there.
+    render(true, false);
+
+    const libraryOnly = SETTINGS_ROUTES.filter((route) => route.libraryOnly);
+    expect(libraryOnly.length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByRole("link").map((link) => link.getAttribute("href")),
+    ).toEqual(
+      SETTINGS_ROUTES.filter((route) => !route.libraryOnly).map(
+        (route) => route.path,
+      ),
+    );
+  });
+
   it("draws them in the order the table gives", () => {
     // The table is what `app/routes.tsx` is written against, so the order
     // being the table's rather than the JSX's is what keeps one edit enough.
@@ -173,7 +213,7 @@ describe("SettingsPage", () => {
   it("translates the headings and the sentences", () => {
     renderWithProviders(
       <SettingsPage currentUser={makeUser({ is_admin: true })} />,
-      { locale: Locale.de },
+      { locale: Locale.de, queryClient: answered(true) },
     );
 
     expect(
@@ -186,7 +226,8 @@ describe("SettingsPage", () => {
 
   it("asks the server for nothing", () => {
     // It used to fetch the admin settings record on every visit by every
-    // member, which was a 403 for most of them. The index is a static map.
+    // member, which was a 403 for most of them. The index is a static map,
+    // and the flags it reads are the shell's answer, already held.
     const api = mockApi();
     render(true);
 
@@ -203,5 +244,19 @@ describe("SettingsPage", () => {
       0,
     );
     expect(localStorage.getItem("settingsSections")).toBeNull();
+  });
+
+  it("offers an admin the setup again", () => {
+    render(true);
+    expect(
+      screen.getByRole("button", { name: "Run the setup again" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a member no setup", () => {
+    render(false);
+    expect(
+      screen.queryByRole("button", { name: "Run the setup again" }),
+    ).not.toBeInTheDocument();
   });
 });

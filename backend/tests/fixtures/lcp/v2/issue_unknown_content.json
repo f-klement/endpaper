@@ -1,0 +1,26 @@
+{
+  "origin": "recorded 2026-11-30 against v2 server 27d193dcf5d5, test profile",
+  "request": {
+    "server": "license",
+    "method": "POST",
+    "path": "/licenses/",
+    "query": "",
+    "credentials": "yes",
+    "body": {
+      "publication_id": "9b1d4c3e-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
+      "user_id": "7d0b4c2e-member-opaque-id",
+      "text_hint": "The passphrase set in your profile",
+      "pass_hash": "6f9b09ff1606495ccc3522216726a77f345705ac00f363f6414184ed4f319063",
+      "end": "2026-12-21T14:09:58Z"
+    }
+  },
+  "response": {
+    "status": 400,
+    "content_type": "application/json",
+    "body": {
+      "type": "about:blank",
+      "title": "Invalid request",
+      "detail": "invalid publication ID"
+    }
+  }
+}

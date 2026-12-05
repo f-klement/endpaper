@@ -1,14 +1,18 @@
 """Finding duplicate entries and folding them together.
 
-An accidental exact repeat is already refused by `uq_books_isbn_single_copy`,
-so the case worth catching is the one it cannot see: a hardback and a paperback
+An accidental exact repeat is already refused by the add door, which answers
+409 on an ISBN any Book holds, so the case worth catching is the one it cannot
+see: a hardback and a paperback
 are the same book and two legitimately different ISBNs. Deliberate copies of one
 title are neither, and `tests/routers/test_books_copies.py` holds that line.
 Detection is therefore deliberately lossy, and merge is a thing a person
 confirms rather than something automatic.
 """
 
+from enums import PickupState
+from models import Book, Pickup
 from schemas import DUPLICATE_BOOKS_SHOWN, MERGE_BOOKS_MAX
+from tests.helpers import a_pickup
 
 # `count_selects` lives beside the author index, the other whole catalogue
 # scan with a statement count to defend. Imported rather than copied: a second
@@ -200,20 +204,19 @@ class TestEveryColumnLandsWhereItBelongs:
     swappable nullable strings, and a `cast` that asserts the shape rather
     than checking it. Two swaps in that family are not cosmetic.
 
-    **`copy_group` is the one field this route withholds on privacy
-    grounds**, because a group token announces that a row has a declared
-    sibling even when every sibling is invisible. It sits next to
-    `publisher` in the select, both `str | None`, and the withholding is a
-    hand written omission in the keyword construction: swap the two and the
-    token renders on the card, with the cast agreeing.
+    **`instance_id` is the one field this route withholds on privacy
+    grounds**, because it announces that a row has copies even when every
+    other copy is invisible. The withholding is a hand written omission in
+    the keyword construction, so a swap with `year`, the other integer, would
+    render it on the card, with the cast agreeing.
 
     **And three of the ten decide grouping**, whose ids the card posts to an
     undoable merge. An author landing in publisher groups two different works
-    as one and offers that merge; a publisher landing in the group token makes
+    as one and offers that merge; a publisher landing in the instance makes
     the collapse dedupe on publisher and silently drop real duplicates.
     """
 
-    def test_each_column_lands_in_its_own_field_and_the_token_lands_nowhere(self, client, member, db):
+    def test_each_column_lands_in_its_own_field_and_the_instance_lands_nowhere(self, client, member, db):
         """One row, every value distinctive, compared whole.
 
         A whole dict rather than a field at a time: an equality over the
@@ -226,12 +229,9 @@ class TestEveryColumnLandsWhereItBelongs:
         from enums import BookFormat
         from models import Book
 
-        # Within `copy_group`'s 32 characters, which Postgres enforces.
-        token = "copy-group-token-unpublished"
         described = Book(
             title="Dune",
             author="Frank Herbert",
-            copy_group=token,
             format=BookFormat.HARDCOVER,
             publisher="Chilton Books",
             year=1965,
@@ -268,8 +268,9 @@ class TestEveryColumnLandsWhereItBelongs:
             "isbn": "9780441013593",
             "cover_url": "https://example.invalid/dune-first.jpg",
             "may_merge_away": True,
+            "on_loan": False,
         }
-        assert token not in response.text
+        assert "instance" not in response.text
 
 
 class TestTheScanCostsOneStatement:
@@ -305,7 +306,7 @@ class TestTheMemberCap:
     The card sends at most the ids it renders and `MergeRequest` refuses more than
     `MERGE_BOOKS_MAX` of them, so a group shown whole above that ceiling
     rendered a button that answered 422 on every click. Reachable from a
-    catalogue import of many same titled rows sharing no copy group.
+    catalogue import of many same titled rows, each its own instance.
 
     The cap is that same constant rather than a number chosen beside it,
     because two numbers is how the two drifted apart in the first place.
@@ -600,18 +601,22 @@ class TestMerge:
         as_member = client.get(f"/api/books/{keeper['id']}", headers=member["headers"]).json()
         assert (as_admin["my_status"], as_member["my_status"]) == ("read", "reading")
 
-    def test_moves_an_active_loan_across(self, client, admin, member, make_book):
+    def test_moves_a_returned_loan_across(self, client, admin, member, make_book, db):
+        from models import Loan
+
         keeper = make_book(admin["headers"], title="Dune")
         loser = make_book(admin["headers"], title="Dune")
-        client.post(
+        loan = client.post(
             "/api/loans",
             json={"book_id": loser["id"], "loaned_to_user_id": member["user"]["id"]},
             headers=admin["headers"],
-        )
+        ).json()
+        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
 
-        res = merge(client, admin["headers"], [keeper["id"], loser["id"]], keeper["id"])
+        merge(client, admin["headers"], [keeper["id"], loser["id"]], keeper["id"])
 
-        assert res.json()["active_loan"] is not None
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).book_id == keeper["id"]
 
 
 class TestMergeRefusals:
@@ -774,13 +779,12 @@ class TestWhoseBooksAMergeMayFoldAway:
         assert all(book["may_merge_away"] for book in group["books"])
 
 
-class TestTheLoanInvariant:
-    """`returned_at IS NULL` is the single active loan, per docs/data-model.md.
+class TestALentCopyIsNeverMergedAway:
+    """A loser that is out refuses the merge (owner, Q229); the keeper may be out.
 
-    Merging two books that were both lent out broke it: every loan moved to
-    the survivor unconditionally, so it ended up with two open. Every later
-    lend on that book then 409s forever, and the UI renders one `active_loan`,
-    so there is no way to see the other or close it.
+    `returned_at IS NULL` is the single active loan, per docs/data-model.md, so
+    two lent copies cannot both land on the survivor, and closing one would
+    return a patron's copy unseen and uncharged.
     """
 
     def _lent_book(self, client, admin, member, make_book, title: str):
@@ -792,58 +796,114 @@ class TestTheLoanInvariant:
         )
         return book
 
-    def test_merging_two_lent_books_leaves_one_open_loan(self, client, admin, member, make_book, db):
-        from models import Loan
+    def test_a_lent_loser_is_refused_and_nothing_moves(self, client, admin, member, make_book, db):
+        from models import Book, Loan
+        from routers.books import COPY_ON_LOAN
 
-        first = self._lent_book(client, admin, member, make_book, "Dune")
-        second = self._lent_book(client, admin, member, make_book, "Dune")
+        kept = make_book(admin["headers"], title="Dune", author="One Author")
+        lent = self._lent_book(client, admin, member, make_book, "Dune")
 
         res = client.post(
             "/api/books/merge",
-            json={"book_ids": [first["id"], second["id"]], "keep_id": first["id"]},
+            json={"book_ids": [kept["id"], lent["id"]], "keep_id": kept["id"]},
+            headers=admin["headers"],
+        )
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, COPY_ON_LOAN)
+        db.expire_all()
+        assert db.get(Book, lent["id"]) is not None
+        assert db.query(Loan).filter(Loan.book_id == lent["id"]).one().returned_at is None
+
+    def test_a_lent_keeper_takes_a_loser_and_keeps_its_loan_open(self, client, admin, member, make_book, db):
+        from models import Loan
+
+        lent = self._lent_book(client, admin, member, make_book, "Dune")
+        other = make_book(admin["headers"], title="Dune", author="One Author")
+
+        res = client.post(
+            "/api/books/merge",
+            json={"book_ids": [lent["id"], other["id"]], "keep_id": lent["id"]},
             headers=admin["headers"],
         )
 
         assert res.status_code == 200
         db.expire_all()
-        open_loans = db.query(Loan).filter(Loan.book_id == first["id"], Loan.returned_at.is_(None)).count()
-        assert open_loans == 1
+        assert db.query(Loan).filter(Loan.book_id == lent["id"]).one().returned_at is None
 
-    def test_the_survivor_can_still_be_lent_after_it_comes_back(self, client, admin, member, make_book):
-        first = self._lent_book(client, admin, member, make_book, "Dune")
-        second = self._lent_book(client, admin, member, make_book, "Dune")
-        client.post(
-            "/api/books/merge",
-            json={"book_ids": [first["id"], second["id"]], "keep_id": first["id"]},
-            headers=admin["headers"],
-        )
+    def test_the_report_never_offers_a_lent_copy_as_a_loser(self, client, admin, member, make_book):
+        lent = self._lent_book(client, admin, member, make_book, "Dune")
+        idle = make_book(admin["headers"], title="Dune", author="One Author")
 
-        [loan] = [
-            row
-            for row in client.get("/api/loans", headers=admin["headers"]).json()["items"]
-            if row["book_id"] == first["id"]
-        ]
-        client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+        [group] = groups(client, admin["headers"])
 
-        res = client.post(
-            "/api/loans",
-            json={"book_id": first["id"], "loaned_to_user_id": member["user"]["id"]},
-            headers=admin["headers"],
-        )
-        assert res.status_code == 201
+        assert {book["id"]: (book["may_merge_away"], book["on_loan"]) for book in group["books"]} == {
+            lent["id"]: (False, True),
+            idle["id"]: (True, False),
+        }
 
-    def test_no_loan_history_is_destroyed(self, client, admin, member, make_book, db):
-        """The extra loans are closed, not deleted: they happened."""
-        from models import Loan
+    def test_a_loser_lent_after_the_refusal_is_the_same_409_and_nothing_moves(
+        self, client, admin, member, make_book, db, monkeypatch
+    ):
+        """The window between `_merge_parties` reading the loans and the fold's
+        flush, opened by skipping the read: a lent loser onto a lent keeper."""
+        import routers.books as books_router
+        from models import Book, Loan
+        from routers.books import COPY_ON_LOAN
 
-        first = self._lent_book(client, admin, member, make_book, "Dune")
-        second = self._lent_book(client, admin, member, make_book, "Dune")
+        kept = self._lent_book(client, admin, member, make_book, "Dune")
+        lent = self._lent_book(client, admin, member, make_book, "Dune")
+        monkeypatch.setattr(books_router, "_refuse_a_copy_on_loan", lambda *args: None)
 
-        client.post(
-            "/api/books/merge",
-            json={"book_ids": [first["id"], second["id"]], "keep_id": first["id"]},
-            headers=admin["headers"],
-        )
+        res = merge(client, admin["headers"], [kept["id"], lent["id"]], kept["id"])
 
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, COPY_ON_LOAN)
         db.expire_all()
-        assert db.query(Loan).filter(Loan.book_id == first["id"]).count() == 2
+        assert db.get(Book, lent["id"]) is not None
+        assert {loan.book_id for loan in db.query(Loan).filter(Loan.returned_at.is_(None))} == {
+            kept["id"],
+            lent["id"],
+        }
+
+
+class TestAMergeOfTwoHeldCopies:
+    """Two copies claimed by two borrowers, each put aside for a live pickup or
+    one of them on loan, cannot become one copy claimed twice; the merge
+    answers 409 and writes nothing."""
+
+    def test_it_is_refused_with_its_code_and_both_copies_stay(self, client, admin, make_book, db):
+        first = make_book(admin["headers"], title="Dune")["id"]
+        second = make_book(admin["headers"], title="Dune")["id"]
+        a_pickup(db, first)
+        a_pickup(db, second, PickupState.READY)
+
+        res = merge(client, admin["headers"], [first, second], first)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "held_twice")
+        db.expire_all()
+        assert {db.get(Book, first) is not None, db.get(Book, second) is not None} == {True}
+        assert db.query(Pickup).count() == 2
+
+    def test_the_refusal_names_no_borrower(self, client, admin, make_book, db):
+        first = make_book(admin["headers"], title="Dune")["id"]
+        second = make_book(admin["headers"], title="Dune")["id"]
+        a_pickup(db, first)
+        a_pickup(db, second)
+
+        assert "Kim" not in merge(client, admin["headers"], [first, second], first).text
+
+    def test_a_lent_copy_and_a_held_one_are_refused_with_its_code(self, client, admin, member, make_book, db):
+        first = make_book(admin["headers"], title="Dune")["id"]
+        second = make_book(admin["headers"], title="Dune")["id"]
+        lent = client.post(
+            "/api/loans",
+            json={"book_id": first, "loaned_to_user_id": member["user"]["id"]},
+            headers=admin["headers"],
+        )
+        assert lent.status_code == 201, lent.text
+        a_pickup(db, second)
+
+        res = merge(client, admin["headers"], [first, second], first)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "held_twice")
+        db.expire_all()
+        assert db.get(Book, second) is not None

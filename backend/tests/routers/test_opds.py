@@ -11,6 +11,7 @@ import pytest
 import respx
 from sqlalchemy.exc import IntegrityError
 
+import accession
 import credentials
 import fetch
 import importing
@@ -415,12 +416,40 @@ class TestASync:
         assert [(b["title"], b["ownership"]) for b in listed["items"]] == [("Small Gods", "owned")]
 
     @respx.mock
+    def test_a_holding_arrives_numbered(self, client, admin):
+        """Added owned, so numbered on adding as every other door does (owner, Q43)."""
+        respx.get(BASE).respond(text=FEED)
+        server = make_server(client, admin)
+
+        client.post(f"/api/opds/servers/{server['id']}/sync", headers=admin["headers"])
+
+        (book,) = client.get("/api/books", headers=admin["headers"]).json()["items"]
+        assert book["accession"] == accession.mint(book["id"])
+
+    @respx.mock
+    def test_an_unconfirmed_row_the_feed_holds_becomes_owned_and_numbered(self, client, admin):
+        """`_fill_opds_gaps`: a row confirmed as held is a copy added (owner, Q43)."""
+        respx.get(BASE).respond(text=FEED)
+        server = make_server(client, admin)
+        row = client.post(
+            "/api/books",
+            json={"title": "Small Gods", "author": "Terry Pratchett", "ownership": "unknown"},
+            headers=admin["headers"],
+        ).json()
+
+        body = client.post(f"/api/opds/servers/{server['id']}/sync", headers=admin["headers"]).json()
+
+        assert (body["created"], body["matched"]) == (0, 1)
+        book = client.get(f"/api/books/{row['id']}", headers=admin["headers"]).json()
+        assert (book["ownership"], book["accession"]) == ("owned", accession.mint(row["id"]))
+
+    @respx.mock
     def test_a_holding_with_no_description_is_a_created_row_and_not_a_failure(self, client, admin):
         """**The outcome is deliberate rather than incidental.** A feed carries
         a title and an author and nothing else, so a book added by a sync has no
         description until the catalogue chain supplies one, and for a born
-        digital title it may never: of the eight catalogues a title search asks,
-        six refuse a record that says it is electronic, five of them on codes
+        digital title it may never: most of the catalogues a title search asks
+        refuse a record that says it is electronic, most of them on codes
         and one on prose. A row like that is this route working, and it is
         reported under `created` so that it does not read as an import that half
         failed.

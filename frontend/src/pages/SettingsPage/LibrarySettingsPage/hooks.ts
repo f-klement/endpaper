@@ -2,7 +2,8 @@
  * Data access for the Your library route.
  *
  * Bringing books in, repairing the covers they arrived without, and the field
- * definitions this household adds on top. Nothing outside this file imports
+ * definitions, classification schemes and subject vocabularies this household
+ * adds on top, and a library's overdue fees. Nothing outside this file imports
  * from `api/generated`, so regenerating the client cannot ripple into the
  * components.
  *
@@ -11,7 +12,7 @@
  * module, so two unrelated changes to two unrelated sections collided in it.
  */
 
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, useState } from "react";
 
 import {
@@ -30,29 +31,101 @@ import {
   useScanAdd,
 } from "../../../api/generated/endpoints/books/books";
 import {
+  getResumableHarvestQueryKey,
+  useApplyHarvest,
   useImportCsv,
   useImportMarc,
+  usePreviewHarvest,
   usePreviewImport,
   usePreviewMarc,
+  useResumableHarvest,
 } from "../../../api/generated/endpoints/imports/imports";
+import { useListCollections } from "../../../api/generated/endpoints/collections/collections";
+import {
+  getGetFeeSettingsQueryKey,
+  getListCategoriesQueryKey,
+  getListRulesQueryKey,
+  useCreateCategory,
+  useGetFeeSettings,
+  useListCategories,
+  useListRules,
+  useRemoveRule,
+  useRenameCategory,
+  useRetireCategory,
+  useSetFeeSettings,
+  useSetRule,
+} from "../../../api/generated/endpoints/fees/fees";
+import {
+  getListClassificationSchemesQueryKey,
+  getGetSettingsQueryKey,
+  getListVocabulariesQueryKey,
+  useDefineClassificationScheme,
+  useDeleteClassificationScheme,
+  useDownloadVocabulary,
+  useListClassificationSchemes,
+  useListVocabularies,
+  useRenameClassificationScheme,
+} from "../../../api/generated/endpoints/settings/settings";
+import {
+  getGetLegalPagesQueryKey,
+  getGetLibraryProfileQueryKey,
+  getGetPublicLegalPagesQueryKey,
+  getGetPublicLibraryProfileQueryKey,
+  useGetLegalPages,
+  useGetLibraryProfile,
+  useSetLegalPages,
+  useSetLibraryProfile,
+} from "../../../api/generated/endpoints/library/library";
+import { useMoveOffClosedDays } from "../../../api/generated/endpoints/loans/loans";
 import type {
   BookCreate,
+  ClassificationSchemeCreate,
+  ClassificationSchemeOut,
+  CollectionOut,
   CoverBackfillOut,
   IdentifierBackfillOut,
   CustomFieldKind,
   CustomFieldOut,
   DigitalReferenceIn,
+  FeeRuleOut,
+  FeeSettingsIn,
+  FeeSettingsOut,
+  FeeTermsIn,
+  HarvestPreviewOut,
+  HarvestResultOut,
   HighlightImportOut,
   ImportPreviewOut,
   ImportResultOut,
   KoreaderHighlightIn,
   MarcPreviewOut,
+  ResumableHarvestOut,
+  LabelStockIn,
+  LabelStockOut,
+  LibraryEditorOut,
+  LegalPages,
+  LibraryProfileIn,
+  PatronCategoryOut,
+  PrinterProfileIn,
+  PrinterProfileOut,
+  VocabularyOut,
 } from "../../../api/generated/model";
+import {
+  getCalibrationPdfUrl,
+  getListLabelStocksQueryKey,
+  getListPrinterProfilesQueryKey,
+  getPlanLabelsQueryKey,
+  useListLabelStocks,
+  useListPrinterProfiles,
+  useSetLabelStocks,
+  useSetPrinterProfiles,
+} from "../../../api/generated/endpoints/labels/labels";
 import { useInvalidate } from "../../../api/invalidate";
-import type {
-  CalibreBook,
-  CalibreFailure,
-  CalibreReading,
+import { ApiError, downloadFile } from "../../../api/mutator";
+import {
+  readCalibreLibrary,
+  type CalibreBook,
+  type CalibreFailure,
+  type CalibreReading,
 } from "../../../lib/calibre";
 import {
   readSidecar,
@@ -90,7 +163,8 @@ import {
   type Landing,
   type LandingRequest,
 } from "../../../lib/fileLanding";
-import { locate } from "../../hooks";
+import { EVERY_CARD_PLAN, locate } from "../../hooks";
+import { pathSide, type RuleKey } from "./fees";
 
 /**
  * What a two step import offers its card, over the two things that differ.
@@ -373,6 +447,23 @@ export interface UseCustomFieldsResult {
 const BOOK_CUSTOM_FIELDS = /^\/api\/books\/\d+\/custom-fields$/;
 
 /**
+ * Any one book's headings a harvest suggested, by path, as `BOOK_CUSTOM_FIELDS`
+ * is: a harvest raises them on books it does not name to this tab, and like
+ * the values they are outside `catalogue()`.
+ */
+const BOOK_PENDING_HEADINGS = /^\/api\/books\/\d+\/pending-headings$/;
+
+/** Drop one child list of every book, matched by its path. */
+function dropOnEveryBook(queryClient: QueryClient, path: RegExp) {
+  void queryClient.invalidateQueries({
+    predicate: (query) => {
+      const key = query.queryKey[0];
+      return typeof key === "string" && path.test(key);
+    },
+  });
+}
+
+/**
  * The library's own field definitions.
  *
  * Every write drops the list and every book's values with it: a renamed field
@@ -388,12 +479,7 @@ export function useCustomFields(): UseCustomFieldsResult {
       void queryClient.invalidateQueries({
         queryKey: getListCustomFieldsQueryKey(),
       });
-      void queryClient.invalidateQueries({
-        predicate: (query) => {
-          const path = query.queryKey[0];
-          return typeof path === "string" && BOOK_CUSTOM_FIELDS.test(path);
-        },
-      });
+      dropOnEveryBook(queryClient, BOOK_CUSTOM_FIELDS);
     },
   };
 
@@ -493,6 +579,248 @@ export function useMarcImport(): UseMarcImportResult {
       previewing.reset();
       importing.reset();
     },
+  };
+}
+
+/** What the harvest card is offered: `UseTwoStepImportResult`'s shape over a repository. */
+export interface UseHarvestImportResult {
+  /** What a run over the repository read. Null until the preview lands. */
+  preview: HarvestPreviewOut | null;
+  /** What the harvest wrote. Null until it finishes. */
+  result: HarvestResultOut | null;
+  /** Read the repository, or only the named set of it. Writes nothing. */
+  read: (setSpec: string) => void;
+  /**
+   * The last run of the repository, while it was cut short and may be carried
+   * on from. Null otherwise, and while the switch is off.
+   */
+  resumable: ResumableHarvestOut | null;
+  /** Read on from where `resumable` stopped, in its set. Writes nothing. */
+  carryOn: () => void;
+  /** Harvest what the preview read. Does nothing before a preview. */
+  confirm: () => void;
+  isPreviewing: boolean;
+  isImporting: boolean;
+  /**
+   * What the read was refused with, apart from the apply's refusal: the two
+   * steps answer 409 for different reasons, and the card words them apart.
+   */
+  readError: unknown;
+  harvestError: unknown;
+  /** Forget the preview, the result and the set. */
+  reset: () => void;
+}
+
+/**
+ * One read of the repository: the address and set it asked, the truncated run
+ * it carries on from if any, and its answer.
+ */
+interface HarvestRead {
+  repository: string | null;
+  setSpec: string | undefined;
+  continues: number | undefined;
+  preview: HarvestPreviewOut | null;
+}
+
+/**
+ * Harvesting the configured OAI-PMH repository into the catalogue.
+ *
+ * The MARC import's two steps over a repository rather than a file. **The
+ * apply harvests the set the preview read**, held here, and not whatever the
+ * field holds by then: a set typed after the preview would write records
+ * nobody saw counted. The apply reads the repository again, so its counts may
+ * differ from the preview's when the repository changed in between.
+ *
+ * **A preview answers for the repository it read, and for no other.**
+ * `repository` is the stored address as this tab's settings hold it, null
+ * while the switch is off: any change to it discards the read and the
+ * result, and a preview that lands after the change is dropped. An address
+ * saved in another tab never reaches this tab's settings, and the preview
+ * route does not say which address it read, so the apply names the address
+ * this tab held when it read and the server refuses it with
+ * `repository_changed` when another is stored, whether that one was saved
+ * before the read or after it; that refusal drops the read and asks the
+ * settings again.
+ *
+ * **A run cut short may be carried on from**, as a new run starting where it
+ * stopped: `resumable` is the server's answer to which run that is, asked
+ * again after every apply and every refusal, since either may have changed it
+ * (a run made in another tab is refused as `not_resumable`).
+ */
+export function useHarvestImport(
+  repository: string | null,
+): UseHarvestImportResult {
+  const invalidate = useInvalidate();
+  const queryClient = useQueryClient();
+  const [held, setHeld] = useState<HarvestRead | null>(null);
+  const [result, setResult] = useState<HarvestResultOut | null>(null);
+  const [seen, setSeen] = useState(repository);
+
+  // Adjusted while rendering, as React's "storing information from previous
+  // renders" does, so no render ever offers the old read under a new address.
+  // Keyed on the address and not on the read, so a result that landed after
+  // one change is cleared by the next.
+  if (seen !== repository) {
+    setSeen(repository);
+    setHeld(null);
+    setResult(null);
+  }
+
+  const resumable = useResumableHarvest({
+    query: { enabled: repository !== null },
+  });
+  const askResumableAgain = () =>
+    void queryClient.invalidateQueries({
+      queryKey: getResumableHarvestQueryKey(),
+    });
+
+  const previewing = usePreviewHarvest({
+    mutation: { onError: askResumableAgain },
+  });
+  const harvesting = useApplyHarvest({
+    mutation: {
+      onSettled: askResumableAgain,
+      onSuccess: (data: HarvestResultOut) => {
+        setResult(data);
+        setHeld(spent);
+        // A harvest writes Books and authors, no reading record and no
+        // setting. Its headings wait as suggestions, which no catalogue
+        // write moves, so every book's list of them is dropped here.
+        invalidate.catalogue();
+        dropOnEveryBook(queryClient, BOOK_PENDING_HEADINGS);
+      },
+      onError: (error: unknown) => {
+        if (!isRepositoryChanged(error)) return;
+        setHeld(null);
+        void queryClient.invalidateQueries({
+          queryKey: getGetSettingsQueryKey(),
+        });
+      },
+    },
+  });
+
+  const ask = (asked: HarvestRead) => {
+    setHeld(asked);
+    setResult(null);
+    harvesting.reset();
+    previewing.mutate(
+      { params: paramsOf(asked) },
+      {
+        // Kept only while this read is still the one held: a reset or a
+        // changed address since has replaced it.
+        onSuccess: (data: HarvestPreviewOut) =>
+          setHeld((now) => landed(now, asked, data)),
+      },
+    );
+  };
+  const offered = repository === null ? null : (resumable.data ?? null);
+
+  return {
+    preview: previewOf(held),
+    result,
+    resumable: offered,
+
+    read: (typed: string) => ask(readOf(repository, typed)),
+
+    carryOn: () => {
+      if (offered !== null) ask(continuationOf(repository, offered));
+    },
+
+    confirm: () => {
+      const params = applyParamsOf(held);
+      if (params !== undefined) harvesting.mutate({ params });
+    },
+
+    isPreviewing: previewing.isPending,
+    isImporting: harvesting.isPending,
+    readError: held === null ? null : previewing.error,
+    // Not gated on the read: an apply refused after the address changed
+    // still harvested nothing, and saying so is true under any address.
+    harvestError: harvesting.error,
+
+    reset: () => {
+      setHeld(null);
+      setResult(null);
+      previewing.reset();
+      harvesting.reset();
+    },
+  };
+}
+
+/** The read of `typed` under `repository`, a blank set being no set. */
+function readOf(repository: string | null, typed: string): HarvestRead {
+  const trimmed = typed.trim();
+  return {
+    repository,
+    setSpec: trimmed === "" ? undefined : trimmed,
+    continues: undefined,
+    preview: null,
+  };
+}
+
+/**
+ * The read carrying on from `run`. No set of its own: the server reads the
+ * set the run read, and refuses one named beside it.
+ */
+function continuationOf(
+  repository: string | null,
+  run: ResumableHarvestOut,
+): HarvestRead {
+  return {
+    repository,
+    setSpec: undefined,
+    continues: run.harvest_id,
+    preview: null,
+  };
+}
+
+/** `asked` with its answer, unless another read has replaced it since. */
+function landed(
+  now: HarvestRead | null,
+  asked: HarvestRead,
+  data: HarvestPreviewOut,
+): HarvestRead | null {
+  return now === asked ? { ...asked, preview: data } : now;
+}
+
+/** The read after its harvest: the preview is spent, the set kept. */
+function spent(now: HarvestRead | null): HarvestRead | null {
+  return now && { ...now, preview: null };
+}
+
+function previewOf(held: HarvestRead | null): HarvestPreviewOut | null {
+  return held?.preview ?? null;
+}
+
+/**
+ * What the apply asks for, or nothing before a preview: the address this tab
+ * held when it read and the set it read, so the server can refuse a harvest
+ * of another address.
+ */
+function applyParamsOf(
+  held: HarvestRead | null,
+): { repository: string; set_spec?: string; continues?: number } | undefined {
+  if (held?.preview == null || held.repository === null) return undefined;
+  return { repository: held.repository, ...paramsOf(held) };
+}
+
+/** The apply's refusal for an address stored since this tab read it. */
+function isRepositoryChanged(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "repository_changed";
+}
+
+/**
+ * What a read asks beside the address: no `set_spec` at all for the whole
+ * repository, rather than an empty one, and `continues` only on a
+ * continuation.
+ */
+function paramsOf(read: HarvestRead): {
+  set_spec?: string;
+  continues?: number;
+} {
+  return {
+    ...(read.setSpec === undefined ? {} : { set_spec: read.setSpec }),
+    ...(read.continues === undefined ? {} : { continues: read.continues }),
   };
 }
 
@@ -668,15 +996,13 @@ function summariseCalibre(
  * **The engine is imported here rather than at the top of the module**, so a
  * session that never opens this card never downloads a third of a megabyte of
  * WebAssembly. It is resolved once per pick; the module graph is cached after
- * the first await.
+ * the first await. The reader of its tables is static: this page's types
+ * import it already, so an `import()` here would move nothing.
  */
 async function openCalibreLibrary(
   file: File,
 ): Promise<CalibreReading | { readonly ok: false; failure: SqliteFailure }> {
-  const [{ openSqliteFile }, { readCalibreLibrary }] = await Promise.all([
-    import("../../../lib/sqlite"),
-    import("../../../lib/calibre"),
-  ]);
+  const { openSqliteFile } = await import("../../../lib/sqlite");
   const opened = await openSqliteFile(file);
   if (!opened.ok) return opened;
   try {
@@ -1593,5 +1919,422 @@ export function useKoreaderHighlightImport(): UseKoreaderHighlightImportResult {
       setRows(null);
       void run(files).finally(() => setRunning(false));
     },
+  };
+}
+
+export interface UseClassificationSchemesResult {
+  schemes: ClassificationSchemeOut[];
+  /** `onDone` runs only on success, so the form survives a refused code. */
+  define: (scheme: ClassificationSchemeCreate, onDone: () => void) => void;
+  rename: (scheme: string, name: string, callbacks: RenameCallbacks) => void;
+  remove: (scheme: string) => void;
+  isBusy: boolean;
+  /**
+   * A refused define or delete. A delete's carries how many books the admin
+   * can see still quote the scheme, which the section words in the reader's
+   * language. A rename's is the row's own.
+   */
+  error: unknown;
+}
+
+/**
+ * The schemes a heading may quote, and the admin's three writes.
+ *
+ * Only `enabled` for an admin: nobody else may write one, and the list itself
+ * says nothing a member needs on this page.
+ *
+ * **A write drops the list and nothing else.** A heading carries the code, which
+ * no write here changes, and a chip draws a library's own scheme by its code,
+ * so no book's cached record names a scheme's name.
+ */
+export function useClassificationSchemes(
+  enabled: boolean,
+): UseClassificationSchemesResult {
+  const queryClient = useQueryClient();
+  const list = useListClassificationSchemes({ query: { enabled } });
+  const mutation = {
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: getListClassificationSchemesQueryKey(),
+      });
+    },
+  };
+  const define = useDefineClassificationScheme({ mutation });
+  const rename = useRenameClassificationScheme({ mutation });
+  const remove = useDeleteClassificationScheme({ mutation });
+
+  return {
+    schemes: list.data ?? [],
+    define: (scheme, onDone) =>
+      define.mutate({ data: scheme }, { onSuccess: () => onDone() }),
+    rename: (scheme, name, callbacks) =>
+      rename.mutate(
+        { scheme, data: { name } },
+        { onSuccess: () => callbacks.onSuccess(), onError: callbacks.onError },
+      ),
+    remove: (scheme) => remove.mutate({ scheme }),
+    isBusy: define.isPending || rename.isPending || remove.isPending,
+    error: list.error ?? define.error ?? remove.error,
+  };
+}
+
+/**
+ * How often the list is asked again while a vocabulary loads. A load runs for
+ * minutes, so a reader waiting on it sees the bar move without the page
+ * hammering the server.
+ */
+const VOCABULARY_POLL_MS = 2000;
+
+export interface UseVocabulariesResult {
+  vocabularies: VocabularyOut[];
+  /** Start, or repeat, the download of one vocabulary's local copy. */
+  download: (scheme: string) => void;
+  isStarting: boolean;
+  /** A list that would not load, or a refused start: the 409 says why. */
+  error: unknown;
+}
+
+/**
+ * Each subject vocabulary, what is loaded of it, and the admin's download.
+ *
+ * Only `enabled` for an admin, as `useClassificationSchemes`: both routes are
+ * admin only.
+ *
+ * **The list is polled while any load is under way, and only then.** The load
+ * runs on the server in the background and its progress lives nowhere but that
+ * list, so without the poll the bar would stand still until the page was left.
+ * A failed load is not under way: polling on it would never stop.
+ */
+export function useVocabularies(enabled: boolean): UseVocabulariesResult {
+  const queryClient = useQueryClient();
+  const list = useListVocabularies({
+    query: {
+      enabled,
+      refetchInterval: (query) =>
+        (query.state.data ?? []).some(isLoading) ? VOCABULARY_POLL_MS : false,
+    },
+  });
+  const start = useDownloadVocabulary({
+    mutation: {
+      // Returned rather than voided, so the start stays pending until the list
+      // answers with the load queued. Voided, the button came back for one
+      // round trip over the old list, and a second click there drew the
+      // server's 409. Settled rather than succeeded, so a refused start reads
+      // the list again too and shows the load the 409 is about.
+      onSettled: () =>
+        queryClient.invalidateQueries({
+          queryKey: getListVocabulariesQueryKey(),
+        }),
+    },
+  });
+  const vocabularies = list.data ?? [];
+
+  return {
+    vocabularies,
+    download: (scheme) => start.mutate({ scheme }),
+    isStarting: start.isPending,
+    error: list.error ?? standingRefusal(start, vocabularies),
+  };
+}
+
+/**
+ * A refused start, unless the list now shows that vocabulary loading. The
+ * refusal then says only what the bar already shows, and an alert standing
+ * above a load that runs fine reads as a load that failed.
+ */
+function standingRefusal(
+  start: { error: unknown; variables?: { scheme: string } },
+  vocabularies: VocabularyOut[],
+): unknown {
+  const scheme = start.variables?.scheme;
+  const running = vocabularies.some(
+    (vocabulary) => vocabulary.scheme === scheme && isLoading(vocabulary),
+  );
+  return running ? null : start.error;
+}
+
+function isLoading(vocabulary: VocabularyOut): boolean {
+  return vocabulary.progress != null && vocabulary.progress.phase !== "failed";
+}
+
+export interface UseLibraryProfileResult {
+  /**
+   * The stored name, hours and zone, and the closed days ahead a loan out is still
+   * due on; `undefined` until they load.
+   */
+  profile: LibraryEditorOut | undefined;
+  /** Replace the name, the hours and the zone; `onDone` once the server took them. */
+  save: (profile: LibraryProfileIn, onDone?: () => void) => void;
+  isSaving: boolean;
+  /** A profile that would not load, or a refused save. */
+  error: unknown;
+  /**
+   * The save was a 422: a table the server refused. Its `detail` is the
+   * server's English, so the section shows its own sentence instead.
+   */
+  refused: boolean;
+  /**
+   * Move the loans out that fall due on these closed days to the next open
+   * day; `onDone` with how many moved. The profile reads again after it, so
+   * the days whose loans moved drop out of `closed_days_due`.
+   */
+  moveLoans: (days: string[], onDone: (moved: number) => void) => void;
+  isMoving: boolean;
+}
+
+/**
+ * The library's name and opening hours, and the admin's one write. Only
+ * `enabled` for an admin in library mode: the read is admin only, and nothing
+ * else here shows them.
+ */
+export function useLibraryProfile(enabled: boolean): UseLibraryProfileResult {
+  const queryClient = useQueryClient();
+  const profile = useGetLibraryProfile({ query: { enabled } });
+  const invalidate = useInvalidate();
+  const move = useMoveOffClosedDays({
+    mutation: {
+      onSuccess: () => {
+        invalidate.loans();
+        void queryClient.invalidateQueries({
+          queryKey: getGetLibraryProfileQueryKey(),
+        });
+      },
+    },
+  });
+  const write = useSetLibraryProfile({
+    mutation: {
+      onSuccess: (answer) => {
+        queryClient.setQueryData(getGetLibraryProfileQueryKey(), answer);
+        void queryClient.invalidateQueries({
+          queryKey: getGetPublicLibraryProfileQueryKey(),
+        });
+        // Every card prints the name, and a plan cached without one is a 409.
+        void queryClient.invalidateQueries({ queryKey: EVERY_CARD_PLAN });
+      },
+    },
+  });
+  return {
+    profile: profile.data,
+    save: (data, onDone) =>
+      write.mutate({ data }, { onSuccess: () => onDone?.() }),
+    isSaving: write.isPending,
+    error: profile.error ?? write.error ?? move.error,
+    refused: write.error instanceof ApiError && write.error.status === 422,
+    moveLoans: (days, onDone) =>
+      move.mutate(
+        { data: { days } },
+        { onSuccess: (answer) => onDone(answer.moved) },
+      ),
+    isMoving: move.isPending,
+  };
+}
+
+export interface UseLegalPagesResult {
+  /** The stored pages and address; `undefined` until they load. */
+  pages: LegalPages | undefined;
+  /** Replace them whole. */
+  save: (pages: LegalPages) => void;
+  isSaving: boolean;
+  /** Pages that would not load, or a refused save. */
+  error: unknown;
+  /** The save was a 422, a link that is not http(s): the section says so in its own words. */
+  refused: boolean;
+}
+
+/**
+ * The library's legal pages and address, and the admin's one write (ticket
+ * 872). Only `enabled` for an admin in library mode: the read is admin only.
+ */
+export function useLegalPages(enabled: boolean): UseLegalPagesResult {
+  const queryClient = useQueryClient();
+  const pages = useGetLegalPages({ query: { enabled } });
+  const write = useSetLegalPages({
+    mutation: {
+      onSuccess: (answer) => {
+        queryClient.setQueryData(getGetLegalPagesQueryKey(), answer);
+        void queryClient.invalidateQueries({
+          queryKey: getGetPublicLegalPagesQueryKey(),
+        });
+      },
+    },
+  });
+  return {
+    pages: pages.data,
+    save: (data) => write.mutate({ data }),
+    isSaving: write.isPending,
+    error: pages.error ?? write.error,
+    refused: write.error instanceof ApiError && write.error.status === 422,
+  };
+}
+
+export interface UseLabelSetupResult {
+  /** Every sheet a print job may name, the built in ones first. */
+  stocks: LabelStockOut[];
+  profiles: PrinterProfileOut[];
+  /** Replace the library's own sheets; `onDone` once the server took them. */
+  saveStocks: (stocks: LabelStockIn[], onDone?: () => void) => void;
+  /** Replace the printer profiles; `onDone` once the server took them. */
+  saveProfiles: (profiles: PrinterProfileIn[], onDone?: () => void) => void;
+  isSaving: boolean;
+  /** A list that would not load, or a refused save: the 400 names what was wrong. */
+  error: unknown;
+  /** One sheet of outlines on `stock`, as `profile` prints it, saved as a download. */
+  calibrate: (stock: string, profile: string | null) => void;
+  isCalibrating: boolean;
+  calibrationError: unknown;
+}
+
+/**
+ * The library's own label sheets and printer profiles, the admin's two
+ * writes, and the calibration page.
+ *
+ * Only `enabled` for an admin, as `useClassificationSchemes`: the writes are
+ * admin only, and nothing else on this page reads the lists.
+ *
+ * **A save writes its answer into the list's key**, since each answers the
+ * whole list, and the print dialog reads the same two keys. A sheet saved
+ * also drops the cached label and card plans, which placed it as it was; a profile does not,
+ * since a plan carries no coordinate.
+ */
+export function useLabelSetup(enabled: boolean): UseLabelSetupResult {
+  const queryClient = useQueryClient();
+  const stocks = useListLabelStocks({ query: { enabled } });
+  const profiles = useListPrinterProfiles({ query: { enabled } });
+  const setStocks = useSetLabelStocks({
+    mutation: {
+      onSuccess: (answer) => {
+        queryClient.setQueryData(getListLabelStocksQueryKey(), answer);
+        // A plan cached for a sheet changed here placed it as it was.
+        void queryClient.invalidateQueries({
+          queryKey: getPlanLabelsQueryKey().slice(0, 2),
+        });
+        void queryClient.invalidateQueries({ queryKey: EVERY_CARD_PLAN });
+      },
+    },
+  });
+  const setProfiles = useSetPrinterProfiles({
+    mutation: {
+      onSuccess: (answer) =>
+        queryClient.setQueryData(getListPrinterProfilesQueryKey(), answer),
+    },
+  });
+  const [isCalibrating, setIsCalibrating] = useState(false);
+  const [calibrationError, setCalibrationError] = useState<unknown>(null);
+
+  return {
+    stocks: stocks.data ?? [],
+    profiles: profiles.data ?? [],
+    saveStocks: (data, onDone) =>
+      setStocks.mutate({ data }, { onSuccess: () => onDone?.() }),
+    saveProfiles: (data, onDone) =>
+      setProfiles.mutate({ data }, { onSuccess: () => onDone?.() }),
+    isSaving: setStocks.isPending || setProfiles.isPending,
+    error:
+      stocks.error ?? profiles.error ?? setStocks.error ?? setProfiles.error,
+    calibrate: (stock, profile) => {
+      setIsCalibrating(true);
+      setCalibrationError(null);
+      downloadFile(getCalibrationPdfUrl(), "endpaper-calibration.pdf", {
+        stock,
+        profile,
+      })
+        .catch(setCalibrationError)
+        .finally(() => setIsCalibrating(false));
+    },
+    isCalibrating,
+    calibrationError,
+  };
+}
+
+/** What a row's own write reports back, so a refusal is shown at that row. */
+export interface RowCallbacks {
+  onSuccess: () => void;
+  onError: (error: unknown) => void;
+}
+
+export interface UseFeesResult {
+  /** The switch, the currency, the zone and the limit; `undefined` until loaded. */
+  settings: FeeSettingsOut | undefined;
+  /** Every category, retired ones included, for the history's names. */
+  categories: PatronCategoryOut[];
+  /** Every overdue rule, those in force first, then the history. */
+  rules: FeeRuleOut[];
+  /** The collections the admin may be told about: the grid's columns. */
+  collections: CollectionOut[];
+  saveSettings: (settings: FeeSettingsIn, callbacks: RowCallbacks) => void;
+  addCategory: (name: string, callbacks: RowCallbacks) => void;
+  renameCategory: (id: number, name: string, callbacks: RowCallbacks) => void;
+  retireCategory: (id: number, callbacks: RowCallbacks) => void;
+  setRule: (key: RuleKey, terms: FeeTermsIn, callbacks: RowCallbacks) => void;
+  removeRule: (key: RuleKey, callbacks: RowCallbacks) => void;
+  isBusy: boolean;
+  /** A read that failed; a refused write goes to its own row's callbacks. */
+  error: unknown;
+}
+
+/** A rule's key as the two path segments its write and removal name. */
+function pathSides(key: RuleKey): { category: string; collection: string } {
+  return {
+    category: pathSide(key.category),
+    collection: pathSide(key.collection),
+  };
+}
+
+/**
+ * The fees screen's reads and the admin's writes. Only `enabled` for an admin
+ * in library mode: every fee route is admin only, and 404 in a household.
+ *
+ * **A category write drops the rules too**, because retiring one supersedes
+ * its rules on the server in the same transaction, and the categories list
+ * the patron form reads shares this key, so a new category is offered there
+ * at once.
+ */
+export function useFees(enabled: boolean): UseFeesResult {
+  const queryClient = useQueryClient();
+  const settings = useGetFeeSettings({ query: { enabled } });
+  const categories = useListCategories({ query: { enabled } });
+  const rules = useListRules({ query: { enabled } });
+  const collections = useListCollections({ query: { enabled } });
+  const dropRules = () =>
+    void queryClient.invalidateQueries({ queryKey: getListRulesQueryKey() });
+  const dropCategories = () => {
+    void queryClient.invalidateQueries({
+      queryKey: getListCategoriesQueryKey(),
+    });
+    dropRules();
+  };
+  const writeSettings = useSetFeeSettings({
+    mutation: {
+      onSuccess: (answer) =>
+        queryClient.setQueryData(getGetFeeSettingsQueryKey(), answer),
+    },
+  });
+  const create = useCreateCategory({ mutation: { onSuccess: dropCategories } });
+  const rename = useRenameCategory({ mutation: { onSuccess: dropCategories } });
+  const retire = useRetireCategory({ mutation: { onSuccess: dropCategories } });
+  const put = useSetRule({ mutation: { onSuccess: dropRules } });
+  const remove = useRemoveRule({ mutation: { onSuccess: dropRules } });
+
+  return {
+    settings: settings.data,
+    categories: categories.data ?? [],
+    rules: rules.data ?? [],
+    collections: collections.data ?? [],
+    saveSettings: (data, callbacks) =>
+      writeSettings.mutate({ data }, callbacks),
+    addCategory: (name, callbacks) =>
+      create.mutate({ data: { name } }, callbacks),
+    renameCategory: (categoryId, name, callbacks) =>
+      rename.mutate({ categoryId, data: { name } }, callbacks),
+    retireCategory: (categoryId, callbacks) =>
+      retire.mutate({ categoryId }, callbacks),
+    setRule: (key, data, callbacks) =>
+      put.mutate({ ...pathSides(key), data }, callbacks),
+    removeRule: (key, callbacks) => remove.mutate(pathSides(key), callbacks),
+    isBusy: [writeSettings, create, rename, retire, put, remove].some(
+      (write) => write.isPending,
+    ),
+    error:
+      settings.error ?? categories.error ?? rules.error ?? collections.error,
   };
 }

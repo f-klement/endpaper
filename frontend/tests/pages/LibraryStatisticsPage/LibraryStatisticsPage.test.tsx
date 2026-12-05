@@ -1,0 +1,746 @@
+/** Tests for src/pages/LibraryStatisticsPage: the overview tiles, the period bar and the tabs. */
+
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+
+import {
+  StatisticsMetric,
+  StatisticsTab,
+  type StatisticsOverviewOut,
+  type StatisticsStocktakesOut,
+  type StatisticsWalkOut,
+  type StatisticsTileOut,
+} from "../../../src/api/generated/model";
+import LibraryStatisticsPage from "../../../src/pages/LibraryStatisticsPage";
+import { mockApi, renderWithProviders, type MockApi } from "../../utils";
+
+const OVERVIEW = "/api/statistics/overview";
+const CATALOGUE = "/api/statistics/tabs/catalogue";
+const STOCKTAKE = "/api/statistics/tabs/stocktake";
+const WALKS = "/api/statistics/stocktakes";
+
+let api: MockApi;
+
+function tile(
+  metric: StatisticsMetric,
+  value: number,
+  rest: Partial<StatisticsTileOut> = {},
+): StatisticsTileOut {
+  return {
+    metric,
+    reading: { value, complete: true, hidden: false, parts: [] },
+    compared: null,
+    ...rest,
+  };
+}
+
+function overview(
+  tiles: StatisticsTileOut[],
+  tabs: StatisticsTab[] = [],
+): StatisticsOverviewOut {
+  return {
+    period: { start: "2026-11-01", last: "2026-11-30" },
+    comparison: { start: "2026-10-01", last: "2026-10-31" },
+    tabs,
+    tiles,
+    currency: "EUR",
+    currency_exponent: 2,
+  };
+}
+
+/** The query string of the last overview request. */
+function lastQuery(): URLSearchParams {
+  const url = api.lastCall(OVERVIEW)?.url ?? "";
+  return new URLSearchParams(url.split("?")[1] ?? "");
+}
+
+beforeEach(() => {
+  api = mockApi();
+  api.on(OVERVIEW, {
+    body: overview([tile(StatisticsMetric.copies_held, 1234)]),
+  });
+});
+
+describe("LibraryStatisticsPage", () => {
+  it("shows each tile the server sends, by name and figure", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Copies held")).toBeInTheDocument();
+    expect(screen.getByText("1,234")).toBeInTheDocument();
+  });
+
+  it("draws no tile the server did not send", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByText("Copies held");
+    expect(screen.queryByText("Valid library cards")).toBeNull();
+  });
+
+  it("asks for this month against the month before when it opens", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByText("Copies held");
+    expect(lastQuery().get("period")).toBe("month");
+    expect(lastQuery().get("comparison")).toBe("previous");
+    expect(lastQuery().has("on")).toBe(false);
+  });
+
+  it("states the change against the comparison", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.issues, 12, {
+          compared: { value: 10, complete: true, hidden: false, parts: [] },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText("+2 (+20%) against the comparison"),
+    ).toBeInTheDocument();
+  });
+
+  it("marks a figure whose comparison may be short", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.issues, 12, {
+          compared: { value: 10, complete: false, hidden: false, parts: [] },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText(/^May be short/)).toBeInTheDocument();
+  });
+
+  it("names each overdue band", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.overdue_now, 3, {
+          reading: {
+            value: 3,
+            complete: true,
+            hidden: false,
+            parts: [
+              { key: "1_7", value: 2, hidden: false },
+              { key: "over_90", value: 1, hidden: false },
+            ],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Up to 7 days late")).toBeInTheDocument();
+    expect(screen.getByText("Over 90 days late")).toBeInTheDocument();
+  });
+
+  it("steps back to the period holding the day before the one shown", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByText("Copies held");
+    await user.click(screen.getByRole("button", { name: "Earlier" }));
+    await waitFor(() => expect(lastQuery().get("on")).toBe("2026-10-31"));
+  });
+
+  it("asks for the year when the year is chosen", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByText("Copies held");
+    await user.click(screen.getByRole("button", { name: "Year" }));
+    await waitFor(() => expect(lastQuery().get("period")).toBe("year"));
+  });
+
+  it("asks nothing for a custom period until both days are in", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByText("Copies held");
+    const asked = api.calls.length;
+    await user.click(screen.getByRole("button", { name: "Custom" }));
+    expect(
+      screen.getByText("Choose a first and a last day."),
+    ).toBeInTheDocument();
+    expect(api.calls.length).toBe(asked);
+  });
+
+  it("reports a failure instead of a blank page", async () => {
+    api.on(OVERVIEW, { status: 500, body: { detail: "Broken" } });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+});
+
+function walk(rest: Partial<StatisticsWalkOut> = {}): StatisticsWalkOut {
+  return {
+    location: "Shelf A",
+    started_at: "2026-11-02T09:00:00Z",
+    closed_at: "2026-11-03T17:00:00Z",
+    expected: 40,
+    seen: 38,
+    missing: 2,
+    misplaced: 1,
+    unknown: 0,
+    sightings: 39,
+    by_search: 3,
+    ...rest,
+  };
+}
+
+function walks(
+  rest: Partial<StatisticsStocktakesOut> = {},
+): StatisticsStocktakesOut {
+  return {
+    period: { start: "2026-11-01", last: "2026-11-30" },
+    walks: [walk()],
+    unchecked: [],
+    ...rest,
+  };
+}
+
+describe("LibraryStatisticsPage tabs", () => {
+  beforeEach(() => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1234)],
+        [StatisticsTab.catalogue, StatisticsTab.stocktake],
+      ),
+    });
+    api.on(CATALOGUE, {
+      body: overview([tile(StatisticsMetric.missing_fields, 7)]),
+    });
+    api.on(STOCKTAKE, {
+      body: overview([tile(StatisticsMetric.stocktakes, 1)]),
+    });
+    api.on(WALKS, { body: walks() });
+  });
+
+  it("offers the overview and each tab the server names", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByRole("tab", { name: "Catalogue" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByRole("tab", { name: "Stocktake" })).toBeInTheDocument();
+  });
+
+  it("offers no tab the server did not name", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByRole("tab", { name: "Catalogue" });
+    expect(screen.queryByRole("tab", { name: "System" })).toBeNull();
+  });
+
+  it("asks for no tab's tiles until that tab opens", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByText("Copies held");
+    expect(api.lastCall(CATALOGUE)).toBeUndefined();
+    expect(api.lastCall(WALKS)).toBeUndefined();
+  });
+
+  it("shows an opened tab's tiles in place of the overview's", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Catalogue" }));
+    expect(
+      await screen.findByText("Titles missing a field"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Copies held")).toBeNull();
+  });
+
+  it("lists each stocktake closed in the period on the stocktake tab", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    const table = await screen.findByRole("table", {
+      name: "Stocktakes closed in the period",
+    });
+    expect(table).toHaveTextContent("Shelf A");
+    expect(table).toHaveTextContent("38");
+  });
+
+  it("names the collection a walk with no location checked", async () => {
+    api.on(WALKS, {
+      body: walks({
+        walks: [
+          walk({ location: null, collection: "Reserve" }),
+          walk({ location: null, collection: null }),
+        ],
+      }),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    const rows = within(
+      await screen.findByRole("table", {
+        name: "Stocktakes closed in the period",
+      }),
+    ).getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("Reserve (collection)");
+    expect(rows[2]).toHaveTextContent("Collection (no longer shown)");
+  });
+
+  it("says a count was not kept by a report closed before it was", async () => {
+    api.on(WALKS, {
+      body: walks({ walks: [walk({ expected: null, seen: null })] }),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    expect(await screen.findAllByText("Not kept")).toHaveLength(2);
+  });
+
+  it("asks for the missing day on the stocktake tab and draws no table or failure", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    await screen.findByRole("table", {
+      name: "Stocktakes closed in the period",
+    });
+    await user.click(screen.getByRole("button", { name: "Custom" }));
+    expect(
+      screen.getByText("Choose a first and a last day."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("lists a location no stocktake ever checked", async () => {
+    api.on(WALKS, {
+      body: walks({ unchecked: [{ location: "Cellar", last_closed: null }] }),
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    expect(
+      await screen.findByText("Cellar: Never checked"),
+    ).toBeInTheDocument();
+  });
+
+  it("names the tabs in German", async () => {
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(
+      await screen.findByRole("tab", { name: "Inventur" }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("LibraryStatisticsPage figures that are not counts", () => {
+  it("writes the storage in use in bytes", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.storage, 1_500_000, {
+          reading: {
+            value: 1_500_000,
+            complete: true,
+            hidden: false,
+            parts: [{ key: "database", value: 1_000_000, hidden: false }],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("1.5 MB")).toBeInTheDocument();
+    expect(screen.getByText("1 MB")).toBeInTheDocument();
+  });
+
+  it("writes the oldest loan kept in days", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.retention, 4, {
+          reading: {
+            value: 4,
+            complete: true,
+            hidden: false,
+            parts: [{ key: "oldest_returned_days", value: 400, hidden: false }],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("400 days")).toBeInTheDocument();
+  });
+
+  it("blames a short stocktake figure on a report closed earlier", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.missing_at_stocktake, 2, {
+          reading: { value: 2, complete: false, hidden: false, parts: [] },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText(/a stocktake was closed before/),
+    ).toBeInTheDocument();
+  });
+});
+
+/** A reading of three, all of it in the one band `key`. */
+function banded(key: string) {
+  return {
+    value: 3,
+    complete: true,
+    hidden: false,
+    parts: [{ key, value: 3, hidden: false }],
+  };
+}
+
+describe("LibraryStatisticsPage collection and circulation figures", () => {
+  it("writes turnover from hundredths, its parts as plain counts", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.turnover, 125, {
+          reading: {
+            value: 125,
+            complete: true,
+            hidden: false,
+            parts: [
+              { key: "issues", value: 50, hidden: false },
+              { key: "copies", value: 40, hidden: false },
+            ],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("1.25")).toBeInTheDocument();
+    expect(screen.getByText("50")).toBeInTheDocument();
+    expect(screen.getByText("40")).toBeInTheDocument();
+  });
+
+  it("names each band of copies per title and of loans per copy", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.copies_per_title, 3, {
+          reading: banded("copies_1"),
+        }),
+        tile(StatisticsMetric.loans_per_copy, 3, {
+          reading: banded("loans_1"),
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("One copy")).toBeInTheDocument();
+    expect(screen.getByText("Once")).toBeInTheDocument();
+  });
+
+  it("names a copy's condition where none was recorded", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.condition, 2, {
+          reading: {
+            value: 2,
+            complete: true,
+            hidden: false,
+            parts: [{ key: "unknown", value: 2, hidden: false }],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Not recorded")).toBeInTheDocument();
+  });
+
+  it("names a renewal refused because the loan was for the reading room", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.renewals_refused, 3, {
+          reading: banded("reading_room"),
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Reading room loan")).toBeInTheDocument();
+  });
+
+  it("draws the collection table and the weeding list on the collection tab", async () => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.collection],
+      ),
+    });
+    api.on("/api/statistics/tabs/collection", {
+      body: overview([tile(StatisticsMetric.stock_by_format, 1)]),
+    });
+    api.on("/api/statistics/collections", {
+      body: {
+        period: { start: "2026-11-01", last: "2026-11-30" },
+        complete: true,
+        hidden: false,
+        idle_months: 24,
+        collections: [],
+      },
+    });
+    api.on("/api/statistics/weeding", {
+      body: { months: 24, total: 0, copies: [] },
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Collection" }));
+    expect(await screen.findByText("Use by collection")).toBeInTheDocument();
+    expect(await screen.findByText("Weeding list")).toBeInTheDocument();
+  });
+
+  it("draws the most lent copies on the circulation tab", async () => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.circulation],
+      ),
+    });
+    api.on("/api/statistics/tabs/circulation", {
+      body: overview([tile(StatisticsMetric.renewals, 1)]),
+    });
+    api.on("/api/statistics/most-lent", {
+      body: {
+        period: { start: "2026-11-01", last: "2026-11-30" },
+        complete: true,
+        hidden: false,
+        copies: [{ book_id: 1, title: "Popular", loans: 9 }],
+      },
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Circulation" }));
+    expect(await screen.findByText("Popular")).toBeInTheDocument();
+  });
+});
+
+/** A part as the server sends it, shown unless `hidden`. */
+function part(key: string, value: number, hidden = false) {
+  return { key, value, hidden };
+}
+
+describe("LibraryStatisticsPage patron and request figures", () => {
+  it("writes a hidden part as hidden and draws it no bar", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.fee_exempt, 0, {
+          reading: {
+            value: 0,
+            complete: true,
+            hidden: true,
+            parts: [part("exempt", 0, true), part("liable", 0, true)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    const shown = await screen.findAllByText("hidden");
+    expect(shown).toHaveLength(3);
+    for (const name of ["Exempt from fees", "Paying fees"]) {
+      const row = screen.getByText(name).closest("li");
+      expect(row?.querySelector("svg")).toBeNull();
+    }
+  });
+
+  it("states no change against a hidden comparison", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.active_borrowers, 12, {
+          compared: { value: 0, complete: true, hidden: true, parts: [] },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("12")).toBeInTheDocument();
+    expect(screen.queryByText(/against the comparison/)).toBeNull();
+  });
+
+  it("writes a hidden figure in German", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.erasures, 0, {
+          reading: { value: 0, complete: true, hidden: true, parts: [] },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(await screen.findByText("verborgen")).toBeInTheDocument();
+  });
+
+  it("shows a renewed count under five as it is, with no bar", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.cards_lapsed, 9, {
+          reading: {
+            value: 9,
+            complete: true,
+            hidden: false,
+            parts: [part("renewed", 2)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    const row = (await screen.findByText("Cards renewed")).closest("li");
+    expect(row).toHaveTextContent("2");
+    expect(row?.querySelector("svg")).toBeNull();
+  });
+
+  it("names a category as the library spelled it, even one a shared part shares", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.cards_by_category, 12, {
+          reading: {
+            value: 12,
+            complete: true,
+            hidden: false,
+            parts: [part("unknown", 6), part("", 6)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("unknown")).toBeInTheDocument();
+    expect(screen.getByText("In no category")).toBeInTheDocument();
+    expect(screen.queryByText("Unknown")).toBeNull();
+  });
+
+  it("names the merged hidden areas as other groups, never by their key", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.catchment, 16, {
+          reading: {
+            value: 16,
+            complete: true,
+            hidden: false,
+            parts: [part("101", 9), part(" ", 0, true)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    const row = (await screen.findByText("Other groups")).closest("li");
+    expect(row).toHaveTextContent("hidden");
+    expect(row?.querySelector("svg")).toBeNull();
+  });
+
+  it.each([
+    StatisticsMetric.cards_by_category,
+    StatisticsMetric.catchment,
+    StatisticsMetric.self_service,
+    StatisticsMetric.reachable,
+    StatisticsMetric.fee_exempt,
+  ])("writes a hidden part of %s as hidden", async (metric) => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(metric, 9, {
+          reading: {
+            value: 9,
+            complete: true,
+            hidden: false,
+            parts: [part("shown", 9), part(" ", 0, true)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("hidden")).toBeInTheDocument();
+  });
+
+  it("writes the mean wait for a decision in minutes", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.approval_requests, 7, {
+          reading: {
+            value: 7,
+            complete: true,
+            hidden: false,
+            parts: [part("approved", 6), part("decision_minutes", 95)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("95 minutes")).toBeInTheDocument();
+    expect(screen.getByText("Approved")).toBeInTheDocument();
+  });
+
+  it("names the requests tab", async () => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.requests],
+      ),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByRole("tab", { name: "Requests" }),
+    ).toBeInTheDocument();
+  });
+});
+
+/** Opens the money tab and waits for its first tile. */
+async function openMoney() {
+  const user = userEvent.setup();
+  renderWithProviders(<LibraryStatisticsPage />);
+  await user.click(await screen.findByRole("tab", { name: "Money" }));
+  await screen.findByText("Fees settled");
+}
+
+describe("LibraryStatisticsPage, the money tab", () => {
+  const MONEY = "/api/statistics/tabs/money";
+
+  beforeEach(() => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.money],
+      ),
+    });
+    api.on(MONEY, {
+      body: overview([
+        tile(StatisticsMetric.fees_settled, 250, {
+          reading: {
+            value: 250,
+            complete: true,
+            hidden: false,
+            parts: [
+              { key: "cash", value: 550, hidden: false },
+              { key: "voided", value: -300, hidden: false },
+            ],
+          },
+          compared: { value: 100, complete: true, hidden: false, parts: [] },
+        }),
+        tile(StatisticsMetric.fee_collection_rate, 45, {
+          compared: { value: 40, complete: true, hidden: false, parts: [] },
+        }),
+      ]),
+    });
+  });
+
+  it("writes a money figure in the library's currency", async () => {
+    await openMoney();
+    expect(screen.getByText("EUR 2.50")).toBeInTheDocument();
+  });
+
+  it("writes the change of a money figure in the currency", async () => {
+    await openMoney();
+    expect(screen.getByText(/\+EUR\s1\.50 \(\+150%\)/)).toBeInTheDocument();
+  });
+
+  it("writes a void as a negative line", async () => {
+    await openMoney();
+    expect(screen.getByText("Voided")).toBeInTheDocument();
+    expect(screen.getByText("-EUR 3.00")).toBeInTheDocument();
+  });
+
+  it("writes the collection rate as a percent", async () => {
+    await openMoney();
+    expect(screen.getByText("45%")).toBeInTheDocument();
+  });
+
+  it("writes the change of the collection rate in percentage points", async () => {
+    await openMoney();
+    expect(
+      screen.getByText("+5 percentage points against the comparison"),
+    ).toBeInTheDocument();
+  });
+
+  it("leads to the cash up", async () => {
+    await openMoney();
+    expect(screen.getByRole("link", { name: "Cash up a day" })).toHaveAttribute(
+      "href",
+      "/statistics/cash-up",
+    );
+  });
+});

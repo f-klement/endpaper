@@ -8,8 +8,9 @@ union types like `"unread" | "reading" | "read"` instead of `string`.
 """
 
 import logging
+import re
 from enum import StrEnum
-from typing import overload
+from typing import Final, overload
 
 from logvalues import clipped
 
@@ -59,11 +60,54 @@ class OwnershipStatus(StrEnum):
     all. Defaulting those rows to OWNED would assert something nobody checked;
     defaulting them to NOT_OWNED would be an equally unfounded guess. So they
     arrive unverified and wait to be confirmed.
+
+    WITHDRAWN is a copy the library held and has taken out of stock. It is no
+    longer on the shelf, so it is not lent and not expected at a stocktake,
+    but unlike NOT_OWNED it was once here, and its record says so.
+
+    LOST is a copy that left the shelf without the library choosing it: a loan
+    declared lost, or a copy a stocktake could not find (ticket 844, owner
+    Q182). Every reader of WITHDRAWN reads it the same way, except that a desk
+    return resolves it, since a lost copy may come back. Only `lending.lose`
+    and `lending.find` set or clear it, for the declare, mark and found verbs;
+    a plain ownership edit refuses it either way.
     """
 
     OWNED = "owned"
     NOT_OWNED = "not_owned"
     UNKNOWN = "unknown"
+    WITHDRAWN = "withdrawn"
+    LOST = "lost"
+
+
+class WithdrawalReason(StrEnum):
+    """Why a copy was taken out of stock, where somebody said.
+
+    WORN is wear past use; DAMAGED is harm beyond repair; OUTDATED is content
+    the library no longer stands behind; DUPLICATE is a copy surplus to need;
+    LOST is a copy that cannot be found and is written off.
+    """
+
+    WORN = "worn"
+    DAMAGED = "damaged"
+    OUTDATED = "outdated"
+    DUPLICATE = "duplicate"
+    LOST = "lost"
+    OTHER = "other"
+
+
+class Acquisition(StrEnum):
+    """How this copy came to the library.
+
+    DEPOSIT is a copy lent to the library and still its depositor's;
+    EXCHANGED is one swapped for another the library gave away.
+    """
+
+    BOUGHT = "bought"
+    DONATED = "donated"
+    EXCHANGED = "exchanged"
+    DEPOSIT = "deposit"
+    OTHER = "other"
 
 
 # **This docstring is the API's own description of the type.** FastAPI copies it
@@ -128,6 +172,9 @@ class BookCondition(StrEnum):
     EX_LIBRARY is not a point on the scale: it is a fact about provenance that
     changes what a copy is worth and what it looks like, and it is the one
     category people actually recognise.
+
+    DAMAGED is not a point on the scale either: it says the copy needs repair
+    or replacing, which a grade of wear does not.
     """
 
     NEW = "new"
@@ -135,6 +182,7 @@ class BookCondition(StrEnum):
     FAIR = "fair"
     POOR = "poor"
     EX_LIBRARY = "ex_library"
+    DAMAGED = "damaged"
 
 
 class LendingWillingness(StrEnum):
@@ -169,6 +217,126 @@ class LendingWillingness(StrEnum):
     HAPPY = "happy"
 
 
+class FeePer(StrEnum):
+    """What an overdue rule charges `amount_minor` per: a late day, or a
+    started week of charged days. Constrained by `ck_fee_rules_per`."""
+
+    DAY = "day"
+    WEEK = "week"
+
+
+class FeeKind(StrEnum):
+    """What one fee is for: a late loan, frozen at a return or a renewal, a
+    charge an admin writes by hand with a reason, the yearly card fee,
+    charged from its rule at the counter, or a lost loan's replacement and
+    processing fees, charged at its declare (ticket 844). Constrained by
+    `ck_fees_kind`, and each kind's columns by `ck_fees_kind_columns`."""
+
+    OVERDUE = "overdue"
+    MANUAL = "manual"
+    CARD_FEE = "card_fee"
+    REPLACEMENT = "replacement"
+    PROCESSING = "processing"
+
+
+class ReplacementSource(StrEnum):
+    """Where a replacement fee's amount came from, so the record can say: the
+    copy's purchase price, the library's default amount, or an amount an admin
+    typed at the declare. Constrained by `ck_fees_replacement_source`."""
+
+    PRICE = "price"
+    DEFAULT = "default"
+    TYPED = "typed"
+
+
+class SettlementKind(StrEnum):
+    """How one part of one fee was settled: paid on a receipt, waived by an
+    admin with a reason, written off when the patron was erased, or cancelled
+    when a lost copy was found, for what was left of its replacement fee
+    (ticket 844). Constrained by `ck_fee_settlements_kind`, and each kind's
+    columns by `ck_fee_settlements_kind_columns`."""
+
+    PAYMENT = "payment"
+    WAIVER = "waiver"
+    WRITE_OFF = "write_off"
+    FOUND = "found"
+
+
+class PaymentMethod(StrEnum):
+    """How a patron paid, or was given money back, as a receipt or a refund states it.
+    Constrained by `ck_receipts_method` and `ck_refunds_method`."""
+
+    CASH = "cash"
+    CARD = "card"
+    TRANSFER = "transfer"
+    OTHER = "other"
+
+
+class FeeLogEvent(StrEnum):
+    """What one line of the fee log records (`fees.log`). Never stored: each
+    is read off the ledger row or rule that says it."""
+
+    PAYMENT = "payment"
+    VOID = "void"
+    WAIVER = "waiver"
+    WRITE_OFF = "write_off"
+    CHARGE = "charge"
+    RULE_SET = "rule_set"
+    RULE_ENDED = "rule_ended"
+    CARD_FEE = "card_fee"
+    CARD_RULE_SET = "card_rule_set"
+    CARD_RULE_ENDED = "card_rule_ended"
+    LOST_CHARGE = "lost_charge"
+    FOUND = "found"
+    REFUND = "refund"
+    REFUND_VOID = "refund_void"
+
+
+class CollectionAccess(StrEnum):
+    """How the library handles every copy filed in one collection.
+
+    **A mark on the shelf, not `LendingWillingness`.** That one is a standing
+    intention per copy; this is the library's rule for a whole shelf, and every
+    copy filed there later follows it. Only an admin sets it
+    (`routers/collections.set_collection_access`). `reserved`, `approval`
+    and `reading_room` are handling marks and hide nothing; `restricted` is a
+    secret, as its own comment says.
+
+    **Closed, and constrained by `ck_collections_access`**, like
+    `OwnershipStatus`: a stray value degrading to a default would silently
+    relax the shelf's rule. A member here costs a revision rebuilding
+    `collections`, a small table.
+    """
+
+    #: As every collection was before the mark existed.
+    OPEN = "open"
+    #: Seen by every member and not lent in the ordinary course: reference,
+    #: display, closed stacks. A member's lend is refused once, as a copy marked
+    #: never lent is; a station's desk refuses it outright.
+    RESERVED = "reserved"
+    #: Seen by admins only, and never by the public: the library's own private
+    #: shelf (owner, Q14 of ticket 824). **The one value that is a privacy
+    #: boundary**, read by `models.visible_to`, `models.in_trash_for` and
+    #: `shelf._public_criteria` as an arm beside `is_private`; neither arm reads
+    #: the other, so an admin's own private copy here is still that admin's
+    #: alone. Never lent. Only an admin files a copy in or out, which holds
+    #: because nobody else may see a copy filed in it or be told the collection
+    #: exists (`shelving.Shelving`), save by the 409 a create under its name
+    #: answers.
+    RESTRICTED = "restricted"
+    #: Seen by every member and lent only with an admin's say (owner, Q18 and
+    #: Q71 of ticket 824). An admin lends it as any copy; a member's lend files
+    #: a `models.LoanRequest` an admin approves, and a station's desk refuses
+    #: it outright (`lending.needs_approval`). Hides nothing, as `reserved`
+    #: hides nothing.
+    APPROVAL = "approval"
+    #: Seen by every member and lent for the day inside the building, by any
+    #: door, a station included (owner, Q195 of ticket 848): due at the day's
+    #: closing (`circulation.reading_room_due`), never renewed, and marked on
+    #: the loan (`models.Loan.in_building`). Hides nothing.
+    READING_ROOM = "reading_room"
+
+
 class AccessStatus(StrEnum):
     """Where one request for access to a digital copy stands.
 
@@ -179,6 +347,150 @@ class AccessStatus(StrEnum):
     PENDING = "pending"
     GRANTED = "granted"
     DECLINED = "declined"
+
+
+class LoanRequestStatus(StrEnum):
+    """Where one request to lend a copy on an approval shelf stands (`models.LoanRequest`).
+
+    Stored, unlike `AccessStatus`, because two of the four are closed by
+    different people for different reasons: the requester cancels, an admin
+    declines. Constrained by `ck_loan_requests_status`.
+    """
+
+    PENDING = "pending"
+    #: An admin approved it: a pickup put the copy aside for the borrower
+    #: then (`models.Pickup`), and the loan issues at its collection. One
+    #: approved before that issued its loan at once and names no pickup.
+    APPROVED = "approved"
+    DECLINED = "declined"
+    #: Withdrawn by the member who asked.
+    CANCELLED = "cancelled"
+
+
+class PickupState(StrEnum):
+    """Where one copy put aside for one borrower stands (`models.Pickup`).
+
+    Stored, since different people close a pickup for different reasons.
+    **The first three are live**: the copy reads as out and a second pickup of
+    it is refused by `uq_pickups_one_live_per_book`. A `ready` row past its
+    `expires_at` reads as lapsed before anything stores it
+    (`lending.unavailable_on`). Constrained by `ck_pickups_state`.
+    """
+
+    #: Filed, waiting for somebody to walk to the shelf.
+    REQUESTED = "requested"
+    #: A member is fetching it (owner, Q101), so two never walk to one shelf.
+    FETCHING = "fetching"
+    #: On the counter until `expires_at`.
+    READY = "ready"
+    #: The borrower took it, and `loan_id` is the loan that issued.
+    COLLECTED = "collected"
+    CANCELLED = "cancelled"
+    #: Ready and not collected by `expires_at`.
+    LAPSED = "lapsed"
+    #: The fetcher did not find the copy on its shelf (Q102). Kept apart from
+    #: `cancelled` so a stocktake can read which copies a fetcher missed.
+    NOT_FOUND = "not_found"
+
+
+#: The states that hold a copy, in `PickupState`'s order.
+LIVE_PICKUP_STATES: Final = (PickupState.REQUESTED, PickupState.FETCHING, PickupState.READY)
+
+
+class PickupSource(StrEnum):
+    """Which door filed a pickup (`models.Pickup`). Constrained by `ck_pickups_source`."""
+
+    #: A card typed at a Lectern.
+    LECTERN = "lectern"
+    #: An admin approved a `LoanRequest`; `loan_request_id` names it.
+    APPROVAL = "approval"
+    #: A member at the desk, for a patron on the phone.
+    DESK = "desk"
+    #: A signed in patron, at home or at a Lectern (`circulation.may_file`).
+    PATRON = "patron"
+    #: A copy came in for the first in a title's queue (`models.Hold`); the
+    #: hold names this row.
+    HOLD = "hold"
+
+
+class HoldState(StrEnum):
+    """Where one patron's place in a title's queue stands (`models.Hold`, ticket 843).
+
+    **Only `waiting` holds a place**; the rest are closed and carry
+    `closed_at`. A waiting row past its `not_wanted_after` date reads as
+    expired before anything stores it (`lending.store_expiries`), as a ready
+    pickup past its date reads lapsed. Constrained by `ck_holds_state`.
+    """
+
+    WAITING = "waiting"
+    #: A copy came in and a pickup was filed for it; `pickup_id` names it,
+    #: and the rest is the pickup's.
+    FILLED = "filled"
+    #: The patron or the desk ended it.
+    CANCELLED = "cancelled"
+    #: Its `not_wanted_after` date passed while it waited (owner, Q204).
+    EXPIRED = "expired"
+
+
+class InboxTab(StrEnum):
+    """Which list of the fetch inbox a pickup stands on (`lending.inbox`, Q104)."""
+
+    #: Requested or being fetched: a member walks to the shelf.
+    TO_FETCH = "to_fetch"
+    #: Ready, and its date not passed.
+    ON_THE_COUNTER = "on_the_counter"
+    #: Reached the counter, then lapsed or was cancelled, and not yet shelved.
+    TO_PUT_BACK = "to_put_back"
+
+
+class InboxSort(StrEnum):
+    """The order a fetch inbox list is read in."""
+
+    #: Collection, then location, then the copy: the walk along the shelves.
+    SHELF = "shelf"
+    #: Surname, then given names, then when it was asked for: the counter's order.
+    SURNAME = "surname"
+
+
+class HoldSource(StrEnum):
+    """Which door placed a hold (`models.Hold`). Constrained by `ck_holds_source`."""
+
+    #: The patron, signed in at home or at a Lectern (Q51).
+    PATRON = "patron"
+    #: A card typed at a Lectern (Q131).
+    LECTERN = "lectern"
+    #: A member or an admin at the desk, for a patron.
+    DESK = "desk"
+
+
+class RightsBasis(StrEnum):
+    """Why a library may lend one file it holds: the four answers the law leaves.
+
+    In the EU a file has no first sale, so buying one gives no right to lend it,
+    and Germany has no statutory e lending right. What remains is a work nobody
+    holds rights in, one whose licence is open, the library's own work, and a
+    file whose licence permits lending. Each is attested by the admin who sets
+    it; `digital_copies` derives how many may borrow at once from it.
+    """
+
+    PUBLIC_DOMAIN = "public_domain"
+    #: Carries the licence's SPDX id, since its terms are what the loan keeps.
+    OPEN_LICENCE = "open_licence"
+    OWN_WORK = "own_work"
+    #: Permitted by its licence: one loan per copy the licence grants.
+    LICENSED = "licensed"
+
+
+class DigitalLoanStatus(StrEnum):
+    """Where one loan of a file stands.
+
+    Never stored: read off `given_back_at` and `ends_at` against the clock, so a
+    loan expires at its end with nothing run to expire it.
+    """
+
+    ACTIVE = "active"
+    RETURNED = "returned"
+    EXPIRED = "expired"
 
 
 class TagCategory(StrEnum):
@@ -337,30 +649,49 @@ class TagKey(StrEnum):
     ADULT = "adult"
 
 
+class FilingRuleName(StrEnum):
+    """Which filing rule a classification scheme's numbers sort under.
+
+    **Closed, and constrained by `ck_classification_schemes_filing`, where the
+    scheme beside it is open.** A rule is arithmetic in `filing.py`, so a row
+    naming a rule nothing implements would be a row that lies, which is the
+    argument `AuthorityScheme` makes about a reader. The names are Koha's.
+    """
+
+    #: No rule of its own: the number files as its own text and no shelf is
+    #: ordered by it. The column's default.
+    GENERIC = "generic"
+    DEWEY = "dewey"
+    LCC = "lcc"
+
+
 class ClassificationScheme(StrEnum):
-    """Published schemes a `classifications` row may quote.
+    """The schemes this application's own code reads or writes.
 
-    A closed set rather than free text, because the scheme is what makes the
-    number mean anything: `004` is computing in Dewey and nothing at all in
-    Library of Congress notation. A row whose scheme nobody recognises is a
-    number with no reading.
+    **A `classifications` row may quote any scheme in the
+    `classification_schemes` table, and these four are the rows that table is
+    seeded with.** A library on UDC adds a row rather than asking for a code
+    change: whether UDC exists is not this project's business. What makes
+    these four different is that code names them. A catalogue reader produces
+    them (`sources.CLASSIFIES`, held to the decoders by its test), `BookSort`
+    orders a shelf by two of them, and the MARC export writes a field for each.
+    So `classification_schemes.BUILT_IN` seeds them, and their rows can be
+    neither renamed nor deleted nor refiled: a row this code reads changing
+    under it would be the failure a closed enum used to make impossible.
 
-    All four are produced today. DDC comes from the DNB and K10plus (MARC
-    082) and from the Library of Congress (`classification authority="ddc"`);
-    LCC comes from the Library of Congress alone (`authority="lcc"`); GND comes
-    from the DNB's subject fields, 650, 651, 655, 689 and 600; LCSH comes from
-    the same Library of Congress record as the other two, `<subject
-    authority="lcsh">` beside the `<classification>` elements.
+    The scheme is still what makes the number mean anything: `004` is
+    computing in Dewey and nothing at all in Library of Congress notation. A
+    row is the place a library states that reading for a scheme of its own.
 
     **GND is an authority file rather than a shelf order, and it still belongs
     here.** What the column called `number` holds is the scheme's own identifier
     for a heading, which is the half that does not change while the caption
     does. For Dewey that was measured: `004` is Informatik in a German record
     and Computing in an English one. For GND it is a property of the identifier
-    rather than something this app will see, the DNB being its only supplier
-    here and German its only caption: `4203576-4` names one heading whatever a
-    record calls it. What differs is that a Dewey number also sorts, and a GND
-    number does not. That is now a visible difference rather than a latent one:
+    rather than something this app will see, German being its only caption:
+    `4203576-4` names one heading whatever a record calls it. What differs is
+    that a Dewey number also sorts, and a GND number does not. That is now a
+    visible difference rather than a latent one:
     `BookSort.DDC` and `BookSort.LCC` order a shelf by the two schemes that
     place a book on one, each under its own rule in `filing.py`, and there is
     deliberately no counterpart for GND or LCSH because a subject vocabulary
@@ -375,7 +706,8 @@ class ClassificationScheme(StrEnum):
     honest and worth knowing: a heading the Library of Congress later revises
     (`Afro-Americans` became `African Americans`) changes this scheme's
     identifier, where a GND number or a Dewey notation survives its own
-    recaptioning. That is why LCSH sorts last in `classifications.SCHEME_ORDER`.
+    recaptioning. That is why LCSH sorts last of these four in
+    `classifications.SCHEME_ORDER`.
 
     **A person's identifier is not one of these**, though the DNB writes it in
     the same `$0`: `100 $0` says who wrote the book, and every scheme here says
@@ -389,7 +721,7 @@ class ClassificationScheme(StrEnum):
     give `(DE-588)4113937-9` the same reading `gnd` does, in the same file, at
     the same address. What they say is what the record was asserting with it,
     which is `HeadingKind` and a separate column. Storing them here would also
-    change the key `uq_classifications_book_scheme_number` is on, so the next
+    change the key `uq_classifications_instance_scheme_number` is on, so the next
     enrichment of a book that already carries one would deposit the concept a
     second time rather than finding the row it has.
 
@@ -397,8 +729,8 @@ class ClassificationScheme(StrEnum):
     now: a book shows the headings it carries, and any of them can be filtered
     on. What DDC has that the others do not is a second reading, the division,
     which is what makes it browsable as well as filterable. **Sortable is no
-    longer one of the things it has alone**: every scheme names a filing rule
-    in `filing.py`, and LCC's orders a shelf too.
+    longer one of the things it has alone**: every scheme row names a filing
+    rule, and LCC's orders a shelf too.
     """
 
     DDC = "ddc"
@@ -463,6 +795,23 @@ class HeadingKind(StrEnum):
     CARRIER = "carrier"
 
 
+class HeadingUse(StrEnum):
+    """What an authority heading may be used as: MARC 21 authority `008/14` to `16`.
+
+    The suggest field asks with the use of the field it fills, so a field adding
+    a subject is never offered a name heading: one would resolve and carry an
+    identifier, and still be filed under the wrong kind of thing, which nothing
+    downstream can detect. `vocabulary_copy.suggest` applies it.
+    """
+
+    #: `008/14`: valid as a main or added entry, a name.
+    NAME = "name"
+    #: `008/15`: valid as a subject added entry.
+    SUBJECT = "subject"
+    #: `008/16`: valid as a series added entry.
+    SERIES = "series"
+
+
 class LinkRelationship(StrEnum):
     """What an online link is to the Book that carries it: MARC 856's second indicator.
 
@@ -485,7 +834,7 @@ class LinkRelationship(StrEnum):
 class BookIdentifierScheme(StrEnum):
     """Who is naming a Book, where that name is not an ISBN.
 
-    **Not `books.isbn`, and this enum is what keeps them apart.** That column is
+    **Not `instances.isbn`, and this enum is what keeps them apart.** That column is
     the importer's match key and the lookup key, and every path into it check
     digits its input. Most ASINs are ten characters beginning `B` and pass no
     such test, so a row carrying one in that column matches nothing and takes
@@ -495,25 +844,25 @@ class BookIdentifierScheme(StrEnum):
     printed edition Amazon reuses the ISBN-10 as the ASIN, and that does check
     digit: measured on the scan path, 4 of 8 `ASIN`/`AMAZON` values are one.
     Such a value is two facts, the number the book carries and the name Amazon
-    files it under, so `books.isbn` takes the canonical ISBN-13 and the row here
+    files it under, so `instances.isbn` takes the canonical ISBN-13 and the row here
     keeps the token as issued. An earlier version of this paragraph said an ASIN
     passes no check digit test at all, which was the weaker claim read as the
     stronger one. See `docs/decisions.md`.
 
     **A member here has to be a value some reader can produce**, which is
     `AuthorityScheme`'s rule and its reason: a scheme nothing reads an
-    identifier out of is a row that lies. All three below are produced today,
+    identifier out of is a row that lies. The first three below are produced
     in the browser: the first two by the two store readers that measured an
     identifier and no ISBN, which a Calibre library's own `identifiers` table
     also reaches through `frontend/src/lib/calibre.identifiersWithScheme`, and
-    the third by the Calibre reader alone.
+    the third by the Calibre reader alone. The fourth, `doi`, is produced on
+    the server, by `open_access.doi_for_isbn` reading Crossref.
 
     **`goodreads` is the member that rule has refused**, and a Calibre library
     carries the type: nothing here produces the value. `csv_import.py` reads a
     Goodreads export and names no `Book Id` column, and `lib/goodreads.ts` is a
-    search link built from a title and an author. `doi`, `issn`, `oclc` and
-    `arxiv` are refused for the same reason and would have a second one, being
-    a record in a bibliographic file rather than what a store calls an edition.
+    search link built from a title and an author. `issn`, `oclc` and `arxiv`
+    are refused for the same reason.
 
     **Not `books.google_books_id`, though `GOOGLE_BOOKS` names the same
     catalogue.** That column records which Google volume this row's *metadata*
@@ -552,6 +901,13 @@ class BookIdentifierScheme(StrEnum):
     #: `frontend/tests/lib/fileReaders.test.ts` refuses any module a reader
     #: reaches that spells a stored scheme.
     CALIBRE_UUID = "calibre_uuid"
+    #: A book's DOI, as Crossref registers it for the ISBN the Book carries:
+    #: `open_access.doi_for_isbn`, kept when a member accepts the offer (owner,
+    #: Q208). Stored lowercased and without a resolver prefix, `10.11647/obp.0095`,
+    #: because a DOI is case insensitive and the unique index is on the exact
+    #: characters. **Not an edition's store name** like the three above: one DOI
+    #: commonly names every format of a book, so two Books may carry the same one.
+    DOI = "doi"
 
 
 class AuthorityScheme(StrEnum):
@@ -623,6 +979,47 @@ class AuthorityProvenance(StrEnum):
     MEMBER = "member"
 
 
+# **Beside `AuthorityProvenance`, not instead of it**, and the two answer
+# different questions about one row. Provenance says who tied the number to
+# this author: a record fetched for this book, or a person. This says which
+# file the number itself came from and which other file named it too. A cross
+# reference is `member` by provenance, because a person confirmed the record,
+# and `lobid` or `viaf` by supplier, because that file carried the number.
+# `ck_author_identifiers_supplier` couples them where they overlap: a
+# `catalogue` row is supplied by the catalogue and by nothing else.
+class AuthoritySupplier(StrEnum):
+    """Which file supplied an author identifier, or checked it.
+
+    `asserted_by` names the file the value came from and `checked_by` a
+    second file that tied the same value to the same person, or null where
+    none did: for a cross reference, a file whose own record carries the
+    value; for a member's GND number, lobid, where its record for that number
+    names the author. A reader can tell a number two files agree on from one
+    that a single file carried, which looked identical before either was
+    recorded.
+
+    `unrecorded` is a row stored before the supplier was recorded. It is never
+    a guess: the same scheme under the same provenance arrived by more than
+    one route, so the row cannot say which.
+    """
+
+    #: The catalogue record fetched for this book's own ISBN.
+    CATALOGUE = "catalogue"
+    #: A member's request named the value.
+    MEMBER = "member"
+    #: The GND, read through lobid.
+    LOBID = "lobid"
+    WIKIDATA = "wikidata"
+    VIAF = "viaf"
+    #: The Library of Congress name authority file.
+    LOC = "loc"
+    ORCID = "orcid"
+    #: The Biblioteca Nacional de Portugal.
+    BNP = "bnp"
+    #: Stored before the supplier was recorded.
+    UNRECORDED = "unrecorded"
+
+
 class ExportFormat(StrEnum):
     """What `GET /api/books/export` may write.
 
@@ -683,6 +1080,22 @@ if _FORMATS_WITHOUT_A_MEDIA_TYPE:
     )
 
 
+class BookOrigin(StrEnum):
+    """Accepted values for `GET /api/books?origin=`: who brought a Book in.
+
+    **Two values rather than a boolean**, so the parameter names what it asks
+    and the filter panel offers it as one select beside format and lending.
+    Absent is every Book.
+
+    HARVESTED is a Book an OAI-PMH harvest created, `books.harvest_id` set.
+    ADDED is every other: a member's, a file import's, or a row with no
+    recorded adder that no harvest wrote.
+    """
+
+    HARVESTED = "harvested"
+    ADDED = "added"
+
+
 class BookSort(StrEnum):
     """Accepted values for `GET /api/books?sort=`.
 
@@ -725,10 +1138,18 @@ class BookSort(StrEnum):
 
 
 class AppEnv(StrEnum):
-    """Deployment posture. `DEV` relaxes the startup secret check, nothing else."""
+    """Deployment posture. `DEV` relaxes the startup secret check and makes the logs text
+    by default, nothing else."""
 
     DEV = "dev"
     PROD = "prod"
+
+
+class LogFormat(StrEnum):
+    """How a log record is rendered: one JSON object per line, or a line for a person."""
+
+    JSON = "json"
+    TEXT = "text"
 
 
 class AuthMode(StrEnum):
@@ -797,6 +1218,31 @@ class SettingKey(StrEnum):
     # the entire argument for its existence.
     OVERDUE_IN_APP_ENABLED = "overdue_in_app_enabled"
 
+    # The patron's own overdue notice: one mail per patron, about the loans
+    # that patron holds and nothing else, to the address on their record.
+    OVERDUE_PATRON_MAIL_ENABLED = "overdue_patron_mail_enabled"
+    # The patron's ready notice: one mail when a copy put aside for them
+    # reaches the counter (`notifications.run_ready_notices`). Its own switch
+    # (owner, Q250), so turning on the overdue notice does not send it.
+    PICKUP_PATRON_MAIL_ENABLED = "pickup_patron_mail_enabled"
+    # How many days before a ready copy lapses its patron is reminded to collect
+    # it (`notifications.run_lapsing_notices`), under the ready notice's switch
+    # (owner, Q251).
+    PICKUP_LAPSING_LEAD_DAYS = "pickup_lapsing_lead_days"
+    # The patron's due soon notice: one mail a few days before a loan falls due
+    # (`notifications.run_due_soon_notices`). Its own switch, off by default
+    # (owner, Q252), and how many days ahead.
+    DUE_SOON_PATRON_MAIL_ENABLED = "due_soon_patron_mail_enabled"
+    DUE_SOON_DAYS = "due_soon_days"
+    # How many days after today a hold's pause may end (`lending.hold_pause_max_days`;
+    # owner, Q270): a paused hold keeps its place, so an uncapped pause parks
+    # everyone behind it.
+    HOLD_PAUSE_MAX_DAYS = "hold_pause_max_days"
+    # Whether switching library mode on has already turned on the patron
+    # notice and the service digest. Not a preference: written once, by the
+    # settings router, so a later switch on finds it set and changes nothing.
+    LIBRARY_MODE_NOTICES_DEFAULTED = "library_mode_notices_defaulted"
+
     # Library mode and the public catalogue. Two switches, nested, never one:
     # library mode changes what a **cataloguer** sees and publishes nothing,
     # and a library running it internally without publishing is the common
@@ -821,6 +1267,65 @@ class SettingKey(StrEnum):
     # different decisions, so the second is its own row. Off by default, which
     # is what makes the public routes send `X-Robots-Tag: noindex`.
     PUBLIC_CATALOGUE_INDEXING_ENABLED = "public_catalogue_indexing_enabled"
+    # The library's own web address, typed by an admin, which a patron's
+    # invite mail builds its link from (owner, Q49). **Never read off a
+    # request**: the `Host` header is the client's, so a link built from it
+    # mails an attacker's site to a patron (`accounts.py`, module docstring).
+    # Empty is the default and means a mail carries the code alone.
+    LIBRARY_WEB_ADDRESS = "library_web_address"
+    # The contact address Unpaywall requires of every caller, and the `mailto`
+    # that moves a Crossref lookup into its polite pool (ticket 895). An admin's
+    # setting, never a member's own address: it leaves this server with every
+    # open access lookup. Empty is the default and means Unpaywall is not asked.
+    OPEN_ACCESS_EMAIL = "open_access_email"
+    # A library's OpenURL link resolver: the base address a book page links out
+    # to as "find it at my library" (ticket 895). Empty is the default and means
+    # no link. `openurl.is_resolver_base` is the rule a value keeps.
+    LINK_RESOLVER_URL = "link_resolver_url"
+    # Whether the SRU server answers, as a third switch under the two above.
+    # Publishing a catalogue to people and serving it to another library's
+    # software are separate decisions: an archive may want the first without
+    # the second. `settings_store.sru_is_served` reads it together with the
+    # publish state, so it can never publish a catalogue on its own. Each
+    # export protocol gets a row of its own beside this one rather than a
+    # shared one, because a shared row is where two switches become one.
+    SRU_SERVER_ENABLED = "sru_server_enabled"
+    # Whether the OAI-PMH provider answers, the second export protocol's own
+    # switch beside SRU's and for the same reasons. `settings_store.oai_is_served`
+    # reads it with the publish state. No migration writes it on: nothing was
+    # ever harvested over OAI-PMH, so off is the default for a fresh deployment
+    # and an upgraded one alike.
+    OAI_PROVIDER_ENABLED = "oai_provider_enabled"
+    # The repository contact address `Identify` serves as `adminEmail`. Its own
+    # setting rather than a member's address, so nobody's personal address is
+    # published by accident; the switch above cannot be turned on while it is
+    # empty (owner's decision on issue #176).
+    OAI_ADMIN_EMAIL = "oai_admin_email"
+    # When the OAI-PMH provider first answered a request, in ISO form, or empty
+    # for never. Not a preference: `harvest.py` writes no tombstone before it,
+    # since no harvester could have seen a record that left earlier.
+    OAI_FIRST_SERVED = "oai_first_served"
+    # The OAI-PMH harvester's switch and the repository it reads, the import
+    # half of issue #178. One setting in two rows: the switch cannot be stored
+    # on while the address is empty, which `routers/settings.py` refuses and
+    # `settings_store.harvest_repository` reads again. No migration: nothing
+    # was ever harvested, so off is the default everywhere.
+    OAI_HARVEST_ENABLED = "oai_harvest_enabled"
+    OAI_HARVEST_BASE_URL = "oai_harvest_base_url"
+    # Whether a public record says if the book is on the shelf or on loan.
+    # Its own row, off by default: a loan is a member's activity, and showing
+    # a stranger that one is open is a decision of its own rather than part of
+    # publishing. `settings_store.availability_is_shown` reads it with the
+    # publish state, so it can never publish anything on its own. No migration:
+    # nothing showed availability before, so off is the default for a fresh
+    # deployment and an upgraded one alike.
+    PUBLIC_AVAILABILITY_ENABLED = "public_availability_enabled"
+    # The patron category whose loan terms members and admins borrow under in
+    # library mode, as its id, or empty for the default terms (ticket 841,
+    # design section 3). A setting rather than a column on `users`, so one set
+    # of terms covers every member. `circulation.member_category` reads it, and
+    # retiring the category it names is refused (`routers/fees.py`).
+    MEMBER_LOAN_CATEGORY = "member_loan_category"
 
     # The last outcome of each reminder sender, as one JSON object keyed by
     # sender. A settings row rather than a table because a table would need a
@@ -833,6 +1338,12 @@ class SettingKey(StrEnum):
     # preference, which is why it has no field in `SettingsUpdate`.
     SENDER_HEALTH = "sender_health"
 
+    # When each chore on the hourly ticker last ran and whether it succeeded,
+    # as one JSON object keyed by `Ticker` (design SYS3), for SENDER_HEALTH's
+    # reason: one record per chore rather than a history. Written by
+    # `settings_store.record_beat`, read by `settings_store.heartbeats`.
+    TICKER_HEARTBEAT = "ticker_heartbeat"
+
     # The provider list: which catalogues are asked, and in what order. One
     # JSON object rather than a row per source, for the reason SENDER_HEALTH is
     # one: a table would need a migration, a `backup._TABLES` entry and a
@@ -842,6 +1353,79 @@ class SettingKey(StrEnum):
     # into a full roster, so a hand edit or a restore cannot produce a name
     # `targets.SEEDED` has no entry for. See `settings_store.catalogue_sources`.
     CATALOGUE_SOURCES = "catalogue_sources"
+
+    # Which entries of the curated registry this library has picked, as
+    # `RegisteredCatalogue` names and nothing else. **Names, never addresses**:
+    # an entry's address is always `registry.ENTRIES`, so no row holds one and
+    # nothing reads one back. See `registry.picked`.
+    PICKED_CATALOGUES = "picked_catalogues"
+
+    # A library's own label stocks and its printer profiles, each one JSON
+    # object holding a list, for the reason CATALOGUE_SOURCES is one: a few
+    # dozen small records need no table. Written by an admin through
+    # `routers.labels`, read by any member who prints; an entry that no longer
+    # passes `labels.stock_refusals` or `labels.PrinterProfile` is left out on
+    # read rather than raising.
+    LABEL_STOCKS = "label_stocks"
+    PRINTER_PROFILES = "printer_profiles"
+
+    # The library's name and its opening hours, read by whatever shows either
+    # (the Lectern's welcome screen first). The name is plain text, empty
+    # until an admin gives one; the hours are one JSON object,
+    # `schemas.library.OpeningHours`, `{}` until an admin enters a table.
+    # Written only through `PUT /api/library/profile`; read by anybody, in
+    # library mode alone, through `GET /api/library/public` (owner, Q53).
+    LIBRARY_NAME = "library_name"
+    OPENING_HOURS = "opening_hours"
+
+    # The library's legal pages and its postal address (ticket 872, owner
+    # Q232): an imprint, a privacy notice and an accessibility statement, each
+    # a text and a link to where the library hosts it instead. One JSON object,
+    # `schemas.library.LegalPages`, `{}` until an admin writes one. Written only
+    # through `PUT /api/library/legal`; read by anybody, in library mode alone,
+    # through `GET /api/library/legal/public`.
+    LEGAL_PAGES = "legal_pages"
+
+    # The Lectern's welcome screen: its three switches, the rotation interval,
+    # the pattern of the template, and its images in order, each with its crop.
+    # One JSON object, `schemas.welcome.WelcomeStored`, `{}` until an admin
+    # writes one, for LABEL_STOCKS's reason. Written only through
+    # `routers.welcome`; the files it names are `cover_store`'s.
+    WELCOME_SCREEN = "welcome_screen"
+
+    # Whether a library card prints the patron's registration end date, when
+    # their record has one (owner, Q57: off unless an admin turns it on, for a
+    # yearly fee). Written through `PUT /api/settings`.
+    CARD_SHOWS_VALID_UNTIL = "card_shows_valid_until"
+
+    # Overdue fees (ticket 831): the switch, the one currency, and the balance
+    # at which the desk is asked first. Written only through
+    # `PUT /api/fees/settings`, and read together with library mode by
+    # `fees.in_force`, so a household meets none of them. The currency starts
+    # empty, and fees cannot be switched on until an admin chooses one and the
+    # library profile holds a zone: no default currency is right everywhere.
+    FEES_ENABLED = "fees_enabled"
+    FEE_CURRENCY = "fee_currency"
+    FEE_BLOCK_AT_MINOR = "fee_block_at_minor"
+    # A lost loan's charges (ticket 844, owner Q183 and Q184): the replacement
+    # amount charged where the copy has no price in the library's currency, and
+    # the processing fee charged beside every replacement, both in minor units
+    # of `FEE_CURRENCY` and empty for none. Written only through
+    # `PUT /api/fees/settings`, so `fees.currency_in_use` counts them.
+    LOST_REPLACEMENT_MINOR = "lost_replacement_minor"
+    LOST_PROCESSING_MINOR = "lost_processing_minor"
+
+    # The first instant the library statistics counted events as they happened
+    # (`tallies.epoch`). Written once, by the revision that made the tallies;
+    # a month before it is reconstructed or empty, and a figure says so.
+    STATISTICS_EPOCH = "statistics_epoch"
+
+    # The zone the opening hours are read in, so a late day, a due date moved
+    # off a closed day and a reading room closing are dates and times in the
+    # library (owner, Q239 of ticket 848). Written only through
+    # `PUT /api/library/profile`, which always carries one; the editor offers
+    # the server's zone (`fees.server_zone`) while none is stored.
+    LIBRARY_TIME_ZONE = "library_time_zone"
 
     # Whether accounts here are held by people outside the household.
     #
@@ -861,6 +1445,71 @@ class SettingKey(StrEnum):
     # above and for the same reason: an account policy turned on by mistake has
     # to be correctable without a redeploy.
     ACCOUNTS_OPEN_TO_OUTSIDERS = "accounts_open_to_outsiders"
+
+    # Whether an admin has put away the library page's offer of a local
+    # vocabulary copy. Per installation rather than per browser, by the owner's
+    # decision of 2026-11-20 on issue #139: one admin dismissing it answers for
+    # the library, and a browser preference would bring it back on every
+    # other device. Loading a copy ends the offer anyway; this row only ends
+    # it sooner.
+    VOCABULARY_OFFER_DISMISSED = "vocabulary_offer_dismissed"
+
+    # Whether a book's heading field offers headings from the local vocabulary
+    # copies as a cataloguer types (#135). On by default and read with library
+    # mode, so a household never meets it: `settings_store.headings_from_vocabulary`.
+    HEADINGS_FROM_VOCABULARY = "headings_from_vocabulary"
+
+    # How many days a returned loan is kept, as whole days; `forever` keeps it,
+    # and empty means nobody chose, so the mode's default reads
+    # (`circulation.retention`). Written only through `PUT
+    # /api/loans/circulation/retention`, which asks for the count of loans a
+    # period deletes when it is shorter than the one in force.
+    LOAN_RETENTION = "loan_retention"
+    # Whether an admin has applied a retention period through that route. Until
+    # then nothing is pruned, so a mode's default deletes nothing (ticket 25).
+    LOAN_RETENTION_CONFIRMED = "loan_retention_confirmed"
+
+    # How many days a loan of a file runs (owner, Q152): its own setting
+    # rather than the desk's loan rule, because a file loan is usually shorter
+    # than a book loan and is never renewed. Written through `PUT
+    # /api/digital-loans/rule`, read by `digital_loans.period_days`.
+    DIGITAL_LOAN_DAYS = "digital_loan_days"
+
+    # A library's own Readium LCP servers (ticket 842, phase L1). Written only
+    # through `PUT /api/lcp/settings` and read by `lcp.servers`, which answers
+    # none outside library mode or while one is missing. Experimental: verified
+    # against the test profile only. The password is sealed (`SECRET_KEYS`), and
+    # named `LCP_CREDENTIAL` because a name holding "password" beside a string
+    # literal is a hard coded password to bandit.
+    LCP_SERVER_VERSION = "lcp_server_version"
+    LCP_LICENSE_SERVER_URL = "lcp_license_server_url"
+    LCP_STATUS_SERVER_URL = "lcp_status_server_url"
+    LCP_USERNAME = "lcp_username"
+    LCP_CREDENTIAL = "lcp_password"
+    LCP_PROVIDER_URI = "lcp_provider_uri"
+
+    # Whether the patron validation door answers (owner, Q206): EZproxy asks
+    # whether a patron's card and password are valid. Off by
+    # default, read with patron accounts being offered, so it answers nothing
+    # outside library mode, over plain HTTP or under proxy auth. Written
+    # through `PUT /api/patron-validation`, read by `patron_access.door_open`.
+    PATRON_VALIDATION_ENABLED = "patron_validation_enabled"
+    # Whether SIP2 answers a vendor asking the same question over its own TLS
+    # port, with the same callers. Off by default, and off outside library mode
+    # or under proxy auth. Written through `PUT /api/patron-validation`, read by
+    # `patron_access.sip2_open`.
+    SIP2_ENABLED = "sip2_enabled"
+
+
+class LcpServerVersion(StrEnum):
+    """Which Readium LCP server a library runs, since the two speak different APIs.
+
+    `v1` is the pair `lcpserver` and `lsdserver`, each at its own address. `v2` is
+    the single server that answers both, so its status address is its own.
+    """
+
+    V1 = "v1"
+    V2 = "v2"
 
 
 class OverdueSender(StrEnum):
@@ -883,6 +1532,19 @@ class OverdueSender(StrEnum):
     WEBHOOK = "webhook"
     EMAIL = "email"
     TELEGRAM = "telegram"
+    #: One mail per patron, about that patron's own overdue loans, to the
+    #: address on their record. The one pushing sender whose audience is a
+    #: person rather than a channel, so the one that names a private Book: the
+    #: borrower holding it (owner, 2026-11-22). Its loans are its own selection,
+    #: `notifications.due_for_patrons`, not the digest the other three share.
+    PATRON_MAIL = "patron_mail"
+    #: The patron notices of ticket 845, one each, so each has its own health
+    #: row and tally (owner, Q253). **Never a channel of the digest**: each is
+    #: its own pass on the tick, and `notifications._NOTICES` keeps them out of
+    #: `run_digest`.
+    PICKUP_READY = "pickup_ready"
+    PICKUP_LAPSING = "pickup_lapsing"
+    DUE_SOON = "due_soon"
 
 
 class OverdueNotifyReason(StrEnum):
@@ -928,11 +1590,31 @@ class OverdueNotifyReason(StrEnum):
     #: because nothing says it is transient either. The server log names the
     #: exception's type and where it was raised; the loans are left to retry.
     UNEXPECTED = "unexpected"
+    #: A patron a notice is for has no usable email address, so their notice
+    #: was not sent. Reported rather than skipped, so a notice nobody could
+    #: address is never a notice nobody hears about. Decided before any socket
+    #: is opened, like `MISCONFIGURED`, and cleared by a person (an address on
+    #: the record, or the switch off) or, for the ready, lapsing and due soon
+    #: notices, by a run that selects nothing (`notifications._nothing_to_send`).
+    NO_ADDRESS = "no_address"
 
 
 class Locale(StrEnum):
     EN = "en"
     DE = "de"
+
+
+class WelcomeFit(StrEnum):
+    """How a welcome image meets a screen of another shape.
+
+    `fill` covers the screen and crops around the focus point, `fit` shows the
+    whole image with the template's pattern in the bars, and `stretch` distorts
+    it to the screen. The frontend draws all three; the server only stores which.
+    """
+
+    FILL = "fill"
+    FIT = "fit"
+    STRETCH = "stretch"
 
 
 class ThemeMode(StrEnum):
@@ -968,6 +1650,9 @@ class BulkAction(StrEnum):
     # it, the same way SET_LOCATION's empty string unpacks a box.
     SET_COLLECTION = "set_collection"
     DELETE = "delete"
+    # Give each owned copy in the selection an accession number, minted from
+    # its row. Idempotent: a copy that has one keeps it.
+    ASSIGN_ACCESSION = "assign_accession"
 
 
 class CustomFieldKind(StrEnum):
@@ -1007,7 +1692,7 @@ class CatalogueSource(StrEnum):
     **Not every source answers every question**, and the split is real rather
     than incidental. BNF and LOC are title search only, because neither was
     worth an ISBN request. NKP, BNE, BNA, BNU, BN_PL, LIBRIS, KB_DK, BIBSYS,
-    MELINDA, SBN, PORBASE and OSZK are the other way round, **lookup only**, and
+    MELINDA, SBN, PORBASE, OSZK and SNK are the other way round, **lookup only**, and
     for two different reasons. The NKP's,
     the BNA's and the BNU's is the server's: each renders one populated record
     per response whatever page size is asked for, so a search for ten
@@ -1070,6 +1755,57 @@ class CatalogueSource(StrEnum):
     #: The Országos Széchényi Könyvtár, Hungary's national library. Z39.50 and
     #: MARC21.
     OSZK = "oszk"
+    #: The Slovenská národná knižnica, Slovakia's national library. Z39.50 and
+    #: MARC21.
+    SNK = "snk"
+
+
+class RegisteredCatalogue(StrEnum):
+    """A catalogue in the curated registry this build ships: `registry.ENTRIES`.
+
+    **Closed, and a second enum rather than more `CatalogueSource` members.** A
+    `CatalogueSource` is asked by default and has a measured place in
+    `sources.DEFAULT_ORDER`; one of these is asked by nobody until an admin
+    picks it, and has no measurement to place it by, so a pick is asked only
+    after the whole chain missed: `sources.Plan.picked`. Folding them would put
+    an unmeasured catalogue into every household's roster on upgrade.
+
+    **Closed because the registry is vendored**: a member is a reachable host
+    this build ships, so adding one is a diff somebody reads, which is the
+    property ticket 148 exists for. `registry` refuses at import a member with
+    no entry and an entry with no member, and a value one `CatalogueSource`
+    already spells: the test route tries `CatalogueSource` first, so the entry
+    could not be named, and logins and `sources.Plan` key on the same string.
+    """
+
+    #: The National Library of Scotland. Alma SRU, MARC21.
+    NLS = "nls"
+    #: The National Library of Israel. Alma SRU, MARC21.
+    NLI = "nli"
+    #: The CSIC library network, the union catalogue of Spain's National
+    #: Research Council. Alma SRU, MARC21.
+    CSIC = "csic"
+
+
+class Disposition(StrEnum):
+    """How one catalogue answered one question, and nothing about what it said.
+
+    **The vocabulary `z3950.py` names**, refused, unreachable and answered
+    nothing, plus the case those three are the failures of. A registry entry's
+    evidence and an admin's test of a source both report one, so a curation
+    record and a probe result are one shape (owner, 2026-09-05).
+    """
+
+    #: It returned a record for the ISBN asked that the reader believed.
+    ANSWERED = "answered"
+    #: It replied and returned nothing this build believes: no record, or one
+    #: whose identity check failed.
+    ANSWERED_NOTHING = "answered_nothing"
+    #: It replied, and the reply was a no: a diagnostic, an error status, a
+    #: rate limit, or bytes no reader could take.
+    REFUSED = "refused"
+    #: Nothing replied inside the bound: no connection, or no answer in time.
+    UNREACHABLE = "unreachable"
 
 
 # A member per `CatalogueSource` is checked below the class rather than
@@ -1082,7 +1818,15 @@ class RecordOrigin(StrEnum):
     **A closed set rather than a free string**, so every surface can label each
     value and a stored value nobody can name degrades to unknown rather than
     arriving on screen untranslated. Every `CatalogueSource` is a member under
-    its own value; the rest are the origins that are not a catalogue.
+    its own value, and so is every `RegisteredCatalogue`; the rest are the
+    origins that are not a catalogue.
+
+    **Closed across a registry refresh because a refresh is a commit.** A new
+    `RegisteredCatalogue` member without an origin is refused at import below,
+    and the frontend's catalogue name test then refuses a frontend with no
+    label for it. An entry a later snapshot drops may keep its member here,
+    so the books it supplied keep their label; removing it is safe too, since
+    a stored value nobody names reads as unknown.
 
     **Where the record came from, never whether it was changed since.** That is
     `books.record_modified_here`, and why the two are two columns is on
@@ -1109,6 +1853,11 @@ class RecordOrigin(StrEnum):
     SBN = "sbn"
     PORBASE = "porbase"
     OSZK = "oszk"
+    SNK = "snk"
+    #: The registry's entries, `RegisteredCatalogue`, asked on a scan once picked.
+    NLS = "nls"
+    NLI = "nli"
+    CSIC = "csic"
     #: Typed by a member, or sent by a client that named no other origin.
     MANUAL = "manual"
     #: Read off the book's own file, or its name, on the scan page.
@@ -1123,6 +1872,11 @@ class RecordOrigin(StrEnum):
     CALIBRE_IMPORT = "calibre_import"
     #: A store's export or a reading device's database, read in the browser.
     STORE_IMPORT = "store_import"
+    #: Another repository's records, harvested over OAI-PMH: `harvester.py`.
+    OAI_HARVEST = "oai_harvest"
+    #: A catalogue an admin typed, `added.py`. Which one is
+    #: `instances.record_typed_catalogue`, null once that catalogue is removed.
+    TYPED_CATALOGUE = "typed_catalogue"
 
     @classmethod
     def of_catalogue(cls, name: str) -> RecordOrigin | None:
@@ -1130,20 +1884,53 @@ class RecordOrigin(StrEnum):
 
         A name rather than a `CatalogueSource`, because `catalogue.Record.leading`
         is a string: a record a test or a file reader labels `marc` is no
-        catalogue's, and answers None rather than raising.
-        """
-        return cls(name) if name in set(CatalogueSource) else None
+        catalogue's, and answers None rather than raising. A picked registry
+        entry is a catalogue: without it, a book a pick supplied would read as
+        having no origin, and a refresh from one would flag the book as changed
+        here rather than say where the record came from.
 
+        **A typed catalogue's key answers `TYPED_CATALOGUE`**, the same for every
+        one of them: which one is `instances.record_typed_catalogue`, written
+        beside it, because the set is open and an enum is not.
+        """
+        if ADDED_KEY.fullmatch(name):
+            return cls.TYPED_CATALOGUE
+        return cls(name) if name in _CATALOGUES else None
+
+
+#: A typed catalogue's key: `added_` and eight lower case hex digits. Here rather
+#: than in `targets`, whose `AddedCatalogue` reads it, so `RecordOrigin.of_catalogue`
+#: tells one without importing what builds a target. `fullmatch`, so a trailing
+#: newline is refused too.
+ADDED_KEY: Final = re.compile(r"added_[0-9a-f]{8}")
+
+#: Every name a catalogue's record can lead with: the roster and the registry.
+_CATALOGUES: Final[frozenset[str]] = frozenset(map(str, CatalogueSource)) | frozenset(
+    map(str, RegisteredCatalogue)
+)
 
 #: Refused at import, for `book_columns._MISFILED`'s reason: a catalogue added to
-#: the roster without an origin of its own would answer a lookup whose record
-#: then reads as coming from nowhere.
-_SOURCES_WITHOUT_AN_ORIGIN = set(map(str, CatalogueSource)) - set(map(str, RecordOrigin))
+#: the roster or the registry without an origin of its own would answer a lookup
+#: whose record then reads as coming from nowhere.
+_SOURCES_WITHOUT_AN_ORIGIN = _CATALOGUES - set(map(str, RecordOrigin))
 if _SOURCES_WITHOUT_AN_ORIGIN:
     raise RuntimeError(
-        "Every CatalogueSource is a RecordOrigin under the same value, and these "
+        "Every CatalogueSource and RegisteredCatalogue is a RecordOrigin under the same value, and these "
         f"are not: {sorted(_SOURCES_WITHOUT_AN_ORIGIN)}. Add each to RecordOrigin."
     )
+
+
+class HarvestFormat(StrEnum):
+    """The serialisation a harvest read a repository in: `harvester.py` chooses it.
+
+    MARCXML wherever a repository offers it, and Dublin Core only where it does
+    not, since that is the protocol's mandatory format and carries less: no
+    heading, no series, no role on a name. The preview and the result name it so
+    an admin knows a Dublin Core run brings thinner Books.
+    """
+
+    MARCXML = "marcxml"
+    DUBLIN_CORE = "dublin_core"
 
 
 class SourceFamily(StrEnum):
@@ -1312,6 +2099,24 @@ class CredentialProvenance(StrEnum):
     SHIPPED = "shipped"
 
 
+class CredentialKind(StrEnum):
+    """What a catalogue wants before it answers, as a compliance reader names it.
+
+    **Two kinds and not one flag**, because a policy is written about them
+    separately: an API key is this deployment's own account at a commercial
+    service, sent in a query string; a login is the institution's account at
+    another library's server. `targets.Target.credential_kind` derives it from
+    the row's `needs_key` and `secret`.
+    """
+
+    #: Answers anybody.
+    NONE = "none"
+    #: The deployment's own key at a metered commercial API. Google Books.
+    API_KEY = "api_key"
+    #: A username and password at the catalogue's own server.
+    LOGIN = "login"
+
+
 class HighlightSource(StrEnum):
     """Where a highlight came from, which is half of what names it there.
 
@@ -1324,6 +2129,22 @@ class HighlightSource(StrEnum):
     KOREADER = "koreader"
     #: Readwise's own highlight id, written by the pull in `readwise.py`.
     READWISE = "readwise"
+
+
+class ImageExtension(StrEnum):
+    """An image format a cover, a further image or the login background is
+    stored in. `config.ALLOWED_IMAGE_EXTENSIONS` is these values.
+
+    **SVG is deliberately absent**: these files are served back from the
+    app's own origin, and an SVG can carry script, which would make it a
+    stored XSS vector. A member here is also a value
+    `ck_cover_images_extension` admits, so adding one needs a revision.
+    """
+
+    JPEG = "jpeg"
+    JPG = "jpg"
+    PNG = "png"
+    WEBP = "webp"
 
 
 class MemberLoginService(StrEnum):
@@ -1423,3 +2244,379 @@ def member_or[E: StrEnum](
             default,
         )
         return default
+
+
+class VocabularyLoadPhase(StrEnum):
+    """Where a background load of a vocabulary's local copy stands.
+
+    Held in memory by `vocabulary_copy` and never stored: a load that finished
+    is a `vocabulary_copies` row, and one under way when the process stopped is
+    simply not running any more.
+    """
+
+    #: Waiting for another vocabulary's load to finish.
+    QUEUED = "queued"
+    #: Downloading the release from its source.
+    FETCHING = "fetching"
+    #: Turning the release into entries.
+    CONVERTING = "converting"
+    #: Writing the entries beside the copy in use.
+    LOADING = "loading"
+    #: Stopped. The copy in use, or none, still answers.
+    FAILED = "failed"
+
+
+class RosterAction(StrEnum):
+    """One change to this library's catalogue configuration, as the history records it.
+
+    Owner, 2026-11-25: every source configuration change is recorded, so an
+    institution can justify its configuration to somebody else.
+    `roster_log.record` is the one writer and `models.CatalogueRosterEvent` the
+    row. **Behind `models.DegradingEnum` rather than a CHECK**, because the set
+    grows with what an admin can change, and a member an older build does not
+    know reads as unknown rather than failing the history panel.
+    """
+
+    #: A seeded source gained the library's own overlay (`forks.fork`).
+    FORKED = "forked"
+    #: An existing overlay was changed.
+    FORK_EDITED = "fork_edited"
+    #: An overlay was dropped, so the source runs on the shipped row again.
+    FORK_REVERTED = "fork_reverted"
+    #: The whole list went back to the measured default: the shipped order and
+    #: switches, and every overlay dropped.
+    LIST_RESET = "list_reset"
+    #: The seeded sources' order or switches changed.
+    PLAN_CHANGED = "plan_changed"
+    #: A registry entry was picked.
+    PICKED = "picked"
+    #: A registry entry was dropped.
+    DROPPED = "dropped"
+    #: A catalogue an admin typed was added.
+    ADDED = "added"
+    #: A typed catalogue was removed. Its fields stay on this record.
+    REMOVED = "removed"
+    #: A typed catalogue was switched on, which reran its address checks.
+    ENABLED = "enabled"
+    #: A typed catalogue was switched off.
+    DISABLED = "disabled"
+    #: An archive replaced the configuration.
+    RESTORED = "restored"
+
+
+class LabelKind(StrEnum):
+    """A spine label carries the call number; an item label carries the copy's code."""
+
+    SPINE = "spine"
+    ITEM = "item"
+
+
+class LabelRefusal(StrEnum):
+    """Why a copy got no label (`labels.layout`), or a patron no card (`labels.layout_cards`)."""
+
+    #: A wanted or unconfirmed book is not on a shelf (`models.Book.take_accession`).
+    NOT_OWNED = "not_owned"
+    #: A copy the library held and has taken out of stock (`OwnershipStatus.WITHDRAWN`):
+    #: told apart from `NOT_OWNED` because it was once here, and a member told "not
+    #: owned" of it would doubt the record.
+    WITHDRAWN = "withdrawn"
+    #: A copy declared or marked lost (`OwnershipStatus.LOST`): not on a shelf to label.
+    LOST = "lost"
+    #: No number in the sheet's scheme: a spine label with nothing on it.
+    NO_CALL_NUMBER = "no_call_number"
+    #: Printing never mints: the bulk action is the column's one writer.
+    NO_ACCESSION = "no_accession"
+    #: A text holds a character the embedded font has no glyph for.
+    CANNOT_DRAW = "cannot_draw"
+    #: The call number, a card's name, or the code at `labels.MIN_MODULE`, is wider or
+    #: taller than the label.
+    DOES_NOT_FIT = "does_not_fit"
+
+
+class PatronCodePurpose(StrEnum):
+    """What a one time code handed to a patron does when it is redeemed.
+
+    A closed set, stored in `patron_codes.purpose` under a check constraint.
+    """
+
+    #: Opens the patron's account: they choose a username and a password.
+    INVITE = "invite"
+    #: Sets a new password on the account the patron already holds.
+    RESET = "reset"
+
+
+class CodeDelivery(StrEnum):
+    """How a patron's code reached them, which the desk's Account box shows."""
+
+    #: Mailed to the address on the patron's record.
+    MAIL = "mail"
+    #: Printed on a slip the desk hands over.
+    SLIP = "slip"
+
+
+class PasswordSetVia(StrEnum):
+    """How a patron's password was last set, shown to the patron.
+
+    So a reset they did not ask for is visible to them: "set at the desk on
+    20 Nov" is how a patron notices one.
+    """
+
+    #: Chosen when redeeming the desk's invite.
+    INVITE = "invite"
+    #: Reset by a code mailed to the patron.
+    MAIL = "mail"
+    #: Reset by a code the desk printed.
+    DESK = "desk"
+    #: Changed by the patron while signed in.
+    SELF = "self"
+
+
+class StationKind(StrEnum):
+    """What a joined device is, which decides the token it holds and what it reaches.
+
+    One table for both, because enrolment, the one time secret, the epoch and
+    revocation are the same machine; `auth._live_device` refuses a row whose
+    kind is not the token's, so neither token is ever accepted as the other.
+    """
+
+    #: A scanning station: acts as the member it was joined for, on the routes
+    #: marked `station_route`.
+    STATION = "station"
+    #: A Lectern, the catalogue terminal for visitors: acts as nobody and
+    #: reaches `/api/visit` alone.
+    VISITOR = "visitor"
+
+
+class PaperSize(StrEnum):
+    """A plain paper sheet a declared printer is loaded with, rather than a label stock.
+
+    The office sizes Q115 names; a slip's cut layout (ticket 825) is drawn
+    onto one of these. A printer loaded with labels names a stock instead
+    (`models.Printer`).
+    """
+
+    A4 = "a4"
+    A5 = "a5"
+
+
+class Conformance(StrEnum):
+    """How far the site meets the accessibility standard, as an accessibility
+    statement must say (EU directive 2016/2102, BITV 2.0 in Germany): the three
+    statuses the model statement offers. Unset until an admin chooses one,
+    since only an audit can say which."""
+
+    FULL = "full"
+    PARTIAL = "partial"
+    NONE = "none"
+
+
+class StatisticsPeriod(StrEnum):
+    """The span the library statistics page reads, chosen on its period bar.
+
+    Calendar spans in the library's time zone, ISO 8601 weeks from Monday
+    (owner, 2026-11-30): the yearly return a German library files is the
+    calendar year. `custom` takes its own first and last day.
+    """
+
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    QUARTER = "quarter"
+    YEAR = "year"
+    CUSTOM = "custom"
+
+
+class StatisticsComparison(StrEnum):
+    """What a period figure is set beside: the span before it, the same span a year earlier, or nothing."""
+
+    PREVIOUS = "previous"
+    LAST_YEAR = "last_year"
+    NONE = "none"
+
+
+class LoanDoor(StrEnum):
+    """Where a loan was issued: the door a library statistic splits loans by.
+
+    The doors that lend today. A pickup, the patron's own self service and the
+    reading room join when the phases that build them do (design section 12).
+    """
+
+    #: The desk's checkout, by a member or an admin at their own session.
+    DESK = "desk"
+    #: A station: a shared device enrolled for a member.
+    STATION = "station"
+    #: An admin's approval of a request filed from an approval shelf.
+    APPROVAL = "approval"
+    #: The lend on a copy's own page.
+    BOOK_PAGE = "book_page"
+
+
+class BorrowerKind(StrEnum):
+    """Who a loan was made to, by kind: one of the three a loan names (`ck_loans_one_borrower`)."""
+
+    PATRON = "patron"
+    MEMBER = "member"
+    #: A typed name: somebody with neither a card nor an account.
+    NAMED = "named"
+
+
+class StatisticsMetric(StrEnum):
+    """A library figure the statistics page shows. `analytics.METRICS` defines each one."""
+
+    #: Owned copies the library holds.
+    COPIES_HELD = "copies_held"
+    #: Distinct titles among them.
+    TITLES_HELD = "titles_held"
+    #: Loans issued in the period.
+    ISSUES = "issues"
+    #: Open loans past their due date, now.
+    OVERDUE_NOW = "overdue_now"
+    #: Patrons whose card has not lapsed.
+    VALID_CARDS = "valid_cards"
+    #: Patrons who borrowed in the period (ISO 2789 active users).
+    ACTIVE_BORROWERS = "active_borrowers"
+    #: Patrons registered in the period.
+    NEW_REGISTRATIONS = "new_registrations"
+    #: Cards whose last valid day fell in the period, beside the cards renewed.
+    CARDS_LAPSED = "cards_lapsed"
+    #: Patrons erased in the period.
+    ERASURES = "erasures"
+    #: Valid cards by patron category, now.
+    CARDS_BY_CATEGORY = "cards_by_category"
+    #: Valid cards by postcode area, now.
+    CATCHMENT = "catchment"
+    #: Valid cards whose patron opened an account of their own, now.
+    SELF_SERVICE = "self_service"
+    #: Valid cards whose patron gave an email address, now.
+    REACHABLE = "reachable"
+    #: Valid cards exempt from fees, now.
+    FEE_EXEMPT = "fee_exempt"
+    #: Approval requests filed in the period, with how they were decided.
+    APPROVAL_REQUESTS = "approval_requests"
+    #: Owned copies still missing a step of processing.
+    PROCESSING_BACKLOG = "processing_backlog"
+    #: Titles lacking a field a catalogue record should carry.
+    MISSING_FIELDS = "missing_fields"
+    #: Titles by where their record came from.
+    RECORD_ORIGIN = "record_origin"
+    #: Titles whose record was changed here after it came in.
+    EDITED_HERE = "edited_here"
+    #: Harvested headings nobody has confirmed yet.
+    AUTHORITY_WORK = "authority_work"
+    #: Physical copies without an accession number.
+    COPY_IDENTITY = "copy_identity"
+    #: Titles classified, by scheme.
+    CLASSIFICATION_COVERAGE = "classification_coverage"
+    #: Distinct shelf locations, and the ones that look like each other.
+    LOCATION_HYGIENE = "location_hygiene"
+    #: Stocktakes closed in the period.
+    STOCKTAKES = "stocktakes"
+    #: Copies missing at the stocktakes closed in the period, of those expected.
+    MISSING_AT_STOCKTAKE = "missing_at_stocktake"
+    #: Copies a stocktake found where they were not expected.
+    MISPLACED = "misplaced"
+    #: Sightings a walker ticked by searching rather than by scanning a code.
+    FOUND_BY_SEARCH = "found_by_search"
+    #: Codes read at a stocktake that named no copy.
+    UNKNOWN_CODES = "unknown_codes"
+    #: Shelf locations with no stocktake closed lately.
+    NOT_CHECKED_LATELY = "not_checked_lately"
+    #: Joined devices whose pass is live now.
+    DEVICES = "devices"
+    #: Labels printed in the period, and copies still without one.
+    LABELS = "labels"
+    #: What the database and the covers take on disk.
+    STORAGE = "storage"
+    #: Returned loans the retention in force would delete now.
+    RETENTION = "retention"
+    #: Titles held, by copies of each.
+    COPIES_PER_TITLE = "copies_per_title"
+    #: Copies held, by format.
+    STOCK_BY_FORMAT = "stock_by_format"
+    #: Copies held, by years since publication and since they came.
+    STOCK_AGE = "stock_age"
+    #: Copies held, by condition.
+    CONDITION = "condition"
+    #: Copies held that are not freely lent, by why.
+    NOT_FOR_LOAN = "not_for_loan"
+    #: The library's copies, by ownership.
+    OWNERSHIP_STATES = "ownership_states"
+    #: Loans issued over copies held, in hundredths.
+    TURNOVER = "turnover"
+    #: Copies held, by loans each in the period.
+    LOANS_PER_COPY = "loans_per_copy"
+    #: Copies held a year or more that were never lent.
+    NEVER_LENT = "never_lent"
+    #: Copies held not lent in two years, and at one and three.
+    DEAD_STOCK = "dead_stock"
+    #: Copies held out on loan now.
+    ON_LOAN = "on_loan"
+    #: Renewals granted in the period.
+    RENEWALS = "renewals"
+    #: Issues and renewals together.
+    LOANS_WITH_RENEWALS = "loans_with_renewals"
+    #: Loans returned in the period.
+    RETURNS = "returns"
+    #: Loans returned after their due date.
+    LATE_RETURNS = "late_returns"
+    #: The mean days a returned loan was out.
+    LOAN_TIME = "loan_time"
+    #: Renewals refused, by reason.
+    RENEWALS_REFUSED = "renewals_refused"
+    #: Fees charged in the period, by kind.
+    FEES_CHARGED = "fees_charged"
+    #: Fees settled in the period, by how: paid by method, a void made in it
+    #: as a negative line, waived and written off.
+    FEES_SETTLED = "fees_settled"
+    #: What patrons owed at the end of the period, by days since each fee was charged.
+    FEES_OUTSTANDING = "fees_outstanding"
+    #: What open loans would owe if they came back now.
+    FEES_ACCRUING = "fees_accruing"
+    #: Collected against charged this period: payments in the period, net of its voids, as a whole
+    #: percent of the fees charged in it, whatever month each payment settles.
+    FEE_COLLECTION_RATE = "fee_collection_rate"
+
+
+class StatisticsTab(StrEnum):
+    """A tab of the library statistics page, which a figure's tile opens (design section 10)."""
+
+    COLLECTION = "collection"
+    CIRCULATION = "circulation"
+    PATRONS = "patrons"
+    REQUESTS = "requests"
+    MONEY = "money"
+    CATALOGUE = "catalogue"
+    STOCKTAKE = "stocktake"
+    DEVICES = "devices"
+    SYSTEM = "system"
+
+
+class Till(StrEnum):
+    """Where a receipt was taken, as the cash up totals it: at the desk in a
+    session, or on a joined station (`Receipt.at_station`)."""
+
+    DESK = "desk"
+    STATION = "station"
+
+
+class Ticker(StrEnum):
+    """A chore on the hourly ticker whose last run is recorded (design SYS3).
+
+    A purge `main.lifespan` hands the ticker is recorded under its module's
+    name, so each one's module is a member here.
+    """
+
+    #: The overdue digest.
+    OVERDUE = "overdue"
+    #: The ready notice to patrons (`notifications.run_ready_notices`).
+    PICKUP_READY = "pickup_ready"
+    #: The lapsing notice to patrons (`notifications.run_lapsing_notices`).
+    PICKUP_LAPSING = "pickup_lapsing"
+    #: The due soon notice to patrons (`notifications.run_due_soon_notices`).
+    DUE_SOON = "due_soon"
+    #: The loan history prune.
+    PRUNE = "prune"
+    #: `patron_access.purge`.
+    PATRON_ACCESS = "patron_access"
+    #: `snapshots.catch_up`, the month end snapshots.
+    SNAPSHOTS = "snapshots"

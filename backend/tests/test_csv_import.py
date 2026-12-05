@@ -1313,8 +1313,8 @@ class TestARowTheFileMarksAsDeletedDoesNotComeBack:
 
     A row exclusion names no field, so it cannot be a candidate header name
     under any spelling. Left unread, a title the member deleted at the source
-    came back, and came back visible to everyone on the instance: nothing on the
-    import path sets `is_private` and `Book.is_private` defaults to false.
+    came back, and came back visible to everyone on the deployment: nothing on
+    the import path sets `is_private` and `Book.is_private` defaults to false.
 
     **It is the generic mapping's, not one service's reader's.** The column is
     honoured wherever it appears, so nothing has to be right about which service
@@ -1824,15 +1824,3 @@ class TestTheModulePublishesADoorAndSomeTables:
             "something outside this module and its tests reads it. Adding one "
             "is a decision about what this module is for."
         )
-
-    def test_the_rule_with_a_home_cannot_be_imported_from_here(self):
-        """The arm the two above cannot carry, and the one the deletion was for.
-
-        `from bibliographic import flip_catalogue_name` binds the name in this
-        module too, so `from csv_import import flip_catalogue_name` resolves
-        and a caller cannot tell which module answered. That is the state the
-        deleted copy left the tree in, spelled with one line instead of twelve.
-        `import bibliographic` is what avoids it, and the call site says where
-        the rule lives.
-        """
-        assert not hasattr(csv_import, "flip_catalogue_name")

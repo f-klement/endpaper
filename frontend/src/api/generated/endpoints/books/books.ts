@@ -44,6 +44,7 @@ import type {
   BackfillCoversParams,
   BackfillFromIdentifiersParams,
   BodyUploadCover,
+  BodyUploadCoverImage,
   BookCreate,
   BookDetailsUpdate,
   BookDiscussUpdate,
@@ -57,20 +58,25 @@ import type {
   BulkRequest,
   BulkResult,
   ClassificationFacets,
+  ClassificationIn,
+  ClassificationOut,
   CollectionAssign,
   ConfirmedIdentifierOut,
   CopyCreate,
   CoverBackfillOut,
+  CoverImageOut,
   CustomFieldCreate,
   CustomFieldOut,
   CustomFieldRename,
   CustomFieldValueOut,
   CustomFieldValueUpdate,
+  DeskCopyOut,
   DigitalReferenceIn,
   DigitalReferenceOut,
   DuplicateReport,
   EnrichBookParams,
   ExportBooksParams,
+  GetScannedCopiesParams,
   HTTPValidationError,
   HighlightImportOut,
   HighlightOut,
@@ -79,6 +85,7 @@ import type {
   HoldersOut,
   IdentifierBackfillOut,
   KoreaderImportIn,
+  LibraryLinkOut,
   ListAuthorSuggestionsParams,
   ListBooksParams,
   ListDigitalReferencesUnderRootParams,
@@ -88,8 +95,11 @@ import type {
   LocationOut,
   LookupIsbnParams,
   MergeRequest,
+  NarrowableCatalogue,
   NoteCreate,
   NoteOut,
+  OpenAccessAcceptIn,
+  OpenAccessOfferOut,
   OwnershipUpdate,
   PageBookOut,
   PageDigitalReferenceOut,
@@ -104,6 +114,8 @@ import type {
   Refusal,
   SearchBooksParams,
   SeriesOut,
+  SuggestHeadingsParams,
+  SuggestingVocabularyOut,
   SweepIn,
   SweepOut,
   TagCreate,
@@ -113,6 +125,36 @@ import type {
 import { customFetch } from "../../../mutator.ts";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+const getHeaders = (
+  ...sources: (RequestInit["headers"] | Record<string, string | undefined>)[]
+) => {
+  const seen = new Set<string>();
+  const layers: [string, string | readonly string[]][][] = [];
+  for (const source of sources.reverse()) {
+    if (!source) continue;
+    const entries =
+      source instanceof Headers
+        ? source.entries()
+        : Symbol.iterator in source
+          ? Array.from(
+              source as Iterable<Iterable<string>>,
+              (entry) => Array.from(entry) as [string, string],
+            )
+          : Object.entries<string | readonly string[] | undefined>(source);
+    const layer: [string, string | readonly string[]][] = [];
+    for (const [name, value] of entries) {
+      if (value !== undefined && !seen.has(name.toLowerCase()))
+        layer.push([name, value]);
+    }
+    for (const [name] of layer) seen.add(name.toLowerCase());
+    layers.push(layer);
+  }
+  return Object.fromEntries(layers.reverse().flat()) as Extract<
+    RequestInit["headers"],
+    Record<string, unknown>
+  >;
+};
 
 const withQueryKey = <T extends object, K>(
   query: T,
@@ -491,34 +533,13 @@ export const addBook = async (
   bookCreate: BookCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getAddBookUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bookCreate),
   });
 };
@@ -593,6 +614,233 @@ export const useAddBook = <
 > => {
   return useMutation(getAddBookMutationOptions(options), queryClient);
 };
+export const getGetBookByAccessionUrl = (code: string) => {
+  return `/api/books/accession/${code}`;
+};
+
+/**
+ * The copy whose label carries this accession number.
+ *
+ * What a scanned label resolves through, so it answers what `GET /{book_id}`
+ * answers: **404 for a copy the caller may not see**, private to somebody
+ * else or in the trash, never 403, since a 403 would confirm the label
+ * exists. A string that is not an accession number at all, a mistyped check
+ * digit included, is 400, the house status for a refused value: that says
+ * nothing about any Book.
+ *
+ * Declared before `/{book_id}`, which would otherwise take `accession` as an id.
+ * @summary Get Book By Accession
+ */
+export const getBookByAccession = async (
+  code: string,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getGetBookByAccessionUrl(code), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetBookByAccessionQueryKey = (code: string) => {
+  return [`/api/books/accession/${code}`] as const;
+};
+
+export const getGetBookByAccessionQueryOptions = <
+  TData = Awaited<ReturnType<typeof getBookByAccession>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  code: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getBookByAccession>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetBookByAccessionQueryKey(code);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getBookByAccession>>
+  > = ({ signal }) => getBookByAccession(code, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: code !== null && code !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getBookByAccession>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetBookByAccessionQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getBookByAccession>>
+>;
+export type GetBookByAccessionQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The copy whose label carries this accession number.
+ *
+ * What a scanned label resolves through, so it answers what `GET /{book_id}`
+ * answers: **404 for a copy the caller may not see**, private to somebody
+ * else or in the trash, never 403, since a 403 would confirm the label
+ * exists. A string that is not an accession number at all, a mistyped check
+ * digit included, is 400, the house status for a refused value: that says
+ * nothing about any Book.
+ *
+ * Declared before `/{book_id}`, which would otherwise take `accession` as an id.
+ * @summary Get Book By Accession
+ */
+export function useGetBookByAccession<
+  TData = Awaited<ReturnType<typeof getBookByAccession>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  code: string,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getBookByAccession>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getBookByAccession>>,
+          TError,
+          Awaited<ReturnType<typeof getBookByAccession>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The copy whose label carries this accession number.
+ *
+ * What a scanned label resolves through, so it answers what `GET /{book_id}`
+ * answers: **404 for a copy the caller may not see**, private to somebody
+ * else or in the trash, never 403, since a 403 would confirm the label
+ * exists. A string that is not an accession number at all, a mistyped check
+ * digit included, is 400, the house status for a refused value: that says
+ * nothing about any Book.
+ *
+ * Declared before `/{book_id}`, which would otherwise take `accession` as an id.
+ * @summary Get Book By Accession
+ */
+export function useGetBookByAccession<
+  TData = Awaited<ReturnType<typeof getBookByAccession>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  code: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getBookByAccession>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getBookByAccession>>,
+          TError,
+          Awaited<ReturnType<typeof getBookByAccession>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The copy whose label carries this accession number.
+ *
+ * What a scanned label resolves through, so it answers what `GET /{book_id}`
+ * answers: **404 for a copy the caller may not see**, private to somebody
+ * else or in the trash, never 403, since a 403 would confirm the label
+ * exists. A string that is not an accession number at all, a mistyped check
+ * digit included, is 400, the house status for a refused value: that says
+ * nothing about any Book.
+ *
+ * Declared before `/{book_id}`, which would otherwise take `accession` as an id.
+ * @summary Get Book By Accession
+ */
+export function useGetBookByAccession<
+  TData = Awaited<ReturnType<typeof getBookByAccession>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  code: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getBookByAccession>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The copy whose label carries this accession number.
+ *
+ * What a scanned label resolves through, so it answers what `GET /{book_id}`
+ * answers: **404 for a copy the caller may not see**, private to somebody
+ * else or in the trash, never 403, since a 403 would confirm the label
+ * exists. A string that is not an accession number at all, a mistyped check
+ * digit included, is 400, the house status for a refused value: that says
+ * nothing about any Book.
+ *
+ * Declared before `/{book_id}`, which would otherwise take `accession` as an id.
+ * @summary Get Book By Accession
+ */
+export function useGetBookByAccession<
+  TData = Awaited<ReturnType<typeof getBookByAccession>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  code: string,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getBookByAccession>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetBookByAccessionQueryOptions(code, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getAlreadyHeldUrl = (params: AlreadyHeldParams) => {
   const normalizedParams = new URLSearchParams();
 
@@ -613,8 +861,8 @@ export const getAlreadyHeldUrl = (params: AlreadyHeldParams) => {
  * Whether the member already has the record they are about to save.
  *
  * Asked by `recognition.Source.LOOKUP`, which reads the member's shelf alone:
- * a Book held where they cannot see it answers as nothing here, though the
- * save itself still refuses on its ISBN. The bounds are `BookCreate`'s, so a
+ * a Book held where they cannot see it answers as nothing here, as it does
+ * on the save, which makes the member their own Book. The bounds are `BookCreate`'s, so a
  * title is compared as it would be stored.
  * @summary Already Held
  */
@@ -668,8 +916,8 @@ export type AlreadyHeldQueryError = Refusal | HTTPValidationError;
  * Whether the member already has the record they are about to save.
  *
  * Asked by `recognition.Source.LOOKUP`, which reads the member's shelf alone:
- * a Book held where they cannot see it answers as nothing here, though the
- * save itself still refuses on its ISBN. The bounds are `BookCreate`'s, so a
+ * a Book held where they cannot see it answers as nothing here, as it does
+ * on the save, which makes the member their own Book. The bounds are `BookCreate`'s, so a
  * title is compared as it would be stored.
  * @summary Already Held
  */
@@ -700,8 +948,8 @@ export function useAlreadyHeld<
  * Whether the member already has the record they are about to save.
  *
  * Asked by `recognition.Source.LOOKUP`, which reads the member's shelf alone:
- * a Book held where they cannot see it answers as nothing here, though the
- * save itself still refuses on its ISBN. The bounds are `BookCreate`'s, so a
+ * a Book held where they cannot see it answers as nothing here, as it does
+ * on the save, which makes the member their own Book. The bounds are `BookCreate`'s, so a
  * title is compared as it would be stored.
  * @summary Already Held
  */
@@ -732,8 +980,8 @@ export function useAlreadyHeld<
  * Whether the member already has the record they are about to save.
  *
  * Asked by `recognition.Source.LOOKUP`, which reads the member's shelf alone:
- * a Book held where they cannot see it answers as nothing here, though the
- * save itself still refuses on its ISBN. The bounds are `BookCreate`'s, so a
+ * a Book held where they cannot see it answers as nothing here, as it does
+ * on the save, which makes the member their own Book. The bounds are `BookCreate`'s, so a
  * title is compared as it would be stored.
  * @summary Already Held
  */
@@ -756,8 +1004,8 @@ export function useAlreadyHeld<
  * Whether the member already has the record they are about to save.
  *
  * Asked by `recognition.Source.LOOKUP`, which reads the member's shelf alone:
- * a Book held where they cannot see it answers as nothing here, though the
- * save itself still refuses on its ISBN. The bounds are `BookCreate`'s, so a
+ * a Book held where they cannot see it answers as nothing here, as it does
+ * on the save, which makes the member their own Book. The bounds are `BookCreate`'s, so a
  * title is compared as it would be stored.
  * @summary Already Held
  */
@@ -1119,9 +1367,9 @@ export const getAuthorAuthorityUrl = (params: AuthorAuthorityParams) => {
  * number, or failing both a confirmed ORCID iD, that number is a key: it
  * resolves to exactly one record, and the spelling on it is the suggestion
  * this feature exists to offer. Where it holds none, the author's name is put
- * to a name search of the GND and the LCNAF, the GND's people first, and of
- * ORCID only where both find nobody. A name is not a key. Two people are
- * spelled `Stevenson, Robert Louis` in the GND.
+ * to a name search of the GND and the LCNAF, the GND's people first, and in
+ * library mode of ORCID where both find nobody. A name is not a key. Two
+ * people are spelled `Stevenson, Robert Louis` in the GND.
  *
  * **`q` steers that search and forces it.** Without it the query is the
  * author's own display name, which is exactly wrong when the shelf spells
@@ -1208,9 +1456,9 @@ export type AuthorAuthorityQueryError = Refusal | HTTPValidationError;
  * number, or failing both a confirmed ORCID iD, that number is a key: it
  * resolves to exactly one record, and the spelling on it is the suggestion
  * this feature exists to offer. Where it holds none, the author's name is put
- * to a name search of the GND and the LCNAF, the GND's people first, and of
- * ORCID only where both find nobody. A name is not a key. Two people are
- * spelled `Stevenson, Robert Louis` in the GND.
+ * to a name search of the GND and the LCNAF, the GND's people first, and in
+ * library mode of ORCID where both find nobody. A name is not a key. Two
+ * people are spelled `Stevenson, Robert Louis` in the GND.
  *
  * **`q` steers that search and forces it.** Without it the query is the
  * author's own display name, which is exactly wrong when the shelf spells
@@ -1274,9 +1522,9 @@ export function useAuthorAuthority<
  * number, or failing both a confirmed ORCID iD, that number is a key: it
  * resolves to exactly one record, and the spelling on it is the suggestion
  * this feature exists to offer. Where it holds none, the author's name is put
- * to a name search of the GND and the LCNAF, the GND's people first, and of
- * ORCID only where both find nobody. A name is not a key. Two people are
- * spelled `Stevenson, Robert Louis` in the GND.
+ * to a name search of the GND and the LCNAF, the GND's people first, and in
+ * library mode of ORCID where both find nobody. A name is not a key. Two
+ * people are spelled `Stevenson, Robert Louis` in the GND.
  *
  * **`q` steers that search and forces it.** Without it the query is the
  * author's own display name, which is exactly wrong when the shelf spells
@@ -1340,9 +1588,9 @@ export function useAuthorAuthority<
  * number, or failing both a confirmed ORCID iD, that number is a key: it
  * resolves to exactly one record, and the spelling on it is the suggestion
  * this feature exists to offer. Where it holds none, the author's name is put
- * to a name search of the GND and the LCNAF, the GND's people first, and of
- * ORCID only where both find nobody. A name is not a key. Two people are
- * spelled `Stevenson, Robert Louis` in the GND.
+ * to a name search of the GND and the LCNAF, the GND's people first, and in
+ * library mode of ORCID where both find nobody. A name is not a key. Two
+ * people are spelled `Stevenson, Robert Louis` in the GND.
  *
  * **`q` steers that search and forces it.** Without it the query is the
  * author's own display name, which is exactly wrong when the shelf spells
@@ -1398,9 +1646,9 @@ export function useAuthorAuthority<
  * number, or failing both a confirmed ORCID iD, that number is a key: it
  * resolves to exactly one record, and the spelling on it is the suggestion
  * this feature exists to offer. Where it holds none, the author's name is put
- * to a name search of the GND and the LCNAF, the GND's people first, and of
- * ORCID only where both find nobody. A name is not a key. Two people are
- * spelled `Stevenson, Robert Louis` in the GND.
+ * to a name search of the GND and the LCNAF, the GND's people first, and in
+ * library mode of ORCID where both find nobody. A name is not a key. Two
+ * people are spelled `Stevenson, Robert Louis` in the GND.
  *
  * **`q` steers that search and forces it.** Without it the query is the
  * author's own display name, which is exactly wrong when the shelf spells
@@ -1471,12 +1719,15 @@ export const getConfirmAuthorIdentifierUrl = () => {
  * request is well formed and the state refuses it.
  *
  * **Confirming a GND number stores the cross references that came with it**,
- * and the six national numbers, which cost the extra requests. A confirmation
- * is up to eight outbound calls, which is why it is a deliberate action rather
+ * and the six national numbers, which cost the extra requests; a Portuguese
+ * one is kept only where the BNP's record names the person. A confirmation
+ * is up to nine outbound calls, which is why it is a deliberate action rather
  * than something a lookup does on the way past.
  *
  * **The cross references only for `gnd`.** An LCNAF or ORCID record is
- * stored as confirmed and nothing else is read from it.
+ * stored as confirmed and nothing else is read from it. A GND number whose
+ * lobid record names the author is recorded as checked by lobid; any other
+ * confirmation is the member's word, unchecked.
  *
  * **A cross reference colliding with a stored value is reported, not raised.**
  * The confirmation is already committed, so failing here would report a write
@@ -1487,34 +1738,13 @@ export const confirmAuthorIdentifier = async (
   authorIdentifierRequest: AuthorIdentifierRequest,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<ConfirmedIdentifierOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<ConfirmedIdentifierOut>(getConfirmAuthorIdentifierUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(authorIdentifierRequest),
   });
 };
@@ -1581,12 +1811,15 @@ export type ConfirmAuthorIdentifierMutationVariables = {
  * request is well formed and the state refuses it.
  *
  * **Confirming a GND number stores the cross references that came with it**,
- * and the six national numbers, which cost the extra requests. A confirmation
- * is up to eight outbound calls, which is why it is a deliberate action rather
+ * and the six national numbers, which cost the extra requests; a Portuguese
+ * one is kept only where the BNP's record names the person. A confirmation
+ * is up to nine outbound calls, which is why it is a deliberate action rather
  * than something a lookup does on the way past.
  *
  * **The cross references only for `gnd`.** An LCNAF or ORCID record is
- * stored as confirmed and nothing else is read from it.
+ * stored as confirmed and nothing else is read from it. A GND number whose
+ * lobid record names the author is recorded as checked by lobid; any other
+ * confirmation is the member's word, unchecked.
  *
  * **A cross reference colliding with a stored value is reported, not raised.**
  * The confirmation is already committed, so failing here would report a write
@@ -1767,34 +2000,13 @@ export const mergeAuthors = async (
   authorMergeRequest: AuthorMergeRequest,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<AuthorOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<AuthorOut>(getMergeAuthorsUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(authorMergeRequest),
   });
 };
@@ -1921,34 +2133,13 @@ export const mergeAuthorsBatch = async (
   authorMergeBatchRequest: AuthorMergeBatchRequest,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<AuthorBatchMergeOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<AuthorBatchMergeOut>(getMergeAuthorsBatchUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(authorMergeBatchRequest),
   });
 };
@@ -2593,34 +2784,13 @@ export const bulkAction = async (
   bulkRequest: BulkRequest,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BulkResult> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BulkResult>(getBulkActionUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bulkRequest),
   });
 };
@@ -3543,34 +3713,13 @@ export const defineCustomField = async (
   customFieldCreate: CustomFieldCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<CustomFieldOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<CustomFieldOut>(getDefineCustomFieldUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(customFieldCreate),
   });
 };
@@ -3881,34 +4030,13 @@ export const renameCustomField = async (
   customFieldRename: CustomFieldRename,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<CustomFieldOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<CustomFieldOut>(getRenameCustomFieldUrl(fieldId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(customFieldRename),
   });
 };
@@ -4767,34 +4895,13 @@ export const sweepDigitalReferences = async (
   sweepIn: SweepIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<SweepOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<SweepOut>(getSweepDigitalReferencesUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(sweepIn),
   });
 };
@@ -4906,15 +5013,15 @@ export const getListDuplicatesUrl = () => {
  * Books that look like the same work under different ids.
  *
  * Matched on normalised title plus author, NOT on ISBN. An accidental exact
- * repeat is already refused by `uq_books_isbn_single_copy`, so the case left
+ * repeat is already refused at the add door, so the case left
  * to catch is the one it cannot see: a hardback and a paperback are the same
  * book and two legitimately different ISBNs.
  *
  * **A deliberate copy is not a duplicate, and this is where the two are told
- * apart.** Two paperbacks of one title are two rows sharing a `copy_group`
+ * apart.** Two paperbacks of one title are two items of one instance
  * and would otherwise be the strongest match this endpoint can produce: same
  * title, same author, same everything. Offering them for merge would invite
- * somebody to destroy a book they own, so each group is collapsed to one row
+ * somebody to destroy a book they own, so each instance is collapsed to one row
  * before the grouping runs. What survives is what the collapse could not
  * explain, which is exactly the accidental case.
  *
@@ -4978,15 +5085,15 @@ export type ListDuplicatesQueryError = Refusal;
  * Books that look like the same work under different ids.
  *
  * Matched on normalised title plus author, NOT on ISBN. An accidental exact
- * repeat is already refused by `uq_books_isbn_single_copy`, so the case left
+ * repeat is already refused at the add door, so the case left
  * to catch is the one it cannot see: a hardback and a paperback are the same
  * book and two legitimately different ISBNs.
  *
  * **A deliberate copy is not a duplicate, and this is where the two are told
- * apart.** Two paperbacks of one title are two rows sharing a `copy_group`
+ * apart.** Two paperbacks of one title are two items of one instance
  * and would otherwise be the strongest match this endpoint can produce: same
  * title, same author, same everything. Offering them for merge would invite
- * somebody to destroy a book they own, so each group is collapsed to one row
+ * somebody to destroy a book they own, so each instance is collapsed to one row
  * before the grouping runs. What survives is what the collapse could not
  * explain, which is exactly the accidental case.
  *
@@ -5030,15 +5137,15 @@ export function useListDuplicates<
  * Books that look like the same work under different ids.
  *
  * Matched on normalised title plus author, NOT on ISBN. An accidental exact
- * repeat is already refused by `uq_books_isbn_single_copy`, so the case left
+ * repeat is already refused at the add door, so the case left
  * to catch is the one it cannot see: a hardback and a paperback are the same
  * book and two legitimately different ISBNs.
  *
  * **A deliberate copy is not a duplicate, and this is where the two are told
- * apart.** Two paperbacks of one title are two rows sharing a `copy_group`
+ * apart.** Two paperbacks of one title are two items of one instance
  * and would otherwise be the strongest match this endpoint can produce: same
  * title, same author, same everything. Offering them for merge would invite
- * somebody to destroy a book they own, so each group is collapsed to one row
+ * somebody to destroy a book they own, so each instance is collapsed to one row
  * before the grouping runs. What survives is what the collapse could not
  * explain, which is exactly the accidental case.
  *
@@ -5082,15 +5189,15 @@ export function useListDuplicates<
  * Books that look like the same work under different ids.
  *
  * Matched on normalised title plus author, NOT on ISBN. An accidental exact
- * repeat is already refused by `uq_books_isbn_single_copy`, so the case left
+ * repeat is already refused at the add door, so the case left
  * to catch is the one it cannot see: a hardback and a paperback are the same
  * book and two legitimately different ISBNs.
  *
  * **A deliberate copy is not a duplicate, and this is where the two are told
- * apart.** Two paperbacks of one title are two rows sharing a `copy_group`
+ * apart.** Two paperbacks of one title are two items of one instance
  * and would otherwise be the strongest match this endpoint can produce: same
  * title, same author, same everything. Offering them for merge would invite
- * somebody to destroy a book they own, so each group is collapsed to one row
+ * somebody to destroy a book they own, so each instance is collapsed to one row
  * before the grouping runs. What survives is what the collapse could not
  * explain, which is exactly the accidental case.
  *
@@ -5126,15 +5233,15 @@ export function useListDuplicates<
  * Books that look like the same work under different ids.
  *
  * Matched on normalised title plus author, NOT on ISBN. An accidental exact
- * repeat is already refused by `uq_books_isbn_single_copy`, so the case left
+ * repeat is already refused at the add door, so the case left
  * to catch is the one it cannot see: a hardback and a paperback are the same
  * book and two legitimately different ISBNs.
  *
  * **A deliberate copy is not a duplicate, and this is where the two are told
- * apart.** Two paperbacks of one title are two rows sharing a `copy_group`
+ * apart.** Two paperbacks of one title are two items of one instance
  * and would otherwise be the strongest match this endpoint can produce: same
  * title, same author, same everything. Offering them for merge would invite
- * somebody to destroy a book they own, so each group is collapsed to one row
+ * somebody to destroy a book they own, so each instance is collapsed to one row
  * before the grouping runs. What survives is what the collapse could not
  * explain, which is exactly the accidental case.
  *
@@ -5534,34 +5641,13 @@ export const findFileHolders = async (
   holdersIn: HoldersIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<HoldersOut[]> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<HoldersOut[]>(getFindFileHoldersUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(holdersIn),
   });
 };
@@ -5694,7 +5780,8 @@ export const getBackfillFromIdentifiersUrl = (
  * request on one would be the bill for nothing that
  * `sources.Plan.lookup_together` refuses. No volume recorded, because that
  * column is what this writes, so a book it has filled in stops being a
- * candidate and this is safe to run twice.
+ * candidate and this is safe to run twice. Nor a private copy whose shared
+ * description reaches another member, which no bulk door writes.
  *
  * It fills gaps and nothing a Member must choose: categories and the series
  * stay empty here, as they do for `POST /{id}/enrich`, because nobody picked
@@ -5807,7 +5894,8 @@ export type BackfillFromIdentifiersMutationVariables = {
  * request on one would be the bill for nothing that
  * `sources.Plan.lookup_together` refuses. No volume recorded, because that
  * column is what this writes, so a book it has filled in stops being a
- * candidate and this is safe to run twice.
+ * candidate and this is safe to run twice. Nor a private copy whose shared
+ * description reaches another member, which no bulk door writes.
  *
  * It fills gaps and nothing a Member must choose: categories and the series
  * stay empty here, as they do for `POST /{id}/enrich`, because nobody picked
@@ -5870,6 +5958,8 @@ export const getListLocationsUrl = () => {
  *
  * Doubles as the autocomplete source for the location field. Free text with
  * no suggestions turns into six spellings of "living room" within a week.
+ * An admin's carries how many copies at each stand on a reserved or a
+ * restricted shelf, for the stocktake picker (owner, Q264 of ticket 824).
  * @summary List Locations
  */
 export const listLocations = async (
@@ -5919,6 +6009,8 @@ export type ListLocationsQueryError = Refusal;
  *
  * Doubles as the autocomplete source for the location field. Free text with
  * no suggestions turns into six spellings of "living room" within a week.
+ * An admin's carries how many copies at each stand on a reserved or a
+ * restricted shelf, for the stocktake picker (owner, Q264 of ticket 824).
  * @summary List Locations
  */
 export function useListLocations<
@@ -5948,6 +6040,8 @@ export function useListLocations<
  *
  * Doubles as the autocomplete source for the location field. Free text with
  * no suggestions turns into six spellings of "living room" within a week.
+ * An admin's carries how many copies at each stand on a reserved or a
+ * restricted shelf, for the stocktake picker (owner, Q264 of ticket 824).
  * @summary List Locations
  */
 export function useListLocations<
@@ -5977,6 +6071,8 @@ export function useListLocations<
  *
  * Doubles as the autocomplete source for the location field. Free text with
  * no suggestions turns into six spellings of "living room" within a week.
+ * An admin's carries how many copies at each stand on a reserved or a
+ * restricted shelf, for the stocktake picker (owner, Q264 of ticket 824).
  * @summary List Locations
  */
 export function useListLocations<
@@ -5998,6 +6094,8 @@ export function useListLocations<
  *
  * Doubles as the autocomplete source for the location field. Free text with
  * no suggestions turns into six spellings of "living room" within a week.
+ * An admin's carries how many copies at each stand on a reserved or a
+ * restricted shelf, for the stocktake picker (owner, Q264 of ticket 824).
  * @summary List Locations
  */
 export function useListLocations<
@@ -6028,6 +6126,15 @@ export const getLookupIsbnUrl = (params: LookupIsbnParams) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["only"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -6179,6 +6286,210 @@ export function useLookupIsbn<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getListNarrowableCataloguesUrl = () => {
+  return `/api/books/lookup/catalogues`;
+};
+
+/**
+ * The catalogues a cataloguer may narrow one lookup or search to.
+ *
+ * **Library mode only, refused with the narrowing's own 403**, because a
+ * household is never offered the narrowing and this list exists to offer it.
+ * Read off the plan in force rather than the stored one, so a source with no
+ * key is not offered: naming it would be refused.
+ *
+ * Declared before `/{book_id}`, like `/export`.
+ * @summary List Narrowable Catalogues
+ */
+export const listNarrowableCatalogues = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<NarrowableCatalogue[]> => {
+  return customFetch<NarrowableCatalogue[]>(getListNarrowableCataloguesUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListNarrowableCataloguesQueryKey = () => {
+  return [`/api/books/lookup/catalogues`] as const;
+};
+
+export const getListNarrowableCataloguesQueryOptions = <
+  TData = Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListNarrowableCataloguesQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listNarrowableCatalogues>>
+  > = ({ signal }) => listNarrowableCatalogues({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListNarrowableCataloguesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listNarrowableCatalogues>>
+>;
+export type ListNarrowableCataloguesQueryError = Refusal;
+
+/**
+ * The catalogues a cataloguer may narrow one lookup or search to.
+ *
+ * **Library mode only, refused with the narrowing's own 403**, because a
+ * household is never offered the narrowing and this list exists to offer it.
+ * Read off the plan in force rather than the stored one, so a source with no
+ * key is not offered: naming it would be refused.
+ *
+ * Declared before `/{book_id}`, like `/export`.
+ * @summary List Narrowable Catalogues
+ */
+export function useListNarrowableCatalogues<
+  TData = Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+          TError,
+          Awaited<ReturnType<typeof listNarrowableCatalogues>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The catalogues a cataloguer may narrow one lookup or search to.
+ *
+ * **Library mode only, refused with the narrowing's own 403**, because a
+ * household is never offered the narrowing and this list exists to offer it.
+ * Read off the plan in force rather than the stored one, so a source with no
+ * key is not offered: naming it would be refused.
+ *
+ * Declared before `/{book_id}`, like `/export`.
+ * @summary List Narrowable Catalogues
+ */
+export function useListNarrowableCatalogues<
+  TData = Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+          TError,
+          Awaited<ReturnType<typeof listNarrowableCatalogues>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The catalogues a cataloguer may narrow one lookup or search to.
+ *
+ * **Library mode only, refused with the narrowing's own 403**, because a
+ * household is never offered the narrowing and this list exists to offer it.
+ * Read off the plan in force rather than the stored one, so a source with no
+ * key is not offered: naming it would be refused.
+ *
+ * Declared before `/{book_id}`, like `/export`.
+ * @summary List Narrowable Catalogues
+ */
+export function useListNarrowableCatalogues<
+  TData = Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The catalogues a cataloguer may narrow one lookup or search to.
+ *
+ * **Library mode only, refused with the narrowing's own 403**, because a
+ * household is never offered the narrowing and this list exists to offer it.
+ * Read off the plan in force rather than the stored one, so a source with no
+ * key is not offered: naming it would be refused.
+ *
+ * Declared before `/{book_id}`, like `/export`.
+ * @summary List Narrowable Catalogues
+ */
+export function useListNarrowableCatalogues<
+  TData = Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listNarrowableCatalogues>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListNarrowableCataloguesQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getMergeBooksUrl = () => {
   return `/api/books/merge`;
 };
@@ -6186,9 +6497,13 @@ export const getMergeBooksUrl = () => {
 /**
  * Fold several catalogue entries into one.
  *
- * The survivor absorbs anything the others have and it lacks: a cover, an
- * ISBN, a page count. It never overwrites a value it already holds, on the
+ * The survivor absorbs anything the others have and it lacks, such as a
+ * cover or a page count. It never overwrites a value of its own copy, on the
  * same principle as enrichment, since the kept row is the one a person chose.
+ * The description its instance shares, the ISBN included, is the widest
+ * audience's, as `folding` says: a gap fills only from the same or a wider
+ * audience, and a private loser's ISBN the survivor does not take is kept as
+ * a private note for its adder.
  *
  * Tags, notes, quotes, highlights, loans and reading statuses are repointed rather than
  * dropped. A status collision (both rows read by the same person) keeps the
@@ -6199,40 +6514,30 @@ export const getMergeBooksUrl = () => {
  * unless the caller is an admin; one that is not refuses the whole merge
  * with 409, before anything moves. The survivor may be anybody's: it loses
  * nothing, since it never overwrites a value it holds.
+ *
+ * **A copy out on loan is never merged away** (owner, Q229): a loser that is
+ * out refuses the merge with 409 `code: copy_on_loan`, before anything moves,
+ * and so does one lent while the merge was under way. The survivor may be
+ * out, so the lent copy is the one to keep. No merge therefore carries an
+ * open loan, so none files a lent copy on a restricted shelf.
+ * An unfiled survivor is never filed on a restricted shelf by a loser.
+ *
+ * A survivor that would be claimed twice, put aside for two live pickups or
+ * for one while on loan, is refused with 409 carrying `code: held_twice`, and
+ * nothing is merged.
  * @summary Merge Books
  */
 export const mergeBooks = async (
   mergeRequest: MergeRequest,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getMergeBooksUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(mergeRequest),
   });
 };
@@ -6287,9 +6592,13 @@ export type MergeBooksMutationVariables = { data: MergeRequest };
 /**
  * Fold several catalogue entries into one.
  *
- * The survivor absorbs anything the others have and it lacks: a cover, an
- * ISBN, a page count. It never overwrites a value it already holds, on the
+ * The survivor absorbs anything the others have and it lacks, such as a
+ * cover or a page count. It never overwrites a value of its own copy, on the
  * same principle as enrichment, since the kept row is the one a person chose.
+ * The description its instance shares, the ISBN included, is the widest
+ * audience's, as `folding` says: a gap fills only from the same or a wider
+ * audience, and a private loser's ISBN the survivor does not take is kept as
+ * a private note for its adder.
  *
  * Tags, notes, quotes, highlights, loans and reading statuses are repointed rather than
  * dropped. A status collision (both rows read by the same person) keeps the
@@ -6300,6 +6609,17 @@ export type MergeBooksMutationVariables = { data: MergeRequest };
  * unless the caller is an admin; one that is not refuses the whole merge
  * with 409, before anything moves. The survivor may be anybody's: it loses
  * nothing, since it never overwrites a value it holds.
+ *
+ * **A copy out on loan is never merged away** (owner, Q229): a loser that is
+ * out refuses the merge with 409 `code: copy_on_loan`, before anything moves,
+ * and so does one lent while the merge was under way. The survivor may be
+ * out, so the lent copy is the one to keep. No merge therefore carries an
+ * open loan, so none files a lent copy on a restricted shelf.
+ * An unfiled survivor is never filed on a restricted shelf by a loser.
+ *
+ * A survivor that would be claimed twice, put aside for two live pickups or
+ * for one while on loan, is refused with 409 carrying `code: held_twice`, and
+ * nothing is merged.
  * @summary Merge Books
  */
 export const useMergeBooks = <
@@ -6624,40 +6944,23 @@ export const getScanAddUrl = () => {
 /**
  * Confirm-add after an ISBN lookup. Same as POST /api/books, named for the
  * scan flow so the client's intent is visible in logs and metrics.
+ *
+ * **On a joined station the Book is public whatever the body asks.** A
+ * private row is visible only to `added_by_user_id`, so one created at a
+ * shared shelf device is a record that has quietly disappeared (ticket 33).
  * @summary Scan Add
  */
 export const scanAdd = async (
   bookCreate: BookCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getScanAddUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bookCreate),
   });
 };
@@ -6712,6 +7015,10 @@ export type ScanAddMutationVariables = { data: BookCreate };
 /**
  * Confirm-add after an ISBN lookup. Same as POST /api/books, named for the
  * scan flow so the client's intent is visible in logs and metrics.
+ *
+ * **On a joined station the Book is public whatever the body asks.** A
+ * private row is visible only to `added_by_user_id`, so one created at a
+ * shared shelf device is a record that has quietly disappeared (ticket 33).
  * @summary Scan Add
  */
 export const useScanAdd = <
@@ -6736,10 +7043,265 @@ export const useScanAdd = <
 > => {
   return useMutation(getScanAddMutationOptions(options), queryClient);
 };
+export const getGetScannedCopiesUrl = (params: GetScannedCopiesParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/books/scanned?${stringifiedParams}`
+    : `/api/books/scanned`;
+};
+
+/**
+ * The copies a scanned label or ISBN names, for maintenance to open.
+ *
+ * The desk's resolution, `circulation.copies`, so it reads through the Shelf,
+ * but answering every copy the code names, whatever its ownership and whether
+ * physical or digital: a record is corrected whatever its status. **A code
+ * naming nothing this member may see answers the empty list**, as a code
+ * nobody holds does, so
+ * the answer never confirms that a private copy exists. An unreadable code is
+ * 400, which says nothing about any Book.
+ *
+ * Not a station route: record editing is a member's (owner, 2026-11-26).
+ * Declared before `/{book_id}`, which would otherwise take `scanned` as an id.
+ * @summary Get Scanned Copies
+ */
+export const getScannedCopies = async (
+  params: GetScannedCopiesParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskCopyOut[]> => {
+  return customFetch<DeskCopyOut[]>(getGetScannedCopiesUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetScannedCopiesQueryKey = (
+  params?: GetScannedCopiesParams,
+) => {
+  return [`/api/books/scanned`, ...(params ? [params] : [])] as const;
+};
+
+export const getGetScannedCopiesQueryOptions = <
+  TData = Awaited<ReturnType<typeof getScannedCopies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: GetScannedCopiesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getScannedCopies>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getGetScannedCopiesQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getScannedCopies>>
+  > = ({ signal }) => getScannedCopies(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getScannedCopies>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetScannedCopiesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getScannedCopies>>
+>;
+export type GetScannedCopiesQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The copies a scanned label or ISBN names, for maintenance to open.
+ *
+ * The desk's resolution, `circulation.copies`, so it reads through the Shelf,
+ * but answering every copy the code names, whatever its ownership and whether
+ * physical or digital: a record is corrected whatever its status. **A code
+ * naming nothing this member may see answers the empty list**, as a code
+ * nobody holds does, so
+ * the answer never confirms that a private copy exists. An unreadable code is
+ * 400, which says nothing about any Book.
+ *
+ * Not a station route: record editing is a member's (owner, 2026-11-26).
+ * Declared before `/{book_id}`, which would otherwise take `scanned` as an id.
+ * @summary Get Scanned Copies
+ */
+export function useGetScannedCopies<
+  TData = Awaited<ReturnType<typeof getScannedCopies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: GetScannedCopiesParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getScannedCopies>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getScannedCopies>>,
+          TError,
+          Awaited<ReturnType<typeof getScannedCopies>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The copies a scanned label or ISBN names, for maintenance to open.
+ *
+ * The desk's resolution, `circulation.copies`, so it reads through the Shelf,
+ * but answering every copy the code names, whatever its ownership and whether
+ * physical or digital: a record is corrected whatever its status. **A code
+ * naming nothing this member may see answers the empty list**, as a code
+ * nobody holds does, so
+ * the answer never confirms that a private copy exists. An unreadable code is
+ * 400, which says nothing about any Book.
+ *
+ * Not a station route: record editing is a member's (owner, 2026-11-26).
+ * Declared before `/{book_id}`, which would otherwise take `scanned` as an id.
+ * @summary Get Scanned Copies
+ */
+export function useGetScannedCopies<
+  TData = Awaited<ReturnType<typeof getScannedCopies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: GetScannedCopiesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getScannedCopies>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getScannedCopies>>,
+          TError,
+          Awaited<ReturnType<typeof getScannedCopies>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The copies a scanned label or ISBN names, for maintenance to open.
+ *
+ * The desk's resolution, `circulation.copies`, so it reads through the Shelf,
+ * but answering every copy the code names, whatever its ownership and whether
+ * physical or digital: a record is corrected whatever its status. **A code
+ * naming nothing this member may see answers the empty list**, as a code
+ * nobody holds does, so
+ * the answer never confirms that a private copy exists. An unreadable code is
+ * 400, which says nothing about any Book.
+ *
+ * Not a station route: record editing is a member's (owner, 2026-11-26).
+ * Declared before `/{book_id}`, which would otherwise take `scanned` as an id.
+ * @summary Get Scanned Copies
+ */
+export function useGetScannedCopies<
+  TData = Awaited<ReturnType<typeof getScannedCopies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: GetScannedCopiesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getScannedCopies>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The copies a scanned label or ISBN names, for maintenance to open.
+ *
+ * The desk's resolution, `circulation.copies`, so it reads through the Shelf,
+ * but answering every copy the code names, whatever its ownership and whether
+ * physical or digital: a record is corrected whatever its status. **A code
+ * naming nothing this member may see answers the empty list**, as a code
+ * nobody holds does, so
+ * the answer never confirms that a private copy exists. An unreadable code is
+ * 400, which says nothing about any Book.
+ *
+ * Not a station route: record editing is a member's (owner, 2026-11-26).
+ * Declared before `/{book_id}`, which would otherwise take `scanned` as an id.
+ * @summary Get Scanned Copies
+ */
+export function useGetScannedCopies<
+  TData = Awaited<ReturnType<typeof getScannedCopies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: GetScannedCopiesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getScannedCopies>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetScannedCopiesQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getSearchBooksUrl = (params: SearchBooksParams) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["only"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -7458,34 +8020,13 @@ export const createTag = async (
   tagCreate: TagCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<TagOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<TagOut>(getCreateTagUrl(), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(tagCreate),
   });
 };
@@ -8013,6 +8554,11 @@ export const getDeleteBookUrl = (bookId: number) => {
  * deleted and offers no way to put it back.
  *
  * The status code is unchanged at 204, so nothing calling this has to know.
+ *
+ * **Trashing a copy that is out is a 409** carrying `code: copy_on_loan`
+ * (owner, Q229), as withdrawing one is: the patron still has it, or it is
+ * put aside for one, and a trashed Book's loan can be neither returned nor
+ * charged. Return it, or close its pickup, first.
  * @summary Delete Book
  */
 export const deleteBook = async (
@@ -8082,6 +8628,11 @@ export type DeleteBookMutationVariables = { bookId: number };
  * deleted and offers no way to put it back.
  *
  * The status code is unchanged at 204, so nothing calling this has to know.
+ *
+ * **Trashing a copy that is out is a 409** carrying `code: copy_on_loan`
+ * (owner, Q229), as withdrawing one is: the patron still has it, or it is
+ * put aside for one, and a trashed Book's loan can be neither returned nor
+ * charged. Return it, or close its pickup, first.
  * @summary Delete Book
  */
 export const useDeleteBook = <
@@ -8273,6 +8824,13 @@ export const getUpdateBookDetailsUrl = (bookId: number) => {
  * enrich cannot empty the column because the merge skips an empty incoming
  * value. Before this the only removal was deleting the book, and the column
  * is served to readers with no account.
+ *
+ * **A 409, with nothing written, where a private copy's edit of the shared
+ * description would reach a copy somebody else can see**: the description
+ * belongs to every copy of the book (`docs/data-model.md`).
+ *
+ * **A 409 likewise where the existing number set is another copy's**
+ * (`_refuse_a_taken_existing_number`), asked before anything else can flush.
  * @summary Update Book Details
  */
 export const updateBookDetails = async (
@@ -8280,34 +8838,13 @@ export const updateBookDetails = async (
   bookDetailsUpdate: BookDetailsUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getUpdateBookDetailsUrl(bookId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bookDetailsUpdate),
   });
 };
@@ -8380,6 +8917,13 @@ export type UpdateBookDetailsMutationVariables = {
  * enrich cannot empty the column because the merge skips an empty incoming
  * value. Before this the only removal was deleting the book, and the column
  * is served to readers with no account.
+ *
+ * **A 409, with nothing written, where a private copy's edit of the shared
+ * description would reach a copy somebody else can see**: the description
+ * belongs to every copy of the book (`docs/data-model.md`).
+ *
+ * **A 409 likewise where the existing number set is another copy's**
+ * (`_refuse_a_taken_existing_number`), asked before anything else can flush.
  * @summary Update Book Details
  */
 export const useUpdateBookDetails = <
@@ -8718,34 +9262,13 @@ export const decideAccess = async (
   accessDecision: AccessDecision,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<AccessRequestOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<AccessRequestOut>(getDecideAccessUrl(bookId, requestId), {
     ...options,
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(accessDecision),
   });
 };
@@ -8840,8 +9363,12 @@ export const getSetCollectionUrl = (bookId: number) => {
  * `BookForWrite`, not `BookForOwner`. A collection is shelving, and a public
  * book is a shared shelf that any member may curate, exactly like its tags
  * and its location. Privacy is the one thing reserved to the owner, and this
- * is deliberately not that: filing a book changes nothing about who can see
- * it.
+ * is deliberately not that: filing a book into an open collection changes
+ * nothing about who can see it. Filing into a restricted one does, and only
+ * an admin is told such a collection exists (`_checked_collection`), so only
+ * an admin files there. Filing into any other marked one, or out of an
+ * approval one, is an admin's too (`_refuse_marked_filing`), since the mark
+ * decides how the library lends the copy.
  *
  * **Per book row, so per copy.** Filing one paperback does not file the
  * other, which is the point of two rows: see `models.Book.collection_id`.
@@ -8852,34 +9379,13 @@ export const setCollection = async (
   collectionAssign: CollectionAssign,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getSetCollectionUrl(bookId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(collectionAssign),
   });
 };
@@ -8940,8 +9446,12 @@ export type SetCollectionMutationVariables = {
  * `BookForWrite`, not `BookForOwner`. A collection is shelving, and a public
  * book is a shared shelf that any member may curate, exactly like its tags
  * and its location. Privacy is the one thing reserved to the owner, and this
- * is deliberately not that: filing a book changes nothing about who can see
- * it.
+ * is deliberately not that: filing a book into an open collection changes
+ * nothing about who can see it. Filing into a restricted one does, and only
+ * an admin is told such a collection exists (`_checked_collection`), so only
+ * an admin files there. Filing into any other marked one, or out of an
+ * approval one, is an admin's too (`_refuse_marked_filing`), since the mark
+ * decides how the library lends the copy.
  *
  * **Per book row, so per copy.** Filing one paperback does not file the
  * other, which is the point of two rows: see `models.Book.collection_id`.
@@ -9199,34 +9709,13 @@ export const addCopy = async (
   copyCreate: CopyCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getAddCopyUrl(bookId), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(copyCreate),
   });
 };
@@ -9414,6 +9903,529 @@ export const useUploadCover = <
   TContext
 > => {
   return useMutation(getUploadCoverMutationOptions(options), queryClient);
+};
+export const getListCoverImagesUrl = (bookId: number) => {
+  return `/api/books/${bookId}/cover-images`;
+};
+
+/**
+ * The further images kept of this book, oldest first. Not the shelf cover.
+ *
+ * **Served here rather than on `BookOut`**, like notes: no listing shows
+ * them, and putting them on every card would cost every page a query.
+ * `BookForRead` is the whole privacy check, as it is for quotes.
+ * @summary List Cover Images
+ */
+export const listCoverImages = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CoverImageOut[]> => {
+  return customFetch<CoverImageOut[]>(getListCoverImagesUrl(bookId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListCoverImagesQueryKey = (bookId: number) => {
+  return [`/api/books/${bookId}/cover-images`] as const;
+};
+
+export const getListCoverImagesQueryOptions = <
+  TData = Awaited<ReturnType<typeof listCoverImages>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listCoverImages>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getListCoverImagesQueryKey(bookId);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof listCoverImages>>> = ({
+    signal,
+  }) => listCoverImages(bookId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: bookId !== null && bookId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof listCoverImages>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListCoverImagesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listCoverImages>>
+>;
+export type ListCoverImagesQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The further images kept of this book, oldest first. Not the shelf cover.
+ *
+ * **Served here rather than on `BookOut`**, like notes: no listing shows
+ * them, and putting them on every card would cost every page a query.
+ * `BookForRead` is the whole privacy check, as it is for quotes.
+ * @summary List Cover Images
+ */
+export function useListCoverImages<
+  TData = Awaited<ReturnType<typeof listCoverImages>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listCoverImages>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listCoverImages>>,
+          TError,
+          Awaited<ReturnType<typeof listCoverImages>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The further images kept of this book, oldest first. Not the shelf cover.
+ *
+ * **Served here rather than on `BookOut`**, like notes: no listing shows
+ * them, and putting them on every card would cost every page a query.
+ * `BookForRead` is the whole privacy check, as it is for quotes.
+ * @summary List Cover Images
+ */
+export function useListCoverImages<
+  TData = Awaited<ReturnType<typeof listCoverImages>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listCoverImages>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listCoverImages>>,
+          TError,
+          Awaited<ReturnType<typeof listCoverImages>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The further images kept of this book, oldest first. Not the shelf cover.
+ *
+ * **Served here rather than on `BookOut`**, like notes: no listing shows
+ * them, and putting them on every card would cost every page a query.
+ * `BookForRead` is the whole privacy check, as it is for quotes.
+ * @summary List Cover Images
+ */
+export function useListCoverImages<
+  TData = Awaited<ReturnType<typeof listCoverImages>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listCoverImages>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The further images kept of this book, oldest first. Not the shelf cover.
+ *
+ * **Served here rather than on `BookOut`**, like notes: no listing shows
+ * them, and putting them on every card would cost every page a query.
+ * `BookForRead` is the whole privacy check, as it is for quotes.
+ * @summary List Cover Images
+ */
+export function useListCoverImages<
+  TData = Awaited<ReturnType<typeof listCoverImages>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listCoverImages>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListCoverImagesQueryOptions(bookId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getUploadCoverImageUrl = (bookId: number) => {
+  return `/api/books/${bookId}/cover-images`;
+};
+
+/**
+ * Keep one more image of this book. Answers with the whole list.
+ *
+ * The bounds of the shelf cover's upload, through the same reader: 413 past
+ * the size cap and 400 for anything but a JPEG, PNG or WebP image.
+ *
+ * **409 `cover_image_ceiling` past `MAX_COVER_IMAGES_PER_BOOK`**, counted
+ * after the insert and under the lock a merge onto the book takes, the rule
+ * the file reference ceiling keeps, so two uploads at once cannot both pass.
+ * A refused upload's file goes with its rollback.
+ * @summary Upload Cover Image
+ */
+export const uploadCoverImage = async (
+  bookId: number,
+  bodyUploadCoverImage: BodyUploadCoverImage,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<CoverImageOut[]> => {
+  const formData = new FormData();
+  formData.append(`file`, bodyUploadCoverImage.file);
+
+  return customFetch<CoverImageOut[]>(getUploadCoverImageUrl(bookId), {
+    ...options,
+    method: "POST",
+    body: formData,
+  });
+};
+
+export const getUploadCoverImageMutationKey = () =>
+  ["uploadCoverImage"] as const;
+
+export const getUploadCoverImageMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof uploadCoverImage>>,
+    TError,
+    UploadCoverImageMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof uploadCoverImage>>,
+  TError,
+  UploadCoverImageMutationVariables,
+  TContext
+> => {
+  const mutationKey = getUploadCoverImageMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof uploadCoverImage>>,
+    UploadCoverImageMutationVariables
+  > = (props) => {
+    const { bookId, data } = props ?? {};
+
+    return uploadCoverImage(bookId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type UploadCoverImageMutationResult = NonNullable<
+  Awaited<ReturnType<typeof uploadCoverImage>>
+>;
+export type UploadCoverImageMutationBody = BodyUploadCoverImage;
+export type UploadCoverImageMutationError = Refusal | HTTPValidationError;
+export type UploadCoverImageMutationVariables = {
+  bookId: number;
+  data: BodyUploadCoverImage;
+};
+
+/**
+ * Keep one more image of this book. Answers with the whole list.
+ *
+ * The bounds of the shelf cover's upload, through the same reader: 413 past
+ * the size cap and 400 for anything but a JPEG, PNG or WebP image.
+ *
+ * **409 `cover_image_ceiling` past `MAX_COVER_IMAGES_PER_BOOK`**, counted
+ * after the insert and under the lock a merge onto the book takes, the rule
+ * the file reference ceiling keeps, so two uploads at once cannot both pass.
+ * A refused upload's file goes with its rollback.
+ * @summary Upload Cover Image
+ */
+export const useUploadCoverImage = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof uploadCoverImage>>,
+      TError,
+      UploadCoverImageMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof uploadCoverImage>>,
+  TError,
+  UploadCoverImageMutationVariables,
+  TContext
+> => {
+  return useMutation(getUploadCoverImageMutationOptions(options), queryClient);
+};
+export const getDeleteCoverImageUrl = (bookId: number, imageId: number) => {
+  return `/api/books/${bookId}/cover-images/${imageId}`;
+};
+
+/**
+ * Let one further image go. The file goes once the delete commits.
+ * @summary Delete Cover Image
+ */
+export const deleteCoverImage = async (
+  bookId: number,
+  imageId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getDeleteCoverImageUrl(bookId, imageId), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getDeleteCoverImageMutationKey = () =>
+  ["deleteCoverImage"] as const;
+
+export const getDeleteCoverImageMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deleteCoverImage>>,
+    TError,
+    DeleteCoverImageMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deleteCoverImage>>,
+  TError,
+  DeleteCoverImageMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeleteCoverImageMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deleteCoverImage>>,
+    DeleteCoverImageMutationVariables
+  > = (props) => {
+    const { bookId, imageId } = props ?? {};
+
+    return deleteCoverImage(bookId, imageId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeleteCoverImageMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deleteCoverImage>>
+>;
+
+export type DeleteCoverImageMutationError = Refusal | HTTPValidationError;
+export type DeleteCoverImageMutationVariables = {
+  bookId: number;
+  imageId: number;
+};
+
+/**
+ * Let one further image go. The file goes once the delete commits.
+ * @summary Delete Cover Image
+ */
+export const useDeleteCoverImage = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deleteCoverImage>>,
+      TError,
+      DeleteCoverImageMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deleteCoverImage>>,
+  TError,
+  DeleteCoverImageMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeleteCoverImageMutationOptions(options), queryClient);
+};
+export const getShelveCoverImageUrl = (bookId: number, imageId: number) => {
+  return `/api/books/${bookId}/cover-images/${imageId}/shelf`;
+};
+
+/**
+ * Make one further image the cover the shelf shows. A swap, not a copy.
+ *
+ * The image becomes the book's stored cover, written through the same store
+ * door an upload is, and its row goes. **The cover it replaces becomes a
+ * further image in its place**, so the count is unchanged and nothing a
+ * member kept is lost. A cover that is only a catalogue's link, with no file
+ * behind it, is let go rather than kept: a slot holds a file, and refreshing
+ * the metadata asks the catalogue for it again. Answers with the book.
+ * @summary Shelve Cover Image
+ */
+export const shelveCoverImage = async (
+  bookId: number,
+  imageId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getShelveCoverImageUrl(bookId, imageId), {
+    ...options,
+    method: "PUT",
+  });
+};
+
+export const getShelveCoverImageMutationKey = () =>
+  ["shelveCoverImage"] as const;
+
+export const getShelveCoverImageMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof shelveCoverImage>>,
+    TError,
+    ShelveCoverImageMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof shelveCoverImage>>,
+  TError,
+  ShelveCoverImageMutationVariables,
+  TContext
+> => {
+  const mutationKey = getShelveCoverImageMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof shelveCoverImage>>,
+    ShelveCoverImageMutationVariables
+  > = (props) => {
+    const { bookId, imageId } = props ?? {};
+
+    return shelveCoverImage(bookId, imageId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ShelveCoverImageMutationResult = NonNullable<
+  Awaited<ReturnType<typeof shelveCoverImage>>
+>;
+
+export type ShelveCoverImageMutationError = Refusal | HTTPValidationError;
+export type ShelveCoverImageMutationVariables = {
+  bookId: number;
+  imageId: number;
+};
+
+/**
+ * Make one further image the cover the shelf shows. A swap, not a copy.
+ *
+ * The image becomes the book's stored cover, written through the same store
+ * door an upload is, and its row goes. **The cover it replaces becomes a
+ * further image in its place**, so the count is unchanged and nothing a
+ * member kept is lost. A cover that is only a catalogue's link, with no file
+ * behind it, is let go rather than kept: a slot holds a file, and refreshing
+ * the metadata asks the catalogue for it again. Answers with the book.
+ * @summary Shelve Cover Image
+ */
+export const useShelveCoverImage = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof shelveCoverImage>>,
+      TError,
+      ShelveCoverImageMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof shelveCoverImage>>,
+  TError,
+  ShelveCoverImageMutationVariables,
+  TContext
+> => {
+  return useMutation(getShelveCoverImageMutationOptions(options), queryClient);
 };
 export const getGetCustomFieldsUrl = (bookId: number) => {
   return `/api/books/${bookId}/custom-fields`;
@@ -9651,36 +10663,15 @@ export const setCustomField = async (
   customFieldValueUpdate: CustomFieldValueUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<CustomFieldValueOut[]> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<CustomFieldValueOut[]>(
     getSetCustomFieldUrl(bookId, fieldId),
     {
       ...options,
       method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        ...getHeaders(options?.headers),
-      },
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
       body: JSON.stringify(customFieldValueUpdate),
     },
   );
@@ -10056,36 +11047,15 @@ export const reportDigitalReference = async (
   digitalReferenceIn: DigitalReferenceIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<DigitalReferenceOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<DigitalReferenceOut>(
     getReportDigitalReferenceUrl(bookId),
     {
       ...options,
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...getHeaders(options?.headers),
-      },
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
       body: JSON.stringify(digitalReferenceIn),
     },
   );
@@ -10476,34 +11446,13 @@ export const setDiscuss = async (
   bookDiscussUpdate: BookDiscussUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getSetDiscussUrl(bookId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bookDiscussUpdate),
   });
 };
@@ -10622,8 +11571,8 @@ export const getEnrichBookUrl = (bookId: number, params?: EnrichBookParams) => {
  * without that middle step it is matched by its title, which is the weakest
  * instrument here. **Which
  * catalogues either of those asks is the library's own provider list**, set
- * in Settings: the roster holds eighteen lookup sources that answer an ISBN and
- * eight search sources that answer a title, the leading pair is asked together
+ * in Settings: the roster holds lookup sources that answer an ISBN and search
+ * sources that answer a title, the leading pair is asked together
  * and the rest one at a time, and a source switched off is not asked on either
  * path. Google Books answers only when its own section is on and a key is in
  * force, so a library missing either asks one fewer on each path.
@@ -10717,8 +11666,8 @@ export type EnrichBookMutationVariables = {
  * without that middle step it is matched by its title, which is the weakest
  * instrument here. **Which
  * catalogues either of those asks is the library's own provider list**, set
- * in Settings: the roster holds eighteen lookup sources that answer an ISBN and
- * eight search sources that answer a title, the leading pair is asked together
+ * in Settings: the roster holds lookup sources that answer an ISBN and search
+ * sources that answer a title, the leading pair is asked together
  * and the rest one at a time, and a source switched off is not asked on either
  * path. Google Books answers only when its own section is on and a key is in
  * force, so a library missing either asks one fewer on each path.
@@ -10806,34 +11755,13 @@ export const applyEnrichment = async (
   params?: ApplyEnrichmentParams,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookEnrichmentOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookEnrichmentOut>(getApplyEnrichmentUrl(bookId, params), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bookMatch),
   });
 };
@@ -11158,6 +12086,734 @@ export function useEnrichmentCandidates<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getMarkFoundUrl = (bookId: number) => {
+  return `/api/books/${bookId}/found`;
+};
+
+/**
+ * Put a lost copy back on the shelf, as owned. 409 `not_lost` for any other copy.
+ *
+ * A lost loan on it stays lost: the loan closed when it was declared, and
+ * finding the copy does not reopen it. A desk return scan finds a copy the
+ * same way. Conditional on lost in the write (`lending.find`), so of two
+ * finds of one copy, here or at the desk, the second answers `not_lost`.
+ * Its replacement is settled as found, and what was paid on it shows as a
+ * refund due in the patron's Fees box (`fees.found`).
+ * A found copy a patron waits for is put aside for them, as at the desk
+ * (`lending.capture`, ticket 843).
+ * @summary Mark Found
+ */
+export const markFound = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getMarkFoundUrl(bookId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getMarkFoundMutationKey = () => ["markFound"] as const;
+
+export const getMarkFoundMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof markFound>>,
+    TError,
+    MarkFoundMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof markFound>>,
+  TError,
+  MarkFoundMutationVariables,
+  TContext
+> => {
+  const mutationKey = getMarkFoundMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof markFound>>,
+    MarkFoundMutationVariables
+  > = (props) => {
+    const { bookId } = props ?? {};
+
+    return markFound(bookId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type MarkFoundMutationResult = NonNullable<
+  Awaited<ReturnType<typeof markFound>>
+>;
+
+export type MarkFoundMutationError = Refusal | HTTPValidationError;
+export type MarkFoundMutationVariables = { bookId: number };
+
+/**
+ * Put a lost copy back on the shelf, as owned. 409 `not_lost` for any other copy.
+ *
+ * A lost loan on it stays lost: the loan closed when it was declared, and
+ * finding the copy does not reopen it. A desk return scan finds a copy the
+ * same way. Conditional on lost in the write (`lending.find`), so of two
+ * finds of one copy, here or at the desk, the second answers `not_lost`.
+ * Its replacement is settled as found, and what was paid on it shows as a
+ * refund due in the patron's Fees box (`fees.found`).
+ * A found copy a patron waits for is put aside for them, as at the desk
+ * (`lending.capture`, ticket 843).
+ * @summary Mark Found
+ */
+export const useMarkFound = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof markFound>>,
+      TError,
+      MarkFoundMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof markFound>>,
+  TError,
+  MarkFoundMutationVariables,
+  TContext
+> => {
+  return useMutation(getMarkFoundMutationOptions(options), queryClient);
+};
+export const getAddHeadingUrl = (bookId: number) => {
+  return `/api/books/${bookId}/headings`;
+};
+
+/**
+ * Add the heading a Member picked on this Book's heading field, and answer the Book.
+ *
+ * **Not checked against a copy**: the setting filters what the field offers
+ * and refuses nothing here, as `docs/decisions.md` records for #135, until a
+ * batch matcher can mark a heading no copy holds rather than refuse it. A
+ * heading the Book carries already, or one past the ceiling, changes nothing;
+ * a scheme with no row is a 422. 403 while the setting is not in force, since
+ * the field this serves is not drawn then. A 409 where the heading would reach
+ * a copy beyond a private item's adder (`_refuse_a_description_beyond_its_adder`).
+ * @summary Add Heading
+ */
+export const addHeading = async (
+  bookId: number,
+  classificationIn: ClassificationIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getAddHeadingUrl(bookId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(classificationIn),
+  });
+};
+
+export const getAddHeadingMutationKey = () => ["addHeading"] as const;
+
+export const getAddHeadingMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof addHeading>>,
+    TError,
+    AddHeadingMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof addHeading>>,
+  TError,
+  AddHeadingMutationVariables,
+  TContext
+> => {
+  const mutationKey = getAddHeadingMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof addHeading>>,
+    AddHeadingMutationVariables
+  > = (props) => {
+    const { bookId, data } = props ?? {};
+
+    return addHeading(bookId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AddHeadingMutationResult = NonNullable<
+  Awaited<ReturnType<typeof addHeading>>
+>;
+export type AddHeadingMutationBody = ClassificationIn;
+export type AddHeadingMutationError = Refusal | HTTPValidationError;
+export type AddHeadingMutationVariables = {
+  bookId: number;
+  data: ClassificationIn;
+};
+
+/**
+ * Add the heading a Member picked on this Book's heading field, and answer the Book.
+ *
+ * **Not checked against a copy**: the setting filters what the field offers
+ * and refuses nothing here, as `docs/decisions.md` records for #135, until a
+ * batch matcher can mark a heading no copy holds rather than refuse it. A
+ * heading the Book carries already, or one past the ceiling, changes nothing;
+ * a scheme with no row is a 422. 403 while the setting is not in force, since
+ * the field this serves is not drawn then. A 409 where the heading would reach
+ * a copy beyond a private item's adder (`_refuse_a_description_beyond_its_adder`).
+ * @summary Add Heading
+ */
+export const useAddHeading = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof addHeading>>,
+      TError,
+      AddHeadingMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof addHeading>>,
+  TError,
+  AddHeadingMutationVariables,
+  TContext
+> => {
+  return useMutation(getAddHeadingMutationOptions(options), queryClient);
+};
+export const getSuggestHeadingsUrl = (
+  bookId: number,
+  params: SuggestHeadingsParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/books/${bookId}/headings/suggest?${stringifiedParams}`
+    : `/api/books/${bookId}/headings/suggest`;
+};
+
+/**
+ * Headings from `scheme`'s local copy with a label beginning with `q`, as
+ * the heading field offers them while a cataloguer types.
+ *
+ * **The local copy only**, never a vocabulary service, so a keystroke costs
+ * this server and nobody else. Bounded three ways: `q` of at least
+ * `SUGGEST_MIN` characters, at most `SUGGEST_MAX` headings, and
+ * `ratelimit.HEADING_SUGGEST_LIMIT` per member.
+ *
+ * `use` is the field's own, MARC 21 authority `008/14` to `16`: a heading the
+ * copies cannot serve as it is never offered. Empty for a vocabulary with no
+ * copy loaded; 403 while the setting is not in force.
+ *
+ * **Each heading is the row a pick writes**, already in the form an import of
+ * it writes (`vocabularies.classification_row`), so a pick posts it back
+ * unchanged and lands on the row an imported record of the same heading
+ * holds, rather than beside it under the copy's `$0` spelling.
+ * @summary Suggest Headings
+ */
+export const suggestHeadings = async (
+  bookId: number,
+  params: SuggestHeadingsParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ClassificationOut[]> => {
+  return customFetch<ClassificationOut[]>(
+    getSuggestHeadingsUrl(bookId, params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getSuggestHeadingsQueryKey = (
+  bookId: number,
+  params?: SuggestHeadingsParams,
+) => {
+  return [
+    `/api/books/${bookId}/headings/suggest`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getSuggestHeadingsQueryOptions = <
+  TData = Awaited<ReturnType<typeof suggestHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  params: SuggestHeadingsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof suggestHeadings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getSuggestHeadingsQueryKey(bookId, params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof suggestHeadings>>> = ({
+    signal,
+  }) => suggestHeadings(bookId, params, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: bookId !== null && bookId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof suggestHeadings>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type SuggestHeadingsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof suggestHeadings>>
+>;
+export type SuggestHeadingsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * Headings from `scheme`'s local copy with a label beginning with `q`, as
+ * the heading field offers them while a cataloguer types.
+ *
+ * **The local copy only**, never a vocabulary service, so a keystroke costs
+ * this server and nobody else. Bounded three ways: `q` of at least
+ * `SUGGEST_MIN` characters, at most `SUGGEST_MAX` headings, and
+ * `ratelimit.HEADING_SUGGEST_LIMIT` per member.
+ *
+ * `use` is the field's own, MARC 21 authority `008/14` to `16`: a heading the
+ * copies cannot serve as it is never offered. Empty for a vocabulary with no
+ * copy loaded; 403 while the setting is not in force.
+ *
+ * **Each heading is the row a pick writes**, already in the form an import of
+ * it writes (`vocabularies.classification_row`), so a pick posts it back
+ * unchanged and lands on the row an imported record of the same heading
+ * holds, rather than beside it under the copy's `$0` spelling.
+ * @summary Suggest Headings
+ */
+export function useSuggestHeadings<
+  TData = Awaited<ReturnType<typeof suggestHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  params: SuggestHeadingsParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof suggestHeadings>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof suggestHeadings>>,
+          TError,
+          Awaited<ReturnType<typeof suggestHeadings>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Headings from `scheme`'s local copy with a label beginning with `q`, as
+ * the heading field offers them while a cataloguer types.
+ *
+ * **The local copy only**, never a vocabulary service, so a keystroke costs
+ * this server and nobody else. Bounded three ways: `q` of at least
+ * `SUGGEST_MIN` characters, at most `SUGGEST_MAX` headings, and
+ * `ratelimit.HEADING_SUGGEST_LIMIT` per member.
+ *
+ * `use` is the field's own, MARC 21 authority `008/14` to `16`: a heading the
+ * copies cannot serve as it is never offered. Empty for a vocabulary with no
+ * copy loaded; 403 while the setting is not in force.
+ *
+ * **Each heading is the row a pick writes**, already in the form an import of
+ * it writes (`vocabularies.classification_row`), so a pick posts it back
+ * unchanged and lands on the row an imported record of the same heading
+ * holds, rather than beside it under the copy's `$0` spelling.
+ * @summary Suggest Headings
+ */
+export function useSuggestHeadings<
+  TData = Awaited<ReturnType<typeof suggestHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  params: SuggestHeadingsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof suggestHeadings>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof suggestHeadings>>,
+          TError,
+          Awaited<ReturnType<typeof suggestHeadings>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Headings from `scheme`'s local copy with a label beginning with `q`, as
+ * the heading field offers them while a cataloguer types.
+ *
+ * **The local copy only**, never a vocabulary service, so a keystroke costs
+ * this server and nobody else. Bounded three ways: `q` of at least
+ * `SUGGEST_MIN` characters, at most `SUGGEST_MAX` headings, and
+ * `ratelimit.HEADING_SUGGEST_LIMIT` per member.
+ *
+ * `use` is the field's own, MARC 21 authority `008/14` to `16`: a heading the
+ * copies cannot serve as it is never offered. Empty for a vocabulary with no
+ * copy loaded; 403 while the setting is not in force.
+ *
+ * **Each heading is the row a pick writes**, already in the form an import of
+ * it writes (`vocabularies.classification_row`), so a pick posts it back
+ * unchanged and lands on the row an imported record of the same heading
+ * holds, rather than beside it under the copy's `$0` spelling.
+ * @summary Suggest Headings
+ */
+export function useSuggestHeadings<
+  TData = Awaited<ReturnType<typeof suggestHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  params: SuggestHeadingsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof suggestHeadings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Headings from `scheme`'s local copy with a label beginning with `q`, as
+ * the heading field offers them while a cataloguer types.
+ *
+ * **The local copy only**, never a vocabulary service, so a keystroke costs
+ * this server and nobody else. Bounded three ways: `q` of at least
+ * `SUGGEST_MIN` characters, at most `SUGGEST_MAX` headings, and
+ * `ratelimit.HEADING_SUGGEST_LIMIT` per member.
+ *
+ * `use` is the field's own, MARC 21 authority `008/14` to `16`: a heading the
+ * copies cannot serve as it is never offered. Empty for a vocabulary with no
+ * copy loaded; 403 while the setting is not in force.
+ *
+ * **Each heading is the row a pick writes**, already in the form an import of
+ * it writes (`vocabularies.classification_row`), so a pick posts it back
+ * unchanged and lands on the row an imported record of the same heading
+ * holds, rather than beside it under the copy's `$0` spelling.
+ * @summary Suggest Headings
+ */
+export function useSuggestHeadings<
+  TData = Awaited<ReturnType<typeof suggestHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  params: SuggestHeadingsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof suggestHeadings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getSuggestHeadingsQueryOptions(bookId, params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getListSuggestingVocabulariesUrl = (bookId: number) => {
+  return `/api/books/${bookId}/headings/vocabularies`;
+};
+
+/**
+ * The vocabularies this Book's heading field offers headings from.
+ *
+ * Those with a local copy loaded, and **none while the setting is not in
+ * force**: library mode off, or `headings_from_vocabulary` switched off. An
+ * empty list is how a client knows to draw no field, so it is an answer
+ * rather than a refusal.
+ * @summary List Suggesting Vocabularies
+ */
+export const listSuggestingVocabularies = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<SuggestingVocabularyOut[]> => {
+  return customFetch<SuggestingVocabularyOut[]>(
+    getListSuggestingVocabulariesUrl(bookId),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getListSuggestingVocabulariesQueryKey = (bookId: number) => {
+  return [`/api/books/${bookId}/headings/vocabularies`] as const;
+};
+
+export const getListSuggestingVocabulariesQueryOptions = <
+  TData = Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListSuggestingVocabulariesQueryKey(bookId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listSuggestingVocabularies>>
+  > = ({ signal }) =>
+    listSuggestingVocabularies(bookId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: bookId !== null && bookId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListSuggestingVocabulariesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listSuggestingVocabularies>>
+>;
+export type ListSuggestingVocabulariesQueryError =
+  | Refusal
+  | HTTPValidationError;
+
+/**
+ * The vocabularies this Book's heading field offers headings from.
+ *
+ * Those with a local copy loaded, and **none while the setting is not in
+ * force**: library mode off, or `headings_from_vocabulary` switched off. An
+ * empty list is how a client knows to draw no field, so it is an answer
+ * rather than a refusal.
+ * @summary List Suggesting Vocabularies
+ */
+export function useListSuggestingVocabularies<
+  TData = Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+          TError,
+          Awaited<ReturnType<typeof listSuggestingVocabularies>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The vocabularies this Book's heading field offers headings from.
+ *
+ * Those with a local copy loaded, and **none while the setting is not in
+ * force**: library mode off, or `headings_from_vocabulary` switched off. An
+ * empty list is how a client knows to draw no field, so it is an answer
+ * rather than a refusal.
+ * @summary List Suggesting Vocabularies
+ */
+export function useListSuggestingVocabularies<
+  TData = Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+          TError,
+          Awaited<ReturnType<typeof listSuggestingVocabularies>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The vocabularies this Book's heading field offers headings from.
+ *
+ * Those with a local copy loaded, and **none while the setting is not in
+ * force**: library mode off, or `headings_from_vocabulary` switched off. An
+ * empty list is how a client knows to draw no field, so it is an answer
+ * rather than a refusal.
+ * @summary List Suggesting Vocabularies
+ */
+export function useListSuggestingVocabularies<
+  TData = Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The vocabularies this Book's heading field offers headings from.
+ *
+ * Those with a local copy loaded, and **none while the setting is not in
+ * force**: library mode off, or `headings_from_vocabulary` switched off. An
+ * empty list is how a client knows to draw no field, so it is an answer
+ * rather than a refusal.
+ * @summary List Suggesting Vocabularies
+ */
+export function useListSuggestingVocabularies<
+  TData = Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listSuggestingVocabularies>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListSuggestingVocabulariesQueryOptions(
+    bookId,
+    options,
+  );
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getGetHighlightsUrl = (bookId: number) => {
   return `/api/books/${bookId}/highlights`;
 };
@@ -11348,36 +13004,15 @@ export const importKoreaderHighlights = async (
   koreaderImportIn: KoreaderImportIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<HighlightImportOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<HighlightImportOut>(
     getImportKoreaderHighlightsUrl(bookId),
     {
       ...options,
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...getHeaders(options?.headers),
-      },
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
       body: JSON.stringify(koreaderImportIn),
     },
   );
@@ -11604,36 +13239,15 @@ export const setHighlightSharing = async (
   highlightSharingIn: HighlightSharingIn,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<HighlightOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<HighlightOut>(
     getSetHighlightSharingUrl(bookId, highlightId),
     {
       ...options,
       method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        ...getHeaders(options?.headers),
-      },
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
       body: JSON.stringify(highlightSharingIn),
     },
   );
@@ -11747,9 +13361,10 @@ export const getForgetBookIdentifierUrl = (
  * **Unlike the author route, nothing re-asserts this one**, and the summary
  * line says exactly that much because a client generates its own prose from
  * it. An author's identifier is written again by the next catalogue record
- * the server fetches. `add_identifiers` is reached only from `_create_book`,
- * which both adding routes share and which always builds a new Book, so what
- * re-importing the store file could offer is a Book rather than the row.
+ * the server fetches. `add_identifiers` is reached from `_create_book`, which
+ * both adding routes share and which always builds a new Book, so what
+ * re-importing the store file could offer is a Book rather than the row; and
+ * from the open access accept, which writes a DOI back only when a member asks.
  *
  * **Whether it offers one at all is conditional, and `models.BookIdentifier`
  * is where the condition lives.** Not restated here: a second copy of the
@@ -11759,7 +13374,9 @@ export const getForgetBookIdentifierUrl = (
  * and its digital references and is not a softer one here: the row carries no
  * Member of its own, so its permission is the book's entirely. A book the
  * caller cannot see is **404**, identical to one that is not there, and so is
- * an identifier belonging to a different book.
+ * an identifier belonging to a different book. The row is the instance's, so
+ * a private item whose instance reaches beyond its adder is refused with a
+ * 409 (`_refuse_a_description_beyond_its_adder`).
  * @summary Forget Book Identifier
  */
 export const forgetBookIdentifier = async (
@@ -11838,9 +13455,10 @@ export type ForgetBookIdentifierMutationVariables = {
  * **Unlike the author route, nothing re-asserts this one**, and the summary
  * line says exactly that much because a client generates its own prose from
  * it. An author's identifier is written again by the next catalogue record
- * the server fetches. `add_identifiers` is reached only from `_create_book`,
- * which both adding routes share and which always builds a new Book, so what
- * re-importing the store file could offer is a Book rather than the row.
+ * the server fetches. `add_identifiers` is reached from `_create_book`, which
+ * both adding routes share and which always builds a new Book, so what
+ * re-importing the store file could offer is a Book rather than the row; and
+ * from the open access accept, which writes a DOI back only when a member asks.
  *
  * **Whether it offers one at all is conditional, and `models.BookIdentifier`
  * is where the condition lives.** Not restated here: a second copy of the
@@ -11850,7 +13468,9 @@ export type ForgetBookIdentifierMutationVariables = {
  * and its digital references and is not a softer one here: the row carries no
  * Member of its own, so its permission is the book's entirely. A book the
  * caller cannot see is **404**, identical to one that is not there, and so is
- * an identifier belonging to a different book.
+ * an identifier belonging to a different book. The row is the instance's, so
+ * a private item whose instance reaches beyond its adder is refused with a
+ * 409 (`_refuse_a_description_beyond_its_adder`).
  * @summary Forget Book Identifier
  */
 export const useForgetBookIdentifier = <
@@ -11877,6 +13497,320 @@ export const useForgetBookIdentifier = <
     getForgetBookIdentifierMutationOptions(options),
     queryClient,
   );
+};
+export const getReadLibraryLinkUrl = (bookId: number) => {
+  return `/api/books/${bookId}/library-link`;
+};
+
+/**
+ * This book's "find it at my library" link, an OpenURL to the library's link resolver.
+ *
+ * **Null while no admin has set a resolver**, and the page then shows no
+ * link. **Whoever may read the book**, since the link carries only its
+ * title, ISBN and DOI, which the book page shows that reader already; a book
+ * the caller cannot see is 404. Nothing leaves this server: the link is
+ * followed, or not, by the member's browser.
+ * @summary Read Library Link
+ */
+export const readLibraryLink = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LibraryLinkOut> => {
+  return customFetch<LibraryLinkOut>(getReadLibraryLinkUrl(bookId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadLibraryLinkQueryKey = (bookId: number) => {
+  return [`/api/books/${bookId}/library-link`] as const;
+};
+
+export const getReadLibraryLinkQueryOptions = <
+  TData = Awaited<ReturnType<typeof readLibraryLink>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readLibraryLink>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadLibraryLinkQueryKey(bookId);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof readLibraryLink>>> = ({
+    signal,
+  }) => readLibraryLink(bookId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: bookId !== null && bookId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof readLibraryLink>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadLibraryLinkQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readLibraryLink>>
+>;
+export type ReadLibraryLinkQueryError = Refusal | HTTPValidationError;
+
+/**
+ * This book's "find it at my library" link, an OpenURL to the library's link resolver.
+ *
+ * **Null while no admin has set a resolver**, and the page then shows no
+ * link. **Whoever may read the book**, since the link carries only its
+ * title, ISBN and DOI, which the book page shows that reader already; a book
+ * the caller cannot see is 404. Nothing leaves this server: the link is
+ * followed, or not, by the member's browser.
+ * @summary Read Library Link
+ */
+export function useReadLibraryLink<
+  TData = Awaited<ReturnType<typeof readLibraryLink>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readLibraryLink>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readLibraryLink>>,
+          TError,
+          Awaited<ReturnType<typeof readLibraryLink>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * This book's "find it at my library" link, an OpenURL to the library's link resolver.
+ *
+ * **Null while no admin has set a resolver**, and the page then shows no
+ * link. **Whoever may read the book**, since the link carries only its
+ * title, ISBN and DOI, which the book page shows that reader already; a book
+ * the caller cannot see is 404. Nothing leaves this server: the link is
+ * followed, or not, by the member's browser.
+ * @summary Read Library Link
+ */
+export function useReadLibraryLink<
+  TData = Awaited<ReturnType<typeof readLibraryLink>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readLibraryLink>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readLibraryLink>>,
+          TError,
+          Awaited<ReturnType<typeof readLibraryLink>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * This book's "find it at my library" link, an OpenURL to the library's link resolver.
+ *
+ * **Null while no admin has set a resolver**, and the page then shows no
+ * link. **Whoever may read the book**, since the link carries only its
+ * title, ISBN and DOI, which the book page shows that reader already; a book
+ * the caller cannot see is 404. Nothing leaves this server: the link is
+ * followed, or not, by the member's browser.
+ * @summary Read Library Link
+ */
+export function useReadLibraryLink<
+  TData = Awaited<ReturnType<typeof readLibraryLink>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readLibraryLink>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * This book's "find it at my library" link, an OpenURL to the library's link resolver.
+ *
+ * **Null while no admin has set a resolver**, and the page then shows no
+ * link. **Whoever may read the book**, since the link carries only its
+ * title, ISBN and DOI, which the book page shows that reader already; a book
+ * the caller cannot see is 404. Nothing leaves this server: the link is
+ * followed, or not, by the member's browser.
+ * @summary Read Library Link
+ */
+export function useReadLibraryLink<
+  TData = Awaited<ReturnType<typeof readLibraryLink>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readLibraryLink>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadLibraryLinkQueryOptions(bookId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getMarkLostUrl = (bookId: number) => {
+  return `/api/books/${bookId}/lost`;
+};
+
+/**
+ * Mark a copy on the shelf lost: one a stocktake could not find, with no loan to declare.
+ *
+ * **Only an owned copy with no open loan**: a copy that is out is lost by
+ * declaring its loan lost, which closes the loan with it, so this answers
+ * 409 `copy_on_loan`; any other ownership answers 409 `not_on_the_shelf`.
+ * Charges nobody, since no patron had it. A copy that moved since it was
+ * read, a second mark among them, answers the same `not_on_the_shelf`.
+ * @summary Mark Lost
+ */
+export const markLost = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getMarkLostUrl(bookId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getMarkLostMutationKey = () => ["markLost"] as const;
+
+export const getMarkLostMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof markLost>>,
+    TError,
+    MarkLostMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof markLost>>,
+  TError,
+  MarkLostMutationVariables,
+  TContext
+> => {
+  const mutationKey = getMarkLostMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof markLost>>,
+    MarkLostMutationVariables
+  > = (props) => {
+    const { bookId } = props ?? {};
+
+    return markLost(bookId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type MarkLostMutationResult = NonNullable<
+  Awaited<ReturnType<typeof markLost>>
+>;
+
+export type MarkLostMutationError = Refusal | HTTPValidationError;
+export type MarkLostMutationVariables = { bookId: number };
+
+/**
+ * Mark a copy on the shelf lost: one a stocktake could not find, with no loan to declare.
+ *
+ * **Only an owned copy with no open loan**: a copy that is out is lost by
+ * declaring its loan lost, which closes the loan with it, so this answers
+ * 409 `copy_on_loan`; any other ownership answers 409 `not_on_the_shelf`.
+ * Charges nobody, since no patron had it. A copy that moved since it was
+ * read, a second mark among them, answers the same `not_on_the_shelf`.
+ * @summary Mark Lost
+ */
+export const useMarkLost = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof markLost>>,
+      TError,
+      MarkLostMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof markLost>>,
+  TError,
+  MarkLostMutationVariables,
+  TContext
+> => {
+  return useMutation(getMarkLostMutationOptions(options), queryClient);
 };
 export const getGetNotesUrl = (bookId: number) => {
   return `/api/books/${bookId}/notes`;
@@ -12084,34 +14018,13 @@ export const addNote = async (
   noteCreate: NoteCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<NoteOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<NoteOut>(getAddNoteUrl(bookId), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(noteCreate),
   });
 };
@@ -12287,34 +14200,13 @@ export const editNote = async (
   noteCreate: NoteCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<NoteOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<NoteOut>(getEditNoteUrl(bookId, noteId), {
     ...options,
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(noteCreate),
   });
 };
@@ -12404,7 +14296,8 @@ export const getForgetOnlineLinkUrl = (bookId: number, linkId: number) => {
  * who may import a MARC file can add links to a book they may see, so one who
  * may write the book can take one off. Importing the record again puts it
  * back. Whoever may write the book; a book the caller cannot see is 404, and
- * so is a link belonging to a different book.
+ * so is a link belonging to a different book. Refused with a 409 as
+ * `forget_book_identifier` is, since the link is the instance's.
  *
  * **Looked up in the book's own links**, one load of at most eight rows,
  * rather than by a query on the link id, so the pairing with this book is the
@@ -12480,7 +14373,8 @@ export type ForgetOnlineLinkMutationVariables = {
  * who may import a MARC file can add links to a book they may see, so one who
  * may write the book can take one off. Importing the record again puts it
  * back. Whoever may write the book; a book the caller cannot see is 404, and
- * so is a link belonging to a different book.
+ * so is a link belonging to a different book. Refused with a 409 as
+ * `forget_book_identifier` is, since the link is the instance's.
  *
  * **Looked up in the book's own links**, one load of at most eight rows,
  * rather than by a query on the link id, so the pairing with this book is the
@@ -12509,11 +14403,386 @@ export const useForgetOnlineLink = <
 > => {
   return useMutation(getForgetOnlineLinkMutationOptions(options), queryClient);
 };
+export const getOfferOpenAccessUrl = (bookId: number) => {
+  return `/api/books/${bookId}/open-access`;
+};
+
+/**
+ * A free legal online copy of this book, and its DOI, found for a member to accept.
+ *
+ * **Nothing is stored**: an offer is this response, never a row (owner,
+ * Q208), and `POST` here is what keeps it. The DOI is the one the Book
+ * carries, or the one Crossref registers for its ISBN; the copy is the best
+ * one Unpaywall knows of that DOI, asked only while an admin has set the
+ * contact address Unpaywall requires (`copy_asked`).
+ *
+ * **Whoever may write the book**, the rule its links and identifiers keep,
+ * so a private book is asked about only by its own member. Only the ISBN,
+ * then the DOI, leave this server (`open_access`), and only on this request:
+ * a book with neither asks nobody and spends nothing of the member's
+ * lookup budget. **503** where either service fails to answer.
+ * @summary Offer Open Access
+ */
+export const offerOpenAccess = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<OpenAccessOfferOut> => {
+  return customFetch<OpenAccessOfferOut>(getOfferOpenAccessUrl(bookId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getOfferOpenAccessQueryKey = (bookId: number) => {
+  return [`/api/books/${bookId}/open-access`] as const;
+};
+
+export const getOfferOpenAccessQueryOptions = <
+  TData = Awaited<ReturnType<typeof offerOpenAccess>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof offerOpenAccess>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getOfferOpenAccessQueryKey(bookId);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof offerOpenAccess>>> = ({
+    signal,
+  }) => offerOpenAccess(bookId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: bookId !== null && bookId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof offerOpenAccess>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type OfferOpenAccessQueryResult = NonNullable<
+  Awaited<ReturnType<typeof offerOpenAccess>>
+>;
+export type OfferOpenAccessQueryError = Refusal | HTTPValidationError;
+
+/**
+ * A free legal online copy of this book, and its DOI, found for a member to accept.
+ *
+ * **Nothing is stored**: an offer is this response, never a row (owner,
+ * Q208), and `POST` here is what keeps it. The DOI is the one the Book
+ * carries, or the one Crossref registers for its ISBN; the copy is the best
+ * one Unpaywall knows of that DOI, asked only while an admin has set the
+ * contact address Unpaywall requires (`copy_asked`).
+ *
+ * **Whoever may write the book**, the rule its links and identifiers keep,
+ * so a private book is asked about only by its own member. Only the ISBN,
+ * then the DOI, leave this server (`open_access`), and only on this request:
+ * a book with neither asks nobody and spends nothing of the member's
+ * lookup budget. **503** where either service fails to answer.
+ * @summary Offer Open Access
+ */
+export function useOfferOpenAccess<
+  TData = Awaited<ReturnType<typeof offerOpenAccess>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof offerOpenAccess>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof offerOpenAccess>>,
+          TError,
+          Awaited<ReturnType<typeof offerOpenAccess>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * A free legal online copy of this book, and its DOI, found for a member to accept.
+ *
+ * **Nothing is stored**: an offer is this response, never a row (owner,
+ * Q208), and `POST` here is what keeps it. The DOI is the one the Book
+ * carries, or the one Crossref registers for its ISBN; the copy is the best
+ * one Unpaywall knows of that DOI, asked only while an admin has set the
+ * contact address Unpaywall requires (`copy_asked`).
+ *
+ * **Whoever may write the book**, the rule its links and identifiers keep,
+ * so a private book is asked about only by its own member. Only the ISBN,
+ * then the DOI, leave this server (`open_access`), and only on this request:
+ * a book with neither asks nobody and spends nothing of the member's
+ * lookup budget. **503** where either service fails to answer.
+ * @summary Offer Open Access
+ */
+export function useOfferOpenAccess<
+  TData = Awaited<ReturnType<typeof offerOpenAccess>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof offerOpenAccess>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof offerOpenAccess>>,
+          TError,
+          Awaited<ReturnType<typeof offerOpenAccess>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * A free legal online copy of this book, and its DOI, found for a member to accept.
+ *
+ * **Nothing is stored**: an offer is this response, never a row (owner,
+ * Q208), and `POST` here is what keeps it. The DOI is the one the Book
+ * carries, or the one Crossref registers for its ISBN; the copy is the best
+ * one Unpaywall knows of that DOI, asked only while an admin has set the
+ * contact address Unpaywall requires (`copy_asked`).
+ *
+ * **Whoever may write the book**, the rule its links and identifiers keep,
+ * so a private book is asked about only by its own member. Only the ISBN,
+ * then the DOI, leave this server (`open_access`), and only on this request:
+ * a book with neither asks nobody and spends nothing of the member's
+ * lookup budget. **503** where either service fails to answer.
+ * @summary Offer Open Access
+ */
+export function useOfferOpenAccess<
+  TData = Awaited<ReturnType<typeof offerOpenAccess>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof offerOpenAccess>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * A free legal online copy of this book, and its DOI, found for a member to accept.
+ *
+ * **Nothing is stored**: an offer is this response, never a row (owner,
+ * Q208), and `POST` here is what keeps it. The DOI is the one the Book
+ * carries, or the one Crossref registers for its ISBN; the copy is the best
+ * one Unpaywall knows of that DOI, asked only while an admin has set the
+ * contact address Unpaywall requires (`copy_asked`).
+ *
+ * **Whoever may write the book**, the rule its links and identifiers keep,
+ * so a private book is asked about only by its own member. Only the ISBN,
+ * then the DOI, leave this server (`open_access`), and only on this request:
+ * a book with neither asks nobody and spends nothing of the member's
+ * lookup budget. **503** where either service fails to answer.
+ * @summary Offer Open Access
+ */
+export function useOfferOpenAccess<
+  TData = Awaited<ReturnType<typeof offerOpenAccess>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof offerOpenAccess>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getOfferOpenAccessQueryOptions(bookId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getAcceptOpenAccessUrl = (bookId: number) => {
+  return `/api/books/${bookId}/open-access`;
+};
+
+/**
+ * Keep the offer's DOI as an identifier, its copy as a link, or both.
+ *
+ * **Asked again rather than taken from the request**, so what is stored is
+ * what Crossref and Unpaywall answered and never a value a client sent: the
+ * payload names the halves, `OpenAccessAcceptIn`. A half the services no
+ * longer answer, or one the book already carries, adds nothing.
+ *
+ * The DOI goes through `identifiers.add_identifiers` and its per Book cap;
+ * the link is a `version` relation with no label, under the per Book cap of
+ * eight, as a MARC import's are. Both are the instance's, so a private item
+ * whose instance reaches beyond its adder is refused with a 409 and nothing
+ * written (`_refuse_a_description_beyond_its_adder`), and **404** where a
+ * merge deleted the Book while this waited for its hold.
+ * @summary Accept Open Access
+ */
+export const acceptOpenAccess = async (
+  bookId: number,
+  openAccessAcceptIn: OpenAccessAcceptIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getAcceptOpenAccessUrl(bookId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(openAccessAcceptIn),
+  });
+};
+
+export const getAcceptOpenAccessMutationKey = () =>
+  ["acceptOpenAccess"] as const;
+
+export const getAcceptOpenAccessMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof acceptOpenAccess>>,
+    TError,
+    AcceptOpenAccessMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof acceptOpenAccess>>,
+  TError,
+  AcceptOpenAccessMutationVariables,
+  TContext
+> => {
+  const mutationKey = getAcceptOpenAccessMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof acceptOpenAccess>>,
+    AcceptOpenAccessMutationVariables
+  > = (props) => {
+    const { bookId, data } = props ?? {};
+
+    return acceptOpenAccess(bookId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AcceptOpenAccessMutationResult = NonNullable<
+  Awaited<ReturnType<typeof acceptOpenAccess>>
+>;
+export type AcceptOpenAccessMutationBody = OpenAccessAcceptIn;
+export type AcceptOpenAccessMutationError = Refusal | HTTPValidationError;
+export type AcceptOpenAccessMutationVariables = {
+  bookId: number;
+  data: OpenAccessAcceptIn;
+};
+
+/**
+ * Keep the offer's DOI as an identifier, its copy as a link, or both.
+ *
+ * **Asked again rather than taken from the request**, so what is stored is
+ * what Crossref and Unpaywall answered and never a value a client sent: the
+ * payload names the halves, `OpenAccessAcceptIn`. A half the services no
+ * longer answer, or one the book already carries, adds nothing.
+ *
+ * The DOI goes through `identifiers.add_identifiers` and its per Book cap;
+ * the link is a `version` relation with no label, under the per Book cap of
+ * eight, as a MARC import's are. Both are the instance's, so a private item
+ * whose instance reaches beyond its adder is refused with a 409 and nothing
+ * written (`_refuse_a_description_beyond_its_adder`), and **404** where a
+ * merge deleted the Book while this waited for its hold.
+ * @summary Accept Open Access
+ */
+export const useAcceptOpenAccess = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof acceptOpenAccess>>,
+      TError,
+      AcceptOpenAccessMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof acceptOpenAccess>>,
+  TError,
+  AcceptOpenAccessMutationVariables,
+  TContext
+> => {
+  return useMutation(getAcceptOpenAccessMutationOptions(options), queryClient);
+};
 export const getSetOwnershipUrl = (bookId: number) => {
   return `/api/books/${bookId}/ownership`;
 };
 
 /**
+ * Say whether this copy is on the shelf.
+ *
+ * **Withdrawing a copy that is out is a 409** carrying `code: copy_on_loan`:
+ * the desk reads only owned copies, so a withdrawn copy on loan could no
+ * longer be scanned back in. Return it first.
+ *
+ * **Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,
+ * save withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit
+ * racing a declare, a mark or a find is the 409 `_edit_ownership` answers.
  * @summary Set Ownership
  */
 export const setOwnership = async (
@@ -12521,34 +14790,13 @@ export const setOwnership = async (
   ownershipUpdate: OwnershipUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getSetOwnershipUrl(bookId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(ownershipUpdate),
   });
 };
@@ -12603,7 +14851,18 @@ export type SetOwnershipMutationVariables = {
   data: OwnershipUpdate;
 };
 
-/** @summary Set Ownership */
+/**
+ * Say whether this copy is on the shelf.
+ *
+ * **Withdrawing a copy that is out is a 409** carrying `code: copy_on_loan`:
+ * the desk reads only owned copies, so a withdrawn copy on loan could no
+ * longer be scanned back in. Return it first.
+ *
+ * **Setting or clearing `lost` is a 409** carrying `code: lost_by_verb`,
+ * save withdrawing a lost copy: `_refuse_lost_by_verb` says why. An edit
+ * racing a declare, a mark or a find is the 409 `_edit_ownership` answers.
+ * @summary Set Ownership
+ */
 export const useSetOwnership = <
   TError = Refusal | HTTPValidationError,
   TContext = unknown,
@@ -12625,6 +14884,428 @@ export const useSetOwnership = <
   TContext
 > => {
   return useMutation(getSetOwnershipMutationOptions(options), queryClient);
+};
+export const getListPendingHeadingsUrl = (bookId: number) => {
+  return `/api/books/${bookId}/pending-headings`;
+};
+
+/**
+ * The headings a harvest raised on this Book and nobody has settled.
+ *
+ * Admin only, as the harvest is: 404 for a Book the caller cannot see, then
+ * 403 for a member. Empty for a Book no harvest raised any on, and for one
+ * whose set was confirmed or discarded. `models.PendingHeading` says why a
+ * harvest suggests rather than writes.
+ * @summary List Pending Headings
+ */
+export const listPendingHeadings = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ClassificationOut[]> => {
+  return customFetch<ClassificationOut[]>(getListPendingHeadingsUrl(bookId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListPendingHeadingsQueryKey = (bookId: number) => {
+  return [`/api/books/${bookId}/pending-headings`] as const;
+};
+
+export const getListPendingHeadingsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listPendingHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPendingHeadings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListPendingHeadingsQueryKey(bookId);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listPendingHeadings>>
+  > = ({ signal }) =>
+    listPendingHeadings(bookId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: bookId !== null && bookId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof listPendingHeadings>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ListPendingHeadingsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listPendingHeadings>>
+>;
+export type ListPendingHeadingsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The headings a harvest raised on this Book and nobody has settled.
+ *
+ * Admin only, as the harvest is: 404 for a Book the caller cannot see, then
+ * 403 for a member. Empty for a Book no harvest raised any on, and for one
+ * whose set was confirmed or discarded. `models.PendingHeading` says why a
+ * harvest suggests rather than writes.
+ * @summary List Pending Headings
+ */
+export function useListPendingHeadings<
+  TData = Awaited<ReturnType<typeof listPendingHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPendingHeadings>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPendingHeadings>>,
+          TError,
+          Awaited<ReturnType<typeof listPendingHeadings>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The headings a harvest raised on this Book and nobody has settled.
+ *
+ * Admin only, as the harvest is: 404 for a Book the caller cannot see, then
+ * 403 for a member. Empty for a Book no harvest raised any on, and for one
+ * whose set was confirmed or discarded. `models.PendingHeading` says why a
+ * harvest suggests rather than writes.
+ * @summary List Pending Headings
+ */
+export function useListPendingHeadings<
+  TData = Awaited<ReturnType<typeof listPendingHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPendingHeadings>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof listPendingHeadings>>,
+          TError,
+          Awaited<ReturnType<typeof listPendingHeadings>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The headings a harvest raised on this Book and nobody has settled.
+ *
+ * Admin only, as the harvest is: 404 for a Book the caller cannot see, then
+ * 403 for a member. Empty for a Book no harvest raised any on, and for one
+ * whose set was confirmed or discarded. `models.PendingHeading` says why a
+ * harvest suggests rather than writes.
+ * @summary List Pending Headings
+ */
+export function useListPendingHeadings<
+  TData = Awaited<ReturnType<typeof listPendingHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPendingHeadings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The headings a harvest raised on this Book and nobody has settled.
+ *
+ * Admin only, as the harvest is: 404 for a Book the caller cannot see, then
+ * 403 for a member. Empty for a Book no harvest raised any on, and for one
+ * whose set was confirmed or discarded. `models.PendingHeading` says why a
+ * harvest suggests rather than writes.
+ * @summary List Pending Headings
+ */
+export function useListPendingHeadings<
+  TData = Awaited<ReturnType<typeof listPendingHeadings>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  bookId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof listPendingHeadings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getListPendingHeadingsQueryOptions(bookId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getConfirmPendingHeadingsUrl = (bookId: number) => {
+  return `/api/books/${bookId}/pending-headings/confirm`;
+};
+
+/**
+ * Write the Book's whole pending set as its headings, and answer the Book.
+ *
+ * The whole set, as selecting a picker row confirms a whole record (ADR
+ * 0006). A heading past the ceiling, or under a scheme deleted since, is
+ * dropped as a catalogue's is. Confirming an empty set changes nothing.
+ *
+ * **A 409, with nothing written, from a private item whose instance reaches
+ * beyond its adder** (`_refuse_a_description_beyond_its_adder`): the set and
+ * the headings belong to every item of the instance.
+ * @summary Confirm Pending Headings
+ */
+export const confirmPendingHeadings = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<BookOut> => {
+  return customFetch<BookOut>(getConfirmPendingHeadingsUrl(bookId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getConfirmPendingHeadingsMutationKey = () =>
+  ["confirmPendingHeadings"] as const;
+
+export const getConfirmPendingHeadingsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof confirmPendingHeadings>>,
+    TError,
+    ConfirmPendingHeadingsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof confirmPendingHeadings>>,
+  TError,
+  ConfirmPendingHeadingsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getConfirmPendingHeadingsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof confirmPendingHeadings>>,
+    ConfirmPendingHeadingsMutationVariables
+  > = (props) => {
+    const { bookId } = props ?? {};
+
+    return confirmPendingHeadings(bookId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ConfirmPendingHeadingsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof confirmPendingHeadings>>
+>;
+
+export type ConfirmPendingHeadingsMutationError = Refusal | HTTPValidationError;
+export type ConfirmPendingHeadingsMutationVariables = { bookId: number };
+
+/**
+ * Write the Book's whole pending set as its headings, and answer the Book.
+ *
+ * The whole set, as selecting a picker row confirms a whole record (ADR
+ * 0006). A heading past the ceiling, or under a scheme deleted since, is
+ * dropped as a catalogue's is. Confirming an empty set changes nothing.
+ *
+ * **A 409, with nothing written, from a private item whose instance reaches
+ * beyond its adder** (`_refuse_a_description_beyond_its_adder`): the set and
+ * the headings belong to every item of the instance.
+ * @summary Confirm Pending Headings
+ */
+export const useConfirmPendingHeadings = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof confirmPendingHeadings>>,
+      TError,
+      ConfirmPendingHeadingsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof confirmPendingHeadings>>,
+  TError,
+  ConfirmPendingHeadingsMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getConfirmPendingHeadingsMutationOptions(options),
+    queryClient,
+  );
+};
+export const getDiscardPendingHeadingsUrl = (bookId: number) => {
+  return `/api/books/${bookId}/pending-headings/discard`;
+};
+
+/**
+ * Drop the Book's whole pending set without writing it.
+ *
+ * Remembered: a later harvest of the same record does not raise these
+ * headings again, while one the record newly carries is raised. Refused as
+ * `confirm_pending_headings` is.
+ * @summary Discard Pending Headings
+ */
+export const discardPendingHeadings = async (
+  bookId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getDiscardPendingHeadingsUrl(bookId), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getDiscardPendingHeadingsMutationKey = () =>
+  ["discardPendingHeadings"] as const;
+
+export const getDiscardPendingHeadingsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof discardPendingHeadings>>,
+    TError,
+    DiscardPendingHeadingsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof discardPendingHeadings>>,
+  TError,
+  DiscardPendingHeadingsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDiscardPendingHeadingsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof discardPendingHeadings>>,
+    DiscardPendingHeadingsMutationVariables
+  > = (props) => {
+    const { bookId } = props ?? {};
+
+    return discardPendingHeadings(bookId, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DiscardPendingHeadingsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof discardPendingHeadings>>
+>;
+
+export type DiscardPendingHeadingsMutationError = Refusal | HTTPValidationError;
+export type DiscardPendingHeadingsMutationVariables = { bookId: number };
+
+/**
+ * Drop the Book's whole pending set without writing it.
+ *
+ * Remembered: a later harvest of the same record does not raise these
+ * headings again, while one the record newly carries is raised. Refused as
+ * `confirm_pending_headings` is.
+ * @summary Discard Pending Headings
+ */
+export const useDiscardPendingHeadings = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof discardPendingHeadings>>,
+      TError,
+      DiscardPendingHeadingsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof discardPendingHeadings>>,
+  TError,
+  DiscardPendingHeadingsMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getDiscardPendingHeadingsMutationOptions(options),
+    queryClient,
+  );
 };
 export const getPurgeBookUrl = (bookId: number) => {
   return `/api/books/${bookId}/permanent`;
@@ -12732,6 +15413,20 @@ export const getSetPrivacyUrl = (bookId: number) => {
 };
 
 /**
+ * Make a Book private or public.
+ *
+ * **A harvested Book cannot be made private, and the refusal is a 409 here
+ * rather than the database's.** It has no adder, so private it would be seen
+ * by nobody, the admin who pressed the switch included, and
+ * `ck_books_harvested_is_nobodys_and_public` refuses the row: without this
+ * check that refusal surfaces as a 500. Only an admin reaches a harvested Book
+ * through `BookForOwner`, so the refusal says what to do instead.
+ *
+ * **A member may not make private a copy on an approval shelf** (owner, Q163
+ * of ticket 824), a 409 with `APPROVAL_COPY_STAYS_PUBLIC`: no admin sees a
+ * private copy, so `lending.needs_approval` exempts one, and the approval
+ * would otherwise be one toggle away for its adder. Making one public again
+ * is never refused.
  * @summary Set Privacy
  */
 export const setPrivacy = async (
@@ -12739,34 +15434,13 @@ export const setPrivacy = async (
   privacyUpdate: PrivacyUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getSetPrivacyUrl(bookId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(privacyUpdate),
   });
 };
@@ -12821,7 +15495,23 @@ export type SetPrivacyMutationVariables = {
   data: PrivacyUpdate;
 };
 
-/** @summary Set Privacy */
+/**
+ * Make a Book private or public.
+ *
+ * **A harvested Book cannot be made private, and the refusal is a 409 here
+ * rather than the database's.** It has no adder, so private it would be seen
+ * by nobody, the admin who pressed the switch included, and
+ * `ck_books_harvested_is_nobodys_and_public` refuses the row: without this
+ * check that refusal surfaces as a 500. Only an admin reaches a harvested Book
+ * through `BookForOwner`, so the refusal says what to do instead.
+ *
+ * **A member may not make private a copy on an approval shelf** (owner, Q163
+ * of ticket 824), a 409 with `APPROVAL_COPY_STAYS_PUBLIC`: no admin sees a
+ * private copy, so `lending.needs_approval` exempts one, and the approval
+ * would otherwise be one toggle away for its adder. Making one public again
+ * is never refused.
+ * @summary Set Privacy
+ */
 export const useSetPrivacy = <
   TError = Refusal | HTTPValidationError,
   TContext = unknown,
@@ -13049,34 +15739,13 @@ export const addProgress = async (
   progressCreate: ProgressCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<ProgressOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<ProgressOut>(getAddProgressUrl(bookId), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(progressCreate),
   });
 };
@@ -13477,34 +16146,13 @@ export const addQuote = async (
   quoteCreate: QuoteCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<QuoteOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<QuoteOut>(getAddQuoteUrl(bookId), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(quoteCreate),
   });
 };
@@ -13680,34 +16328,13 @@ export const editQuote = async (
   quoteCreate: QuoteCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<QuoteOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<QuoteOut>(getEditQuoteUrl(bookId, quoteId), {
     ...options,
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(quoteCreate),
   });
 };
@@ -13804,34 +16431,13 @@ export const setRating = async (
   bookRatingUpdate: BookRatingUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getSetRatingUrl(bookId), {
     ...options,
     method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bookRatingUpdate),
   });
 };
@@ -14011,10 +16617,11 @@ export const getRestoreBookUrl = (bookId: number) => {
 /**
  * Put a trashed book back on the shelf.
  *
- * Everything comes back with it: tags, notes, quotes, loans and every
- * member's reading status, because none of it ever left. That is the
+ * Everything comes back with it: tags, notes, quotes, its loan history and
+ * every member's reading status, because none of it ever left. That is the
  * difference between this and re-adding the book by hand, and it is the whole
- * point.
+ * point. No loan of the copy was open, since a copy that is out is refused
+ * the trash; a loan of its file ended at the trash and stays ended.
  * @summary Restore Book
  */
 export const restoreBook = async (
@@ -14077,10 +16684,11 @@ export type RestoreBookMutationVariables = { bookId: number };
 /**
  * Put a trashed book back on the shelf.
  *
- * Everything comes back with it: tags, notes, quotes, loans and every
- * member's reading status, because none of it ever left. That is the
+ * Everything comes back with it: tags, notes, quotes, its loan history and
+ * every member's reading status, because none of it ever left. That is the
  * difference between this and re-adding the book by hand, and it is the whole
- * point.
+ * point. No loan of the copy was open, since a copy that is out is refused
+ * the trash; a loan of its file ended at the trash and stays ended.
  * @summary Restore Book
  */
 export const useRestoreBook = <
@@ -14119,34 +16727,13 @@ export const updateStatus = async (
   bookStatusUpdate: BookStatusUpdate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getUpdateStatusUrl(bookId), {
     ...options,
     method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(bookStatusUpdate),
   });
 };
@@ -14260,34 +16847,13 @@ export const addBookTagByName = async (
   tagCreate: TagCreate,
   options?: Parameters<typeof customFetch>[1],
 ): Promise<BookOut> => {
-  const getHeaders = (
-    h?: NonNullable<RequestInit["headers"]>,
-  ): Record<string, string | readonly string[]> => {
-    if (!h) return {};
-    if (h instanceof Headers) return Object.fromEntries(h.entries());
-    if (Symbol.iterator in h) {
-      return Object.fromEntries(
-        Array.from(
-          h as Iterable<Iterable<string>>,
-          (entry) => Array.from(entry) as [string, string],
-        ),
-      );
-    }
-    const headers: Record<string, string | readonly string[]> = {};
-    for (const [name, value] of Object.entries<
-      string | readonly string[] | undefined
-    >(h)) {
-      if (value !== undefined) headers[name] = value;
-    }
-    return headers;
-  };
   return customFetch<BookOut>(getAddBookTagByNameUrl(bookId), {
     ...options,
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...getHeaders(options?.headers),
-    },
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
     body: JSON.stringify(tagCreate),
   });
 };

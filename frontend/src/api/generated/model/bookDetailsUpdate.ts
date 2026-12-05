@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { Acquisition } from "./acquisition.ts";
 import type { BookCondition } from "./bookCondition.ts";
 import type { BookFormat } from "./bookFormat.ts";
 import type { LendingWillingness } from "./lendingWillingness.ts";
@@ -22,6 +23,7 @@ import type { LendingWillingness } from "./lendingWillingness.ts";
  * stored shape.
  */
 export interface BookDetailsUpdate {
+  acquisition?: Acquisition | null;
   author?: string | null;
   /**
    * @maxItems 32
@@ -30,6 +32,7 @@ export interface BookDetailsUpdate {
   categories?: string[];
   condition?: BookCondition | null;
   description?: string | null;
+  existing_number?: string | null;
   format?: BookFormat | null;
   lending?: LendingWillingness | null;
   location?: string | null;

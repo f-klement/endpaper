@@ -27,7 +27,7 @@ top level [README](../README.md).
 | [data-model.md](data-model.md) | The tables, the relationships, and the privacy rule that every query must honour |
 | [api.md](api.md) | Every endpoint, its auth requirement, and the status codes it returns |
 | [frontend.md](frontend.md) | Component and page layout, state handling, the typed API client |
-| [theming.md](theming.md) | The ten palettes and the rule that generated them, the sixteen wallpapers and the rule that admits them, the picker, and where an appearance is stored |
+| [theming.md](theming.md) | The palettes and the rule that generated them, the wallpapers and the rule that admits them, the picker, and where an appearance is stored |
 | [testing.md](testing.md) | Running the suites, how the mirrored test tree works, and the conventions to follow when adding tests |
 | [device-libraries.md](device-libraries.md) | Reading a catalogue off a device the member owns: what the SQLite engine costs, and the rule that an unreadable store is one skipped source |
 | [cloud-exports.md](cloud-exports.md) | Reading a library out of a service's own export: which seam an export belongs to, and why a name inside a member's file is not evidence |

@@ -22,7 +22,7 @@ import credentials
 import readwise
 from database import SessionLocal
 from enums import HighlightSource
-from models import BookIdentifier, DeletedHighlight, Highlight, MemberLogin, ReadwiseBook
+from models import Book, BookIdentifier, DeletedHighlight, Highlight, MemberLogin, ReadwiseBook
 from ratelimit import import_limiter
 
 TOKEN = "rw0123456789abcdefTOKEN"
@@ -358,7 +358,11 @@ class TestAPull:
         # Written directly, because an add refuses a second Book carrying an
         # ASIN; two still arise from rows made before it did.
         messiah = make_book(linked["headers"], title="Dune Messiah", author="Frank Herbert")
-        db.add(BookIdentifier(book_id=messiah["id"], scheme="asin", value="B00B7NPRY8"))
+        db.add(
+            BookIdentifier(
+                instance_id=db.get(Book, messiah["id"]).instance_id, scheme="asin", value="B00B7NPRY8"
+            )
+        )
         db.commit()
         fake.put(entry(asin="B00B7NPRY8"))
 

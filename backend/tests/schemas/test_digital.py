@@ -205,3 +205,9 @@ class TestTheRowOfTheShelfWideListing:
         row = self._row(book_author=None, book_cover_url=None)
         assert row.book_title == "A Book"
         assert row.book_author is None
+
+    def test_a_held_cover_is_shown_under_the_book_and_not_its_instance(self):
+        """The stored form names the instance; the route reads the id as a
+        copy's (owner, Q225)."""
+        row = self._row(book_cover_url="/covers/9.jpg?v=0a1b2c3d")
+        assert row.book_cover_url == "/covers/2.jpg?v=0a1b2c3d"

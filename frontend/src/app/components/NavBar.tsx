@@ -9,7 +9,11 @@ import {
 import { ErrorState, Icon } from "../../components";
 import type { IconName } from "../../components";
 import { useTranslation, type MessageKey } from "../../i18n";
-import { useExportLibrary, useLibraryMode } from "../hooks";
+import {
+  useExportLibrary,
+  useLibraryMode,
+  useWaitingAtTheDesk,
+} from "../hooks";
 
 /**
  * The three destinations that stay on the bar as icons.
@@ -33,18 +37,43 @@ const PRIMARY: {
   { to: "/loans", label: "nav.loans", icon: "handshake", end: false },
 ];
 
-/** Everything else. Navigation only: the actions below are written out. */
-const SECONDARY: { to: string; label: MessageKey }[] = [
+/**
+ * Everything else. Navigation only: the actions below are written out.
+ *
+ * `staffOnly` is offered to an admin, and to a member only in library mode,
+ * matching a route `routes.tsx` mounts the same way: a link a household member
+ * could see would lead to a 404. `libraryOnly` is offered in library mode
+ * alone, an admin included, since outside it the route is the 404 page.
+ */
+const SECONDARY: {
+  to: string;
+  label: MessageKey;
+  staffOnly?: boolean;
+  libraryOnly?: boolean;
+}[] = [
   { to: "/series", label: "series.title" },
   { to: "/authors", label: "authors.title" },
   { to: "/collections", label: "collections.title" },
   { to: "/quotes", label: "quotes.title" },
   { to: "/stats", label: "nav.stats" },
+  { to: "/statistics", label: "nav.libraryStats", libraryOnly: true },
   { to: "/settings", label: "nav.settings" },
   { to: "/?status=want_to_read&ownership=not_owned", label: "nav.wishlist" },
   { to: "/duplicates", label: "duplicates.title" },
+  { to: "/desk", label: "nav.desk" },
+  { to: "/patrons", label: "nav.patrons", staffOnly: true },
   { to: "/trash", label: "nav.trash" },
 ];
+
+/** Whether this reader sees this menu link; an admin sees every one the mode has. */
+function offered(
+  link: { staffOnly?: boolean; libraryOnly?: boolean },
+  isAdmin: boolean,
+  libraryMode: boolean,
+): boolean {
+  if (link.libraryOnly) return libraryMode;
+  return isAdmin || !link.staffOnly || libraryMode;
+}
 
 /**
  * The bar's height, the top padding the content needs to clear it, and where a
@@ -150,6 +179,7 @@ export default function NavBar({
   // without it, so this decides what a household is shown rather than what it
   // may do.
   const libraryMode = useLibraryMode();
+  const waiting = useWaitingAtTheDesk();
   const { t } = useTranslation();
 
   const close = () => setMenuOpen(false);
@@ -223,8 +253,19 @@ export default function NavBar({
             aria-label={t("nav.menu")}
             className="absolute right-0 top-full mt-2 w-56 bg-paper-0 border border-paper-200 rounded-xl shadow-[var(--shadow-lift)] overflow-hidden dark:bg-paper-900 dark:border-paper-800"
           >
-            {SECONDARY.map((link) =>
-              menuLink(t(link.label), link.to, link.to, close),
+            {SECONDARY.filter((link) =>
+              offered(link, user.is_admin, libraryMode),
+            ).map((link) =>
+              menuLink(
+                link.to === "/desk" ? (
+                  <DeskLabel label={t(link.label)} waiting={waiting} />
+                ) : (
+                  t(link.label)
+                ),
+                link.to,
+                link.to,
+                close,
+              ),
             )}
 
             <ExportItems
@@ -311,6 +352,35 @@ function linkClass({ isActive }: { isActive: boolean }): string {
       : "text-paper-600 hover:text-paper-900 hover:bg-paper-100 " +
         "dark:text-paper-400 dark:hover:text-paper-100 dark:hover:bg-paper-800/70",
   ].join(" ");
+}
+
+/**
+ * The Desk entry, with how many copies wait to be fetched or put back in
+ * library mode (Q109). Nothing beside it at none, so a quiet desk reads quiet.
+ */
+function DeskLabel({
+  label,
+  waiting,
+}: {
+  label: string;
+  waiting: number | null;
+}) {
+  const { t } = useTranslation();
+  if (!waiting) return label;
+  return (
+    <span className="flex items-center justify-between gap-2">
+      {label}
+      <span className="sr-only">
+        {t("nav.deskWaiting", { count: waiting })}
+      </span>
+      <span
+        aria-hidden="true"
+        className="rounded-full bg-accent-100 px-2 text-xs font-semibold text-accent-800 dark:bg-accent-900 dark:text-accent-100"
+      >
+        {waiting}
+      </span>
+    </span>
+  );
 }
 
 /** A menu entry that navigates, and closes the menu on the way. */

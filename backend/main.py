@@ -21,22 +21,32 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session as DBSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute
 from starlette.types import Scope
 
 import book_columns
 import kosync as kosync_protocol
+import logs
 import metadata
 import notifications
+import open_access
+import patron_access
 import readwise as readwise_pull
 import refusals
+import registry
 import settings_store
+import sip2_listener
+import snapshots
 import targets
+from accounts import now
+from auth import get_current_user, is_station_route
 from config import (
     DATA_DIR,
     cors_origins,
     ensure_data_dirs,
+    log_format,
+    log_level,
     overdue_ticker_enabled,
     readwise_ticker_enabled,
     serve_frontend,
@@ -54,32 +64,52 @@ from models import CatalogueTarget, Tag
 # The `from collections.abc import ...` above binds only the names it lists, so
 # the two coexist; writing `collections.abc` anywhere in this module would not.
 from routers import (
+    added_catalogues,
     auth,
     backup,
     books,
     collections,
     covers,
+    digital_copies,
+    digital_loans,
+    fees,
     imports,
     kosync,
+    labels,
+    lcp,
+    library,
     loans,
+    oai,
     opds,
+    patron,
+    patron_validation,
+    patrons,
     public,
+    reader_apps,
     readwise,
     settings,
     sru,
+    stations,
+    statistics,
     stats,
+    stocktakes,
     users,
+    visit,
+    welcome,
 )
+from routers import open_access as open_access_runs
 from schema import upgrade_to_head
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+# Once, at import: uvicorn configures its own loggers before it imports this module, so
+# this is the configuration that stands. See `logs`.
+logs.configure(log_format(), log_level())
 # httpx logs every request at INFO with its full URL, and three of this app's URLs carry a
 # secret: the Telegram bot token is a path segment, the Google Books key is a query
 # parameter, and a webhook URL may carry one in its path or query. At INFO each reached
 # the log verbatim on every request, success included. In the installed versions httpx
 # logs nothing but that request line and httpcore nothing above DEBUG, failures arriving
 # as exceptions, so WARNING switches both off entirely. What that costs is the one record
-# of every outbound request, and raising the root to DEBUG no longer brings it back; the
+# of every outbound request, and raising the root to DEBUG does not bring it back; the
 # app's own lines name the host for Telegram and the webhook, and a URL without its
 # query for Google Books. Removing this puts the secrets back in the log, which the token
 # tests in test_notifications.py and test_google_books.py read at DEBUG.
@@ -267,29 +297,26 @@ def seed_catalogue_targets() -> None:
 
     **Reconciles rather than only inserting, which is where this differs from
     `seed_tags` above.** A tag a library renamed is theirs, so that one never
-    updates. A seeded target is not theirs, and nothing reads these rows today,
-    so an insert-only seeder would leave a corrected index name in the table with
-    no symptom anywhere until #130 put it on a screen.
+    updates. A seeded target is not theirs: a library's edit of one is a
+    `CatalogueTargetFork` overlay, never this row, so a corrected constant
+    reaches the table instead of drifting from it in silence.
 
-    **Every seeded source is reconciled, `is_seeded` or not, and that column is
-    deliberately not honoured yet.** Honouring it would make the flag an escape:
-    a critic measured that an archive setting `is_seeded = 0` on a row keeps
-    whatever it put in the twelve columns the CHECK constraints do not cover,
-    past every boot, for good. Drift and a hostile archive are two jobs and the
-    flag only does the first. #130 is where a row somebody edited becomes a thing
-    that exists, and it is where the exemption belongs.
+    **Only seeded keys are touched.** A typed row's key is `added_` plus hex,
+    in no `CatalogueSource`, so this neither updates nor deletes one. A row
+    keyed by a seeded source with `is_seeded = 0`, the escape an archive could
+    once write, is refused by `ck_catalogue_targets_kind` before it lands, and
+    this sets the flag on every seeded row it writes regardless.
 
     **A restore is the reason this runs at all.** `backup.restore` deletes every
     row and reinserts only what the archive holds, so an archive written before
-    this revision leaves the table empty. This refills it.
+    the table existed leaves it empty. This refills it.
 
-    **`metadata.resolve` here validates the constants, not the rows**, and the
-    eight words matter: it runs over `targets.SEEDED` before a row is looked at,
-    so it fails the boot when the code disagrees with itself and says nothing
-    about what is in the table. What validates a row is the CHECK constraints,
-    which is the only place a Core insert can be refused. #130 is where a row is
-    read back into a `Target` and where `resolve` starts having something to say
-    about one.
+    **`metadata.resolve` here validates the constants, not the rows**: it runs
+    over `targets.SEEDED` before a row is looked at, so it fails the boot when
+    the code disagrees with itself and says nothing about what is in the table.
+    What validates a seeded row is the CHECK constraints, the only place a Core
+    insert can be refused; a typed row is read back into a `Target` by
+    `added.with_added`, which skips and reports one `resolve` refuses.
     """
     with DBSession(engine) as db:
         rows = {row.source: row for row in db.query(CatalogueTarget).all()}
@@ -329,6 +356,10 @@ def seed_catalogue_targets() -> None:
             else:
                 for name, value in fields.items():
                     setattr(row, name, value)
+        # The registry's entries are constants too, so a disagreement among them
+        # fails the boot the same way. They have no row: `registry` says why.
+        for entry in registry.ENTRIES.values():
+            metadata.resolve(entry.target)
         db.commit()
 
 
@@ -369,35 +400,69 @@ init_db()
 
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Start the overdue and Readwise tickers with the app, and stop them with it.
+    """Start the overdue and Readwise tickers and the SIP2 listener with the app, and stop them with it.
 
     One task, started here rather than from a module-level `create_task`,
     because there is no running event loop at import time and because a task
     nobody holds a reference to can be garbage collected mid-await.
 
+    The overdue ticker is handed `patron_access.purge` here, because
+    `notifications` importing `patron_access` is an import cycle
+    (`notifications.ticker` says which), and `snapshots.catch_up`, the month
+    end snapshots, for the same reason: `snapshots` reaches `notifications`
+    through `fees`.
+
     Cancelled on shutdown and awaited. Without the await the interpreter can
     exit while the task is between statements, which surfaces as a
     "Task was destroyed but it is pending" on every container stop.
 
+    An admin's open access run, started by a request rather than here, is
+    cancelled and forgotten the same way (`open_access.shut_down`): it is held
+    in memory only, so a restart ends it.
+
     Off entirely when `ENABLE_OVERDUE_TICKER=false`, which is what the test
     suite sets and what a deployment running the digest from cron sets; the
     Readwise one likewise under `ENABLE_READWISE_TICKER=false`.
+
+    The SIP2 listener runs only where `SIP2_PORT` and its certificate and key
+    are set (`sip2_listener.configured`), and here in the app's process
+    because the windows it spends are this process's memory.
     """
+    _warn_of_several_workers()
     tasks: list[asyncio.Task[None]] = []
     if overdue_ticker_enabled():
-        tasks.append(asyncio.create_task(notifications.ticker()))
+        tasks.append(asyncio.create_task(notifications.ticker(patron_access.purge, snapshots.catch_up)))
         logger.info("Overdue reminder ticker started")
     if readwise_ticker_enabled():
         tasks.append(asyncio.create_task(readwise_pull.ticker()))
         logger.info("Readwise ticker started")
 
     try:
-        yield
+        async with sip2_listener.serving(patron_access.Sip2Door(), now):
+            yield
     finally:
         for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        await open_access.shut_down()
+
+
+def _warn_of_several_workers() -> None:
+    """Warn where `WEB_CONCURRENCY` asks uvicorn for more than one worker process.
+
+    **Each worker has its own tickers and its own open access run**, and
+    uvicorn reads `WEB_CONCURRENCY` wherever `--workers` is absent, as the
+    image's CMD leaves it, so an environment can raise it unseen. Then
+    overdue tickers race on the same rows, and a run started on one worker is
+    not the one a poll or a stop on another reaches (`docs/configuration.md`).
+    """
+    workers = os.environ.get("WEB_CONCURRENCY", "").strip()
+    if workers.isascii() and workers.isdigit() and int(workers) > 1:
+        logger.warning(
+            "WEB_CONCURRENCY=%s starts several workers; the tickers and the open access run assume one",
+            workers,
+        )
 
 
 def custom_operation_id(route: APIRoute) -> str:
@@ -420,6 +485,13 @@ app = FastAPI(
     ),
     generate_unique_id_function=custom_operation_id,
     lifespan=lifespan,
+    # FastAPI's schema route would answer without a session: `_schema` serves it
+    # behind one instead. Its two viewers are gone rather than gated, because the
+    # page's CSP refuses their CDN script and inline bootstrap, so neither ever
+    # rendered: see `middleware._CSP`.
+    openapi_url=None,
+    docs_url=None,
+    redoc_url=None,
     # Ahead of every route's own dependencies: see `refuse_a_nul`.
     dependencies=[Depends(refuse_a_nul)],
 )
@@ -450,12 +522,18 @@ if _origins:
         allow_headers=["*"],
     )
 
+# Added last, so it sits outermost: every record a request causes, the other middleware's
+# included, carries its context, and the duration is what the caller waited. See `logs.RequestLog`.
+app.add_middleware(logs.RequestLog)
+
 register_error_handlers(app)
 
 app.include_router(auth.router)
 app.include_router(backup.router)
 app.include_router(books.router)
 app.include_router(collections.router)
+app.include_router(digital_copies.router)
+app.include_router(digital_loans.router)
 app.include_router(imports.router)
 app.include_router(kosync.member)
 # The third router answering without a session: KOReader's own protocol, at
@@ -465,8 +543,29 @@ app.include_router(kosync.member)
 # they have a handler of their own, which only its routes raise to.
 app.include_router(kosync.device)
 app.add_exception_handler(kosync_protocol.Refused, kosync.refused_answer)
+app.include_router(fees.router)
+app.include_router(fees.patron_router)
+app.include_router(fees.desk_router)
+app.include_router(fees.receipt_router)
+app.include_router(fees.refund_router)
+app.include_router(labels.router)
+app.include_router(lcp.router)
+# One read here answers without a session: the library's name and hours, in
+# library mode alone. See `routers/library.py`.
+app.include_router(library.router)
 app.include_router(loans.router)
+app.include_router(loans.holds)
+app.include_router(loans.pickups)
 app.include_router(opds.router)
+app.include_router(open_access_runs.router)
+app.include_router(patron.router)
+app.include_router(patron.session_router)
+app.include_router(patron_validation.door)
+app.include_router(patron_validation.router)
+app.include_router(patrons.router)
+app.include_router(patrons.desk)
+app.include_router(patrons.records)
+app.include_router(patrons.registration)
 # Before the SPA mount, like every router, and that matters more here than
 # elsewhere: this one owns `/robots.txt`, which a build emitting one would
 # otherwise be answered from disk. It is also the one router whose routes
@@ -479,9 +578,28 @@ app.include_router(readwise.router)
 # the SPA mount for the reason `/robots.txt` is, since `/sru` is likewise a path
 # outside `/api` that a build emitting a file of that name would otherwise claim.
 app.include_router(sru.router)
+# The third, OAI-PMH, behind the same gate and its own switch, before the SPA
+# mount for `/sru`'s reason: see `routers/oai.py`.
+app.include_router(oai.router)
+# Another router without a session: the reader apps' OPDS feed, at `/opds` because
+# that is the address a member types into the app, and signed in with Basic on
+# every request. Before the SPA mount for `/sru`'s reason; its 401 carries the
+# Authentication for OPDS document, so it has a handler of its own.
+app.include_router(reader_apps.router)
+app.add_exception_handler(reader_apps.SignIn, reader_apps.refused_sign_in)
 app.include_router(settings.router)
+app.include_router(added_catalogues.router)
+app.include_router(stations.router)
+app.include_router(stations.lecterns)
+app.include_router(stations.devices)
+app.include_router(statistics.router)
 app.include_router(stats.router)
+app.include_router(stocktakes.router)
 app.include_router(users.router)
+app.include_router(visit.router)
+# One read here answers without a session: the Lectern's welcome screen, in
+# library mode alone. Its files are `routers/covers.py`'s. See `routers/welcome.py`.
+app.include_router(welcome.router)
 
 
 def iter_api_routes(routes: Iterable[BaseRoute]) -> Iterator[APIRoute]:
@@ -701,6 +819,26 @@ app.include_router(_fallback)
 # answer a missing cover with the shell: see `CachePolicyStaticFiles`.
 app.include_router(covers.router)
 
+# ── The schema, behind sign in ────────────────────────────────────────────────
+#
+# Every route docstring is in the schema, and the owner ruled it is for members:
+# any signed in member, in every auth mode, by `get_current_user`. That is a
+# bearer token under local and ldap, and the proxy's header under proxy. The
+# client is generated from `app.openapi()` in process, by
+# `scripts/dump_openapi.py`, so the gate is no obstacle to regenerating it. The
+# dependency is on the router and not on `include_router`, which
+# `refusals.declare` would not read.
+_schema = APIRouter(include_in_schema=False, dependencies=[Depends(get_current_user)])
+
+
+@_schema.get("/openapi.json")
+def openapi_document() -> JSONResponse:
+    """The schema, through `app.openapi` so `openapi_with_work_facts` applies."""
+    return JSONResponse(app.openapi())
+
+
+app.include_router(_schema)
+
 # **Below every `include_router` above, and that placement is the rule.** This ran
 # from where `custom_operation_id` is defined until 2026-09-26, so it examined the
 # twelve routers included there and none of `healthz`, the API fallbacks or the
@@ -720,7 +858,9 @@ _routed_openapi: Final = app.openapi
 
 
 def openapi_with_work_facts() -> dict[str, Any]:
-    """The routes' schema, plus `book_columns.WORK_FACTS` as the closed set `WorkFact`.
+    """The routes' schema, plus `WorkFact` and the station marks, which no route states.
+
+    `book_columns.WORK_FACTS` is published as the closed set `WorkFact`.
 
     **No route takes or answers one**, so FastAPI would publish none. The scan
     page needs the set all the same: it files a catalogue's record as changed
@@ -740,7 +880,23 @@ def openapi_with_work_facts() -> dict[str, Any]:
         "type": "string",
         "enum": list(book_columns.WORK_FACTS),
     }
+    _mark_station_operations(schema)
     return schema
+
+
+def _mark_station_operations(schema: dict[str, Any]) -> None:
+    """`x-station: true` on each operation `auth.station_route` marks.
+
+    The station's client draws only the scan page, and a call it makes to an
+    unmarked route is a 401 that ends the station for good. The backend pins the
+    marked set; this carries it into the committed schema, so the frontend's own
+    guard can refuse a station page call the set does not hold.
+    """
+    for route in schema_routes():
+        if not is_station_route(route.endpoint):
+            continue
+        for method in route.methods or ():
+            schema["paths"][route.path_format][method.lower()]["x-station"] = True
 
 
 app.openapi = openapi_with_work_facts  # type: ignore[method-assign]
@@ -845,8 +1001,10 @@ class CachePolicyStaticFiles(StaticFiles):
         * **Not a path the API owns.** The gate is `is_api_path`, and its list
           is all six of `errors.API_PREFIXES`: `/api/`, `/auth/`, `/covers/`,
           `/openapi.json`, `/docs`, `/redoc`. Not `_fallback`, which claims only
-          the first two: the covers router and FastAPI's own routes claim the
-          rest, and `wants_html` refuses all six here regardless. An API typo
+          the first two: the covers router and `_schema` claim two more, and
+          `/docs` and `/redoc`, whose viewers are gone, stay on the list so a
+          browser opening one gets a JSON 404 rather than the shell. `wants_html`
+          refuses all six here regardless. An API typo
           must stay a JSON 404 rather than becoming a 200 with HTML in it, which
           is the confusing bug `_fallback` was written for.
 

@@ -40,6 +40,7 @@ a stored credit line would mangle every two-author book on the shelf.
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from collections import defaultdict
@@ -204,9 +205,18 @@ def split_authors(credit: str | None) -> list[str]:
     written twice, and counting the book twice on their page would be wrong in
     the one place the page exists to be right.
     """
+    return [name for name, _key in _keyed_names(credit)]
+
+
+def _keyed_names(credit: str | None) -> list[tuple[str, str]]:
+    """`split_authors` with each name's `author_key` beside it.
+
+    The split has to key every name to drop a repeat, so a caller that needs
+    the key too takes it from here rather than keying the name a second time.
+    """
     if not credit:
         return []
-    names: list[str] = []
+    keyed: list[tuple[str, str]] = []
     seen: set[str] = set()
     for part in credit.split(NAME_SEPARATOR):
         name = _WHITESPACE.sub(" ", part).strip()
@@ -216,8 +226,8 @@ def split_authors(credit: str | None) -> list[str]:
         if not key or key in seen:
             continue
         seen.add(key)
-        names.append(name)
-    return names
+        keyed.append((name, key))
+    return keyed
 
 
 def _at_an_edge(character: str) -> bool:
@@ -263,6 +273,28 @@ def join_authors(names: Iterable[str]) -> str | None:
     return CREDIT_SEPARATOR.join(kept for name in names if (kept := credited_name(name))) or None
 
 
+#: How many spellings `author_key` remembers, and the longest one it will.
+#: Every author index and every duplicates report keys every credit on the
+#: shelf, so a spelling recurs across requests and the cache is what makes the
+#: next request cheap. The count leaves room for a distinct spelling on every
+#: book of a 50,000 book library. An entry holds the spelling and its key as
+#: well as the cache's own links, so the count alone does not bound memory:
+#: `books.author` and a merge key may run to 500 characters, and a full cache of
+#: those would be many times the size. A spelling longer than the length cap
+#: is folded each time and never kept. Full, with the spelling and its key
+#: counted, it held 12 MiB for spellings of 12 characters, 14 MiB for 28, 18 MiB
+#: for 64 ASCII ones and 45 MiB for 64 four byte ones, the worst case the cap
+#: allows (`tracemalloc`, spellings made inside the traced window). A library
+#: with more spellings than the count still works and folds an evicted one again.
+#:
+#: It holds spellings of private books, in process memory only, and hands one
+#: back only to a caller that passed that same spelling in, so it never gives
+#: one caller another's value. A hit is faster than a miss by microseconds, far
+#: below the noise of a request.
+_AUTHOR_KEY_CACHE_SIZE = 1 << 16
+_AUTHOR_KEY_CACHE_MAX_LENGTH = 64
+
+
 def author_key(name: str) -> str:
     """The key two spellings share when folding them needs nobody's permission.
 
@@ -281,9 +313,19 @@ def author_key(name: str) -> str:
     rule that would catch it also catches `Ann Aker` and `Anna Ker`. See
     `squashed_key`.
     """
+    if len(name) > _AUTHOR_KEY_CACHE_MAX_LENGTH:
+        return _fold_key(name)
+    return _remembered_key(name)
+
+
+def _fold_key(name: str) -> str:
+    """The rule `author_key` states, with nothing remembered."""
     decomposed = unicodedata.normalize("NFKD", name.casefold())
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return _WHITESPACE.sub(" ", _PUNCTUATION.sub(" ", stripped)).strip()
+
+
+_remembered_key = functools.lru_cache(maxsize=_AUTHOR_KEY_CACHE_SIZE)(_fold_key)
 
 
 def squashed_key(name: str) -> str:
@@ -390,8 +432,7 @@ def build_index(
     folded: defaultdict[str, set[str]] = defaultdict(set)
 
     for book_id, credit in rows:
-        for spelling in split_authors(credit):
-            raw_key = author_key(spelling)
+        for spelling, raw_key in _keyed_names(credit):
             canonical = resolved.get(raw_key)
             key = author_key(canonical) if canonical is not None else raw_key
             if canonical is not None:

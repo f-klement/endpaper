@@ -1,11 +1,15 @@
 import { OwnershipStatus } from "../../../api/generated/model";
 import { useTranslation, type MessageKey } from "../../../i18n";
+import { OWNERSHIP_LABELS, OWNERSHIP_ORDER } from "../../types";
 
-const OPTIONS: { value: OwnershipStatus; label: MessageKey }[] = [
-  { value: OwnershipStatus.owned, label: "ownership.owned" },
-  { value: OwnershipStatus.not_owned, label: "ownership.not_owned" },
-  { value: OwnershipStatus.unknown, label: "ownership.unknown" },
-];
+// From the shared tables, so an ownership the backend adds is offered here
+// or fails to compile there, rather than being one a copy can hold and this
+// picker cannot set back. Lost is the exception: the ownership edit refuses
+// it both ways, and only its own verbs set or clear it (ticket 844).
+const OPTIONS: { value: OwnershipStatus; label: MessageKey }[] =
+  OWNERSHIP_ORDER.filter((value) => value !== OwnershipStatus.lost).map(
+    (value) => ({ value, label: OWNERSHIP_LABELS[value] }),
+  );
 
 interface OwnershipPickerProps {
   value: OwnershipStatus;

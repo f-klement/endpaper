@@ -36,7 +36,6 @@ function preview(overrides: Partial<MarcPreviewOut> = {}): MarcPreviewOut {
     readable: 10,
     skipped: 0,
     already_held: 0,
-    blocked: 0,
     rows: [
       {
         title: "Stoner",
@@ -129,10 +128,10 @@ describe("MarcImport", () => {
   });
 
   it("subtracts the records the import will refuse as well as the ones it holds", () => {
-    // The count promised records the import then refused, by exactly the number
-    // another member holds privately under one of the file's ISBNs.
+    // The count promised records the import then left alone, by exactly the
+    // number only the trash holds under one of the file's ISBNs.
     renderMarc({
-      preview: preview({ readable: 10, already_held: 4, blocked: 2 }),
+      preview: preview({ readable: 10, already_held: 4, in_trash: 2 }),
     });
     expect(
       screen.getByLabelText(/Add the 4 records this catalogue does not hold/),
@@ -140,11 +139,9 @@ describe("MarcImport", () => {
   });
 
   it("says why a record will be left alone rather than only counting it", () => {
-    renderMarc({ preview: preview({ blocked: 2 }) });
+    renderMarc({ preview: preview({ in_trash: 2 }) });
     expect(
-      screen.getByText(
-        /2 carry an ISBN that belongs to a book this account cannot see/,
-      ),
+      screen.getByText(/2 carry an ISBN that only a book in the trash holds/),
     ).toBeInTheDocument();
   });
 
@@ -170,11 +167,6 @@ describe("MarcImport", () => {
     expect(
       screen.getByText(/2 match two or more books on this shelf/),
     ).toBeInTheDocument();
-  });
-
-  it("does not mention blocked records when there are none", () => {
-    renderMarc({ preview: preview({ blocked: 0 }) });
-    expect(screen.queryByText(/cannot see/)).not.toBeInTheDocument();
   });
 
   it("names what the button will do when the add switch is off", async () => {
@@ -244,7 +236,7 @@ describe("MarcImport", () => {
 
   it("refuses to import a file whose every record the import would refuse", () => {
     renderMarc({
-      preview: preview({ readable: 3, already_held: 0, blocked: 3 }),
+      preview: preview({ readable: 3, already_held: 0, in_trash: 3 }),
     });
     expect(
       screen.getByRole("button", { name: /Import 0 records/ }),
@@ -275,6 +267,15 @@ describe("MarcImport", () => {
   it("does not say records were left out when the import left none out", () => {
     renderMarc({ result: outcome({ skipped: 0 }) });
     expect(screen.queryByText(/were left out/)).not.toBeInTheDocument();
+  });
+
+  it("says in the singular that it left one shared description as it was", () => {
+    renderMarc({ result: outcome({ descriptions_withheld: 1 }) });
+    expect(
+      screen.getByText(
+        "1 description was left as it was: it belongs to a private copy of yours whose description is shared with copies other members can see. Change it from a public copy, where there is one.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("names the records it left because their book is in the trash", () => {

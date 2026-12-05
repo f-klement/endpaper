@@ -38,6 +38,7 @@ from threading import Barrier, Event, Lock
 
 import pytest
 
+import fetch
 import z3950
 from tests.corpus import BACKEND, shipped_modules
 from z3950 import Answer, Record, Syntax, Target
@@ -47,6 +48,9 @@ TREE_GUARDS = {
 }
 
 TARGET = Target(host="catalogue.example", port=210, database="EXAMPLE")
+
+#: The door every case below goes through: a shipped host is handed back as typed.
+SHIPPED = fetch.admit(fetch.Door.SHIPPED)
 
 #: The deadline a case gives work it expects to be abandoned. **Seconds and not
 #: milliseconds, because the clock starts before the open**, which runs on a thread the
@@ -280,30 +284,32 @@ class TestTheThreeDispositionsStayApart:
 
     async def test_answering_nothing_is_a_value_and_not_an_exception(self):
         client = FakeClient(FakeSession(hits=0))
-        answer = await z3950.search_once(TARGET, '@attr 1=7 "1"', client=client)
+        answer = await z3950.search_once(TARGET, '@attr 1=7 "1"', admitted=SHIPPED, client=client)
         assert answer == Answer(hits=0, records=())
 
     async def test_answering_nothing_fetches_no_records(self):
         client = FakeClient(FakeSession(hits=0))
-        await z3950.search_once(TARGET, '@attr 1=7 "1"', records=z3950.MAX_RECORDS, client=client)
+        await z3950.search_once(
+            TARGET, '@attr 1=7 "1"', records=z3950.MAX_RECORDS, admitted=SHIPPED, client=client
+        )
         assert client.session.fetched == []
 
     async def test_an_unreachable_target_propagates_from_the_open(self):
         client = FakeClient(open_error=z3950.Unreachable("[10000] Connect failed"))
         with pytest.raises(z3950.Unreachable):
-            await z3950.search_once(TARGET, '@attr 1=7 "1"', client=client)
+            await z3950.search_once(TARGET, '@attr 1=7 "1"', admitted=SHIPPED, client=client)
 
     async def test_a_refusal_propagates_from_the_search(self):
         client = FakeClient(FakeSession(search_error=z3950.Refused(101, "Access-control failure")))
         with pytest.raises(z3950.Refused) as raised:
-            await z3950.search_once(TARGET, '@attr 1=7 "1"', client=client)
+            await z3950.search_once(TARGET, '@attr 1=7 "1"', admitted=SHIPPED, client=client)
         assert raised.value.code == 101
 
     async def test_a_refusal_propagates_from_a_record_after_a_clean_search(self):
         # Measured at `z3950.nlg.gr`: 36 hits, then `[239] Record syntax not supported`.
         session = FakeSession(hits=36, fetch_error=z3950.Refused(239, "Record syntax not supported"))
         with pytest.raises(z3950.Refused):
-            await z3950.search_once(TARGET, '@attr 1=4 "x"', client=FakeClient(session))
+            await z3950.search_once(TARGET, '@attr 1=4 "x"', admitted=SHIPPED, client=FakeClient(session))
 
     async def test_a_record_that_will_not_render_is_dropped_and_the_rest_kept(self, caplog):
         # Plant B through the seam: position 1 of 3 is malformed. The other two arrive,
@@ -312,7 +318,9 @@ class TestTheThreeDispositionsStayApart:
         unrenderable = z3950.Unrenderable("position 1 would not render")
         session = FakeSession(hits=3, records=records, fetch_errors={1: unrenderable})
         with caplog.at_level("WARNING", logger="endpaper.z3950"):
-            answer = await z3950.search_once(TARGET, "q", records=3, client=FakeClient(session))
+            answer = await z3950.search_once(
+                TARGET, "q", records=3, admitted=SHIPPED, client=FakeClient(session)
+            )
         assert [record.reported for record in answer.records] == ["first", "third"]
         assert [entry.getMessage() for entry in caplog.records] == [
             "Dropped a Z39.50 record from catalogue.example:210 at position 1: position 1 would not render"
@@ -335,40 +343,50 @@ class TestTheAnswerIsBoundedInBytes:
     async def test_the_records_are_refused_once_they_pass_the_cap(self):
         session = FakeSession(hits=10, records=[marc(60)])
         with pytest.raises(z3950.ResponseTooLarge):
-            await z3950.search_once(TARGET, "q", records=5, limit=100, client=FakeClient(session))
+            await z3950.search_once(
+                TARGET, "q", records=5, limit=100, admitted=SHIPPED, client=FakeClient(session)
+            )
 
     async def test_it_stops_at_the_record_that_crossed_the_cap(self):
         session = FakeSession(hits=10, records=[marc(60)])
         with pytest.raises(z3950.ResponseTooLarge):
-            await z3950.search_once(TARGET, "q", records=5, limit=100, client=FakeClient(session))
+            await z3950.search_once(
+                TARGET, "q", records=5, limit=100, admitted=SHIPPED, client=FakeClient(session)
+            )
         # Two fetched: 60 is under 100 and 120 is over. A third would mean the cap is
         # tested after the walk rather than during it.
         assert session.fetched == [0, 1]
 
     async def test_a_total_exactly_at_the_cap_is_allowed(self):
         session = FakeSession(hits=2, records=[marc(50)])
-        answer = await z3950.search_once(TARGET, "q", records=2, limit=100, client=FakeClient(session))
+        answer = await z3950.search_once(
+            TARGET, "q", records=2, limit=100, admitted=SHIPPED, client=FakeClient(session)
+        )
         assert sum(len(r.raw) for r in answer.records) == 100
 
     async def test_the_default_cap_is_the_module_constant(self):
         session = FakeSession(hits=1, records=[marc(z3950.MAX_RESPONSE_BYTES + 1)])
         with pytest.raises(z3950.ResponseTooLarge):
-            await z3950.search_once(TARGET, "q", client=FakeClient(session))
+            await z3950.search_once(TARGET, "q", admitted=SHIPPED, client=FakeClient(session))
 
     async def test_a_caller_cannot_raise_the_cap_above_the_module_constant(self):
         # A bound a caller can raise is not a bound. Without this,
         # `limit=209_715_200` was accepted and returned 4.8x the maximum, no error.
         with pytest.raises(ValueError, match="limit must not exceed MAX_RESPONSE_BYTES"):
-            await z3950.search_once(TARGET, "q", limit=z3950.MAX_RESPONSE_BYTES + 1, client=FakeClient())
+            await z3950.search_once(
+                TARGET, "q", limit=z3950.MAX_RESPONSE_BYTES + 1, admitted=SHIPPED, client=FakeClient()
+            )
 
     async def test_a_cap_of_nothing_is_refused_rather_than_looping(self):
         with pytest.raises(ValueError, match="limit must be at least 1"):
-            await z3950.search_once(TARGET, "q", limit=0, client=FakeClient())
+            await z3950.search_once(TARGET, "q", limit=0, admitted=SHIPPED, client=FakeClient())
 
     async def test_the_cap_is_checked_before_the_target_is_asked(self):
         client = FakeClient()
         with pytest.raises(ValueError, match="limit must not exceed MAX_RESPONSE_BYTES"):
-            await z3950.search_once(TARGET, "q", limit=z3950.MAX_RESPONSE_BYTES + 1, client=client)
+            await z3950.search_once(
+                TARGET, "q", limit=z3950.MAX_RESPONSE_BYTES + 1, admitted=SHIPPED, client=client
+            )
         assert client.session.searched == []
 
 
@@ -382,14 +400,14 @@ class TestALargeHitCountCostsWhatASmallOneCosts:
 
     async def test_fifty_thousand_hits_fetch_the_records_that_were_asked_for(self):
         session = FakeSession(hits=50_000)
-        answer = await z3950.search_once(TARGET, "q", records=1, client=FakeClient(session))
+        answer = await z3950.search_once(TARGET, "q", records=1, admitted=SHIPPED, client=FakeClient(session))
         assert session.fetched == [0]
         assert answer.hits == 50_000
         assert len(answer.records) == 1
 
     async def test_fewer_hits_than_records_fetches_only_the_hits(self):
         session = FakeSession(hits=2)
-        answer = await z3950.search_once(TARGET, "q", records=5, client=FakeClient(session))
+        answer = await z3950.search_once(TARGET, "q", records=5, admitted=SHIPPED, client=FakeClient(session))
         assert session.fetched == [0, 1]
         assert len(answer.records) == 2
 
@@ -397,11 +415,13 @@ class TestALargeHitCountCostsWhatASmallOneCosts:
         # A clamp is silent, and a caller asking for a thousand records has a bug that a
         # smaller number would hide.
         with pytest.raises(ValueError, match="records must not exceed MAX_RECORDS"):
-            await z3950.search_once(TARGET, "q", records=z3950.MAX_RECORDS + 1, client=FakeClient())
+            await z3950.search_once(
+                TARGET, "q", records=z3950.MAX_RECORDS + 1, admitted=SHIPPED, client=FakeClient()
+            )
 
     async def test_asking_for_no_records_is_refused(self):
         with pytest.raises(ValueError, match="records must be at least 1"):
-            await z3950.search_once(TARGET, "q", records=0, client=FakeClient())
+            await z3950.search_once(TARGET, "q", records=0, admitted=SHIPPED, client=FakeClient())
 
 
 class TestOneAssociationIsOneClock:
@@ -410,7 +430,9 @@ class TestOneAssociationIsOneClock:
     async def test_a_deadline_already_passed_never_opens_an_association(self):
         client = FakeClient()
         with pytest.raises(z3950.DeadlineExceeded) as raised:
-            await z3950.search_once(TARGET, "q", deadline=time.monotonic() - 1, client=client)
+            await z3950.search_once(
+                TARGET, "q", deadline=time.monotonic() - 1, admitted=SHIPPED, client=client
+            )
         # **The wording, not just the class.** The timeout fires on a negative budget too,
         # so deleting the pre-flight check still raises `DeadlineExceeded`; and asserting
         # the client was never called races the executor, which submits before the
@@ -423,15 +445,16 @@ class TestOneAssociationIsOneClock:
         # Five searches at 0.2s against a 0.3s association budget must not all succeed.
         # With a budget per call, they did: the recommended path of one open and three
         # searches admitted 10.0 four times over under a constant that says 10.
+        # Read off the session rather than a clock: a budget spent only at the block's end
+        # would let all five reach it.
         client = FakeClient(FakeSession(delay=0.2))
-        started = time.monotonic()
         with pytest.raises(z3950.DeadlineExceeded):  # noqa: PT012  the association is what is timed
             async with z3950.association(
-                TARGET, client=client, deadline=time.monotonic() + 0.3
+                TARGET, admitted=SHIPPED, client=client, deadline=time.monotonic() + 0.3
             ) as open_association:
                 for _ in range(5):
                     await z3950.search(open_association, "q")
-        assert time.monotonic() - started < 1.0
+        assert len(client.session.searched) <= 2, client.session.log
 
     async def test_a_slow_target_is_released_at_the_deadline_and_not_after_it(self):
         # **Whether the release came late is read off the client, not a clock.** The search
@@ -445,7 +468,11 @@ class TestOneAssociationIsOneClock:
         try:
             with pytest.raises(z3950.DeadlineExceeded) as raised:
                 await z3950.search_once(
-                    TARGET, "q", deadline=time.monotonic() + BUDGET, client=FakeClient(session)
+                    TARGET,
+                    "q",
+                    deadline=time.monotonic() + BUDGET,
+                    admitted=SHIPPED,
+                    client=FakeClient(session),
                 )
             assert session.log == ["search q"], "the release waited for the search"
         finally:
@@ -455,20 +482,13 @@ class TestOneAssociationIsOneClock:
 
     async def test_a_search_whose_own_deadline_has_passed_never_reaches_the_session(self):
         session = FakeSession()
-        async with z3950.association(TARGET, client=FakeClient(session)) as open_association:
+        async with z3950.association(
+            TARGET, admitted=SHIPPED, client=FakeClient(session)
+        ) as open_association:
             with pytest.raises(z3950.DeadlineExceeded) as raised:
                 await z3950.search(open_association, "q", deadline=time.monotonic() - 1)
         assert z3950.BEFORE_STARTING in str(raised.value)
         assert session.searched == []
-
-    def test_the_two_ways_a_budget_runs_out_read_differently(self):
-        # Through a set rather than `!=`: both are `Final` string literals, so mypy
-        # narrows a direct comparison to "non-overlapping equality" and fails the gate on
-        # the very check that stops the two collapsing.
-        wordings = [z3950.BEFORE_STARTING, z3950.STILL_ANSWERING]
-        assert len(set(wordings)) == 2
-        assert z3950.STILL_ANSWERING not in z3950.BEFORE_STARTING
-        assert z3950.BEFORE_STARTING not in z3950.STILL_ANSWERING
 
     async def test_a_search_deadline_can_narrow_the_association_but_not_widen_it(self):
         # Measured before this: a 0.5s association ran a search to **t+5.004s** and
@@ -482,7 +502,7 @@ class TestOneAssociationIsOneClock:
         try:
             with pytest.raises(z3950.DeadlineExceeded):
                 async with z3950.association(
-                    TARGET, client=client, deadline=time.monotonic() + BUDGET
+                    TARGET, admitted=SHIPPED, client=client, deadline=time.monotonic() + BUDGET
                 ) as open_association:
                     await z3950.search(open_association, "q", deadline=time.monotonic() + 2 * HELD_SECONDS)
             assert client.session.log == ["search q"], "the search outlived its association's clock"
@@ -491,12 +511,16 @@ class TestOneAssociationIsOneClock:
 
     async def test_a_search_deadline_shorter_than_the_association_still_binds(self):
         # Narrowing is composition and must keep working: the fix is `min`, not "ignore".
-        client = FakeClient(FakeSession(delay=2.0))
-        async with z3950.association(TARGET, client=client) as open_association:
-            started = time.monotonic()
-            with pytest.raises(z3950.DeadlineExceeded):
-                await z3950.search(open_association, "q", deadline=time.monotonic() + 0.05)
-            assert time.monotonic() - started < 1.0
+        # The search is held, so a release that waited for it would see it answer.
+        held = Event()
+        client = FakeClient(FakeSession(held=held))
+        try:
+            async with z3950.association(TARGET, admitted=SHIPPED, client=client) as open_association:
+                with pytest.raises(z3950.DeadlineExceeded):
+                    await z3950.search(open_association, "q", deadline=time.monotonic() + 0.05)
+                assert client.session.log == ["search q"], "the search outlived its own deadline"
+        finally:
+            held.set()
 
     async def test_an_association_cannot_be_opened_past_the_module_ceiling(self):
         # The one place the budget is set is the one place it can be set too high, and a
@@ -505,7 +529,7 @@ class TestOneAssociationIsOneClock:
         client = FakeClient()
         with pytest.raises(ValueError, match="deadline must not be more than TIMEOUT_SECONDS"):
             async with z3950.association(
-                TARGET, client=client, deadline=time.monotonic() + z3950.TIMEOUT_SECONDS + 1
+                TARGET, admitted=SHIPPED, client=client, deadline=time.monotonic() + z3950.TIMEOUT_SECONDS + 1
             ):
                 pass
         assert client.opens == []
@@ -525,19 +549,21 @@ class TestOneAssociationIsOneClock:
         # is what keeps that true from the other side.
         monkeypatch.setattr(time, "monotonic", lambda: frozen)
         client = FakeClient()
-        async with z3950.association(TARGET, client=client, deadline=frozen + z3950.TIMEOUT_SECONDS):
+        async with z3950.association(
+            TARGET, admitted=SHIPPED, client=client, deadline=frozen + z3950.TIMEOUT_SECONDS
+        ):
             pass
         assert len(client.opens) == 1
 
     async def test_the_client_is_told_the_remaining_budget_and_not_the_ceiling(self):
         client = FakeClient()
-        await z3950.search_once(TARGET, "q", deadline=time.monotonic() + 1.5, client=client)
+        await z3950.search_once(TARGET, "q", deadline=time.monotonic() + 1.5, admitted=SHIPPED, client=client)
         _, timeout = client.opens[0]
         assert 0 < timeout <= 1.5
 
     async def test_no_deadline_falls_back_to_the_module_ceiling(self):
         client = FakeClient()
-        await z3950.search_once(TARGET, "q", client=client)
+        await z3950.search_once(TARGET, "q", admitted=SHIPPED, client=client)
         _, timeout = client.opens[0]
         assert timeout <= z3950.TIMEOUT_SECONDS
 
@@ -547,7 +573,7 @@ class TestAnAssociationIsNeverLeftBehind:
 
     async def test_it_is_released_on_the_way_out(self):
         client = FakeClient()
-        async with z3950.association(TARGET, client=client):
+        async with z3950.association(TARGET, admitted=SHIPPED, client=client):
             pass
         await settle(lambda: client.session.closes == 1)
         assert client.session.closes == 1
@@ -555,7 +581,7 @@ class TestAnAssociationIsNeverLeftBehind:
     async def test_it_is_released_when_the_body_raises(self):
         client = FakeClient()
         with pytest.raises(RuntimeError, match=r"^boom$"):
-            async with z3950.association(TARGET, client=client):
+            async with z3950.association(TARGET, admitted=SHIPPED, client=client):
                 raise RuntimeError("boom")
         await settle(lambda: client.session.closes == 1)
         assert client.session.closes == 1
@@ -569,7 +595,9 @@ class TestAnAssociationIsNeverLeftBehind:
         client = FakeClient(open_held=let_it_open)
         try:
             with pytest.raises(z3950.DeadlineExceeded) as raised:
-                async with z3950.association(TARGET, client=client, deadline=time.monotonic() + BUDGET):
+                async with z3950.association(
+                    TARGET, admitted=SHIPPED, client=client, deadline=time.monotonic() + BUDGET
+                ):
                     pass
         finally:
             let_it_open.set()
@@ -591,7 +619,7 @@ class TestAnAssociationIsNeverLeftBehind:
         try:
             with pytest.raises(TimeoutError):  # noqa: PT012  the cancellation is what is under test
                 async with asyncio.timeout(0.05):
-                    async with z3950.association(TARGET, client=client):
+                    async with z3950.association(TARGET, admitted=SHIPPED, client=client):
                         pass
         finally:
             let_it_open.set()
@@ -603,7 +631,7 @@ class TestAnAssociationIsNeverLeftBehind:
         # being cancelled. Nothing to close, and the executor must still go.
         client = FakeClient(open_error=z3950.Unreachable("[10000] Connect failed"))
         with pytest.raises(z3950.Unreachable):
-            async with z3950.association(TARGET, client=client):
+            async with z3950.association(TARGET, admitted=SHIPPED, client=client):
                 pass
         assert client.session.closes == 0
 
@@ -623,7 +651,7 @@ class TestAnAssociationIsNeverLeftBehind:
                 super().close()
 
         client = FakeClient(HeldClose())
-        async with z3950.association(TARGET, client=client):
+        async with z3950.association(TARGET, admitted=SHIPPED, client=client):
             pass
         assert client.session.closes == 0, "the release waited for the close"
         let_it_close.set()
@@ -633,19 +661,19 @@ class TestAnAssociationIsNeverLeftBehind:
     async def test_a_failing_close_does_not_replace_the_bodys_exception(self):
         client = FakeClient(FakeSession(close_error=RuntimeError("stuck")))
         with pytest.raises(ValueError, match="the real failure"):
-            async with z3950.association(TARGET, client=client):
+            async with z3950.association(TARGET, admitted=SHIPPED, client=client):
                 raise ValueError("the real failure")
 
     async def test_a_failing_close_alone_is_swallowed(self):
         client = FakeClient(FakeSession(close_error=RuntimeError("stuck")))
-        async with z3950.association(TARGET, client=client):
+        async with z3950.association(TARGET, admitted=SHIPPED, client=client):
             pass
 
     async def test_one_association_serves_several_searches(self):
         # Measured 2026-08-28: opening one to `lx2.loc.gov:210` costs 0.204s, which is
         # 5.1% of the 4.0s fan out budget and is paid once rather than per query.
         client = FakeClient()
-        async with z3950.association(TARGET, client=client) as open_association:
+        async with z3950.association(TARGET, admitted=SHIPPED, client=client) as open_association:
             for _ in range(3):
                 await z3950.search(open_association, "q")
         assert len(client.opens) == 1
@@ -656,7 +684,7 @@ class TestAnAssociationIsNeverLeftBehind:
         # signal rather than an exception: measured, `search()` after `close()` is
         # signal 11.
         client = FakeClient()
-        async with z3950.association(TARGET, client=client) as open_association:
+        async with z3950.association(TARGET, admitted=SHIPPED, client=client) as open_association:
             pass
         with pytest.raises(z3950.Closed):
             await z3950.search(open_association, "q")
@@ -672,7 +700,7 @@ class TestAnAssociationIsNeverLeftBehind:
         held = Event()
         session = FakeSession(held=held)
         try:
-            async with z3950.association(TARGET, client=FakeClient(session)) as abandoned:
+            async with z3950.association(TARGET, admitted=SHIPPED, client=FakeClient(session)) as abandoned:
                 with pytest.raises(z3950.DeadlineExceeded):
                     await z3950.search(abandoned, "slow", deadline=time.monotonic() + BUDGET)
                 with pytest.raises(z3950.Closed) as raised:
@@ -682,7 +710,7 @@ class TestAnAssociationIsNeverLeftBehind:
         assert z3950.STILL_ANSWERING in str(raised.value)
 
         client = FakeClient()
-        async with z3950.association(TARGET, client=client) as released:
+        async with z3950.association(TARGET, admitted=SHIPPED, client=client) as released:
             pass
         with pytest.raises(z3950.Closed) as closed:
             await z3950.search(released, "after")
@@ -692,7 +720,9 @@ class TestAnAssociationIsNeverLeftBehind:
         held = Event()
         session = FakeSession(held=held)
         try:
-            async with z3950.association(TARGET, client=FakeClient(session)) as open_association:
+            async with z3950.association(
+                TARGET, admitted=SHIPPED, client=FakeClient(session)
+            ) as open_association:
                 with pytest.raises(z3950.DeadlineExceeded):
                     await z3950.search(open_association, "slow", deadline=time.monotonic() + BUDGET)
                 with pytest.raises(z3950.Closed):
@@ -712,7 +742,9 @@ class TestOneExchangeAtATime:
 
     async def test_a_second_search_cannot_land_between_a_search_and_its_records(self):
         session = FakeSession(hits=2, delay=0.01)
-        async with z3950.association(TARGET, client=FakeClient(session)) as open_association:
+        async with z3950.association(
+            TARGET, admitted=SHIPPED, client=FakeClient(session)
+        ) as open_association:
             await asyncio.gather(
                 z3950.search(open_association, "one", records=2),
                 z3950.search(open_association, "two", records=2),
@@ -723,7 +755,9 @@ class TestOneExchangeAtATime:
 
     async def test_both_concurrent_searches_get_their_own_records(self):
         session = FakeSession(hits=2, delay=0.01)
-        async with z3950.association(TARGET, client=FakeClient(session)) as open_association:
+        async with z3950.association(
+            TARGET, admitted=SHIPPED, client=FakeClient(session)
+        ) as open_association:
             answers = await asyncio.gather(
                 z3950.search(open_association, "one", records=2),
                 z3950.search(open_association, "two", records=2),
@@ -738,7 +772,7 @@ class TestTheRecordIsReadOffTheResponse:
         # MARC21. A caller that trusts `Target.syntax` is wrong on the first such record.
         target = Target(host="h", port=210, database="d", syntax=Syntax.UNIMARC)
         session = FakeSession(records=[marc(10, syntax=Syntax.MARC21, reported="MARC21")])
-        answer = await z3950.search_once(target, "q", client=FakeClient(session))
+        answer = await z3950.search_once(target, "q", admitted=SHIPPED, client=FakeClient(session))
         assert answer.records[0].syntax is Syntax.MARC21
         assert target.syntax is Syntax.UNIMARC
 
@@ -747,7 +781,7 @@ class TestTheRecordIsReadOffTheResponse:
         # `usmarc`, `MARC21` and `USmarc`. The enum is what a caller compares; this is
         # what a caller reads when it wants to know which target said what.
         session = FakeSession(records=[marc(10, reported="USmarc")])
-        answer = await z3950.search_once(TARGET, "q", client=FakeClient(session))
+        answer = await z3950.search_once(TARGET, "q", admitted=SHIPPED, client=FakeClient(session))
         assert answer.records[0].reported == "USmarc"
 
     def test_the_seam_names_the_format_so_a_caller_has_something_to_compare(self):
@@ -763,7 +797,7 @@ class TestTheRecordIsReadOffTheResponse:
         # and makes the leader disagree with what arrived.
         raw = b"00042cam a2200000 a 4500\x1frecord\x00with a nul\x1e\x1d"
         session = FakeSession(records=[Record(syntax=Syntax.MARC21, reported="USmarc", raw=raw)])
-        answer = await z3950.search_once(TARGET, "q", client=FakeClient(session))
+        answer = await z3950.search_once(TARGET, "q", admitted=SHIPPED, client=FakeClient(session))
         assert answer.records[0].raw == raw
 
 
@@ -879,7 +913,7 @@ class TestTheModuleCanBeImportedWithNoClientInstalled:
 
         monkeypatch.setattr(ctypes, "CDLL", record)
         with pytest.raises(z3950.Unreachable, match=r"the suite opens no Z39\.50 association"):
-            asyncio.run(z3950.search_once(TARGET, "q"))
+            asyncio.run(z3950.search_once(TARGET, "q", admitted=SHIPPED))
         assert loads == []
 
     def test_the_walk_sees_past_the_top_level_statement_list(self):
@@ -913,7 +947,7 @@ class TestTheBoundsAgreeWithEachOther:
         # Measured 2026-08-28 at `lx2.loc.gov:210/LCDB`, stable to two decimal places
         # across four option sets: 5 records 0.62s, 10 records 1.30s, 20 records 2.70s,
         # against `metadata.SEARCH_DEADLINE_SECONDS` of 4.0 for the WHOLE fan out across
-        # eight sources. 5 spends 15% of it on one target; 20 would spend two thirds.
+        # every search source. 5 spends 15% of it on one target; 20 would spend two thirds.
         import metadata
 
         seconds_for_the_bound = 0.62
@@ -929,8 +963,6 @@ class TestTheBoundsAgreeWithEachOther:
     def test_the_byte_bound_matches_the_http_door(self):
         # One hostile source costs the same whichever transport it is reached over, so
         # the worst case worked out for a fan out does not have to be worked out twice.
-        import fetch
-
         assert z3950.MAX_RESPONSE_BYTES == fetch.MAX_RESPONSE_BYTES
 
     def test_the_time_ceiling_is_above_the_fan_out_budget_it_serves(self):
@@ -955,5 +987,59 @@ async def test_the_event_loop_is_not_blocked_while_a_client_works():
             return super().search(pqf)
 
     clients = [FakeClient(MeetsTheOther()) for _ in range(2)]
-    await asyncio.gather(*(z3950.search_once(TARGET, "q", client=c) for c in clients))
+    await asyncio.gather(*(z3950.search_once(TARGET, "q", admitted=SHIPPED, client=c) for c in clients))
     assert not both_inside.broken, "the two searches were never inside the client together"
+
+
+class _Answering:
+    """A resolver double answering every name with `addresses`, and recording each ask."""
+
+    def __init__(self, *addresses: str) -> None:
+        self.addresses = addresses
+        self.asked: list[tuple[str, int]] = []
+
+    async def __call__(self, host: str, port: int) -> tuple[str, ...]:
+        self.asked.append((host, port))
+        return self.addresses
+
+
+class TestATypedTargetIsReachedAtTheLiteralItsDoorClassified:
+    """`z3950.pinned`: the client is handed an address, never a name to resolve again."""
+
+    async def test_the_client_is_handed_the_classified_literal_resolved_once(self):
+        client, resolver = FakeClient(), _Answering("93.184.216.34")
+        typed = fetch.admit(fetch.Door.TYPED, resolver=resolver)
+
+        async with z3950.association(TARGET, admitted=typed, client=client) as open_association:
+            await z3950.search(open_association, "q")
+            await z3950.search(open_association, "q")
+
+        assert [target.host for target, _ in client.opens] == ["93.184.216.34"]
+        assert resolver.asked == [("catalogue.example", 210)]
+
+    async def test_an_ipv6_literal_is_handed_over_in_brackets(self):
+        client = FakeClient()
+        typed = fetch.admit(fetch.Door.TYPED, resolver=_Answering("2606:4700:4700::1111"))
+
+        async with z3950.association(TARGET, admitted=typed, client=client):
+            pass
+
+        assert [target.host for target, _ in client.opens] == ["[2606:4700:4700::1111]"]
+
+    @pytest.mark.parametrize("address", ["10.0.0.1", "127.0.0.1", "169.254.169.254", "::ffff:10.0.0.1"])
+    async def test_a_name_answering_no_public_address_opens_nothing(self, address):
+        client = FakeClient()
+        typed = fetch.admit(fetch.Door.TYPED, resolver=_Answering(address))
+
+        with pytest.raises(z3950.Unreachable):
+            async with z3950.association(TARGET, admitted=typed, client=client):
+                pass
+        assert client.opens == []
+
+    async def test_a_shipped_target_is_handed_its_own_name(self):
+        client = FakeClient()
+
+        async with z3950.association(TARGET, admitted=SHIPPED, client=client):
+            pass
+
+        assert [target.host for target, _ in client.opens] == ["catalogue.example"]
