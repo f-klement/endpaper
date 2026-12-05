@@ -121,6 +121,7 @@ import httpx
 
 import fetch
 import isbn as isbn_module
+import logs
 import metadata
 import xml_parse
 from bibliographic import credit_line
@@ -522,7 +523,11 @@ def _next_page(here: str, href: str, origin: str) -> str:
     """
     there = urljoin(here, href)
     if not is_fetchable(there) or origin_of(there) != origin:
-        logger.warning("Refused an OPDS paging link off %s", origin)
+        logger.warning(
+            "Refused an OPDS paging link off %s",
+            logs.host(origin),
+            extra=logs.event("opds_page.refused", host=logs.host(origin), reason="off_origin"),
+        )
         raise UnusableAddress(
             "That feed's next page is at a different address than the server this library was told about."
         )
@@ -553,7 +558,7 @@ async def _fetch_page(
 
     An address this library will not connect to is `UnusableAddress`; anything
     else the transport or `fetch`'s bounds refuse, and any status from 400 up,
-    is `OpdsError`. `origin` is what the log names, never the page's address.
+    is `OpdsError`. The log names `origin`'s host, never the page's address.
     `deadline` is the earlier of the walk's and one request's, for the reason
     `holdings` gives where it computes it.
     """
@@ -570,7 +575,12 @@ async def _fetch_page(
         # admin configured rather than about the server being down, and
         # the two need different messages: "unavailable" would send
         # somebody looking for a server that answered fine.
-        logger.warning("OPDS feed at %s is at a refused address: %s", origin, refusal)
+        logger.warning(
+            "OPDS feed at %s is at a refused address: %s",
+            logs.host(origin),
+            refusal,
+            extra=logs.event("opds_feed.failed", host=logs.host(origin), reason="refused_address"),
+        )
         raise UnusableAddress("That server is at an address this library will not connect to.") from refusal
     except httpx.HTTPError as refusal:
         # `fetch.FetchRefused` is an `httpx.HTTPError` on purpose, so
@@ -582,9 +592,19 @@ async def _fetch_page(
         # `RedirectedOffHost` adds the host it was sent to, and this
         # error reaches a member as a 502 detail while the address is
         # otherwise admin only: a sleeping server is the case a member
-        # will actually hit. The address goes to the log, where the
-        # person who configured it can read it.
-        logger.warning("OPDS feed at %s could not be read: %s", origin, refusal)
+        # will actually hit. The host goes to the log; the address
+        # never does, since its path or query can carry a feed's key.
+        logger.warning(
+            "OPDS feed at %s could not be read: %s",
+            logs.host(origin),
+            type(refusal).__name__,
+            extra=logs.event(
+                "opds_feed.failed",
+                host=logs.host(origin),
+                reason="unreadable",
+                error_type=type(refusal).__name__,
+            ),
+        )
         raise OpdsError("That server did not answer with a feed this library could read.") from refusal
     if answer.status_code >= 400:
         # 401 is the ordinary one and it is the message a person acts

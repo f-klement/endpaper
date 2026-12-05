@@ -2,6 +2,7 @@
 
 import ast
 import datetime as dt
+import functools
 import logging
 import os
 import re
@@ -30,6 +31,7 @@ from sqlalchemy.pool import QueuePool
 import database
 from database import engine, get_db
 from tests.corpus import BACKEND, application_modules
+from tests.helpers import rendered_records
 
 TREE_GUARDS = {
     "TestEveryEngineHidesItsParameters": ("application_modules",),
@@ -1683,3 +1685,66 @@ class TestOnCommit:
         failures = [r for r in caplog.records if r.exc_info]
         assert [r.exc_info[0] for r in failures] == [OSError]
         assert "remove_the_cover" in failures[0].getMessage()
+
+
+class TestLogOnCommit:
+    """A state change is logged once its transaction commits, and never when it rolls back."""
+
+    _LOG: Final = logging.getLogger("endpaper.tests.log_on_commit")
+
+    def test_the_record_is_written_by_the_commit(self, db):
+        with rendered_records() as records:
+            database.log_on_commit(db, self._LOG, "Lent a copy", "loan.created", loan_id=7)
+            written_before = list(records)
+            db.commit()
+
+        assert written_before == []
+        assert [(r["event"], r["loan_id"]) for r in records] == [("loan.created", 7)]
+
+    def test_a_rollback_writes_nothing(self, db):
+        with rendered_records() as records:
+            database.log_on_commit(db, self._LOG, "Lent a copy", "loan.created", loan_id=7)
+            db.rollback()
+            db.commit()
+
+        assert records == []
+
+    def test_a_savepoint_release_waits_for_the_outer_commit(self, db):
+        with rendered_records() as records:
+            with db.begin_nested():
+                database.log_on_commit(db, self._LOG, "Lent a copy", "loan.created", loan_id=7)
+            written_at_release = list(records)
+            db.commit()
+
+        assert written_at_release == []
+        assert [r["event"] for r in records] == ["loan.created"]
+
+    def test_a_second_commit_writes_the_record_no_second_time(self, db):
+        with rendered_records() as records:
+            database.log_on_commit(db, self._LOG, "Lent a copy", "loan.created", loan_id=7)
+            db.commit()
+            db.execute(text("SELECT 1"))
+            db.commit()
+
+        assert [r["event"] for r in records] == ["loan.created"]
+
+    def test_another_sessions_commit_writes_nothing(self, db):
+        with rendered_records() as records, database.SessionLocal() as other:
+            database.log_on_commit(db, self._LOG, "Lent a copy", "loan.created", loan_id=7)
+            other.execute(text("SELECT 1"))
+            other.commit()
+
+        assert records == []
+
+
+class TestAFailedActionIsNamedByItsFunction:
+    def test_a_partial_is_named_by_the_function_it_wraps(self, db):
+        def remove_the_cover(instance_id: int) -> None:
+            raise OSError(f"the mount went away under {instance_id}")
+
+        database.on_commit(db, functools.partial(remove_the_cover, 3))
+        with rendered_records() as records:
+            db.commit()
+
+        [failed] = [r for r in records if r["event"] == "after_commit.failed"]
+        assert failed["action"].endswith("remove_the_cover")

@@ -12,6 +12,7 @@ addresses are resolved rather than written as literals.
 
 import dataclasses
 import html
+import json
 import pathlib
 import time
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ import opds
 import xml_parse
 from credentials import Credential
 from decoders import Decoding, Reader
+from tests.helpers import rendered_records
 
 # **Imported, not copied.** The resolver double is one fact about how a lookup
 # is faked here, and `tests/test_fetch.py` is where the pin it feeds is tested.
@@ -971,6 +973,23 @@ class TestTheBoundsAreStatedInOnePlace:
         )
         assert "10.0.9.9" not in str(refusal.value)
         assert "8083" not in str(refusal.value)
+
+    @respx.mock
+    async def test_an_unreadable_feed_is_recorded_by_its_host_and_never_its_address(self):
+        """An over cap body, because its refusal's own text carries the address, path included."""
+        marked = "http://10.0.9.9:8083/opds/OPDS-ADDRESS-MARKER"
+        respx.get(marked).respond(content=b"<feed>" + b"x" * (fetch.MAX_RESPONSE_BYTES + 1) + b"</feed>")
+
+        with rendered_records() as records, pytest.raises(opds.OpdsError):
+            await opds.holdings(marked)
+
+        (failed,) = [record for record in records if record["event"] == "opds_feed.failed"]
+        assert (failed["host"], failed["reason"], failed["error_type"]) == (
+            "10.0.9.9",
+            "unreadable",
+            "ResponseTooLarge",
+        )
+        assert "OPDS-ADDRESS-MARKER" not in json.dumps(records)
 
     @respx.mock
     async def test_the_walk_is_sequential_rather_than_concurrent(self):

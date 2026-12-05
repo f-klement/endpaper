@@ -60,6 +60,7 @@ from sqlalchemy.orm import Session, object_session
 import book_columns
 import csv_import
 import evidence
+import logs
 import marc
 import pending_headings
 import recognition
@@ -241,6 +242,37 @@ def _report_title(titles: list[str], title: str) -> None:
         titles.append(title)
 
 
+@contextmanager
+def _import_job(kind: str, member_id: int) -> Iterator[None]:
+    """A `logs.job` of `kind`, acting as `member_id`, so every record one run writes
+    carries its own id beside the request's."""
+    with logs.job(kind):
+        logs.bind_member(member_id)
+        yield
+
+
+def _completed(result: ImportResultOut) -> ImportResultOut:
+    """`result`, once its run is logged by counts. Never by a title: the result names the
+    rows it could not place, and those are the member's."""
+    logger.info(
+        "Applied an import: %d read, %d matched, %d created",
+        result.rows_read,
+        result.matched,
+        result.created,
+        extra=logs.event(
+            "import.completed",
+            rows_read=result.rows_read,
+            matched=result.matched,
+            created=result.created,
+            statuses_updated=result.statuses_updated,
+            skipped=result.skipped,
+            in_trash=result.in_trash,
+            ambiguous=result.ambiguous,
+        ),
+    )
+    return result
+
+
 class Import:
     """One parsed export, applied to the Library as one Member.
 
@@ -271,6 +303,17 @@ class Import:
         *,
         create_missing: bool = False,
         apply_tags: bool = False,
+    ) -> ImportResultOut:
+        """`_apply` inside an `import.csv` job."""
+        with _import_job("import.csv", self._member_id):
+            return _completed(self._apply(parsed, create_missing=create_missing, apply_tags=apply_tags))
+
+    def _apply(
+        self,
+        parsed: csv_import.ParsedFile,
+        *,
+        create_missing: bool,
+        apply_tags: bool,
     ) -> ImportResultOut:
         """Apply every row, and report what happened.
 
@@ -1148,6 +1191,17 @@ class MarcImport:
         create_missing: bool = True,
         identifiers: Sequence[str | None] = (),
     ) -> ImportResultOut:
+        """`_apply` inside an `import.marc` job."""
+        with _import_job("import.marc", self._viewer_id):
+            return _completed(self._apply(parsed, create_missing=create_missing, identifiers=identifiers))
+
+    def _apply(
+        self,
+        parsed: marc.ParsedMarc,
+        *,
+        create_missing: bool,
+        identifiers: Sequence[str | None],
+    ) -> ImportResultOut:
         """Apply every record, and report what happened.
 
         `identifiers` are a harvest's OAI record identifiers, at the same
@@ -1449,6 +1503,11 @@ class OpdsImport:
         return cls(db, member_id)
 
     def apply(self, records: Sequence[Record], *, create_missing: bool = True) -> ImportResultOut:
+        """`_apply` inside an `import.opds` job."""
+        with _import_job("import.opds", self._member_id):
+            return _completed(self._apply(records, create_missing=create_missing))
+
+    def _apply(self, records: Sequence[Record], *, create_missing: bool) -> ImportResultOut:
         """Apply every record the walk found, and report what happened.
 
         **`create_missing` defaults to true, as on the MARC path and against the

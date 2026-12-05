@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 import fees
+import logs
 import mail_text
 import mailer
 import notifications
@@ -192,8 +193,17 @@ def issue_code(
     )
     db.add(row)
     db.flush()
-    issuer = repr(admin.username) if admin is not None else "the patron"
-    logger.info("%s issued a %s code by %s for patron id %d", issuer, purpose, delivery, patron.id)
+    issuer, admin_id = (f"Admin id {admin.id}", admin.id) if admin is not None else ("the patron", None)
+    logger.info(
+        "%s issued a %s code by %s for patron id %d",
+        issuer,
+        purpose,
+        delivery,
+        patron.id,
+        extra=logs.event(
+            "patron_code.issued", purpose=purpose, delivery=delivery, patron_id=patron.id, admin_id=admin_id
+        ),
+    )
     return row, code
 
 
@@ -259,7 +269,12 @@ def redeem(db: Session, code: str, username: str, password: str, now: datetime) 
     except IntegrityError:
         db.rollback()
         return Refused("taken")
-    logger.info("Patron id %d joined as account id %d", patron.id, account.id)
+    logger.info(
+        "Patron id %d joined as account id %d",
+        patron.id,
+        account.id,
+        extra=logs.event("patron_account.joined", patron_id=patron.id, patron_account_id=account.id),
+    )
     return account
 
 
@@ -406,7 +421,11 @@ def redeem_reset(db: Session, code: str, password: str, now: datetime) -> Patron
     )
     db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == _name_key(account.username)))
     db.commit()
-    logger.info("Patron account id %d set its password with a reset code", account.id)
+    logger.info(
+        "Patron account id %d set its password with a reset code",
+        account.id,
+        extra=logs.event("patron_password.reset", patron_account_id=account.id),
+    )
     return account
 
 
@@ -538,7 +557,12 @@ def _mail_to(db: Session, patron: Patron) -> mailer.MailConfig | None:
     try:
         return mailer.checked_config(db, recipients=(address,))
     except mailer.MailRefused as refusal:
-        logger.info("No mail for patron id %d: %s", patron.id, refusal)
+        logger.info(
+            "No mail for patron id %d: %s",
+            patron.id,
+            refusal,
+            extra=logs.event("patron_mail.withheld", patron_id=patron.id, refusal=str(refusal)),
+        )
         return None
 
 
@@ -634,7 +658,12 @@ def sign_in(db: Session, username: str, password: str, now: datetime) -> PatronS
     account.last_sign_in_at = now
     db.add(session)
     db.commit()
-    logger.info("Patron account id %d signed in, session id %d", account.id, session.id)
+    logger.info(
+        "Patron account id %d signed in, session id %d",
+        account.id,
+        session.id,
+        extra=logs.event("patron_sign_in.succeeded", patron_account_id=account.id),
+    )
     return session
 
 
@@ -670,7 +699,7 @@ def end(db: Session, session: PatronSession, now: datetime) -> None:
     """Sign out: the token naming this session is refused from now on. Commits."""
     session.ended_at = now
     db.commit()
-    logger.info("Patron session id %d signed out", session.id)
+    logger.info("Patron session id %d signed out", session.id, extra=logs.event("patron_sign_out.succeeded"))
 
 
 def change_password(
@@ -712,7 +741,11 @@ def change_password(
         .execution_options(synchronize_session=False)
     )
     db.commit()
-    logger.info("Patron account id %d changed its password", account.id)
+    logger.info(
+        "Patron account id %d changed its password",
+        account.id,
+        extra=logs.event("patron_password.changed", patron_account_id=account.id),
+    )
     return None
 
 
@@ -1041,7 +1074,12 @@ def _door_failed(db: Session, caller: ValidationCaller, now: datetime) -> DoorAn
 
 def _door_refused(caller: ValidationCaller, reason: str) -> DoorAnswer:
     """A no, logged by caller and reason and never by anything the patron typed."""
-    logger.info("Validation caller id %d was answered no: %s", caller.id, reason)
+    logger.info(
+        "Validation caller id %d was answered no: %s",
+        caller.id,
+        reason,
+        extra=logs.event("patron_validation.refused", caller_id=caller.id, reason=reason),
+    )
     return DoorAnswer(valid=False)
 
 

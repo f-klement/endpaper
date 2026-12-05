@@ -39,7 +39,7 @@ from mail_text import Said
 from models import Book, Loan, Patron, Pickup, TallyMonth, User
 from schemas.fees import FeeTermsIn
 from tests.conftest import forget_any_encryption_key
-from tests.helpers import a_minute_ago, a_pickup
+from tests.helpers import a_minute_ago, a_pickup, rendered_records
 
 HOOK = "https://hooks.example.org/t/abcdef"
 
@@ -504,6 +504,16 @@ class TestRunDigest:
 
         assert "abcdef" not in caplog.text
 
+    async def test_a_failure_is_recorded_by_its_host_and_never_its_url(self, configured, lend):
+        lend()
+        with rendered_records() as records, respx.mock as mock:
+            mock.post(HOOK).mock(side_effect=httpx.ConnectError("refused"))
+            await notifications.run_digest(configured)
+
+        (failed,) = [record for record in records if record["event"] == "reminder.failed"]
+        assert (failed["sender"], failed["host"]) == (OverdueSender.WEBHOOK.value, "hooks.example.org")
+        assert "abcdef" not in json.dumps(records)
+
 
 class TestTheReplyIsNeverRead:
     """The digest is a send, and a receiver's answer is not data this app wants.
@@ -663,13 +673,13 @@ async def test_a_failed_tick_on_the_database_logs_no_row(monkeypatch, caplog):
     assert "TICKER-DETAIL-MARKER" not in caplog.text
 
 
-async def _tick_once(monkeypatch, *purges, digest_fails: bool = False) -> None:
-    """One whole tick, ended by the next one's digest cancelling the loop."""
+async def _ticks(monkeypatch, *purges, digest_fails: bool = False, passes: int = 1) -> None:
+    """`passes` whole ticks, ended by the next one's digest cancelling the loop."""
     ticks: list[int] = []
 
     async def run(db):
         ticks.append(len(ticks))
-        if len(ticks) > 1:
+        if len(ticks) > passes:
             raise asyncio.CancelledError
         if digest_fails:
             raise RuntimeError("the digest broke")
@@ -681,7 +691,7 @@ async def _tick_once(monkeypatch, *purges, digest_fails: bool = False) -> None:
 
 
 async def test_a_tick_beats_for_the_digest_and_the_prune(db, monkeypatch):
-    await _tick_once(monkeypatch)
+    await _ticks(monkeypatch)
     db.expire_all()
     beats = settings_store.heartbeats(db)
     assert (beats[Ticker.OVERDUE].ok, beats[Ticker.PRUNE].ok) == (True, True)
@@ -689,7 +699,7 @@ async def test_a_tick_beats_for_the_digest_and_the_prune(db, monkeypatch):
 
 async def test_a_failed_digest_beats_as_failed(db, monkeypatch):
     """A chore failing every hour is a different fault from one that stopped."""
-    await _tick_once(monkeypatch, digest_fails=True)
+    await _ticks(monkeypatch, digest_fails=True)
     db.expire_all()
     assert settings_store.heartbeats(db)[Ticker.OVERDUE].ok is False
 
@@ -699,9 +709,26 @@ async def test_a_purge_beats_under_its_modules_name(db, monkeypatch):
         raise RuntimeError("the purge broke")
 
     purge.__module__ = "snapshots"
-    await _tick_once(monkeypatch, purge)
+    await _ticks(monkeypatch, purge)
     db.expire_all()
     assert settings_store.heartbeats(db)[Ticker.SNAPSHOTS].ok is False
+
+
+async def test_a_failed_tick_is_recorded_under_the_passs_job(db, monkeypatch):
+    with rendered_records() as records:
+        await _ticks(monkeypatch, digest_fails=True)
+
+    (failed,) = [record for record in records if record["event"] == "overdue_digest.failed"]
+    assert failed["job"] == "notice_ticker.pass"
+    assert re.fullmatch(r"[0-9a-f]{32}", failed["job_id"])
+
+
+async def test_each_tick_is_recorded_under_a_job_of_its_own(db, monkeypatch):
+    with rendered_records() as records:
+        await _ticks(monkeypatch, digest_fails=True, passes=2)
+
+    failed = [record["job_id"] for record in records if record["event"] == "overdue_digest.failed"]
+    assert len(failed) == len(set(failed)) == 2
 
 
 def test_a_beat_under_a_name_no_ticker_has_is_logged_not_raised(caplog):
@@ -2720,6 +2747,19 @@ class TestAPageToTheAdmins:
             f"The {OverdueSender.WEBHOOK.value} page to the admins failed: ConnectError"
         ]
 
+    async def test_a_failing_channel_is_recorded_under_the_pages_own_job(self, configured, sent_mail):
+        """Run on a thread of its own, so no request's context reaches it."""
+        with rendered_records() as records, respx.mock as mock:
+            mock.post(HOOK).mock(side_effect=httpx.ConnectError("refused"))
+            await notifications.page_admins(Said("Sign ins refused"), Said("One hundred in an hour."))
+
+        (failed,) = [record for record in records if record["event"] == "admin_page.failed"]
+        assert (failed["job"], failed["sender"], failed["error_type"]) == (
+            "admin_page",
+            OverdueSender.WEBHOOK.value,
+            "ConnectError",
+        )
+
 
 #: The month as a German reader writes it, spelled here rather than read from
 #: `mail_text`, so a wrong month in the catalogue is a failure and not an echo.
@@ -3095,7 +3135,7 @@ class TestTheLastDayToCollect:
 
 
 async def test_a_tick_beats_for_the_ready_notice(db, monkeypatch):
-    await _tick_once(monkeypatch)
+    await _ticks(monkeypatch)
     db.expire_all()
     assert settings_store.heartbeats(db)[Ticker.PICKUP_READY].ok is True
 
@@ -3209,7 +3249,7 @@ class TestTheLapsingNoticeSelection:
 
 
 async def test_a_tick_beats_for_the_lapsing_and_the_due_soon_notices(db, monkeypatch):
-    await _tick_once(monkeypatch)
+    await _ticks(monkeypatch)
     db.expire_all()
     beats = settings_store.heartbeats(db)
     assert (beats[Ticker.PICKUP_LAPSING].ok, beats[Ticker.DUE_SOON].ok) == (True, True)

@@ -25,6 +25,7 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import inspect, text
 
+import logs
 from database import engine
 
 logger = logging.getLogger("endpaper.schema")
@@ -70,7 +71,10 @@ def apply_legacy_fixups() -> None:
     if "books" in tables:
         columns = {column["name"] for column in inspector.get_columns("books")}
         if "is_private" not in columns:
-            logger.info("legacy fixup: adding books.is_private")
+            logger.info(
+                "legacy fixup: adding books.is_private",
+                extra=logs.event("legacy_fixup.applied", fixup="is_private"),
+            )
             with engine.connect() as connection:
                 connection.execute(text("ALTER TABLE books ADD COLUMN is_private BOOLEAN NOT NULL DEFAULT 0"))
                 connection.commit()
@@ -78,7 +82,10 @@ def apply_legacy_fixups() -> None:
     if "user_books" in tables:
         indexes = {index["name"] for index in inspector.get_indexes("user_books")}
         if "uq_user_books_user_book" not in indexes:
-            logger.info("legacy fixup: de-duplicating and indexing user_books")
+            logger.info(
+                "legacy fixup: de-duplicating and indexing user_books",
+                extra=logs.event("legacy_fixup.applied", fixup="user_books_index"),
+            )
             with engine.connect() as connection:
                 # Nothing prevented duplicate (user, book) rows before, and the
                 # unique index would fail if any remain. Keep the most recent,
@@ -108,12 +115,15 @@ def upgrade_to(revision: str) -> None:
         if _LEGACY_TABLES & existing:
             # Case 2: a database from before Alembic. Bring it to the baseline
             # shape, then tell Alembic that is where it stands.
-            logger.info("Adopting an existing pre-Alembic database")
+            logger.info("Adopting an existing pre-Alembic database", extra=logs.event("schema.adopted"))
             apply_legacy_fixups()
             command.stamp(config, BASELINE_REVISION)
 
     command.upgrade(config, revision)
-    logger.info("Database schema at %s", _current_revision())
+    revision_now = _current_revision()
+    logger.info(
+        "Database schema at %s", revision_now, extra=logs.event("schema.upgraded", revision=revision_now)
+    )
 
 
 def upgrade_to_head() -> None:

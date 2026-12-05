@@ -94,6 +94,7 @@ loudly at import rather than quietly at runtime.
 """
 
 import itertools
+import logging
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -107,7 +108,7 @@ from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
 import notifications
 import settings_store
 import tallies
-from database import hold_book_ceilings
+from database import hold_book_ceilings, log_on_commit
 from enums import (
     LIVE_PICKUP_STATES,
     BookFormat,
@@ -141,6 +142,8 @@ from models import (
 from models import Collection as ShelfCollection
 from schemas.settings import MAX_HOLD_PAUSE_DAYS, MIN_HOLD_PAUSE_DAYS
 from shelf import Shelf, held_copies_of, private_among
+
+logger = logging.getLogger("endpaper.lending")
 
 #: Everything a rendered loan row reads, as one plan rather than a block
 #: retyped per route.
@@ -767,6 +770,15 @@ def close_as_lost(loan: Loan, now: datetime, by_user_id: int) -> None:
     close(loan, now)
     loan.lost_at = now
     loan.lost_by_user_id = by_user_id
+    _log_on_commit_of(loan, "Closed a loan as lost", "loan.lost", loan_id=loan.id, book_id=loan.book_id)
+
+
+def _log_on_commit_of(row: Loan | Pickup, message: str, name: str, /, **fields: object) -> None:
+    """`log_on_commit` on the session holding `row`, for a step that is handed no
+    session. Nothing for a row no session holds, which no commit will write."""
+    db = object_session(row)
+    if db is not None:
+        log_on_commit(db, logger, message, name, **fields)
 
 
 class ClaimRefused(ValueError):
@@ -1046,6 +1058,7 @@ def issue(db: Session, loan: Loan, door: LoanDoor, now: datetime) -> None:
     _taken_from_the_counter(db, loan.book_id, now)
     tallies.count_loan(db, tallies.Measure.ISSUED, loan, now, door=door)
     tallies.count_borrower(db, loan, now)
+    log_on_commit(db, logger, "Lent a copy", "loan.created", loan_id=loan.id, book_id=loan.book_id, door=door)
 
 
 def extend(
@@ -1061,6 +1074,7 @@ def extend(
     """`renew`, and count the renewal. Raises `RenewalRefused` as `renew` does, having counted nothing."""
     renew(loan, now, period_days, renewals_allowed, open_day, wanted=wanted)
     tallies.count_loan(db, tallies.Measure.RENEWED, loan, now)
+    log_on_commit(db, logger, "Renewed a loan", "loan.renewed", loan_id=loan.id, renewals=loan.renewals)
 
 
 def count_refusal(db: Session, loan: Loan, refused: RenewalRefused, now: datetime) -> None:
@@ -1084,6 +1098,9 @@ def give_back(db: Session, loan: Loan, now: datetime) -> None:
     tallies.count_loan(db, tallies.Measure.RETURNED, loan, now)
     tallies.count_loan(db, tallies.Measure.LOAN_DAYS, loan, now, by=days_out(loan, now))
     _count_late(db, loan, now, late=late)
+    log_on_commit(
+        db, logger, "Took a copy back", "loan.returned", loan_id=loan.id, book_id=loan.book_id, late=late
+    )
 
 
 def _count_late(db: Session, loan: Loan, now: datetime, *, late: bool) -> None:
@@ -1305,6 +1322,7 @@ def collect(pickup: Pickup, loan: Loan, now: datetime, by_user_id: int) -> None:
     pickup.closed_at = now
     pickup.closed_by_user_id = by_user_id
     pickup.loan_id = loan.id
+    _log_on_commit_of(pickup, "Collected a pickup", "pickup.collected", pickup_id=pickup.id, loan_id=loan.id)
 
 
 def file_pickup(db: Session, request: LoanRequest, now: datetime, over_limit_by: int | None) -> Pickup | None:
@@ -1547,6 +1565,7 @@ def make_ready(db: Session, pickup: Pickup, now: datetime, until: datetime) -> N
         {"state": PickupState.READY, "ready_at": now, "expires_at": until},
         PickupRefused(NOT_TO_FETCH, "This copy is no longer to fetch."),
     )
+    log_on_commit(db, logger, "Put a pickup on the counter", "pickup.ready", pickup_id=pickup.id)
 
 
 def cancel_pickup(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -> None:
@@ -1565,6 +1584,7 @@ def cancel_pickup(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -
         {"state": PickupState.CANCELLED, "closed_at": now, "closed_by_user_id": by_user_id},
         PickupRefused(NOT_LIVE, "This pickup is already closed."),
     )
+    log_on_commit(db, logger, "Cancelled a pickup", "pickup.cancelled", pickup_id=pickup.id)
 
 
 def not_found(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -> None:
@@ -1581,6 +1601,7 @@ def not_found(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -> No
         {"state": PickupState.NOT_FOUND, "closed_at": now, "closed_by_user_id": by_user_id},
         PickupRefused(NOT_TO_FETCH, "This copy is no longer to fetch."),
     )
+    log_on_commit(db, logger, "Closed a pickup as not found", "pickup.not_found", pickup_id=pickup.id)
 
 
 def pass_on(db: Session, closed: Pickup, book_id: int, now: datetime) -> Pickup | None:
@@ -2254,7 +2275,18 @@ def place_hold(db: Session, instance_id: int, placing: Placing, now: datetime) -
         )
     db.add(row)
     db.flush()
+    _log_placed(db, row, instance_id)
     return row
+
+
+def _log_placed(db: Session, row: Hold | Pickup, instance_id: int) -> None:
+    """Log a place: a hold queued, or a copy in put aside for the patron at once."""
+    if isinstance(row, Pickup):
+        log_on_commit(
+            db, logger, "Put a copy aside", "pickup.requested", pickup_id=row.id, book_id=row.book_id
+        )
+    else:
+        log_on_commit(db, logger, "Placed a hold", "hold.placed", hold_id=row.id, instance_id=instance_id)
 
 
 def _refuse_a_second_place(
@@ -2337,6 +2369,9 @@ def cancel_hold(db: Session, hold: Hold, now: datetime, by_user_id: int | None) 
     """
     _change_while_waiting(
         db, hold, now, state=HoldState.CANCELLED, closed_at=now, closed_by_user_id=by_user_id
+    )
+    log_on_commit(
+        db, logger, "Cancelled a hold", "hold.cancelled", hold_id=hold.id, by_staff=by_user_id is not None
     )
 
 
@@ -2604,6 +2639,9 @@ def _put_aside_for(db: Session, hold: Hold, book_id: int, now: datetime) -> Pick
         .execution_options(synchronize_session=False)
     )
     db.refresh(hold)
+    log_on_commit(
+        db, logger, "Filled a hold", "hold.filled", hold_id=hold.id, pickup_id=pickup.id, book_id=book_id
+    )
     return pickup
 
 
@@ -2776,6 +2814,9 @@ def withdraw_hold(db: Session, patron_id: int, instance_id: int, now: datetime) 
             .values(state=HoldState.CANCELLED, closed_at=now, closed_by_user_id=None)
             .execution_options(synchronize_session=False)
         ),
+    )
+    log_on_commit(
+        db, logger, "Withdrew a hold", "hold.withdrawn", instance_id=instance_id, closed=closed.rowcount
     )
     return closed.rowcount
 

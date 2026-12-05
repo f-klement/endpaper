@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 import credentials
+import logs
 import opds
 import settings_store
 from auth import require_admin
@@ -349,7 +350,12 @@ async def sync_server(
         # 502 rather than 500: the address answered, or refused to, and it is
         # not this application that is broken. The message never carries the
         # login; `Credential.__str__` is overridden for exactly this path.
-        logger.warning("OPDS sync of server %d failed: %s", row.id, failure)
+        logger.warning(
+            "OPDS sync of server %d failed: %s",
+            row.id,
+            failure,
+            extra=logs.event("opds_sync.failed", server_id=row.id, error_type=type(failure).__name__),
+        )
         raise HTTPException(status_code=502, detail=str(failure)) from None
 
     # The same one transaction as a file import, and the same deadlock with a

@@ -426,8 +426,8 @@ impersonation.
 
 Everything else follows from those two. A name that is not a test account is a 404 and a
 wrong password is a 401, which does not help anyone enumerate accounts, because the caller
-is an admin who can already list them all. The switch is logged at WARNING naming both
-accounts. The token is an ordinary session token with the scoped cover cookie beside it,
+is an admin who can already list them all. The switch is logged at WARNING with both
+accounts' ids. The token is an ordinary session token with the scoped cover cookie beside it,
 so nothing downstream has to know how the session began.
 
 Getting back: under `local` and `ldap` the admin's own token was replaced, so they sign in
@@ -564,7 +564,7 @@ another.
 
 **Who exists is not disclosed.** An unknown username, a wrong key and a member with no sync
 password are the same 401 with the same body, and each compares a digest. Each refusal is
-logged once at warning with the username clipped and the client's address, never the key,
+logged once at warning with the client's address and never the name or the key,
 so a run of guesses reaches the log; nothing limits them, because sixteen random
 characters are not guessed. The MD5 the
 protocol sends is the only confidentiality the scheme has besides TLS, which is why the
@@ -1490,9 +1490,9 @@ trusts, and it is named so that a deployment running in the clear has said so.
 with the service account's credentials, over a connection whose TLS it builds itself: in the
 clear when the referral names a plain `ldap://` host from an `ldaps://` connection, and with
 no certificate check at all after StartTLS. None of the checks above would reach it. So a
-search answered with a referral finds no member, the login fails, and the log names the
-referral. A directory whose user base lives on another server is reached by pointing
-`LDAP_URL` at that server.
+search answered with a referral finds no member, the login fails, and the log counts the
+referrals and names each by its host alone, since a referral URL carries a DN. A directory whose user
+base lives on another server is reached by pointing `LDAP_URL` at that server.
 
 ### The webhook URL is an admin-to-admin capability, and a blocklist would not fix it
 

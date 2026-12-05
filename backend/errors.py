@@ -196,7 +196,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
             type(exc).__name__,
             _without_values(exc.errors()),
             frames(exc),
-            extra={UNHANDLED: exc},
+            extra=_unhandled(exc),
         )
     elif isinstance(exc, DATABASE_ERRORS):
         # **Not the traceback, because the driver's message can quote the
@@ -210,7 +210,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
             where,
             database_error_summary(exc),
             frames(exc),
-            extra={UNHANDLED: exc},
+            extra=_unhandled(exc),
         )
     else:
         logger.exception(  # noqa: LOG004  exc_info is explicit, see above
@@ -218,7 +218,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
             request.method,
             where,
             exc_info=exc,
-            extra={UNHANDLED: exc},
+            extra=_unhandled(exc),
         )
     if wants_html(request):
         return render_error_page(status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -230,6 +230,12 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> Respo
 #: suite's crash net, `tests/conftest.py`, re-raises the route's own exception
 #: in the test that caused it, where two of the three branches log no traceback.
 UNHANDLED: Final = "unhandled_exception"
+
+
+def _unhandled(exc: Exception) -> dict[str, object]:
+    """The `extra` of an "Unhandled error" line: its event, the exception's type, and
+    `UNHANDLED`, which the formatters never render."""
+    return {UNHANDLED: exc} | logs.event("request.failed", error=type(exc).__name__)
 
 
 def frames(error: BaseException) -> str:

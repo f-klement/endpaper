@@ -224,6 +224,7 @@
 - A SIP2 listener for card validation (login, patron status, patron information), TLS only, off by default.
 - A book page can link to the library's own link resolver as "Find it at my library", by OpenURL, once an admin sets its address.
 - The server logs one JSON object per line by default, with a request id returned in X-Request-ID and one record per request; LOG_FORMAT and LOG_LEVEL choose the rendering and the level.
+- Log lines now carry an `event` name and its fields, and name members, accounts and patrons by id: sign in, account, station, patron door and device sign in lines no longer carry a username, an admin's name, a station label, an LDAP DN or a referral URL, a settings change names the setting and never its value, and a loan, hold or fee is logged only once it is saved.
 - The licence texts linked from the Appearance page now include qrcode-generator's MIT licence, which draws the device join codes.
 
 ## v0.22.0

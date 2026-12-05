@@ -49,6 +49,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 import kosync
+import logs
 import mail_text
 import mailer
 import settings_store
@@ -259,7 +260,11 @@ def redeem_verification(db: Session, username: str, code: str) -> bool:
         return False
     record_verification(user, VerificationProvenance.EMAIL)
     db.commit()
-    logger.info("Account %r verified its address", user.username)
+    logger.info(
+        "Account id %d verified its address",
+        user.id,
+        extra=logs.event("account_email.verified", account_id=user.id, by="email"),
+    )
     return True
 
 
@@ -272,7 +277,12 @@ def override_verification(db: Session, user: User, admin: User) -> None:
     """
     record_verification(user, VerificationProvenance.ADMIN, by=admin)
     db.commit()
-    logger.warning("Admin %r marked the account %r verified", admin.username, user.username)
+    logger.warning(
+        "Admin id %d marked the account id %d verified",
+        admin.id,
+        user.id,
+        extra=logs.event("account_email.verified", account_id=user.id, by="admin", admin_id=admin.id),
+    )
 
 
 def verification_mail(
@@ -302,7 +312,12 @@ def verification_mail(
     try:
         config = mailer.checked_config(db, recipients=(address,))
     except mailer.MailRefused as refusal:
-        logger.info("No verification mail for %r: %s", user.username, refusal)
+        logger.info(
+            "No verification mail for account id %d: %s",
+            user.id,
+            refusal,
+            extra=logs.event("verification_mail.withheld", account_id=user.id, refusal=str(refusal)),
+        )
         return None
     subject, body = verification_mail_text(
         mail_text.voice(db), mail_text.datum(user.username), mail_text.datum(code)
@@ -388,7 +403,11 @@ def request_password_reset(db: Session, username: str) -> None:
     # one flow in this app that puts a member's library in somebody else's hands,
     # and `auth_backends` sets the precedent: the consequential things are logged
     # loudly, because the record of the last incident was an INFO line nobody read.
-    logger.warning("The account %r asked for a password reset", user.username)
+    logger.warning(
+        "The account id %d asked for a password reset",
+        user.id,
+        extra=logs.event("password_reset.requested", account_id=user.id),
+    )
 
 
 def _request_has_lapsed(request: PasswordResetRequest) -> bool:
@@ -423,9 +442,10 @@ def approve_reset(db: Session, request: PasswordResetRequest, admin: User) -> st
     request.approved_at = now()
     db.commit()
     logger.warning(
-        "Admin %r approved a password reset for user id %d",
-        admin.username,
+        "Admin id %d approved a password reset for user id %d",
+        admin.id,
         request.user_id,
+        extra=logs.event("password_reset.approved", account_id=request.user_id, admin_id=admin.id),
     )
     return code
 
@@ -440,9 +460,10 @@ def dismiss_reset(db: Session, request: PasswordResetRequest, admin: User) -> No
     db.delete(request)
     db.commit()
     logger.warning(
-        "Admin %r declined a password reset for user id %d",
-        admin.username,
+        "Admin id %d declined a password reset for user id %d",
+        admin.id,
         request.user_id,
+        extra=logs.event("password_reset.declined", account_id=request.user_id, admin_id=admin.id),
     )
 
 
@@ -520,9 +541,12 @@ def redeem_reset(db: Session, username: str, code: str, new_password: str) -> bo
     request.code_hash = None
     db.commit()
     logger.warning(
-        "The account %r completed a password reset approved by user id %s",
-        user.username,
+        "The account id %d completed a password reset approved by user id %s",
+        user.id,
         request.approved_by_user_id,
+        extra=logs.event(
+            "password_reset.completed", account_id=user.id, admin_id=request.approved_by_user_id
+        ),
     )
     return True
 

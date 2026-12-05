@@ -190,6 +190,13 @@ async def _started_a_task(request: Request) -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
+def _ran_a_job(request: Request) -> PlainTextResponse:
+    """A route that runs its work as a job, as a backup or an import does."""
+    with logs.job("backup.build"):
+        job_log.info("in the job", extra=logs.event("job.ran"))
+    return PlainTextResponse("ok")
+
+
 async def _crashes(request: Request) -> PlainTextResponse:
     raise RuntimeError("boom")
 
@@ -211,6 +218,7 @@ def _client(*readings: float) -> TestClient:
     routes = [
         Route("/items/{item_id}", _item, methods=["POST"]),
         Route("/task", _started_a_task),
+        Route("/job", _ran_a_job),
         Route("/crash", _crashes),
     ]
     app = logs.RequestLog(Starlette(routes=routes), clock=_Clock(*(readings or (0.0, 0.0))))
@@ -318,6 +326,17 @@ class TestAJob:
             job_log.info("inside", extra=logs.event("job.ran"))
         ran = _event(records, "job.ran")
         assert (ran["job"], ran["job_id"]) == ("sip2.connection", job_id)
+
+    def test_one_opened_inside_a_request_keeps_the_requests_id_beside_its_own(self):
+        with rendered_records() as records:
+            response = _client().get("/job")
+        ran = _event(records, "job.ran")
+        assert (ran["request_id"], ran["job"]) == (response.headers[logs.REQUEST_ID_HEADER], "backup.build")
+
+    def test_one_opened_with_no_request_open_carries_no_request_id(self):
+        with rendered_records() as records, logs.job("ticker.pass"):
+            job_log.info("inside", extra=logs.event("job.ran"))
+        assert "request_id" not in _event(records, "job.ran")
 
     def test_each_one_is_given_its_own_id(self):
         with logs.job("ticker.pass") as first, logs.job("ticker.pass") as second:

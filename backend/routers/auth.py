@@ -207,7 +207,11 @@ def _send_quietly(config: mailer.MailConfig, subject: mail_text.Said, body: mail
         # **The type, never the message**, so not `logger.exception`: a refused
         # envelope's `SMTPRecipientsRefused` renders the member's address, and
         # any other message here is one nobody checked.
-        logger.error("Could not send a confirmation code: %s", type(error).__name__)
+        logger.error(
+            "Could not send a confirmation code: %s",
+            type(error).__name__,
+            extra=logs.event("verification_mail.failed", error=type(error).__name__),
+        )
 
 
 def _signup_refusal() -> str:
@@ -254,7 +258,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: DbSes
     refusal = accounts.sign_in_refusal(db, user)
     if refusal is not None:
         logger.info(
-            "Sign in refused", extra=logs.event("sign_in.refused", reason="account", member_id=user.id)
+            "Sign in refused", extra=logs.event("sign_in.refused", reason="account", account_id=user.id)
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=refusal)
 
@@ -471,15 +475,16 @@ def switch_account(
         )
 
     login_limiter.reset(key)
-    # WARNING, and it names both accounts. This is the one action in the app
+    # WARNING, and it names both accounts by id. This is the one action in the app
     # that puts one member's session in another member's hands, and
     # `auth_backends` already sets the precedent: the consequential things are
     # logged loudly, because the record of the last incident was an INFO line
     # nobody was reading.
     logger.warning(
-        "Admin %r switched into the test account %r",
-        current_user.username,
-        target.username,
+        "Admin id %d switched into the test account id %d",
+        current_user.id,
+        target.id,
+        extra=logs.event("test_account.switched", admin_id=current_user.id, account_id=target.id),
     )
 
     token = create_access_token(db, target.id, target.username)

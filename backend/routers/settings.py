@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final
@@ -15,6 +16,7 @@ import credentials
 import forks
 import harvester
 import lending
+import logs
 import metadata
 import notifications
 import patron_access
@@ -54,6 +56,8 @@ from schemas import (
     VocabularyProgressOut,
 )
 from uploads import read_image_upload
+
+logger = logging.getLogger("endpaper.settings")
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -838,6 +842,7 @@ def create_credential_key(
         raise HTTPException(status_code=409, detail=str(refusal)) from None
     # A secret written before there was a key is sealed now there is one.
     settings_store.seal_plaintext_secrets(db)
+    logger.info("Made an encryption key", extra=logs.event("credential_key.created"))
     return RecoveryPhraseOut(phrase=phrase)
 
 
@@ -870,6 +875,7 @@ def restore_credential_key(
         raise HTTPException(status_code=409, detail=str(refusal)) from None
     # As `POST` does: a secret written before there was a key is sealed now.
     settings_store.seal_plaintext_secrets(db)
+    logger.info("Restored the encryption key", extra=logs.event("credential_key.restored"))
     return _read_credential_key(db)
 
 
@@ -902,6 +908,7 @@ def forget_credential_key(
         credentials.forget_key()
     except credentials.KeyConfigurationError as refusal:
         raise HTTPException(status_code=409, detail=str(refusal)) from None
+    logger.info("Forgot the encryption key", extra=logs.event("credential_key.forgotten"))
     return _read_credential_key(db)
 
 
@@ -957,6 +964,11 @@ def set_source_credential(
     # A credential can make a source ready, which changes which catalogues the
     # next lookup asks. Same reason the three writes in `update_settings` do it.
     metadata.clear_cache()
+    logger.info(
+        "Stored a login for %s",
+        known.value,
+        extra=logs.event("catalogue_credential.stored", source=known.value),
+    )
     return _read_settings(db)
 
 
@@ -1012,6 +1024,9 @@ def forget_source_credential(
             )
     credentials.forget(db, source)
     metadata.clear_cache()
+    logger.info(
+        "Forgot the login for %s", source, extra=logs.event("catalogue_credential.forgotten", source=source)
+    )
     return _read_settings(db)
 
 

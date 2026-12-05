@@ -374,7 +374,11 @@ def seal_plaintext_secrets() -> None:
     with DBSession(engine) as db:
         sealed = settings_store.seal_plaintext_secrets(db)
     if sealed:
-        logger.info("Sealed %d settings secrets written before this deployment had a key", sealed)
+        logger.info(
+            "Sealed %d settings secrets written before this deployment had a key",
+            sealed,
+            extra=logs.event("setting_secrets.sealed", count=sealed),
+        )
 
 
 def init_db() -> None:
@@ -432,10 +436,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[None]] = []
     if overdue_ticker_enabled():
         tasks.append(asyncio.create_task(notifications.ticker(patron_access.purge, snapshots.catch_up)))
-        logger.info("Overdue reminder ticker started")
+        logger.info("Overdue reminder ticker started", extra=logs.event("ticker.started", ticker="overdue"))
     if readwise_ticker_enabled():
         tasks.append(asyncio.create_task(readwise_pull.ticker()))
-        logger.info("Readwise ticker started")
+        logger.info("Readwise ticker started", extra=logs.event("ticker.started", ticker="readwise"))
 
     try:
         async with sip2_listener.serving(patron_access.Sip2Door(), now):
@@ -462,6 +466,7 @@ def _warn_of_several_workers() -> None:
         logger.warning(
             "WEB_CONCURRENCY=%s starts several workers; the tickers and the open access run assume one",
             workers,
+            extra=logs.event("workers.several", workers=workers),
         )
 
 
@@ -728,10 +733,18 @@ def storage_is_reachable() -> bool:
     # timeout raised inside `concurrent.futures`, and the second is already
     # interpolated into its own message.
     except FutureTimeoutError:
-        logger.error("Data directory did not answer within %ds", STORAGE_TIMEOUT_SECONDS)
+        logger.error(
+            "Data directory did not answer within %ds",
+            STORAGE_TIMEOUT_SECONDS,
+            extra=logs.event("data_directory.unanswered", timeout_seconds=STORAGE_TIMEOUT_SECONDS),
+        )
         return False
     except OSError as error:
-        logger.error("Data directory is unreachable: %s", error)
+        logger.error(
+            "Data directory is unreachable: %s",
+            error,
+            extra=logs.event("data_directory.unreachable", error=type(error).__name__),
+        )
         return False
     return True
 
@@ -1103,10 +1116,16 @@ def mount_frontend_if_enabled(app: FastAPI, directory: Path) -> bool:
     being wired up.
     """
     if not serve_frontend():
-        logger.info("SERVE_FRONTEND=false, running API-only (headless).")
+        logger.info(
+            "SERVE_FRONTEND=false, running API-only (headless).",
+            extra=logs.event("frontend.not_served", reason="disabled"),
+        )
         return False
     if not directory.is_dir():
-        logger.info("No ./static directory, running API-only (frontend served by Vite).")
+        logger.info(
+            "No ./static directory, running API-only (frontend served by Vite).",
+            extra=logs.event("frontend.not_served", reason="no_directory"),
+        )
         return False
     mount_spa(app, directory)
     return True

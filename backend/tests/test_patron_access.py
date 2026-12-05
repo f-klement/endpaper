@@ -1,5 +1,7 @@
 """Tests for patron_access.py: invites, signing in, the validation door, SIP2, what no response carries."""
 
+import json
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import pytest
@@ -26,6 +28,7 @@ from models import (
     User,
     ValidationCaller,
 )
+from tests.helpers import rendered_records
 
 GOOD = "lantern-oak-river"
 
@@ -1085,3 +1088,71 @@ class TestTheSip2Verdict:
 
         assert reply.data is not None
         assert b"BLY|CQY|" in reply.data
+
+
+MARK = "zqmark"
+
+
+def _issued(db, patron: Patron, desk: User | None) -> str:
+    purpose = PatronCodePurpose.INVITE if desk is not None else PatronCodePurpose.RESET
+    _row, code = patron_access.issue_code(db, patron, purpose, CodeDelivery.SLIP, desk, now())
+    db.commit()
+    return code
+
+
+def _issued_by_the_desk(db, patron: Patron, desk: User) -> None:
+    _issued(db, patron, desk)
+
+
+def _asked_for_by_the_patron(db, patron: Patron, desk: User) -> None:
+    _issued(db, patron, None)
+
+
+def _joined(db, patron: Patron, desk: User) -> None:
+    patron_access.redeem(db, _issued(db, patron, desk), f"{MARK}.k", GOOD, now())
+
+
+def _signed_in(db, patron: Patron, desk: User) -> None:
+    _joined(db, patron, desk)
+    patron_access.sign_in(db, f"{MARK}.k", GOOD, now())
+
+
+def _refused_at_the_door(db, patron: Patron, desk: User) -> None:
+    _joined(db, patron, desk)
+    added = patron_access.add_caller(db, "EZproxy", now())
+    assert not isinstance(added, str)
+    patron_access.validate(db, added[0], f"{MARK}.k", "wrong-guess", now())
+
+
+_EVERY_PATRON_LINE: list[tuple[str, Callable[[object, Patron, User], None]]] = [
+    ("patron_code.issued", _issued_by_the_desk),
+    ("patron_code.issued", _asked_for_by_the_patron),
+    ("patron_account.joined", _joined),
+    ("patron_sign_in.succeeded", _signed_in),
+    ("patron_validation.refused", _refused_at_the_door),
+]
+
+
+class TestNoPatronRecordNamesThePatron:
+    """Every line the patron door writes names patrons and accounts by id.
+
+    Never a card number, a name, a username the patron chose or the admin's. Read off
+    the JSON rendering, so the message, every field and any exception text are seen.
+    """
+
+    @pytest.mark.parametrize(
+        ("event", "drive"),
+        _EVERY_PATRON_LINE,
+        ids=["issued-by-the-desk", "asked-for-by-the-patron", "joined", "signed-in", "refused-at-the-door"],
+    )
+    def test_the_record_carries_no_card_name_or_username(self, db, password_hash, event, drive):
+        patron = Patron(card_number=f"{MARK.upper()}1", surname=f"{MARK} Kern")
+        desk = User(username=f"{MARK}-admin", password_hash=password_hash, is_admin=True)
+        db.add_all([patron, desk])
+        db.commit()
+
+        with rendered_records() as records:
+            drive(db, patron, desk)
+
+        naming = [record for record in records if MARK in json.dumps(record).lower()]
+        assert (event in [record.get("event") for record in records], naming) == (True, [])

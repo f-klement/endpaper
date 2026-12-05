@@ -18,6 +18,7 @@ from sqlalchemy.orm import DeclarativeBase, Session, SessionTransaction, session
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.sql.functions import FunctionElement
 
+import logs
 from config import database_ssl_mode, database_ssl_root_cert, database_url
 
 logger = logging.getLogger("endpaper.database")
@@ -356,13 +357,15 @@ def _say_so_when_the_session_is_in_the_clear(connection: Any, _record: Any) -> N
         logger.error(
             "Cannot tell whether the database connection is encrypted: the driver "
             "handed back no socket to read. Set DATABASE_SSL_MODE=require or stronger "
-            "to have the driver refuse a downgrade instead of relying on this check."
+            "to have the driver refuse a downgrade instead of relying on this check.",
+            extra=logs.event("database_tls.unknown"),
         )
     elif not encrypted:
         logger.warning(
             "The database server declined TLS, so this connection carries the password "
             "and every row in the clear. DATABASE_SSL_MODE is prefer, which tolerates "
-            "that; set it to require, verify-ca or verify-full to refuse it."
+            "that; set it to require, verify-ca or verify-full to refuse it.",
+            extra=logs.event("database_tls.declined"),
         )
 
 
@@ -867,6 +870,25 @@ def on_commit(db: Session, fn: Callable[[], None]) -> None:
     queue.append(fn)
 
 
+def log_on_commit(db: Session, log: logging.Logger, message: str, name: str, /, **fields: object) -> None:
+    """Write `message` at INFO as event `name` once the session's transaction commits.
+
+    **On the commit and never before it**, so a lend that rolls back writes no
+    `loan.created`. `fields` are read at the call, while the rows are fresh: read
+    after the commit, an expired row would go back to the database from inside
+    the commit's own listener. An entry queued inside a SAVEPOINT that is later
+    rolled back is still written at the outer commit.
+    """
+    on_commit(db, lambda: log.info(message, extra=logs.event(name, **fields)))
+
+
+def _action_name(fn: Callable[[], None]) -> str:
+    """What a queued action is called, for a field. The message keeps its `repr`,
+    whose arguments, an id or a cover path, say which entry failed."""
+    # A `functools.partial` has no name of its own; the function it wraps does.
+    return getattr(getattr(fn, "func", fn), "__qualname__", type(fn).__name__)
+
+
 def _run_after_commit(db: Session) -> None:
     if db.in_nested_transaction():
         return
@@ -882,7 +904,11 @@ def _run_after_commit(db: Session) -> None:
             # `Exception` and not `BaseException`, so an interrupt still stops
             # the process. Removing the `try` makes the first failure skip
             # every entry after it.
-            logger.exception("An after commit action failed: %r", fn)
+            logger.exception(
+                "An after commit action failed: %r",
+                fn,
+                extra=logs.event("after_commit.failed", action=_action_name(fn)),
+            )
 
 
 def _forget_after_commit(db: Session, transaction: SessionTransaction) -> None:
@@ -945,7 +971,11 @@ def _run_unless_committed(db: Session, transaction: SessionTransaction) -> None:
         try:
             fn()
         except Exception:
-            logger.exception("A rollback action failed: %r", fn)
+            logger.exception(
+                "A rollback action failed: %r",
+                fn,
+                extra=logs.event("after_rollback.failed", action=_action_name(fn)),
+            )
 
 
 class Base(DeclarativeBase):

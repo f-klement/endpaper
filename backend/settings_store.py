@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 import config
 import credentials
+import logs
 import openurl
 import sources
 import targets
@@ -400,6 +401,10 @@ def set_value(db: Session, key: SettingKey, value: str | None) -> None:
 
     A secret (`SECRET_KEYS`) is sealed on the way in, and refused with
     `credentials.NoKeyConfigured` when there is no key.
+
+    **The door every change of a setting goes through**, `set_json` included, so it is
+    the one place `setting.changed` is logged: by the key and never the value, which may
+    be a password, a token or an API key. Sealing a row in place changes no setting.
     """
     stored = _storable(key, value)
     row = db.get(Setting, key.value)
@@ -409,6 +414,20 @@ def set_value(db: Session, key: SettingKey, value: str | None) -> None:
     else:
         row.value = stored
     db.commit()
+    _log_the_change(key)
+
+
+#: Rows the app writes for itself on every pass, not a setting anybody changed: the
+#: ticker's heartbeat is written on every tick, and would bury the changes in its own.
+_BOOKKEEPING: Final = frozenset({SettingKey.TICKER_HEARTBEAT, SettingKey.SENDER_HEALTH})
+
+
+def _log_the_change(key: SettingKey) -> None:
+    """Log a write of `key` as `setting.changed`, unless it is `_BOOKKEEPING`."""
+    if key not in _BOOKKEEPING:
+        logger.info(
+            "Changed the setting %s", key.value, extra=logs.event("setting.changed", setting=key.value)
+        )
 
 
 def _opened(key: SettingKey, raw: str, state: credentials.KeyState | None) -> str:
@@ -456,7 +475,11 @@ def seal_plaintext_secrets(db: Session, state: credentials.KeyState | None = Non
     except SQLAlchemyError as error:
         db.rollback()
         # The type alone: the statement's parameters are what was being written.
-        logger.warning("Settings secrets were left unsealed: %s", type(error).__name__)
+        logger.warning(
+            "Settings secrets were left unsealed: %s",
+            type(error).__name__,
+            extra=logs.event("setting_secrets.left_unsealed", error=type(error).__name__),
+        )
         return 0
 
 

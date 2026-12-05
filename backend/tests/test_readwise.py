@@ -8,6 +8,7 @@ What a pull writes is reached through the routes, in
 
 import asyncio
 import logging
+import re
 from datetime import datetime, timedelta
 
 import pytest
@@ -28,6 +29,7 @@ from models import (
     MemberLogin,
     ReadwiseBook,
 )
+from tests.helpers import rendered_records
 
 
 def _entry(**fields: object) -> dict[str, object]:
@@ -375,6 +377,43 @@ async def test_a_failed_pass_is_logged_and_the_ticker_looks_again(monkeypatch, c
 
     assert passes == [0, 1]
     assert "The Readwise ticker failed a pass" in caplog.text
+
+
+async def test_a_failed_pass_is_recorded_under_the_passs_job(monkeypatch):
+    passes: list[int] = []
+
+    async def run_due() -> int:
+        passes.append(len(passes))
+        if len(passes) == 1:
+            raise RuntimeError("the first pass broke")
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(readwise, "TICK_SECONDS", 0)
+    monkeypatch.setattr(readwise, "run_due", run_due)
+    with rendered_records() as records, pytest.raises(asyncio.CancelledError):
+        await readwise.ticker()
+
+    (failed,) = [record for record in records if record["event"] == "readwise_pass.failed"]
+    assert failed["job"] == "readwise_ticker.pass"
+    assert re.fullmatch(r"[0-9a-f]{32}", failed["job_id"])
+
+
+async def test_each_pass_is_recorded_under_a_job_of_its_own(monkeypatch):
+    passes: list[int] = []
+
+    async def run_due() -> int:
+        passes.append(len(passes))
+        if len(passes) > 2:
+            raise asyncio.CancelledError
+        raise RuntimeError("the pass broke")
+
+    monkeypatch.setattr(readwise, "TICK_SECONDS", 0)
+    monkeypatch.setattr(readwise, "run_due", run_due)
+    with rendered_records() as records, pytest.raises(asyncio.CancelledError):
+        await readwise.ticker()
+
+    failed = [record["job_id"] for record in records if record["event"] == "readwise_pass.failed"]
+    assert len(failed) == len(set(failed)) == 2
 
 
 class TestTheEnvelopeCeilingIsOnBytes:

@@ -6,6 +6,8 @@ behaviour check.
 """
 
 import ast
+import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,6 +18,7 @@ import settings_store
 from enums import AuthMode, SettingKey, VerificationProvenance
 from models import PasswordResetRequest, User
 from tests.corpus import BACKEND, application_modules
+from tests.helpers import rendered_records
 
 TREE_GUARDS = {
     "TestEndingEverySession": ("application_modules",),
@@ -1084,3 +1087,78 @@ class TestTheVerificationMail:
         assert parts is not None
         _config, sent_subject, body = parts
         assert (sent_subject, code_line in body, "kim" in body, "{" in body) == (subject, True, True, False)
+
+
+MARK = "zqmark"
+
+
+def _asked(db, member: User) -> PasswordResetRequest:
+    accounts.request_password_reset(db, member.username)
+    request = accounts.live_request(db, member.id)
+    assert request is not None
+    return request
+
+
+def _complete_a_reset(db, member: User, admin: User) -> None:
+    code = accounts.approve_reset(db, _asked(db, member), admin)
+    accounts.redeem_reset(db, member.username, code, "a-new-password-1")
+
+
+def _verify(db, member: User, admin: User) -> None:
+    accounts.redeem_verification(db, member.username, accounts.start_verification(db, member))
+
+
+def _override(db, member: User, admin: User) -> None:
+    accounts.override_verification(db, member, admin)
+
+
+def _withhold_the_mail(db, member: User, admin: User) -> None:
+    accounts.verification_mail(db, member, "AAAA")
+
+
+def _ask_for_a_reset(db, member: User, admin: User) -> None:
+    _asked(db, member)
+
+
+def _approve_a_reset(db, member: User, admin: User) -> None:
+    accounts.approve_reset(db, _asked(db, member), admin)
+
+
+def _decline_a_reset(db, member: User, admin: User) -> None:
+    accounts.dismiss_reset(db, _asked(db, member), admin)
+
+
+_EVERY_ACCOUNT_LINE: list[tuple[str, Callable[[object, User, User], None]]] = [
+    ("account_email.verified", _verify),
+    ("account_email.verified", _override),
+    ("verification_mail.withheld", _withhold_the_mail),
+    ("password_reset.requested", _ask_for_a_reset),
+    ("password_reset.approved", _approve_a_reset),
+    ("password_reset.declined", _decline_a_reset),
+    ("password_reset.completed", _complete_a_reset),
+]
+
+
+class TestNoAccountRecordNamesAPerson:
+    """Every line this module writes names accounts by id, never by a name or an address.
+
+    Read off the JSON rendering, so the message, every field and any exception text are
+    seen. The marker is in both usernames and the address, so finding it is the defect.
+    """
+
+    @pytest.mark.parametrize(
+        ("event", "drive"),
+        _EVERY_ACCOUNT_LINE,
+        ids=["verified", "overridden", "mail-withheld", "reset-asked", "approved", "declined", "completed"],
+    )
+    def test_the_record_carries_neither_username_nor_the_address(self, db, password_hash, event, drive):
+        member = User(username=f"{MARK}-member", password_hash=password_hash, email=f"{MARK}@example.org")
+        admin = User(username=f"{MARK}-admin", password_hash=password_hash, is_admin=True)
+        db.add_all([member, admin])
+        db.commit()
+
+        with rendered_records() as records:
+            drive(db, member, admin)
+
+        naming = [record for record in records if MARK in json.dumps(record).lower()]
+        assert (event in [record.get("event") for record in records], naming) == (True, [])

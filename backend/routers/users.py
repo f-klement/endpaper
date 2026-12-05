@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 import accounts
+import logs
 from auth import hash_password, require_admin
 from auth_backends import directory_owns_email
 from dependencies import CurrentUser, DbSession, RowId
@@ -118,7 +119,12 @@ def create_test_account(
     # a new account with a password on it is the most consequential thing this
     # app writes, and this one is reachable in a mode where no other route can
     # create an account at all.
-    logger.warning("Admin %r created the test account %r", current_user.username, user.username)
+    logger.warning(
+        "Admin %d created the test account %d",
+        current_user.id,
+        user.id,
+        extra=logs.event("test_account.created", account_id=user.id),
+    )
     return user
 
 

@@ -5,13 +5,12 @@ pinning here is our own logic (the empty-password guard, filter escaping,
 shadow accounts, admin group mapping), not ldap3's ability to speak LDAP.
 """
 
-import ast
+import json
 import logging
 import os.path
-import re
-from pathlib import Path
+from collections.abc import Callable
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from fastapi import Request
@@ -20,9 +19,8 @@ from sqlalchemy import event
 import auth_backends
 from auth import hash_password
 from enums import AuthMode
-from logvalues import LOGGED_VALUE_MAX, clipped
 from models import USERNAME_MAX, User
-from tests.helpers import FakeConnection, FakeEntry, directory_with, install_directory
+from tests.helpers import FakeConnection, FakeEntry, directory_with, install_directory, rendered_records
 
 # The forged name and the two predicates, imported rather than copied: they
 # carry the argument for which characters forge a line and which do not, and a
@@ -390,18 +388,9 @@ class TestProxyIdentityIsBounded:
         assert any("Refused a proxy identity" in record.message for record in caplog.records)
 
     def test_a_refused_header_cannot_forge_a_log_line(self, db, caplog):
-        """The only username log line an unauthenticated caller reaches.
-
-        The line exists to record a header the regex has just refused, so a
-        forged name is the input it is built for rather than an edge case.
-        **Nothing else asserts the escaping**: drop the clipper for a bare
-        `%s` and every other arm in the repository stays green, including the
-        structural one below, whose population is the wrapped arguments.
-
-        Measured on the template: with the clipper, one line of 128
-        characters; without it, two, the second standing on its own as
-        `WARNING endpaper.auth granted (35 chars) from unknown`.
-        """
+        """The line records a header the regex has just refused, so a forged
+        name is the input it is built for rather than an edge case. It names
+        the header's length and never its value."""
         with caplog.at_level(logging.WARNING, logger="endpaper.auth"):
             auth_backends.user_from_proxy_headers(
                 db, request_with({"Remote-User": A_NAME_THAT_FORGES_A_LINE})
@@ -643,7 +632,6 @@ class TestATestAccountIsNeverAdopted:
         renames = [r for r in caplog.records if "Renamed the test account" in r.message]
         assert renames
         assert renames[0].levelno == logging.WARNING
-        assert "'alice-2'" in renames[0].getMessage()
 
     def test_an_ordinary_local_account_is_still_adopted(self, db):
         """The other half of the rule: a local account from before the switch
@@ -796,38 +784,23 @@ class TestADirectoryNameWiderThanTheColumnIsRefused:
         assert auth_backends.authenticate_ldap(db, "kim", "password123") is None
         assert db.query(User).count() == 0
 
-    def test_the_refusal_names_the_width_and_the_name_it_refused(self, db, caplog):
-        """Both, and the name is the half an operator cannot act without.
-
-        The refusal is a lockout of a legitimate member, so a width with no
-        name says something is broken and not which directory entry. It is at
-        WARNING precisely so somebody goes and looks.
+    def test_the_refusal_names_the_width_at_warning(self, db, caplog):
+        """At WARNING, because the refusal is a lockout of a legitimate member.
 
         **Driven as LDAP because that is the door that reaches it.**
         `_PROXY_USERNAME` derives its repeat from the column, so no
-        proxy-sourced name of this width survives the regex and an arm driving
-        one here would pin a message for a state production cannot enter.
-
-        **The clipped form, not the raw one.** The line logs `clipped(...)`,
-        and asserting the raw name passes only while the column plus the two
-        quotes stays under `LOGGED_VALUE_MAX`, which is a coupling to a second
-        constant this whole class exists to avoid: the width is read off the
-        column precisely so that widening the column does not redden anything.
-        The clip keeps 200 characters of the repr and the repr opens with a
-        quote, so 199 of the name survive: the raw assertion fails from a
-        column of 199 with nothing broken.
+        proxy-sourced name of this width survives the regex. The name itself
+        is never logged: `TestNoDirectoryRecordNamesTheAccount`.
         """
         width = _declared_username_width()
-        refused = "a" * (width + 1)
 
         with caplog.at_level(logging.WARNING, logger="endpaper.auth"):
-            auth_backends.upsert_directory_user(db, refused, is_admin=False, source=AuthMode.LDAP)
+            auth_backends.upsert_directory_user(db, "a" * (width + 1), is_admin=False, source=AuthMode.LDAP)
 
         refusals = [r for r in caplog.records if "users.username cannot hold" in r.getMessage()]
         assert refusals
         assert refusals[0].levelno == logging.WARNING
         assert str(width + 1) in refusals[0].getMessage()
-        assert clipped(refused) in refusals[0].getMessage()
 
     def test_the_two_refusals_do_not_share_a_grep_prefix(self, db, caplog):
         """One is an unauthenticated header, the other a directory attribute.
@@ -876,197 +849,69 @@ class TestADirectoryNameWiderThanTheColumnIsRefused:
         )
 
 
-#: Where a logger method's format template sits among its arguments. **This is
-#: the population of emitters, and widening it to anything on the logger costs
-#: two false refusals**: `if logger.isEnabledFor(...)`, the standard guarded
-#: logging idiom, reddens correct code with a message naming a format string
-#: the line does not have, and a no-argument method such as
-#: `getEffectiveLevel` raises `ValueError` off the unpacking, which is an error
-#: rather than a failure and sends a reader hunting a broken test file. `log`
-#: is here with an offset rather than excluded, because its template is the
-#: second argument after the level: leaving it out would leave a spelling that
-#: moves any site out of the rule.
-_TEMPLATE_AT = {
-    "debug": 0,
-    "info": 0,
-    "warning": 0,
-    "warn": 0,
-    "error": 0,
-    "exception": 0,
-    "critical": 0,
-    "fatal": 0,
-    "log": 1,
-}
-
-#: A `%` conversion, as `str.__mod__` reads one. **The conversion character is
-#: the set `%` accepts, not `[a-zA-Z]`**, because a wider class invents a
-#: conversion out of prose: a space is a legal flag, so `90% busy` reads as
-#: `% b`. That narrowing is half the answer; the other half is the rule
-#: skipping a call with no arguments, since `90% full` is `% f` under any
-#: faithful reading of `%` and is still correct in a template `logging` never
-#: formats.
-#:
-#: **What the narrowing gives up, stated because the class it replaced caught
-#: it.** A template mixing a conversion `%` accepts with one it does not pairs
-#: cleanly here, because only the accepted one is counted. `%s%z` with one
-#: argument is the shape. At emit time the formatting fails, `logging` reports
-#: it through `handleError` and **drops the record**, so nothing raises into
-#: the caller and the line is simply gone: measured, `TypeError: not enough
-#: arguments` where the unaccepted specifier leaves too few, and
-#: `ValueError: unsupported format character` where it does not. The wider
-#: class reddened that by counting two specifiers against one argument, and
-#: reddened correct prose for the same reason. Catching it belongs to a rule
-#: about templates that format, not to this one, which is about which values
-#: get repr'd.
-_SPECIFIER = re.compile(
-    r"%(?:\((?P<key>[^)]*)\))?[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[hlL]?"
-    r"(?P<conversion>[diouxXeEfFgGcrsa%])"
-)
+def _upsert(db, name: str, *, is_admin: bool) -> User | None:
+    return auth_backends.upsert_directory_user(db, name, is_admin=is_admin, source=AuthMode.PROXY)
 
 
-def _logger_names(tree: ast.Module) -> set[str]:
-    """Every name in the module bound to a `getLogger(...)` result.
-
-    **Derived rather than written as `logger`.** A second logger object, under
-    any name, carries the same hazard, and a rule reading one literal receiver
-    does not see it.
-
-    It reads a binding: `name = getLogger(...)` or `name: Logger =
-    getLogger(...)`, with the factory spelled bare or through a module. **A
-    logger reached any other way is refused rather than skipped** by the rule
-    that uses this, which reports an emitter call whose receiver is not in
-    this set. A logger obtained inline, taken as a parameter, stored on an
-    object or aliased is such a receiver, so each of those is a sentence
-    somebody has to write here rather than a site that quietly leaves the
-    population.
-    """
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            bound = [t.id for t in node.targets if isinstance(t, ast.Name)]
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            bound = [node.target.id]
-        else:
-            continue
-        call = node.value
-        if not isinstance(call, ast.Call):
-            continue
-        callee = call.func
-        factory = (isinstance(callee, ast.Attribute) and callee.attr == "getLogger") or (
-            isinstance(callee, ast.Name) and callee.id == "getLogger"
-        )
-        if factory:
-            names.update(bound)
-    return names
+def _held(db, name: str, is_admin: bool) -> str:
+    """A proxy account already on file under `name`, beside another so it is not the first."""
+    db.add_all(
+        [
+            User(username="someone-else", auth_source=AuthMode.PROXY.value),
+            User(username=name, auth_source=AuthMode.PROXY.value, is_admin=is_admin),
+        ]
+    )
+    db.commit()
+    return name
 
 
-def _emitting_calls(tree: ast.Module) -> list[tuple[str, ast.Call]]:
-    """Every call to a method in `_TEMPLATE_AT`, with the function around it.
-
-    **The enclosing function is carried because it is what makes an
-    exemption's reason true.** A reason such as "the proxy pattern has already
-    matched this value" is a fact about one function, and an exemption keyed
-    on the expression alone grants it to every function in the module that
-    spells the value the same way. The two named `username` here mean
-    different things: one has been through `_PROXY_USERNAME`, the other is the
-    request body.
-
-    **The population is the method name, not the receiver.** Deciding the
-    receiver is a logger is the caller's job and it refuses what it cannot
-    recognise, so a receiver this cannot resolve leaves the rule loudly rather
-    than silently.
-
-    **That refusal catches objects that are not loggers, and it is affordable
-    only because this rule reads one module.** Every emitter-named attribute
-    call in `auth_backends.py` is on `logger`, measured. Elsewhere in the tree
-    they are not: `z3950_yaz.py` makes two calls to
-    `bindings.error(...)`, declared to return a four element diagnostic tuple,
-    and a `warnings.warn(...)` would read the same way anywhere it appeared.
-    **Two calls rather than two line numbers: a position is anchored by
-    nothing and points at wrong code in silence after any edit above it.**
-
-    **So generalising this rule past one module costs a receiver test before
-    the refusal**, which is a change here rather than another exemption: the
-    exemption map is keyed on a function and a repr argument and has nowhere
-    to put a receiver.
-
-    A call in a decorator is attributed to the function it decorates, and a
-    call in a lambda to whatever function encloses the lambda. Neither shape
-    logs anything in this module.
-    """
-    found: list[tuple[str, ast.Call]] = []
-
-    def descend(node: ast.AST, enclosing: str) -> None:
-        for child in ast.iter_child_nodes(node):
-            if (
-                isinstance(child, ast.Call)
-                and isinstance(child.func, ast.Attribute)
-                and child.func.attr in _TEMPLATE_AT
-            ):
-                found.append((enclosing, child))
-            inner = child.name if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef) else enclosing
-            descend(child, inner)
-
-    descend(tree, "<module>")
-    return found
+def _an_address_moves(db, name: str, monkeypatch) -> None:
+    monkeypatch.setenv("PROXY_EMAIL_HEADER", "Remote-Email")
+    auth_backends.upsert_directory_user(
+        db, _held(db, name, False), is_admin=False, source=AuthMode.PROXY, email=f"{name}@example.org"
+    )
 
 
-class TestTheDirectorySuccessPathCannotForgeALogLine:
-    """The hazard this change created, armed before it could be paid for.
+def _two_entries_answer(db, name: str, monkeypatch) -> None:
+    for variable, value in (
+        ("AUTH_MODE", "ldap"),
+        ("LDAP_URL", "ldap://directory.invalid"),
+        ("LDAP_USER_BASE_DN", "ou=people,dc=example,dc=org"),
+    ):
+        monkeypatch.setenv(variable, value)
+    entry = FakeEntry(f"uid={name},ou=people,dc=example,dc=org", name, [])
+    install_directory(monkeypatch, [FakeConnection(bind_results=[True], entries=[entry, entry])])
+    auth_backends.authenticate_ldap(db, name, "password123")
 
-    Every site in `upsert_directory_user` interpolated the name with `%r`, and
-    that repr was the only thing between a directory-supplied control
-    character and a forged log line. Clipping moves each site to `%s`, so a
-    half-done swap reintroduces the forgery the previous wave fixed.
 
-    **Nothing else covers this branch.**
-    `tests/routers/test_auth.py::TestAnUntrustedUsernameCannotForgeALogLine`
-    sweeps the default auth mode only, and every arm of
-    `TestADirectoryFailureCannotBeMadeToForgeALogLine` beside it is a failure
-    path. The directory success path, where an account is created and its name
-    logged, was unswept and safe by accident.
+def _first_account(db, name: str, monkeypatch) -> None:
+    _upsert(db, name, is_admin=False)
 
-    Records are filtered to this app's own logger, and the level is raised on
-    that logger alone. Raising the root logger to DEBUG turns on SQLAlchemy's
-    statement log, which carries the bound parameter raw and would redden
-    these arms for something they are not about.
+
+def _admin_kept(db, name: str, monkeypatch) -> None:
+    _upsert(db, _held(db, name, True), is_admin=False)
+
+
+def _admin_changed(db, name: str, monkeypatch) -> None:
+    _upsert(db, _held(db, name, False), is_admin=True)
+
+
+def _nul_refused(db, name: str, monkeypatch) -> None:
+    _upsert(db, name + "\x00", is_admin=False)
+
+
+class TestNoDirectoryRecordNamesTheAccount:
+    """A directory sign in names an account by its id, never by a name, typed or the directory's.
+
+    Read off the JSON rendering, so a field carrying the name is seen as well as the message.
+    The name is distinctive, so finding it anywhere in a record is the defect.
     """
 
-    #: A directory-supplied name, so the wire value is beside the point: the
-    #: entry's attribute is what reaches the log.
-    FORGED = A_NAME_THAT_FORGES_A_LINE
+    NAME = "kim-the-directory-name"
 
-    #: The only arguments in `auth_backends` that may sit under `%r`, each with
-    #: the reason it is bare. **The reason lives with the exemption**, so
-    #: granting one is a sentence somebody has to write rather than a line
-    #: somebody deletes.
-    #:
-    #: **Keyed by the enclosing function as well as the expression, because
-    #: the function is what makes the reason true.** Both reasons below are
-    #: facts about one function and neither survives being moved: keyed on the
-    #: expression alone, the second grants every `username` in the module a
-    #: repr, including the one in `authenticate_ldap`, which is the request
-    #: body and reaches that line without a session. A reader checking this
-    #: list before writing a repr would be told the exemption was already
-    #: granted.
-    DELIBERATELY_BARE = {
-        ("authenticate_ldap", "email_attribute"): (
-            "the configured attribute name, not a value off the wire. It comes "
-            "from this deployment's own settings, and `%r` is what makes a "
-            "setting that is empty or carries a stray space visible."
-        ),
-        ("user_from_proxy_headers", "username"): (
-            "`_PROXY_USERNAME` has matched it earlier in this function, so it "
-            "is at most `USERNAME_MAX` characters of `[A-Za-z0-9._@-]` and "
-            "clipping it could not change anything it can carry. **The regex "
-            "is what makes this true and it runs nowhere else**, so the same "
-            "name in another function is unbounded."
-        ),
-    }
-
-    def _directory_resolving(self, monkeypatch, name: str, email: str | None = None):
+    def _directory_resolving(self, monkeypatch, name: str, email: str | None = None) -> None:
         entry = FakeEntry("uid=kim,ou=people,dc=example,dc=org", name, [], email=email)
-        return install_directory(
+        install_directory(
             monkeypatch,
             [
                 FakeConnection(bind_results=[True], entries=[entry]),
@@ -1074,191 +919,94 @@ class TestTheDirectorySuccessPathCannotForgeALogLine:
             ],
         )
 
-    def _our_records(self, caplog):
-        return [r for r in caplog.records if r.name == "endpaper.auth"]
+    def _naming_it(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [record for record in records if self.NAME in json.dumps(record)]
 
-    def test_a_created_account_carries_no_control_character_into_the_log(
-        self, db, ldap_mode, monkeypatch, caplog
-    ):
-        self._directory_resolving(monkeypatch, self.FORGED)
+    def test_a_created_account_is_named_by_its_id(self, db, ldap_mode, monkeypatch):
+        self._directory_resolving(monkeypatch, self.NAME)
 
-        with caplog.at_level(logging.DEBUG, logger="endpaper.auth"):
-            user = auth_backends.authenticate_ldap(db, "kim", "password123")
+        with rendered_records() as records:
+            user = auth_backends.authenticate_ldap(db, self.NAME, "password123")
 
-        assert user is not None, "the success path did not run, so this proved nothing"
-        records = self._our_records(caplog)
-        created = [r for r in records if "Created account" in r.getMessage()]
-        assert created, "the creation line did not fire, so this proved nothing"
-        assert all(_one_line(record) for record in records)
-        assert not _lines_forged_in("\n".join(r.getMessage() for r in records))
+        assert user is not None
+        (created,) = [record for record in records if record["event"] == "account.created"]
+        assert (created["member_id"], self._naming_it(records)) == (user.id, [])
 
-    def test_a_renamed_test_account_carries_none_either(self, db, ldap_mode, monkeypatch, caplog):
-        """The second success-path line, and the one that names a stored value
-        rather than the directory's: a restored archive can still hold a row
-        whose username nothing bounded."""
-        db.add(
-            User(
-                username=self.FORGED,
-                password_hash=hash_password("password123"),
-                is_test_account=True,
-            )
+    def test_a_renamed_test_account_is_named_by_its_id(self, db, ldap_mode, monkeypatch):
+        test_account = User(
+            username=self.NAME, password_hash=hash_password("password123"), is_test_account=True
         )
+        db.add(test_account)
         db.commit()
-        self._directory_resolving(monkeypatch, self.FORGED)
+        self._directory_resolving(monkeypatch, self.NAME)
 
-        with caplog.at_level(logging.DEBUG, logger="endpaper.auth"):
-            auth_backends.authenticate_ldap(db, "kim", "password123")
+        with rendered_records() as records:
+            auth_backends.authenticate_ldap(db, self.NAME, "password123")
 
-        records = self._our_records(caplog)
-        renames = [r for r in records if "Renamed the test account" in r.getMessage()]
-        assert renames, "the rename line did not fire, so this proved nothing"
-        assert all(_one_line(record) for record in records)
-        assert not _lines_forged_in("\n".join(r.getMessage() for r in records))
+        (renamed,) = [record for record in records if record["event"] == "test_account.renamed"]
+        assert (renamed["account_id"], self._naming_it(records)) == (test_account.id, [])
 
-    def test_no_record_carries_more_of_a_wide_name_than_the_clip_allows(
-        self, db, ldap_mode, monkeypatch, caplog
-    ):
-        """The refused-address warning fires before the funnel refuses the
-        name, so it is the site the funnel's bound does not reach.
+    def test_a_name_the_column_cannot_hold_is_refused_by_its_length(self, db):
+        refused = self.NAME + "w" * _declared_username_width()
 
-        The run of a single character is what is measured, not the length of
-        the record: the wording around the value is free to change, and a
-        bound on the whole message would move with it.
-        """
+        with rendered_records() as records:
+            auth_backends.upsert_directory_user(db, refused, is_admin=False, source=AuthMode.LDAP)
+
+        (refusal,) = [record for record in records if record["event"] == "identity.refused"]
+        assert (refusal["reason"], refusal["length"], self._naming_it(records)) == ("width", len(refused), [])
+
+    def test_a_refused_address_names_the_attribute_and_not_the_member(self, db, ldap_mode, monkeypatch):
         monkeypatch.setenv("LDAP_EMAIL_ATTRIBUTE", "mail")
-        wide = "w" * 10_000
-        self._directory_resolving(monkeypatch, wide, email="not-an-address")
+        self._directory_resolving(monkeypatch, self.NAME, email="not-an-address")
 
-        with caplog.at_level(logging.DEBUG, logger="endpaper.auth"):
-            auth_backends.authenticate_ldap(db, "kim", "password123")
+        with rendered_records() as records:
+            auth_backends.authenticate_ldap(db, self.NAME, "password123")
 
-        records = self._our_records(caplog)
-        assert [r for r in records if "not an address" in r.getMessage()], (
-            "the refused-address line did not fire, so this proved nothing"
-        )
-        runs = [len(run) for record in records for run in re.findall("w+", record.getMessage())]
-        assert runs, "no record named the value at all, so this proved nothing"
-        assert max(runs) <= LOGGED_VALUE_MAX
+        (refusal,) = [record for record in records if record["event"] == "account_email.refused"]
+        assert (refusal["attribute"], self._naming_it(records)) == ("mail", [])
 
-    def test_every_exemption_carries_a_reason(self):
-        """The half that is mechanical. What the reason says is a reader's,
-        the same split `TestEveryDirectoryDoorWritesThroughOneFunnel` makes
-        over its own notes: a rule matching words in one passes on a sentence
-        that says nothing."""
-        assert all(reason.strip() for reason in self.DELIBERATELY_BARE.values())
+    def test_a_refused_proxy_header_is_logged_by_its_length(self, db):
+        with rendered_records() as records:
+            auth_backends.user_from_proxy_headers(db, request_with({"Remote-User": self.NAME + " forged"}))
 
-    def test_only_the_two_bare_values_sit_under_a_repr_conversion(self):
-        """The other direction of the same half-done swap, which no behavioural
-        arm can see.
+        (refusal,) = [record for record in records if record["event"] == "proxy_identity.refused"]
+        assert (refusal["length"], self._naming_it(records)) == (len(self.NAME) + 7, [])
 
-        `clipped` reprs and then slices, so a site left at `%r` double-reprs
-        and reads as escaped when it is escaped twice. A site moved to `%s`
-        with the `clipped` omitted is the forgery, and the arms above catch
-        that one; this catches the pair the other way round, at every site in
-        the module rather than at the ones a test drives.
+    def test_a_service_bind_failure_names_the_result_and_not_the_dn(self, ldap_mode, monkeypatch):
+        refusing = FakeConnection(bind_results=[False], entries=[])
+        refusing.result = {
+            "result": 49,
+            "description": "invalidCredentials",
+            "message": "",
+            "dn": "cn=svc,dc=x",
+        }
+        install_directory(monkeypatch, [refusing])
 
-        **The population is every argument under `%r`, not every argument
-        wrapped in `clipped`.** Keying on the wrapper makes one defect pass or
-        red on spelling: it sees `clipped(username)` written inline, and not
-        the identical value bound to a local first, reached through a
-        conditional expression, spelled `logvalues.clipped(...)`, or handed to
-        a one-line helper. Each of those is a repr of a repr and each is
-        invisible to a rule reading the argument. Reading the conversion
-        instead makes the argument's spelling irrelevant: what is asserted is
-        that the set of things this module reprs is the two it means to repr,
-        each carrying its reason here, so **a new `%r` is reported whatever
-        carries it** and granting it an exemption is where somebody writes
-        down why.
+        with rendered_records() as records:
+            auth_backends._look_up_and_bind("password123", "(uid=kim)", "")
 
-        **Each exemption is keyed by the function it sits in**, because the
-        reason granting it is a fact about that function and not about the
-        module. See `DELIBERATELY_BARE`.
+        (failure,) = [record for record in records if record["event"] == "ldap_bind.failed"]
+        assert (failure["description"], "cn=svc" in json.dumps(records)) == ("invalidCredentials", False)
 
-        **What it refuses rather than skips**, so that leaving the population
-        costs a sentence: a template that is not a string literal, an emitter
-        call on a receiver `_logger_names` cannot resolve to a logger, a call
-        carrying no positional template, and a template using a mapping key,
-        whose arguments cannot be paired by position.
+    @pytest.mark.parametrize(
+        ("event", "drive"),
+        [
+            ("admin.granted", _first_account),
+            ("admin.kept", _admin_kept),
+            ("admin.changed", _admin_changed),
+            ("account_email.changed", _an_address_moves),
+            ("identity.refused", _nul_refused),
+            ("ldap_search.ambiguous", _two_entries_answer),
+        ],
+        ids=["granted", "kept", "changed", "address-moved", "nul-refused", "ambiguous"],
+    )
+    def test_no_other_line_names_the_account_or_its_entry(
+        self, db, proxy_mode, monkeypatch, event: str, drive: Callable[..., object]
+    ):
+        with rendered_records() as records:
+            drive(db, self.NAME, monkeypatch)
 
-        **What it does not reach**: a call with a literal template and no
-        arguments, which `logging` never formats, so a literal percent in its
-        prose is correct; and every module other than this one.
-        """
-        tree = ast.parse(Path(auth_backends.__file__).read_text())
-        receivers = _logger_names(tree)
-        assert receivers, "no logger is bound in the module, so this walked nothing"
-        calls = _emitting_calls(tree)
-        assert calls, "no emitting call was found, so this walked nothing"
-
-        reprs: dict[tuple[str, str], int] = {}
-        for enclosing, node in calls:
-            callee = node.func
-            assert isinstance(callee, ast.Attribute)  # `_emitting_calls` selects these
-            receiver = callee.value
-            assert isinstance(receiver, ast.Name), (
-                f"line {node.lineno}: `{ast.unparse(callee)}` calls a method "
-                f"this rule reads as an emitter, on a receiver it cannot "
-                f"resolve to a logger. If it is a logger, teach "
-                f"`_logger_names` the binding. If it is not, the population "
-                f"selects on the method name alone and has outgrown this "
-                f"module: narrow it at `_emitting_calls`, which says what "
-                f"that costs"
-            )
-            assert receiver.id in receivers, (
-                f"line {node.lineno}: `{ast.unparse(callee)}` calls a method "
-                f"this rule reads as an emitter, on a receiver it cannot "
-                f"resolve to a logger. If it is a logger, teach "
-                f"`_logger_names` the binding. If it is not, the population "
-                f"selects on the method name alone and has outgrown this "
-                f"module: narrow it at `_emitting_calls`, which says what "
-                f"that costs"
-            )
-            offset = _TEMPLATE_AT[callee.attr]
-            assert len(node.args) > offset, (
-                f"line {node.lineno}: `{callee.attr}` carries no positional "
-                f"template, so this rule cannot pair anything with it"
-            )
-            template, arguments = node.args[offset], node.args[offset + 1 :]
-            # The literal check comes before the argument-less skip and the
-            # order is load bearing: skipping first sends every non-literal
-            # template carrying no positional arguments out of the rule in
-            # silence, and an f-string is a template that can carry a repr of
-            # a repr.
-            assert isinstance(template, ast.Constant), (
-                f"line {node.lineno}: the format string is not a string literal, "
-                f"so this rule cannot pair it with its arguments"
-            )
-            assert isinstance(template.value, str), (
-                f"line {node.lineno}: the format string is not a string literal, "
-                f"so this rule cannot pair it with its arguments"
-            )
-            if not arguments:
-                # `logging` formats only when there are arguments, so a literal
-                # template with none carries no conversion to pair, and a
-                # literal percent in its prose is correct.
-                continue
-            matches = [
-                match for match in _SPECIFIER.finditer(template.value) if match.group("conversion") != "%"
-            ]
-            assert not any(match.group("key") for match in matches), (
-                f"line {node.lineno}: a mapping key takes one dict rather than "
-                f"positional arguments, so this rule cannot pair it"
-            )
-            conversions = [match.group("conversion") for match in matches]
-            assert len(conversions) == len(arguments), (
-                f"line {node.lineno}: {len(conversions)} specifiers against {len(arguments)} arguments"
-            )
-            for conversion, argument in zip(conversions, arguments, strict=True):
-                if conversion == "r":
-                    reprs[(enclosing, ast.unparse(argument))] = node.lineno
-
-        assert set(reprs) == set(self.DELIBERATELY_BARE), (
-            "`%r` reprs its argument, and `clipped` has already repr'd, so a "
-            "value reaching one escapes twice and reads as escaped. Either "
-            "move the site to `%s`, or record here, against the function it "
-            "sits in, why this one is bare. "
-            f"under %r: {reprs}, recorded: {sorted(self.DELIBERATELY_BARE)}"
-        )
+        assert (event in [record.get("event") for record in records], self._naming_it(records)) == (True, [])
 
 
 # ── Addresses ─────────────────────────────────────────────────────────────────
@@ -1477,7 +1225,7 @@ class TestTheDirectoryWritesTheAddress:
             auth_backends.authenticate_ldap(db, "kim", "password123")
 
         lines = [record.getMessage() for record in caplog.records]
-        assert any("directory set the address for 'kim'" in line for line in lines)
+        assert any("directory set the address for user id" in line for line in lines)
         assert not any("@" in line for line in lines)
 
 

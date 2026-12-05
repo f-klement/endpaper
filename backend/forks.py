@@ -24,6 +24,7 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import logs
 import roster_log
 import settings_store
 import sources
@@ -152,7 +153,11 @@ def _effective(row: CatalogueTargetFork) -> tuple[CatalogueSource, targets.Targe
         source = CatalogueSource(row.source)
         return source, dataclasses.replace(targets.SEEDED[source], timeout_seconds=row.timeout_seconds)
     except ValueError, KeyError:
-        logger.warning("Ignoring the stored fork of %r: this build cannot ask it", row.source)
+        logger.warning(
+            "Ignoring the stored fork of %r: this build cannot ask it",
+            row.source,
+            extra=logs.event("catalogue_fork.ignored", source=row.source),
+        )
         return None
 
 

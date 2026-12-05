@@ -2242,6 +2242,11 @@ def member_or[E: StrEnum](
             clipped(stored),
             enum.__name__,
             default,
+            # Spelled as `logs.event` returns it, since `logs` imports this module.
+            extra={
+                "event": "stored_value.degraded",
+                "fields": {"read_as": context or enum.__name__, "enum": enum.__name__, "default": default},
+            },
         )
         return default
 

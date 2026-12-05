@@ -60,6 +60,7 @@ import covers
 import credentials
 import filing
 import harvest
+import logs
 import roster_log
 import settings_store
 import shelf
@@ -766,7 +767,12 @@ def _drop_nuls(parsed: dict[str, Any], table: Table) -> None:
         value = parsed.get(column.name)
         if isinstance(value, str) and "\x00" in value:
             parsed[column.name] = value.replace("\x00", "")
-            logger.warning("Dropped a NUL from %s.%s in the archive", table.name, column.name)
+            logger.warning(
+                "Dropped a NUL from %s.%s in the archive",
+                table.name,
+                column.name,
+                extra=logs.event("archive_nul.dropped", table=table.name, column=column.name),
+            )
 
 
 def _parse_dates(parsed: dict[str, Any], parsers: dict[str, type[date] | type[datetime]]) -> None:
@@ -802,8 +808,9 @@ def _storable_cover(parsed: dict[str, Any]) -> None:
         stored = covers.storable(cover)
         if cover and stored is None:
             logger.warning(
-                "Dropped a cover URL in the archive that is not renderable: %r",
-                cover[:120],
+                "Dropped a cover URL in the archive that is not renderable: %s",
+                logs.host(cover),
+                extra=logs.event("archive_cover_url.dropped", host=logs.host(cover)),
             )
         parsed["cover_url"] = stored
 
@@ -1100,6 +1107,18 @@ def _write_lines(db: Session, table: Table, archive: zipfile.ZipFile, entry: str
 
 
 def build_archive(db: Session) -> bytes:
+    """The whole database and every cover, as a zip, built inside a `backup.build` job."""
+    with logs.job("backup.build"):
+        archive = _build_archive(db)
+        logger.info(
+            "Built a backup of %d bytes",
+            len(archive),
+            extra=logs.event("backup.built", size_bytes=len(archive)),
+        )
+    return archive
+
+
+def _build_archive(db: Session) -> bytes:
     """The whole database and every cover, as a zip.
 
     Not filtered by `visible_to`. A backup that silently omitted the private
@@ -1940,6 +1959,13 @@ def _arrive_disabled(db: Session, actor: roster_log.Actor) -> None:
 
 
 def restore(db: Session, data: bytes, actor: roster_log.Actor) -> dict[str, int]:
+    """`_restore`, inside a `backup.restore` job acting as `actor`."""
+    with logs.job("backup.restore"):
+        logs.bind_member(actor.id)
+        return _restore(db, data, actor)
+
+
+def _restore(db: Session, data: bytes, actor: roster_log.Actor) -> dict[str, int]:
     """Replace the database and the covers with the archive's contents.
 
     Returns a count per table, so the UI can say what actually landed rather
@@ -2026,7 +2052,7 @@ def restore(db: Session, data: bytes, actor: roster_log.Actor) -> dict[str, int]
 
     _repair_seeded_tags(db)
 
-    logger.info("Restored a backup: %s", restored)
+    logger.info("Restored a backup: %s", restored, extra=logs.event("backup.restored", restored=restored))
     return restored
 
 
@@ -2308,6 +2334,7 @@ def _restore_covers(archive: zipfile.ZipFile, renamed: Renamed) -> None:
             "Declined %d archive entries that are unreadable or not an image this app serves: %s",
             len(declined),
             ", ".join(repr(name[:120]) for name in sorted(declined)[:20]),
+            extra=logs.event("archive_covers.declined", count=len(declined)),
         )
 
 
@@ -2424,4 +2451,8 @@ def _repair_seeded_tags(db: Session) -> None:
             changed += 1
     if changed:
         db.commit()
-        logger.info("Repaired the seeded flag and key on %d tags after a restore", changed)
+        logger.info(
+            "Repaired the seeded flag and key on %d tags after a restore",
+            changed,
+            extra=logs.event("seeded_tags.repaired", count=changed),
+        )

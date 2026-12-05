@@ -69,6 +69,7 @@ from typing import Final, Self, final
 
 from sqlalchemy.orm import Session
 
+import logs
 from disclosure import Carrier, Disclosure
 from enums import TagCategory
 from models import Book, Tag
@@ -268,7 +269,11 @@ class Mint:
             return tag
 
         if self._budget is not None and self.minted >= self._budget:
-            logger.info("Already invented %d tags; not minting %r", self.minted, name)
+            logger.info(
+                "Already invented %d tags; not minting another",
+                self.minted,
+                extra=logs.event("tag.not_minted", minted=self.minted),
+            )
             return None
 
         tag = Tag(name=name, category=TagCategory.CUSTOM, is_predefined=False)
@@ -503,7 +508,7 @@ class Naming:
         # `classifications.add_headings` gives, and this is the third: a drop
         # with nowhere to read it off is a loss. The line rate is the
         # caller's, as it already is at those two.
-        logger.info("Not this member's to use; dropping %r", raw)
+        logger.info("Not this member's to use; dropping a tag", extra=logs.event("tag.refused"))
         return None
 
 
@@ -579,10 +584,10 @@ def attach(book: Book, tag: Tag) -> bool:
         return True
     if not room_on(book):
         logger.info(
-            "Book %s already carries %d tags; dropping %r",
+            "Book %s already carries %d tags; dropping another",
             book.id,
             len(book.tags),
-            tag.name,
+            extra=logs.event("tag.dropped", book_id=book.id, carried=len(book.tags)),
         )
         return False
     book.tags.append(tag)

@@ -8,10 +8,10 @@ to obey the same visibility rule as the book, and it is asserted through the
 API rather than through the ORM, because the API is where a leak would happen.
 """
 
-import logging
-
 import pytest
 from sqlalchemy import event
+
+from tests.helpers import rendered_records
 
 
 @pytest.fixture
@@ -407,24 +407,25 @@ class TestRenamingAField:
 
         assert "Calibre-web" not in res.text
 
-    def test_it_is_logged_with_both_names(self, client, admin, text_field, caplog):
+    def test_it_is_logged_with_both_names(self, client, admin, text_field):
         """The log line says who did it, where the column says who may.
 
         The two are not the same person: an admin may rename any field they
         can address, so the only record of an admin relabelling somebody
-        else's name is this line."""
-        with caplog.at_level(logging.INFO, logger="endpaper.books"):
+        else's name is this line. It names the admin by `member_id`, never by
+        username, so it is read off the rendering, where the request context
+        is."""
+        with rendered_records() as records:
             client.patch(
                 f"/api/books/custom-fields/{text_field['id']}",
                 json={"name": "Provenance"},
                 headers=admin["headers"],
             )
 
-        renames = [r.getMessage() for r in caplog.records if "renamed" in r.getMessage()]
-        assert len(renames) == 1, renames
-        assert "'admin'" in renames[0]
-        assert "'Bought from'" in renames[0]
-        assert "'Provenance'" in renames[0]
+        (renamed,) = [record for record in records if record["event"] == "custom_field.renamed"]
+        assert renamed["member_id"] == admin["user"]["id"]
+        assert "'Bought from'" in renamed["message"]
+        assert "'Provenance'" in renamed["message"]
 
     def test_the_member_who_defined_it_may_rename_it(self, client, admin, member):
         """Any member may define a field, so any member may rename the ones

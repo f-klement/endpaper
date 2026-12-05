@@ -18,7 +18,7 @@ from auth import COVER_COOKIE_NAME
 from config import ALLOWED_IMAGE_EXTENSIONS, COVERS_DIR
 from models import Book
 from tests.conftest import TEST_PASSWORD
-from tests.helpers import PNG_BYTES, proxy_headers
+from tests.helpers import PNG_BYTES, proxy_headers, rendered_records
 
 
 def _add_book(client, account, *, title: str, is_private: bool) -> int:
@@ -134,6 +134,13 @@ class TestAuthorisation:
         url = _upload_cover(client, admin, book_id)
 
         assert client.get(url, headers=member["headers"]).status_code == 200
+
+    def test_the_request_record_names_the_member_it_resolves(self, client, member, covers_dir):
+        with rendered_records() as records:
+            client.get("/covers/1.png", headers=member["headers"])
+
+        (completed,) = [record for record in records if record["event"] == "request.completed"]
+        assert completed["member_id"] == member["user"]["id"]
 
     def test_requires_authentication(self, client, covers_dir):
         """Every other path 401s without an identity. This one answered from

@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 import circulation
 import fees
 import lending
+import logs
 import mail_text
 import mailer
 import notifications
@@ -212,7 +213,11 @@ def _reset_off_the_request(name: str, at: datetime) -> None:
             asked = patron_access.request_reset(db, name, at)
             voice = mail_text.voice(db)
     except Exception as error:  # noqa: BLE001  after the response, so it reaches nobody
-        logger.error("A patron's forgotten password request failed: %s", type(error).__name__)
+        logger.error(
+            "A patron's forgotten password request failed: %s",
+            type(error).__name__,
+            extra=logs.event("patron_reset.failed", error=type(error).__name__),
+        )
         return
     if asked.page:
         notifications.page_admins_off_the_request(
@@ -223,7 +228,11 @@ def _reset_off_the_request(name: str, at: datetime) -> None:
         try:
             mailer.send(config, subject, body)
         except Exception as error:  # noqa: BLE001  one mail's failure is not the next one's
-            logger.error("Could not send a patron's reset code: %s", type(error).__name__)
+            logger.error(
+                "Could not send a patron's reset code: %s",
+                type(error).__name__,
+                extra=logs.event("patron_mail.failed", error=type(error).__name__),
+            )
 
 
 #: One sentence for every reset code that sets nothing, for `_NO_ACCOUNT`'s reason.

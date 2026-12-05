@@ -36,13 +36,13 @@ import digital_copies
 import evidence
 import file_references
 import lending
+import logs
 import reading
 import shelf
 from book_columns import DESCRIBED_BY_THE_INSTANCE, FILLABLE_FROM_ANOTHER_ROW, INSTANCE_TEXT
 from database import Base, hold_book_ceilings
 from enums import BookIdentifierScheme, OwnershipStatus
 from errors import MetAnotherChange
-from logvalues import clipped
 from models import (
     MAX_ONLINE_LINKS_PER_BOOK,
     AccessRequest,
@@ -195,10 +195,10 @@ class _Capped:
     def admits(self, fold: _Fold, kept: dict[Hashable, Any], row: Any) -> bool:
         """Whether `row` joins the survivor's `kept`; a repeat gives up what `absorb` takes first.
 
-        **The overflow is refused and logged.** It is a loss: the value came
-        from a Member or from a catalogue and nothing regenerates it.
-        `clipped`, because SQLite does not enforce a VARCHAR length, so the
-        value being named here is bounded by nothing this application controls.
+        **The overflow is refused and logged by its book and table, never its
+        value.** It is a loss: the value came from a Member or from a catalogue and
+        nothing regenerates it. But an online link's value is its whole URL, which
+        may carry a token, and an identifier's is what a member typed.
         """
         token = self.key(row)
         survivor = kept.get(token)
@@ -208,10 +208,10 @@ class _Capped:
             return False
         if len(kept) >= self.ceiling:
             logger.info(
-                "Book %s is at the %s ceiling; merge drops %s",
+                "Book %s is at the %s ceiling; merge drops a row",
                 fold.keeper.id,
                 self.model.__tablename__,
-                clipped(token),
+                extra=logs.event("merge_row.dropped", book_id=fold.keeper.id, table=self.model.__tablename__),
             )
             return False
         return True

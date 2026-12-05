@@ -31,6 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import digital_loans
+import logs
 import reader_feed
 import settings_store
 from accounts import device_member
@@ -93,8 +94,13 @@ def _signed_in(request: Request, db: DbSession) -> User:
     member = device_member(db, *reader_feed.credentials(authorization))
     if member is None:
         if authorization is not None:
-            logger.warning("The reader feed refused a sign in from %s", client_address(request))
+            logger.warning(
+                "The reader feed refused a sign in from %s",
+                client_address(request),
+                extra=logs.event("device_sign_in.refused", door="reader_feed", peer=client_address(request)),
+            )
         raise SignIn(reader_feed.authentication_document(db))
+    logs.bind_member(member.id)
     return member
 
 

@@ -19,6 +19,7 @@ from database import engine
 from digital_loans import Refusal, Refused
 from enums import CollectionAccess, DigitalLoanStatus, Locale, OwnershipStatus, RightsBasis, SettingKey
 from models import Book, Collection, DigitalCopy, DigitalLoan, User
+from tests.helpers import rendered_records
 
 NOW = datetime(2026, 11, 29, 12, 0)
 
@@ -137,6 +138,30 @@ class TestALoanEnds:
     def test_a_loan_ends_soon_within_its_last_day(self, db, lend, member, left, expected):
         loan = borrow(db, lend(), member)
         assert digital_loans.ends_soon(loan, loan.ends_at - left) is expected
+
+
+class TestADigitalLoanIsLogged:
+    def test_a_loan_is_logged_on_commit_by_its_ids(self, db, lend, member):
+        book_id = lend()
+        with rendered_records() as records:
+            loan = digital_loans.borrow(db, db.get(Book, book_id), db.get(User, member["user"]["id"]), NOW)
+            written_before = list(records)
+            db.commit()
+        created = [
+            (r["digital_loan_id"], r["book_id"]) for r in records if r["event"] == "digital_loan.created"
+        ]
+        assert (written_before, created) == ([], [(loan.id, book_id)])
+
+    def test_a_loan_given_back_is_logged_on_commit_by_its_ids(self, db, lend, member):
+        loan = borrow(db, lend(), member)
+        with rendered_records() as records:
+            digital_loans.give_back(loan, NOW + timedelta(hours=1))
+            written_before = list(records)
+            db.commit()
+        given = [
+            (r["digital_loan_id"], r["book_id"]) for r in records if r["event"] == "digital_loan.given_back"
+        ]
+        assert (written_before, given) == ([], [(loan.id, loan.book_id)])
 
 
 class TestTwoBorrowersAtOnceStayWithinTheLimit:

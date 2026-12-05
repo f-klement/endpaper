@@ -12,7 +12,7 @@ files each independently warning about the same thing.
 
 import ast
 import importlib.util
-import logging
+import json
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -34,7 +34,7 @@ from models import Book, Classification, DigitalReference, User, children_of_boo
 from routers.books import report_digital_reference
 from schemas import MAX_CLASSIFICATIONS_PER_BOOK, MAX_DIGITAL_REFERENCES_PER_BOOK
 from schemas.digital import DigitalReferenceIn
-from tests.helpers import a_pickup
+from tests.helpers import a_pickup, rendered_records
 
 FOLDING = Path(__file__).resolve().parent.parent / "folding.py"
 
@@ -404,7 +404,7 @@ _DELEGATED_CALLS = frozenset(
 #: merge holds, so the only rows they can load are that instance's; `absorb`,
 #: `admits`, `key` and `line` are `_Capped`'s and `_Describing`'s own callables
 #: over a row already loaded. `is_restricted` reads the one collection a losing
-#: Book in hand is filed on, and never a Book.
+#: Book in hand is filed on, and never a Book. `event` is `logs.event`, which builds a dict.
 _PLAIN_CALLS = frozenset(
     {
         "absorb",
@@ -413,6 +413,7 @@ _PLAIN_CALLS = frozenset(
         "append",
         "carry",
         "clear",
+        "event",
         "get",
         "getLogger",
         "held",
@@ -527,11 +528,9 @@ class TestTheModuleRefusesToImport:
 
 
 class TestTheCeilingDropIsLogged:
-    def test_the_overflow_names_the_table_it_came_from(self, client, admin, db, caplog):
-        """The drop is a loss: nothing regenerates a heading a Member's
-        catalogue supplied. One log site serves three tables now, so the line
-        carries the table rather than a sentence written per site.
-        """
+    def test_the_overflow_names_the_table_it_came_from_and_never_the_value(self, client, admin, db):
+        """The drop is a loss, so it is logged; one site serves three tables, so it
+        names the table. The value stays out: for an online link it is the URL."""
         keeper = client.post(
             "/api/books",
             json={
@@ -549,15 +548,16 @@ class TestTheCeilingDropIsLogged:
             headers=admin["headers"],
         ).json()
 
-        with caplog.at_level(logging.INFO, logger="endpaper.folding"):
+        with rendered_records() as records:
             client.post(
                 "/api/books/merge",
                 json={"book_ids": [keeper["id"], loser["id"]], "keep_id": keeper["id"]},
                 headers=admin["headers"],
             )
 
-        dropped = [record.getMessage() for record in caplog.records]
-        assert any("classifications ceiling" in line and "990" in line for line in dropped), dropped
+        (dropped,) = [record for record in records if record["event"] == "merge_row.dropped"]
+        assert (dropped["table"], dropped["book_id"]) == ("classifications", keeper["id"])
+        assert "990" not in json.dumps(dropped)
 
 
 #: Reads that must be reported. Every one of them repoints or exposes every row

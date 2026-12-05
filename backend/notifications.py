@@ -718,14 +718,19 @@ async def page_admins(subject: mail_text.Said, text: mail_text.Said) -> None:
     error's message can carry a webhook's URL or a bot token. `text` must carry
     no private title, as the digest's pushing channels carry none.
     """
-    with SessionLocal() as db:
+    with logs.job("admin_page"), SessionLocal() as db:
         for sender in _enabled(db):
             if not pushes_outward(sender) or sender is OverdueSender.PATRON_MAIL:
                 continue
             try:
                 await _page(sender, db, subject, text)
             except Exception as error:  # noqa: BLE001  one channel's failure is not the others'
-                logger.warning("The %s page to the admins failed: %s", sender.value, _shape(error))
+                logger.warning(
+                    "The %s page to the admins failed: %s",
+                    sender.value,
+                    _shape(error),
+                    extra=logs.event("admin_page.failed", sender=sender.value, error_type=_shape(error)),
+                )
 
 
 async def _page(sender: OverdueSender, db: Session, subject: mail_text.Said, text: mail_text.Said) -> None:
@@ -1202,6 +1207,9 @@ async def _run_sender(
             sender.value,
             destination,
             refusal,
+            extra=logs.event(
+                "reminder.refused", sender=sender.value, host=destination, reason=reason.value, loans=loans
+            ),
         )
         return _sender_entry(
             sender,
@@ -1219,6 +1227,13 @@ async def _run_sender(
             destination,
             loans,
             type(error).__name__,
+            extra=logs.event(
+                "reminder.failed",
+                sender=sender.value,
+                host=destination,
+                loans=loans,
+                error_type=type(error).__name__,
+            ),
         )
         return _sender_entry(
             sender,
@@ -1244,6 +1259,13 @@ async def _run_sender(
             loans,
             _shape(error),
             "".join(traceback.format_tb(error.__traceback__)).rstrip(),
+            extra=logs.event(
+                "reminder.failed_unexpectedly",
+                sender=sender.value,
+                host=destination,
+                loans=loans,
+                error_type=_shape(error),
+            ),
         )
         return _sender_entry(
             sender,
@@ -1258,6 +1280,7 @@ async def _run_sender(
         sender.value,
         destination,
         loans,
+        extra=logs.event("reminder.sent", sender=sender.value, host=destination, loans=loans),
     )
     return _sender_entry(sender, loans=loans, skipped_private=skipped_private), None
 
@@ -1968,7 +1991,12 @@ def _patron_entry(
             detail=first["detail"],
         )
     if unaddressed:
-        logger.warning("The %s reminder left %d unsent: no usable address", sender.value, unaddressed)
+        logger.warning(
+            "The %s reminder left %d unsent: no usable address",
+            sender.value,
+            unaddressed,
+            extra=logs.event("reminder.unaddressed", sender=sender.value, count=unaddressed),
+        )
         return _sender_entry(
             sender,
             loans=rows,
@@ -2385,13 +2413,14 @@ async def ticker(*purges: Purge) -> None:
     """
     while True:
         await asyncio.sleep(TICK_SECONDS)
-        _beat(Ticker.OVERDUE.value, await _digest_once())
-        _beat(Ticker.PICKUP_READY.value, await _notice_once(run_ready_notices, "ready"))
-        _beat(Ticker.PICKUP_LAPSING.value, await _notice_once(run_lapsing_notices, "lapsing"))
-        _beat(Ticker.DUE_SOON.value, await _notice_once(run_due_soon_notices, "due soon"))
-        _beat(Ticker.PRUNE.value, _prune_loan_history())
-        for purge in purges:
-            _beat(purge.__module__, _run_purge(purge))
+        with logs.job("notice_ticker.pass"):
+            _beat(Ticker.OVERDUE.value, await _digest_once())
+            _beat(Ticker.PICKUP_READY.value, await _notice_once(run_ready_notices, "ready"))
+            _beat(Ticker.PICKUP_LAPSING.value, await _notice_once(run_lapsing_notices, "lapsing"))
+            _beat(Ticker.DUE_SOON.value, await _notice_once(run_due_soon_notices, "due soon"))
+            _beat(Ticker.PRUNE.value, _prune_loan_history())
+            for purge in purges:
+                _beat(purge.__module__, _run_purge(purge))
 
 
 async def _digest_once() -> bool:
@@ -2411,10 +2440,14 @@ async def _digest_once() -> bool:
             "The overdue ticker failed a run: %s\n%s",
             errors.database_error_summary(error),
             errors.frames(error),
+            extra=logs.event("overdue_digest.failed", error_type=type(error).__name__),
         )
         return False
-    except Exception:
-        logger.exception("The overdue ticker failed a run")
+    except Exception as error:
+        logger.exception(
+            "The overdue ticker failed a run",
+            extra=logs.event("overdue_digest.failed", error_type=type(error).__name__),
+        )
         return False
     return True
 
@@ -2435,10 +2468,15 @@ async def _notice_once(run: Callable[[Session], Awaitable[int]], name: str) -> b
             name,
             errors.database_error_summary(error),
             errors.frames(error),
+            extra=logs.event("notice_run.failed", notice=name, error_type=type(error).__name__),
         )
         return False
-    except Exception:
-        logger.exception("The %s notice failed a run", name)
+    except Exception as error:
+        logger.exception(
+            "The %s notice failed a run",
+            name,
+            extra=logs.event("notice_run.failed", notice=name, error_type=type(error).__name__),
+        )
         return False
     return True
 
@@ -2460,9 +2498,14 @@ def _beat(name: str, ok: bool) -> None:
             name,
             errors.database_error_summary(error),
             errors.frames(error),
+            extra=logs.event("heartbeat.write_failed", ticker=name, error_type=type(error).__name__),
         )
-    except Exception:
-        logger.exception("The heartbeat of %s was not recorded", name)
+    except Exception as error:
+        logger.exception(
+            "The heartbeat of %s was not recorded",
+            name,
+            extra=logs.event("heartbeat.write_failed", ticker=name, error_type=type(error).__name__),
+        )
 
 
 def _prune_loan_history() -> bool:
@@ -2483,10 +2526,14 @@ def _prune_loan_history() -> bool:
             "The loan history prune failed a run: %s\n%s",
             errors.database_error_summary(error),
             errors.frames(error),
+            extra=logs.event("loan_history_prune.failed", error_type=type(error).__name__),
         )
         return False
-    except Exception:
-        logger.exception("The loan history prune failed a run")
+    except Exception as error:
+        logger.exception(
+            "The loan history prune failed a run",
+            extra=logs.event("loan_history_prune.failed", error_type=type(error).__name__),
+        )
         return False
     return True
 
@@ -2509,9 +2556,14 @@ def _run_purge(purge: Purge) -> bool:
             name,
             errors.database_error_summary(error),
             errors.frames(error),
+            extra=logs.event("purge.failed", purge=name, error_type=type(error).__name__),
         )
         return False
-    except Exception:
-        logger.exception("The purge %s failed a run", name)
+    except Exception as error:
+        logger.exception(
+            "The purge %s failed a run",
+            name,
+            extra=logs.event("purge.failed", purge=name, error_type=type(error).__name__),
+        )
         return False
     return True

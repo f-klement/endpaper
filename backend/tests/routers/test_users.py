@@ -1,9 +1,11 @@
 """Tests for backend/routers/users.py: the member list and appearance."""
 
+import json
+
 import pytest
 
 from models import User
-from tests.helpers import proxy_headers
+from tests.helpers import proxy_headers, rendered_records
 
 
 class TestListUsers:
@@ -322,21 +324,18 @@ class TestCreateTestAccount:
         assert res.status_code == 401
         assert db.query(User).filter(User.username == "tester").first() is None
 
-    def test_creating_one_is_logged_with_both_names(self, client, admin, caplog):
-        import logging
-
-        with caplog.at_level(logging.WARNING):
-            client.post(
+    def test_creating_one_is_logged_by_both_ids_and_never_by_either_name(self, client, admin):
+        with rendered_records() as records:
+            made = client.post(
                 "/api/users/test-accounts",
-                json={"username": "tester", "password": "pw12345678"},
+                json={"username": "tester-zq81", "password": "pw12345678"},
                 headers=admin["headers"],
-            )
+            ).json()
 
-        created = [r for r in caplog.records if "created the test account" in r.message]
-        assert created
-        assert created[0].levelno == logging.WARNING
-        assert "'admin'" in created[0].getMessage()
-        assert "'tester'" in created[0].getMessage()
+        [created] = [r for r in records if r["event"] == "test_account.created"]
+        assert created["level"] == "warning"
+        assert (created["member_id"], created["account_id"]) == (admin["user"]["id"], made["id"])
+        assert "tester-zq81" not in json.dumps(records)
 
     def test_a_test_account_appears_in_the_member_list(self, client, admin):
         """It is a real account, and the loan picker is the reason that list

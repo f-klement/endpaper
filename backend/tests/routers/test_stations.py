@@ -1,7 +1,8 @@
 """Joined scanning stations: the code, its redemption, the token's scope and its ends."""
 
+import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 
 import jwt
@@ -34,7 +35,7 @@ from ratelimit import DEVICE_ASK_LIMIT
 from routers.stations import NOT_A_LIBRARY, UNDER_PROXY
 from routers.visit import VISIT_PREFIX
 from tests.conftest import TEST_PASSWORD
-from tests.helpers import proxy_headers
+from tests.helpers import proxy_headers, rendered_records
 
 HTTPS = {"X-Forwarded-Proto": "https"}
 
@@ -989,6 +990,20 @@ class TestRenamingADevice:
         assert (res.status_code, res.json()["label"]) == (200, "Entry desk")
         assert client.get("/api/stations", headers=admin["headers"]).json()[0]["label"] == "Entry desk"
 
+    def test_a_rename_is_logged_without_either_label(self, client, admin, member):
+        """An admin types a label, and one may name a person."""
+        _join(client, admin, member)
+        listed = client.get("/api/stations", headers=admin["headers"]).json()[0]
+        with rendered_records() as records:
+            res = client.patch(
+                f"/api/stations/{listed['id']}", json={"label": "Anna Kern"}, headers=admin["headers"]
+            )
+
+        written = json.dumps(records)
+        assert res.status_code == 200
+        assert ("Anna Kern" in written, listed["label"] in written) == (False, False)
+        assert [r["station_id"] for r in records if r.get("event") == "station.renamed"] == [listed["id"]]
+
     def test_a_member_may_not_rename_one(self, client, admin, member):
         station_id = _show(client, admin, member)["station"]["id"]
         res = client.patch(f"/api/stations/{station_id}", json={"label": "Mine"}, headers=member["headers"])
@@ -1141,3 +1156,75 @@ class TestDeclaringAPrinter:
         station = db.get(Station, _a_station_id(client, admin, member))
         with pytest.raises(IntegrityError):
             stations.declare_printer(db, station, "Laser", None, None)
+
+
+MARK = "zqmark"
+
+
+def _shown(db, member: User, admin: User) -> tuple[Station, str]:
+    return stations.open_enrolment(db, member, admin, f"{MARK} shelf")
+
+
+def _asked(db) -> DeviceAsk:
+    asked = stations.ask(db, StationKind.STATION, f"{MARK} shelf", "192.0.2.7")
+    assert asked is not None
+    return asked[0]
+
+
+def _show_a_code(db, member: User, admin: User) -> None:
+    _shown(db, member, admin)
+
+
+def _redeem_the_code(db, member: User, admin: User) -> None:
+    stations.redeem(db, _shown(db, member, admin)[1], StationKind.STATION)
+
+
+def _revoke(db, member: User, admin: User) -> None:
+    stations.revoke(db, _shown(db, member, admin)[0], admin)
+
+
+def _ask_to_join(db, member: User, admin: User) -> None:
+    _asked(db)
+
+
+def _approve_the_ask(db, member: User, admin: User) -> None:
+    stations.approve(db, _asked(db), admin, member, StationKind.STATION)
+
+
+def _rename(db, member: User, admin: User) -> None:
+    stations.rename(db, _shown(db, member, admin)[0], f"{MARK} desk", admin)
+
+
+_EVERY_STATION_LINE: list[tuple[str, Callable[[object, User, User], None]]] = [
+    ("station_code.shown", _show_a_code),
+    ("station.joined", _redeem_the_code),
+    ("station.revoked", _revoke),
+    ("station.asked", _ask_to_join),
+    ("station.approved", _approve_the_ask),
+    ("station.renamed", _rename),
+]
+
+
+class TestNoStationRecordNamesAPerson:
+    """Every line this module writes names accounts and devices by id, never by a username or a label.
+
+    A label is typed by an admin or a device and may name a person. Read off the JSON
+    rendering, so the message, every field and any exception text are seen.
+    """
+
+    @pytest.mark.parametrize(
+        ("event", "drive"),
+        _EVERY_STATION_LINE,
+        ids=["code-shown", "joined", "revoked", "asked", "approved", "renamed"],
+    )
+    def test_the_record_carries_neither_username_nor_the_label(self, db, password_hash, event, drive):
+        member = User(username=f"{MARK}-member", password_hash=password_hash)
+        admin = User(username=f"{MARK}-admin", password_hash=password_hash, is_admin=True)
+        db.add_all([member, admin])
+        db.commit()
+
+        with rendered_records() as records:
+            drive(db, member, admin)
+
+        naming = [record for record in records if MARK in json.dumps(record).lower()]
+        assert (event in [record.get("event") for record in records], naming) == (True, [])

@@ -589,6 +589,9 @@ The server writes its log to standard error, uvicorn's own lines included, in th
 | `exception` | the traceback, when the record carries one |
 
 Any further key is the event's own detail, such as `status`, `duration_ms` or `reason`.
+`member_id` is the member a request acts as; an account it acts upon, such as one an admin
+resets, is `account_id`. A patron signed in at the patron door is not a member, and their
+requests carry no `member_id`.
 
 **An event name is `noun.verb`, in the past tense**: `sign_in.succeeded`,
 `catalogue.lookup_failed`. A failure or a refusal is an event of its own, so counting one is a

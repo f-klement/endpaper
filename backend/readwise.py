@@ -53,6 +53,7 @@ import credentials
 import errors
 import fetch
 import highlights
+import logs
 import recognition
 from database import SessionLocal
 from deadline import in_, left
@@ -586,7 +587,11 @@ async def check(secret: str) -> ReadwiseOutcome | None:
     try:
         answer = await fetch.get_once(_AUTH, credential=Token(secret), door=fetch.Door.SHIPPED)
     except httpx.HTTPError as failure:
-        logger.warning("Readwise could not be reached to check a token: %s", failure)
+        logger.warning(
+            "Readwise could not be reached to check a token: %s",
+            type(failure).__name__,
+            extra=logs.event("readwise_token_check.failed", error_type=type(failure).__name__),
+        )
         return ReadwiseOutcome.UNAVAILABLE
     if answer.status_code == 204:
         return None
@@ -609,19 +614,32 @@ async def _page(
             credential=token,
         )
     except httpx.HTTPError as failure:
-        logger.warning("Readwise export could not be read: %s", failure)
+        logger.warning(
+            "Readwise export could not be read: %s",
+            type(failure).__name__,
+            extra=logs.event(
+                "readwise_export.failed", reason="unreachable", error_type=type(failure).__name__
+            ),
+        )
         raise Stopped(ReadwiseOutcome.UNAVAILABLE) from None
     refused = _refusal(answer.status_code)
     if refused is not None:
         raise Stopped(refused)
     if answer.status_code != 200:
-        logger.warning("Readwise export answered %s", answer.status_code)
+        logger.warning(
+            "Readwise export answered %s",
+            answer.status_code,
+            extra=logs.event("readwise_export.failed", reason="status", status=answer.status_code),
+        )
         raise Stopped(ReadwiseOutcome.UNAVAILABLE)
     try:
         return read_page(answer.json())
     except ValueError:
         # `Unreadable` and a body that is not JSON alike.
-        logger.warning("Readwise export answered with a body this cannot read")
+        logger.warning(
+            "Readwise export answered with a body this cannot read",
+            extra=logs.event("readwise_export.failed", reason="unreadable"),
+        )
         raise Stopped(ReadwiseOutcome.UNAVAILABLE) from None
 
 
@@ -969,9 +987,17 @@ async def run_due(now: datetime | None = None) -> int:
                     "A Readwise pull failed: %s\n%s",
                     errors.database_error_summary(error),
                     errors.frames(error),
+                    extra=logs.event(
+                        "readwise_pull.failed", account_id=member_id, error_type=type(error).__name__
+                    ),
                 )
-            except Exception:
-                logger.exception("A Readwise pull failed")
+            except Exception as error:
+                logger.exception(
+                    "A Readwise pull failed",
+                    extra=logs.event(
+                        "readwise_pull.failed", account_id=member_id, error_type=type(error).__name__
+                    ),
+                )
     return ran
 
 
@@ -985,7 +1011,11 @@ async def ticker() -> None:
     """
     while True:
         await asyncio.sleep(TICK_SECONDS)
-        try:
-            await run_due()
-        except Exception:
-            logger.exception("The Readwise ticker failed a pass")
+        with logs.job("readwise_ticker.pass"):
+            try:
+                await run_due()
+            except Exception as error:
+                logger.exception(
+                    "The Readwise ticker failed a pass",
+                    extra=logs.event("readwise_pass.failed", error_type=type(error).__name__),
+                )

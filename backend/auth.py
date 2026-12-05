@@ -550,6 +550,7 @@ def get_current_user_for_cover(
         user = _user_from_token(cookie, db, scope=COVER_SCOPE) if cookie else None
     if user is None:
         raise credentials_exception
+    _bind_member(user)
     return user
 
 

@@ -20,7 +20,7 @@ from enums import BookFormat, LoanDoor, LoanRequestStatus, PickupState
 from models import Book, BorrowerYear, DigitalReference, Hold, Loan, LoanRequest, Patron, Pickup, TallyMonth
 from shelf import Shelf
 from tests.corpus import application_sources
-from tests.helpers import a_minute_ago, a_pickup
+from tests.helpers import a_minute_ago, a_pickup, rendered_records
 
 TREE_GUARDS = {
     "TestOnlyTheDeskBuildsAScope": ("application_sources",),
@@ -1064,6 +1064,45 @@ def _waiting_hold(db, instance_id: int, patron_id: int, placed_at: datetime, **c
 class TestPlacingAHold:
     """`place_hold`: a copy in is put aside, every copy out joins the queue (design, section 1)."""
 
+    def test_a_queued_hold_is_logged_on_commit_by_its_ids(self, db, admin):
+        owner = admin["user"]["id"]
+        title, copies = _a_title(db, owner)
+        _lent_out(db, owner, copies)
+        patron = _a_patron(db)
+
+        with rendered_records() as records:
+            row = lending.place_hold(db, title, _placing(patron), now())
+            hold_id = row.id
+            written_before = list(records)
+            db.commit()
+
+        placed = [(r["hold_id"], r["instance_id"]) for r in records if r["event"] == "hold.placed"]
+        assert (written_before, placed) == ([], [(hold_id, title)])
+
+    def test_a_copy_put_aside_is_logged_as_a_requested_pickup(self, db, admin):
+        owner = admin["user"]["id"]
+        title, copies = _a_title(db, owner)
+        patron = _a_patron(db)
+
+        with rendered_records() as records:
+            lending.place_hold(db, title, _placing(patron), now())
+            db.commit()
+
+        assert [r["book_id"] for r in records if r["event"] == "pickup.requested"] == [copies[0]]
+
+    def test_a_hold_rolled_back_is_never_logged(self, db, admin):
+        owner = admin["user"]["id"]
+        title, copies = _a_title(db, owner)
+        _lent_out(db, owner, copies)
+        patron = _a_patron(db)
+
+        with rendered_records() as records:
+            lending.place_hold(db, title, _placing(patron), now())
+            db.rollback()
+            db.commit()
+
+        assert [r for r in records if r["event"] == "hold.placed"] == []
+
     def test_every_copy_out_writes_a_waiting_hold_and_no_pickup(self, db, admin):
         from enums import HoldState
 
@@ -1506,6 +1545,19 @@ class TestCapture:
         db.query(Loan).filter(Loan.book_id == book_id, Loan.returned_at.is_(None)).one().returned_at = now()
         return db.get(Book, book_id)
 
+    def test_a_hold_a_return_fills_is_logged_on_commit_by_its_ids(self, db, title):
+        instance_id, copies = title
+        hold = _waiting_hold(db, instance_id, _a_patron(db), now() - timedelta(hours=1))
+        with rendered_records() as records:
+            pickup = lending.capture(db, self._back(db, copies[0]), now(), library_today=now().date())
+            written_before = list(records)
+            db.commit()
+        assert pickup is not None
+        filled = [
+            (r["hold_id"], r["pickup_id"], r["book_id"]) for r in records if r["event"] == "hold.filled"
+        ]
+        assert (written_before, filled) == ([], [(hold.id, pickup.id, copies[0])])
+
     def test_a_return_files_a_requested_pickup_for_the_first_in_line_and_none_for_the_second(self, db, title):
         from enums import HoldState, PickupSource
 
@@ -1809,6 +1861,15 @@ class TestTheInboxVerbs:
         assert (pickup.state, pickup.expires_at) == (PickupState.READY, until)
         assert pickup.ready_at is not None
 
+    def test_make_ready_is_logged_on_commit_by_the_pickup(self, db, copy):
+        pickup = a_pickup(db, copy)
+        with rendered_records() as records:
+            lending.make_ready(db, pickup, now(), now() + timedelta(days=7))
+            written_before = list(records)
+            db.commit()
+        ready = [r["pickup_id"] for r in records if r["event"] == "pickup.ready"]
+        assert (written_before, ready) == ([], [pickup.id])
+
     def test_make_ready_of_a_pickup_already_on_the_counter_is_refused(self, db, copy):
         pickup = a_pickup(db, copy)
         _moved_behind(db, pickup, PickupState.READY, expires_at=now() + timedelta(days=7))
@@ -1842,6 +1903,15 @@ class TestTheInboxVerbs:
         pickup = a_pickup(db, copy, PickupState.FETCHING)
         lending.not_found(db, pickup, now(), admin["user"]["id"])
         assert (pickup.state, pickup.closed_by_user_id) == (PickupState.NOT_FOUND, admin["user"]["id"])
+
+    def test_not_found_is_logged_on_commit_by_the_pickup(self, db, admin, copy):
+        pickup = a_pickup(db, copy, PickupState.FETCHING)
+        with rendered_records() as records:
+            lending.not_found(db, pickup, now(), admin["user"]["id"])
+            written_before = list(records)
+            db.commit()
+        closed = [r["pickup_id"] for r in records if r["event"] == "pickup.not_found"]
+        assert (written_before, closed) == ([], [pickup.id])
 
     def test_not_found_on_the_counter_is_refused(self, db, admin, copy):
         pickup = a_pickup(db, copy, PickupState.READY)

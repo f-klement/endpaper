@@ -26,6 +26,7 @@ from ldap3.core.results import RESULT_REFERRAL
 from ldap3.utils.conv import escape_filter_chars
 from sqlalchemy.orm import Session
 
+import logs
 import mailer
 from accounts import record_verification
 from auth import verify_password
@@ -47,7 +48,6 @@ from config import (
     proxy_user_header,
 )
 from enums import AuthMode, VerificationProvenance
-from logvalues import clipped
 from models import USERNAME_MAX, User
 
 logger = logging.getLogger("endpaper.auth")
@@ -104,14 +104,13 @@ def _move_test_account_aside(db: Session, user: User, source: AuthMode) -> None:
     Both in one flush puts them in a single statement batch where the insert
     can land before the update and trip the unique index on `username`.
     """
-    taken = user.username
-    user.username = _free_username(db, taken)
+    user.username = _free_username(db, user.username)
     logger.warning(
-        "Renamed the test account %s to %s: a %s identity of that name signed in, "
+        "Renamed the test account id %d: a %s identity of its name signed in, "
         "and a test account is never adopted by a directory",
-        clipped(taken),
-        clipped(user.username),
+        user.id,
         source.value,
+        extra=logs.event("test_account.renamed", account_id=user.id, source=source.value),
     )
     db.flush()
 
@@ -201,11 +200,11 @@ def _refuses_the_name(username: str, source: AuthMode) -> bool:
         # `tests/test_auth_backends.py::TestADirectoryNameWiderThanTheColumnIsRefused`
         # holds the two apart.
         logger.warning(
-            "Refused a name users.username cannot hold: %d characters against %d, from a %s identity. %s",
+            "Refused a name users.username cannot hold: %d characters against %d, from a %s identity",
             len(username),
             USERNAME_MAX,
             source.value,
-            clipped(username),
+            extra=logs.event("identity.refused", reason="width", length=len(username), source=source.value),
         )
         return True
     # **A NUL is a name the column cannot hold either**: Postgres text refuses
@@ -213,9 +212,9 @@ def _refuses_the_name(username: str, source: AuthMode) -> bool:
     # name above gets a refused sign in.
     if "\x00" in username:
         logger.warning(
-            "Refused a name users.username cannot hold: it carries a NUL, from a %s identity. %s",
+            "Refused a name users.username cannot hold: it carries a NUL, from a %s identity",
             source.value,
-            clipped(username),
+            extra=logs.event("identity.refused", reason="nul", source=source.value),
         )
         return True
     return False
@@ -224,7 +223,6 @@ def _refuses_the_name(username: str, source: AuthMode) -> bool:
 def _admin_after_the_rules(
     db: Session,
     user: User | None,
-    username: str,
     *,
     is_admin: bool,
     source: AuthMode,
@@ -238,18 +236,20 @@ def _admin_after_the_rules(
     """
     if user is None and db.query(User).count() == 0:
         # Same rule registration uses, for the same reason.
+        # No member id yet: `account.created`, which follows, carries it.
         logger.warning(
-            "Making %s an admin: it is the first account in this library",
-            clipped(username),
+            "Making the new account an admin: it is the first account in this library",
+            extra=logs.event("admin.granted", reason="first_account", source=source.value),
         )
         return True
 
     if user is not None and user.is_admin and not is_admin and not _admin_group_set(source):
         logger.warning(
-            "Keeping admin rights for %s: no admin group is configured for %s, "
+            "Keeping admin rights for user id %d: no admin group is configured for %s, "
             "so there is nothing to demote them on",
-            clipped(username),
+            user.id,
             source.value,
+            extra=logs.event("admin.kept", member_id=user.id, source=source.value),
         )
         return True
     return is_admin
@@ -283,25 +283,26 @@ def _create_directory_user(
     # row that is neither of the two directories.
     record_verification(user, VerificationProvenance.DIRECTORY)
     db.add(user)
+    db.commit()
+    db.refresh(user)
     # WARNING, not INFO. Creating an account is the most consequential
     # thing this app does without anybody clicking anything, and under
     # proxy auth it happens on an ordinary GET. The one record of the
     # 2026-08-18 incident was an INFO line in a stream nobody reads.
+    # After the commit, which is what gives the row the id this names.
     logger.warning(
-        "Created account %s from a %s identity, admin=%s",
-        clipped(username),
+        "Created account id %d from a %s identity, admin=%s",
+        user.id,
         source.value,
         is_admin,
+        extra=logs.event("account.created", member_id=user.id, source=source.value, admin=is_admin),
     )
-    db.commit()
-    db.refresh(user)
     return user
 
 
 def _reapply_directory_assertions(
     db: Session,
     user: User,
-    username: str,
     *,
     is_admin: bool,
     source: AuthMode,
@@ -325,13 +326,14 @@ def _reapply_directory_assertions(
         return
     if user.is_admin != is_admin:
         logger.warning(
-            "Admin rights for %s changed to %s by a %s identity",
-            clipped(username),
+            "Admin rights for user id %d changed to %s by a %s identity",
+            user.id,
             is_admin,
             source.value,
+            extra=logs.event("admin.changed", member_id=user.id, admin=is_admin, source=source.value),
         )
     if email_moved:
-        _take_the_asserted_email(user, username, source, asserted)
+        _take_the_asserted_email(user, source, asserted)
     user.is_admin = is_admin
     # An account that predates the switch to a directory keeps its rows and
     # its history; it simply stops being authenticated locally.
@@ -340,18 +342,20 @@ def _reapply_directory_assertions(
     db.refresh(user)
 
 
-def _take_the_asserted_email(user: User, username: str, source: AuthMode, asserted: str | None) -> None:
+def _take_the_asserted_email(user: User, source: AuthMode, asserted: str | None) -> None:
     """Store the address the directory asserts, and log that it moved.
 
     The fact, never the address: this goes to a log an operator reads, and an
     address is the one part of an envelope worth keeping out of one.
     `mailer._deliver` logs a refused recipient count for the same reason.
     """
+    change = "cleared" if asserted is None else "set"
     logger.info(
-        "The %s directory %s the address for %s",
+        "The %s directory %s the address for user id %d",
         source.value,
-        "cleared" if asserted is None else "set",
-        clipped(username),
+        change,
+        user.id,
+        extra=logs.event("account_email.changed", member_id=user.id, source=source.value, change=change),
     )
     user.email = asserted
 
@@ -477,7 +481,7 @@ def upsert_directory_user(
         _move_test_account_aside(db, user, source)
         user = None
 
-    is_admin = _admin_after_the_rules(db, user, username, is_admin=is_admin, source=source)
+    is_admin = _admin_after_the_rules(db, user, is_admin=is_admin, source=source)
 
     # Asked once, before both branches. Where the directory does not own the
     # address, `asserted` stays None and nothing below reads it, which is what
@@ -489,7 +493,7 @@ def upsert_directory_user(
         return _create_directory_user(db, username, is_admin=is_admin, source=source, email=asserted)
 
     _reapply_directory_assertions(
-        db, user, username, is_admin=is_admin, source=source, owns_email=owns_email, asserted=asserted
+        db, user, is_admin=is_admin, source=source, owns_email=owns_email, asserted=asserted
     )
     return user
 
@@ -648,9 +652,7 @@ class _DirectoryEntry(NamedTuple):
     entry: object
 
 
-def _look_up_and_bind(
-    username: str, password: str, search_filter: str, email_attribute: str
-) -> _DirectoryEntry | None:
+def _look_up_and_bind(password: str, search_filter: str, email_attribute: str) -> _DirectoryEntry | None:
     """Find the member's entry as the service account, then bind as it.
 
     None for every refusal: a failed service bind, a referral, no entry or
@@ -659,7 +661,7 @@ def _look_up_and_bind(
     """
     with _connect(ldap_bind_dn(), ldap_bind_password()) as search_connection:
         if not search_connection.bind():
-            logger.error("LDAP service bind failed: %s", search_connection.result)
+            _service_bind_failed(search_connection.result)
             return None
 
         # The address attribute is appended only when one is configured,
@@ -675,7 +677,7 @@ def _look_up_and_bind(
             search_filter=search_filter,
             attributes=attributes,
         )
-        found = _the_one_entry(search_connection, username, email_attribute)
+        found = _the_one_entry(search_connection, email_attribute)
 
     if found is None:
         return None
@@ -685,16 +687,38 @@ def _look_up_and_bind(
     return found
 
 
-def _the_one_entry(connection: Connection, username: str, email_attribute: str) -> _DirectoryEntry | None:
+def _service_bind_failed(result: dict[str, Any]) -> None:
+    """Log the directory's answer to the service bind: its code, its name and its diagnostic.
+
+    **Never the whole result**, which carries the matched DN.
+    """
+    logger.error(
+        "LDAP service bind failed: %s (%s)",
+        result.get("description"),
+        result.get("result"),
+        extra=logs.event(
+            "ldap_bind.failed",
+            result=result.get("result"),
+            description=result.get("description"),
+            diagnostic=result.get("message"),
+        ),
+    )
+
+
+def _the_one_entry(connection: Connection, email_attribute: str) -> _DirectoryEntry | None:
     """The single entry a search answered, or None for a referral, none or several."""
     if connection.result["result"] == RESULT_REFERRAL:
         # Not followed (`_connect` says why), so the member is not
-        # found. The URLs come from the directory and are logged as the
-        # list's repr, which escapes a newline in one.
+        # found. Counted and named by host alone: a referral URL carries a DN.
+        found = connection.result.get("referrals") or []
+        referrals = len(found)
         logger.warning(
-            "LDAP search was answered with a referral, which is not followed: %s. "
+            "LDAP search was answered with %d referrals, which are not followed. "
             "Point LDAP_URL at the server holding LDAP_USER_BASE_DN.",
-            connection.result["referrals"],
+            referrals,
+            extra=logs.event(
+                "ldap_search.referred", referrals=referrals, hosts=[logs.host(url) for url in found]
+            ),
         )
         return None
     if not connection.entries:
@@ -703,9 +727,9 @@ def _the_one_entry(connection: Connection, username: str, email_attribute: str) 
         return None
     if len(connection.entries) > 1:
         logger.error(
-            "LDAP filter matched %d entries for %s",
+            "LDAP filter matched %d entries for one sign in",
             len(connection.entries),
-            clipped(username),
+            extra=logs.event("ldap_search.ambiguous", entries=len(connection.entries)),
         )
         return None
 
@@ -752,57 +776,23 @@ def authenticate_ldap(db: Session, username: str, password: str) -> User | None:
     # metacharacters cannot rewrite the query.
     search_filter = ldap_user_filter().format(username=escape_filter_chars(username))
 
-    # **Every log line this function, `_look_up_and_bind` and `_the_one_entry`
-    # emit that names the value typed at the login screen passes it through
-    # `clipped`, and removing one lets an unauthenticated caller write a log
-    # line of their own.** `username` is the one value on this path that
-    # arrives straight off the wire: `LoginRequest` bounds
-    # its length and deliberately carries no pattern, so a newline in it
-    # reaches here.
-    #
-    # **The quantifier is narrow on purpose.** Two log lines name no username
-    # at all, or name one that did not come off the wire: the service bind
-    # failure in `_look_up_and_bind` logs the directory's result, and the
-    # refused address line below logs `found.username`, which the directory
-    # supplied. That second one
-    # is clipped now too, as is every site in `upsert_directory_user`, which
-    # both directory doors funnel through and which refuses a name the column
-    # cannot hold rather than storing or truncating it.
-    #
-    # **The service bind failure is bare, and what makes it safe is
-    # `dict.__repr__`, not the site.** `Connection.result` is a dict, so `%s`
-    # reprs each member and a directory `message` carrying a newline comes out
-    # escaped. Clipping it instead would cut a realistic Active Directory bind
-    # failure from 206 characters to 203 and take the operator's only
-    # diagnostic with it. **So logging a member of that dict directly, the
-    # obvious readability improvement, loses the escaping and needs `clipped`.**
-    #
-    # **What still goes past, stated rather than left to be found**: the
-    # refused address line in `user_from_proxy_headers` names a value
-    # `_PROXY_USERNAME` has already bounded, and the refusal line above it
-    # names one the regex has just refused, which is why it clips. Each says
-    # at its own site why it is spelled the way it is. Nothing here bounds a
-    # username once it is stored: `schemas/user.py`'s `UserOut.username` is a
-    # bare `str`, so the member list serialises a row of any width in full,
-    # and `auth._encode` writes the same value into the token's `username`
-    # claim. Both are named by path because a reader of this note has to be
-    # able to reach them.
-    #
-    # `clipped` is `repr` then a slice, and **what does the work at these two
-    # sites is the repr**, which escapes the newline that would otherwise forge
-    # a second entry. The slice is dead here, the schema having already bounded
-    # the value.
+    # **No log line this function, `_look_up_and_bind` or `_the_one_entry`
+    # emits names the value typed at the login screen**, nor the DN it found:
+    # a username is personal data and often a password typed into the wrong
+    # box (`logs`, *What never goes into a record*), and `username` arrives
+    # straight off the wire with no pattern, so a newline in it would also
+    # forge a second line. A refusal here has no member to name; the request
+    # id ties it to the rest of the request.
     # `tests/routers/test_auth.py::TestAnUntrustedUsernameCannotForgeALogLine`
     # fails if a log line from an auth route starts carrying a control
     # character.
 
-    # Read here rather than where the search is built, because the refused
-    # address line below names it under `%r`, and that exemption is keyed on
-    # this function.
+    # The refused address line below names this attribute: it is configuration,
+    # never a member's value.
     email_attribute = ldap_email_attribute()
 
     try:
-        found = _look_up_and_bind(username, password, search_filter, email_attribute)
+        found = _look_up_and_bind(password, search_filter, email_attribute)
     except LDAPException as failure:
         # Directory unreachable or misconfigured, reported to the caller as an
         # ordinary failed login.
@@ -815,8 +805,8 @@ def authenticate_ldap(db: Session, username: str, password: str) -> User | None:
         # validator. `uid`, the shipped default, has none; `uidNumber` on an
         # RFC 2307 schema does, which is what a numeric login site configures.
         # `escape_filter_chars` leaves CR and LF alone, so the traceback wrote
-        # the caller's forged line as a line of its own, past the `clipped` on
-        # the argument beside it.
+        # the caller's forged line as a line of its own. **So the class's name
+        # alone, never `str(failure)`**, which carries the same value.
         #
         # **What is given up is the site, and that is more than "some ldap3
         # frames".** The `try` opens at the service bind, so a traceback from
@@ -826,8 +816,7 @@ def authenticate_ldap(db: Session, username: str, password: str) -> User | None:
         # all three: a socket error at the first and the same class at the
         # third were told apart by line number and no longer are.
         #
-        # `repr` keeps the exception **class**, so the kind survives and the
-        # place does not. That is the trade, taken deliberately, because a
+        # The class's name survives and the place does not. That is the trade, taken deliberately, because a
         # forged log line is worse than a coarser one. The alternative that
         # keeps both is validating the value before the search, which is a
         # larger change than this one.
@@ -837,7 +826,11 @@ def authenticate_ldap(db: Session, username: str, password: str) -> User | None:
         # **`.error` and not `.exception`, which is the same decision.** A
         # traceback names the line that raised, so it puts back exactly the
         # three way distinction this paragraph says was removed on purpose.
-        logger.error("LDAP authentication failed for %s: %s", clipped(username), clipped(failure))
+        logger.error(
+            "LDAP authentication failed: %s",
+            type(failure).__name__,
+            extra=logs.event("ldap_sign_in.failed", error=type(failure).__name__),
+        )
         return None
 
     if found is None:
@@ -848,10 +841,15 @@ def authenticate_ldap(db: Session, username: str, password: str) -> User | None:
         # There is no peer: the value came from the directory this deployment
         # configured, so the attribute is what identifies it.
         logger.warning(
-            "Refused the %r attribute for %s: %d characters, not an address. The stored address is cleared.",
+            "Refused the %r attribute: %d characters, not an address. The stored address is cleared.",
             email_attribute,
-            clipped(found.username),
             len(found.email or ""),
+            extra=logs.event(
+                "account_email.refused",
+                attribute=email_attribute,
+                length=len(found.email or ""),
+                source="ldap",
+            ),
         )
 
     return upsert_directory_user(
@@ -950,53 +948,13 @@ def user_from_proxy_headers(db: Session, request: Request) -> User | None:
         # WARNING, and it names the peer: a rejected identity assertion is the
         # signature of either a misconfigured proxy or somebody reaching the
         # pod directly, and both are worth waking up for.
-        # **Both bounds, composed, and neither alone is enough.** The slice
-        # bounds the input; `clipped` reprs and bounds that repr at
-        # `LOGGED_VALUE_MAX`. An escape costs up to four characters per
-        # character, so a slice of 80 reprs to 322, and `clipped` on its own
-        # sees the whole header and spends its whole 203 even on an ordinary
-        # one. Measured over a 4000 character header, emitted characters:
-        #
-        #     input       slice under %r   clipped alone   composed
-        #     ordinary                82             203         82
-        #     newlines               162             203        162
-        #     NULs                   322             203        203
-        #
-        # Composed is tightest or equal on all three. **Where it is not
-        # tightest it costs two characters, at a repr of 201, and one at
-        # 202**: those are the widths where the repr passes `LOGGED_VALUE_MAX`
-        # by less than the three characters the ellipsis adds, so the clip
-        # spends 203 where the slice alone would have spent 201 or 202. Both
-        # are reachable from an eighty character slice, 201 from twenty NULs,
-        # fifty nine newlines and one ordinary character, 202 from forty NULs
-        # and forty ordinary ones. **Escape widths are mixed**: over all of
-        # Unicode a character reprs to one, two, four, six or ten characters,
-        # so the repr does not step uniformly, and reading 201 as unreachable
-        # because a four-character escape steps the length by three holds only
-        # while one width is used throughout.
-        #
-        # **This is the one username log line an unauthenticated caller
-        # reaches, and it fires only where the regex has just refused the
-        # value**, so the hostile rows are the ones it sees and the ordinary
-        # row is the one it never does: an argument for dropping either bound
-        # that rests on the ordinary row rests on the wrong row.
-        #
-        # What composing gives up: past 203 characters of repr the operator
-        # sees a truncated refused header rather than all 80 escaped
-        # characters. It is a header the regex already refused, and 203 is
-        # enough to recognise what arrived.
-        #
-        # `%s`, because `clipped` has already repr'd. A site left at `%r`
-        # escapes twice, and
-        # `tests/test_auth_backends.py::TestTheDirectorySuccessPathCannotForgeALogLine`
-        # collects every argument this module reprs and refuses any but the
-        # two it records as deliberately bare, whatever spelling carries the
-        # argument.
+        # **Its length and never its value**: the header names a person, or
+        # carries whatever an unauthenticated caller chose to forge a line with.
         logger.warning(
-            "Refused a proxy identity that does not look like a username: %s (%d chars) from %s",
-            clipped(username[:80]),
+            "Refused a proxy identity that does not look like a username: %d chars from %s",
             len(username),
             _peer(request),
+            extra=logs.event("proxy_identity.refused", length=len(username), peer=_peer(request)),
         )
         return None
 
@@ -1018,17 +976,21 @@ def user_from_proxy_headers(db: Session, request: Request) -> User | None:
         # The length and never the value. An address is a member's, and
         # `mailer._deliver` logs a count of refused recipients rather than a
         # list for the same reason; what an operator needs from this line is
-        # that the upstream sent something unusable, and from where.
-        # `username` is bare rather than clipped: `_PROXY_USERNAME` matched it
-        # above, so it is at most `USERNAME_MAX` characters of
-        # `[A-Za-z0-9._@-]` and clipping would change nothing it can carry.
+        # that the upstream sent something unusable, and from where. No
+        # username: the member is not resolved yet, and the request id ties this
+        # line to the request record that names them.
         logger.warning(
-            "Refused the %s header for %r: %d characters, not an address, from %s. "
-            "The stored address is cleared.",
+            "Refused the %s header: %d characters, not an address, from %s. The stored address is cleared.",
             email_header,
-            username,
             len(email or ""),
             _peer(request),
+            extra=logs.event(
+                "account_email.refused",
+                header=email_header,
+                length=len(email or ""),
+                peer=_peer(request),
+                source="proxy",
+            ),
         )
 
     return upsert_directory_user(db, username, is_admin=is_admin, source=AuthMode.PROXY, email=email)

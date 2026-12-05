@@ -25,6 +25,7 @@ import vocabulary_copy
 from database import SessionLocal, engine
 from enums import HeadingUse, VocabularyLoadPhase
 from models import VOCABULARY_IDENTIFIER_MAX, VOCABULARY_LABEL_MAX, VocabularyCopy, VocabularyLabel
+from tests.helpers import rendered_records
 from vocabularies import Entry
 from vocabulary_copy import Heading, Progress, Refused, Unknown
 
@@ -447,3 +448,20 @@ class TestStartingALoad:
     def test_an_undeclared_vocabulary_is_unknown(self):
         with pytest.raises(Unknown):
             vocabulary_copy.start("mesh")
+
+
+class TestALoadIsLogged:
+    def test_a_repeated_entry_is_passed_over_and_counted(self, db):
+        with rendered_records() as records:
+            kept = _load(db, _gnd("(DE-588)1", "Abfall"), _gnd("(DE-588)1", "Abfall"))
+
+        passed = [r for r in records if r["event"] == "vocabulary_entry.passed_over"]
+        assert (kept, [(r["scheme"], r["count"]) for r in passed]) == (1, [("gnd", 1)])
+
+    def test_a_failed_load_is_recorded_under_the_copy_job(self, tmp_path):
+        with rendered_records() as records, respx.mock:
+            respx.get(GND_ORIGIN).mock(return_value=httpx.Response(503))
+            vocabulary_copy.start("gnd", tmp_path).join(timeout=30)
+
+        [failed] = [r for r in records if r["event"] == "vocabulary_load.failed"]
+        assert (failed["job"], failed["scheme"]) == ("vocabulary.copy", "gnd")

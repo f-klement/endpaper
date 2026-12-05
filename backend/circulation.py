@@ -81,6 +81,7 @@ import digital_loans
 import fees
 import isbn
 import lending
+import logs
 import settings_store
 from database import hold_book_ceilings
 from enums import LendingWillingness, OwnershipStatus, PickupSource, SettingKey
@@ -778,6 +779,7 @@ def _onto_open_day(due: datetime, closed: Callable[[date], bool], zone: tzinfo) 
             "No open day within %d days of a due date on %s; the due date stands.",
             OPEN_DAY_SEARCH_DAYS,
             local.date().isoformat(),
+            extra=logs.event("due_date.not_moved", searched_days=OPEN_DAY_SEARCH_DAYS, due_on=local.date()),
         )
         return due
     moved = local + timedelta(days=(found - local.date()).days)

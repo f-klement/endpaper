@@ -15,7 +15,7 @@ password never arrives anywhere it should not.
 
 import contextlib
 import ipaddress
-import logging
+import json
 import socket
 import ssl
 import threading
@@ -29,7 +29,7 @@ from ldap3 import Connection
 from ldap3.core.exceptions import LDAPException
 
 import auth_backends
-from tests.helpers import Issued, an_authority, issue_certificate
+from tests.helpers import Issued, an_authority, issue_certificate, rendered_records
 
 SERVICE_DN = "cn=service,dc=example,dc=org"
 #: Searched for in the raw bytes the listener read, so it has to be a string
@@ -506,9 +506,11 @@ class TestAReferralIsNotFollowed:
         assert not referred.elsewhere.password_reached_it()
         assert _BIND_REQUEST not in referred.elsewhere.operations()
 
-    def test_it_is_logged_naming_where_it_pointed(self, referred, db, caplog):
-        with caplog.at_level(logging.WARNING, logger="endpaper.auth"):
+    def test_it_is_logged_by_count_and_host_and_never_by_its_url(self, referred, db):
+        """A referral URL carries a DN, so the record counts them and names each by its host alone."""
+        with rendered_records() as records:
             auth_backends.authenticate_ldap(db, "kim", "the-member-password")
 
-        warnings = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
-        assert any(referred.elsewhere.url in line for line in warnings)
+        (referral,) = [record for record in records if record["event"] == "ldap_search.referred"]
+        assert (referral["referrals"], referral["hosts"]) == (1, ["127.0.0.1"])
+        assert referred.elsewhere.url not in json.dumps(records)

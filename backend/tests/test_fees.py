@@ -8,6 +8,7 @@ Postgres job drives them there too.
 
 import ast
 import contextlib
+import json
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -43,6 +44,7 @@ from models import (
 )
 from schemas.fees import CardFeeTermsIn, FeeTermsIn
 from tests.corpus import application_sources
+from tests.helpers import rendered_records
 
 TREE_GUARDS = {"TestNothingRewritesTheLedgerInBulk": ("application_sources",)}
 
@@ -371,6 +373,15 @@ class TestFreeze:
         assert fee is not None
         assert (fee.late_days, fee.amount_minor, fee.charged_at) == (3, 150, now)
 
+    def test_the_late_fee_is_recorded_on_commit_by_its_id(self, db, admin):
+        loan = _late_loan(db, admin, 50)
+        with rendered_records() as records:
+            fee = fees.freeze(db, loan, DUE + timedelta(days=3))
+            db.commit()
+        assert fee is not None
+        [charged] = [r for r in records if r["event"] == "fee.charged"]
+        assert charged["fee_id"] == fee.id
+
 
 @pytest.fixture
 def desk(db, admin) -> User:
@@ -610,6 +621,22 @@ class TestVoid:
 
 
 class TestHandCharge:
+    def test_it_is_recorded_on_commit_by_amount_and_never_by_its_reason_or_the_patron(self, db, desk):
+        patron = Patron(card_number="CARD-QX93", surname="Zebulonsky", given_names="Pat")
+        db.add(patron)
+        db.flush()
+
+        with rendered_records() as records:
+            fee = fees.charge_by_hand(db, patron, 250, "Shelved in the QZ7 aquarium", desk, NOW)
+            written_before = [r["event"] for r in records]
+            db.commit()
+
+        [charged] = [r for r in records if r["event"] == "fee.charged"]
+        assert "fee.charged" not in written_before
+        assert (charged["fee_id"], charged["amount_minor"], charged["currency"]) == (fee.id, 250, "EUR")
+        for marker in ("QZ7", "CARD-QX93", "Zebulonsky"):
+            assert marker not in json.dumps(records)
+
     def test_it_is_refused_while_fees_are_not_in_force(self, db, desk):
         settings_store.set_value(db, SettingKey.FEES_ENABLED, "false")
         with pytest.raises(fees.Conflict):

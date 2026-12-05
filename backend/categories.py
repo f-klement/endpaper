@@ -158,6 +158,12 @@ def kept_categories(subjects: Iterable[str], *, limit: int | None = MAX_CATEGORI
             len(supplied) - len(keepable),
             len(supplied),
             _BARE,
+            # Spelled as `logs.event` returns it: this module imports nothing from the
+            # application (see the module docstring), `logs` included.
+            extra={
+                "event": "subjects.dropped",
+                "fields": {"dropped": len(supplied) - len(keepable), "of": len(supplied)},
+            },
         )
     if limit is not None and len(keepable) > limit:
         logger.info(
@@ -165,6 +171,7 @@ def kept_categories(subjects: Iterable[str], *, limit: int | None = MAX_CATEGORI
             "what the request model accepts, or the model refuses the whole row",
             limit,
             len(keepable),
+            extra={"event": "subjects.capped", "fields": {"kept": limit, "of": len(keepable)}},
         )
         keepable = keepable[:limit]
     return [subject.strip() for subject in keepable if subject.strip()]

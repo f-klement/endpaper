@@ -62,6 +62,7 @@ from typing import Final
 
 import authors
 import bibliographic
+import logs
 from enums import BookFormat, ReadStatus
 from import_readers import Extraction, ImportReader
 from isbn import parse as parse_isbn
@@ -682,7 +683,9 @@ def _limited(reader: csv.DictReader[str]) -> Iterator[dict[str, str]]:
     """At most `MAX_ROWS`, so one upload cannot become an unbounded import."""
     for index, row in enumerate(reader):
         if index >= MAX_ROWS:
-            logger.warning("Import truncated at %d rows", MAX_ROWS)
+            logger.warning(
+                "Import truncated at %d rows", MAX_ROWS, extra=logs.event("import.truncated", rows=MAX_ROWS)
+            )
             return
         yield row
 

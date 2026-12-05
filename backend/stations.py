@@ -23,6 +23,7 @@ from sqlalchemy import CursorResult, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import logs
 import settings_store
 from accounts import now
 from auth import LECTERN_PASS_DAYS, SEEN_EVERY, STATION_TOKEN_DAYS
@@ -75,7 +76,13 @@ def open_enrolment(
     )
     db.add(station)
     db.commit()
-    logger.info("Admin %r showed a %s code for user id %d", admin.username, kind, member.id)
+    logger.info(
+        "Admin id %d showed a %s code for user id %d",
+        admin.id,
+        kind,
+        member.id,
+        extra=logs.event("station_code.shown", kind=kind, account_id=member.id),
+    )
     return station, secret
 
 
@@ -130,7 +137,13 @@ def redeem(db: Session, secret: str, kind: StationKind) -> Station | None:
     if spent.rowcount != 1:
         return None
     db.refresh(station)
-    logger.info("%s %d joined for user id %d", kind.capitalize(), station.id, station.user_id)
+    logger.info(
+        "%s %d joined for user id %d",
+        kind.capitalize(),
+        station.id,
+        station.user_id,
+        extra=logs.event("station.joined", kind=kind, station_id=station.id, account_id=station.user_id),
+    )
     return station
 
 
@@ -155,8 +168,13 @@ def revoke(db: Session, station: Station, admin: User | None) -> None:
     station.secret_hash = None
     station.secret_expires_at = None
     db.commit()
-    who = repr(admin.username) if admin is not None else "the station itself"
-    logger.info("Station %d revoked by %s", station.id, who)
+    who, admin_id = (f"admin id {admin.id}", admin.id) if admin is not None else ("the station itself", None)
+    logger.info(
+        "Station %d revoked by %s",
+        station.id,
+        who,
+        extra=logs.event("station.revoked", station_id=station.id, admin_id=admin_id),
+    )
 
 
 def listed(db: Session) -> list[Station]:
@@ -248,7 +266,12 @@ def ask(db: Session, kind: StationKind, label: str, address: str) -> tuple[Devic
     )
     db.add(row)
     db.commit()
-    logger.info("A device at %s asked to be joined as a %s", row.address, kind)
+    logger.info(
+        "A device at %s asked to be joined as a %s",
+        row.address,
+        kind,
+        extra=logs.event("station.asked", peer=row.address, kind=kind),
+    )
     return row, code, secret
 
 
@@ -308,11 +331,12 @@ def approve(db: Session, row: DeviceAsk, admin: User, member: User, kind: Statio
     db.add(station)
     db.commit()
     logger.info(
-        "Admin %r approved a device asking from %s as a %s for user id %d",
-        admin.username,
+        "Admin id %d approved a device asking from %s as a %s for user id %d",
+        admin.id,
         address,
         kind,
         member.id,
+        extra=logs.event("station.approved", peer=address, kind=kind, account_id=member.id),
     )
     return station
 
@@ -354,10 +378,15 @@ def online(station: Station, at: datetime) -> bool:
 
 def rename(db: Session, station: Station, label: str, admin: User) -> None:
     """Give `station` a new name. A joined device's screen shows it from its next sign in."""
-    old = station.label
     station.label = label
     db.commit()
-    logger.info("Admin %r renamed station %d from %r to %r", admin.username, station.id, old, label)
+    # Never the labels: an admin types them, and one may name a person.
+    logger.info(
+        "Admin id %d renamed station %d",
+        admin.id,
+        station.id,
+        extra=logs.event("station.renamed", station_id=station.id),
+    )
 
 
 def report(
@@ -455,4 +484,10 @@ def remove_printer(db: Session, printer: Printer, admin: User) -> None:
     printer_id, station_id = printer.id, printer.station_id
     db.delete(printer)
     db.commit()
-    logger.info("Admin %r removed printer %d from station %d", admin.username, printer_id, station_id)
+    logger.info(
+        "Admin id %d removed printer %d from station %d",
+        admin.id,
+        printer_id,
+        station_id,
+        extra=logs.event("printer.removed", printer_id=printer_id, station_id=station_id),
+    )

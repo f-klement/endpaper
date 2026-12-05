@@ -233,9 +233,9 @@ def _run(target: Scheme, directory: Path, sessions: Callable[[], Session]) -> No
     body: an exception left to escape is printed to the log and the status
     would say `loading` for the life of the process.
     """
-    with _ONE_LOAD:
+    with _ONE_LOAD, logs.job("vocabulary.copy"):
         try:
-            refresh(target, directory, sessions, functools.partial(_report, target.id))
+            kept = refresh(target, directory, sessions, functools.partial(_report, target.id))
         except Exception as failure:
             logger.exception(
                 "%s: the local copy was not refreshed",
@@ -244,6 +244,12 @@ def _run(target: Scheme, directory: Path, sessions: Callable[[], Session]) -> No
             )
             _report(target.id, Progress(VocabularyLoadPhase.FAILED, error=str(failure)[:_ERROR_MAX]))
             return
+        logger.info(
+            "%s: the local copy was refreshed with %d entries",
+            target.id,
+            kept,
+            extra=logs.event("vocabulary_load.completed", scheme=target.id, entries=kept),
+        )
     with _STATE_LOCK:
         _PROGRESS.pop(target.id, None)
 

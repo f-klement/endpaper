@@ -59,6 +59,7 @@ import identity
 import isbn as isbn_utils
 import koreader_highlights
 import lending
+import logs
 import marc
 import metadata
 import open_access
@@ -695,7 +696,13 @@ def rename_custom_field(
         raise HTTPException(status_code=409, detail=str(refusal)) from refusal
     db.commit()
     db.refresh(field)
-    logger.info("Account %r renamed custom field %r to %r", current_user.username, was, field.name)
+    logger.info(
+        "Account %d renamed custom field %r to %r",
+        current_user.id,
+        was,
+        field.name,
+        extra=logs.event("custom_field.renamed", field_id=field.id),
+    )
     # The same `Fields` the two gates above were asked of. A rename moves
     # neither authorship nor what carries the field, so nothing it cached has
     # gone stale, and a second instance would re-issue every arm.
@@ -735,7 +742,12 @@ def delete_custom_field(
     name = field.name
     removed = custom_fields.remove(db, field)
     db.commit()
-    logger.info("Deleted custom field %r and %d value(s) under it", name, removed)
+    logger.info(
+        "Deleted custom field %r and %d value(s) under it",
+        name,
+        removed,
+        extra=logs.event("custom_field.deleted", field_id=field_id, values=removed),
+    )
 
 
 #: The per request narrowing, as the lookup and the search take it.
@@ -864,6 +876,7 @@ def _match_rows(matches: list[catalogue.Record], all_tags: list[Tag] | None) -> 
                 "Discarded an unusable search result from %r: %s",
                 match.source,
                 clipped(match),
+                extra=logs.event("search_result.discarded", source=match.source),
             )
             continue
         # The record's own subjects rather than the joined string it puts on the
@@ -3326,7 +3339,10 @@ async def _cross_references_for(
     try:
         candidate = await authority.resolve(identifier, deadline=deadline)
     except authority.AuthorityUnavailable:
-        logger.info("Could not resolve a confirmed identifier for its cross references")
+        logger.info(
+            "Could not resolve a confirmed identifier for its cross references",
+            extra=logs.event("cross_references.unresolved"),
+        )
         return False, {}
     if candidate is None:
         return False, {}
@@ -3403,7 +3419,10 @@ async def confirm_author_identifier(
             # the same name a moment ago. Caught rather than trusted, because
             # the confirmation is already committed and a 404 here would report
             # a write that did happen as one that did not.
-            logger.info("An author resolved for a confirmation and not for its siblings")
+            logger.info(
+                "An author resolved for a confirmation and not for its siblings",
+                extra=logs.event("author_siblings.unresolved"),
+            )
 
     spelling = authorship.spelling_for(row.author_key)
     return ConfirmedIdentifierOut(
@@ -3993,7 +4012,11 @@ def _carry_the_cover(db: Session, keeper: Book, losing: frozenset[int]) -> None:
         keeper.cover_url = covers.replaced_url(source, _held_extension(keeper.cover_url))
         return
     if source not in losing:
-        logger.warning("A merge's cover named instance %d, which it does not take; cleared", source)
+        logger.warning(
+            "A merge's cover named instance %d, which it does not take; cleared",
+            source,
+            extra=logs.event("merge_cover.cleared", instance_id=source),
+        )
         keeper.cover_url = None
         return
     data = cover_store.cover_bytes(source)
@@ -4003,7 +4026,12 @@ def _carry_the_cover(db: Session, keeper: Book, losing: frozenset[int]) -> None:
         before = cover_store.on_disk(keeper.instance_id)
         destination = cover_store.write_over(db, keeper.instance_id, data)
     except OSError as error:
-        logger.warning("Could not carry the cover of instance %d in a merge: %s", source, error)
+        logger.warning(
+            "Could not carry the cover of instance %d in a merge: %s",
+            source,
+            error,
+            extra=logs.event("merge_cover.not_carried", instance_id=source, error=type(error).__name__),
+        )
         keeper.cover_url = None
         return
     keeper.cover_url = covers.replaced_url(keeper.instance_id, destination.suffix.lstrip("."))
@@ -4213,9 +4241,8 @@ def backfill_covers(
     still_missing = cleared.count("still_missing")
     remaining = len(candidates) - examined
     logger.info(
-        "Cover backfill for %s: examined %d of %d, stored %d, unreachable %d, "
+        "Cover backfill: examined %d of %d, stored %d, unreachable %d, "
         "none found for %d, %d left%s. Totals: %s",
-        current_user.username,
         examined,
         len(batch),
         stored,
@@ -4224,6 +4251,16 @@ def backfill_covers(
         remaining,
         ", cut short by the deadline" if cut_short else "",
         covers.outcome_counts(),
+        extra=logs.event(
+            "cover_backfill.completed",
+            examined=examined,
+            of=len(batch),
+            stored=stored,
+            unreachable=unreachable,
+            still_missing=still_missing,
+            remaining=remaining,
+            cut_short=cut_short,
+        ),
     )
     return CoverBackfillOut(
         examined=examined,
@@ -4734,9 +4771,8 @@ async def backfill_from_identifiers(
     unresolvable = cleared.count("unresolvable")
     remaining = total - examined
     logger.info(
-        "Identifier backfill for %s: examined %d of %d, enriched %d, "
+        "Identifier backfill: examined %d of %d, enriched %d, "
         "no such volume %d, unavailable %d, unresolvable %d, %d left%s",
-        current_user.username,
         examined,
         len(batch),
         enriched,
@@ -4745,6 +4781,17 @@ async def backfill_from_identifiers(
         unresolvable,
         remaining,
         ", cut short by the deadline" if cut_short else "",
+        extra=logs.event(
+            "identifier_backfill.completed",
+            examined=examined,
+            of=len(batch),
+            enriched=enriched,
+            not_found=not_found,
+            unavailable=unavailable,
+            unresolvable=unresolvable,
+            remaining=remaining,
+            cut_short=cut_short,
+        ),
     )
     return IdentifierBackfillOut(
         examined=examined,
@@ -4850,6 +4897,7 @@ def _store_volume(book: Book, volume_id: str, result: metadata.Lookup) -> _Bucke
             "Google served volume %s for requested volume %s; not written",
             clipped(result.record.google_books_id),
             clipped(volume_id),
+            extra=logs.event("google_volume.mismatched"),
         )
         return "not_found"
     # Bounded inside `evidence`, exactly as for `enrich_book`: this is

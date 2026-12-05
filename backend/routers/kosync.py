@@ -34,10 +34,10 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from fastapi.responses import JSONResponse
 
 import kosync
+import logs
 from accounts import device_member, end_every_session
 from auth import require_admin
 from dependencies import BookForRead, CurrentUser, DbSession, RowId
-from logvalues import clipped
 from models import KOSYNC_DOCUMENT_MAX, KosyncDocument, User
 from ratelimit import client_address
 from refusals import refuses
@@ -104,8 +104,8 @@ def _header(request: Request, name: str) -> str | None:
 def _signed_in(request: Request, db: DbSession) -> User:
     """The member a device's two headers name, or the protocol's 401.
 
-    **A refusal is logged once, at warning**, with the username clipped and the
-    client's address and never the key, so the deployment's log pipeline sees
+    **A refusal is logged once, at warning**, with the client's address and
+    never the typed name or the key, so the deployment's log pipeline sees
     a run of guesses; nothing here limits them, because the password is too
     long to guess.
     """
@@ -113,11 +113,12 @@ def _signed_in(request: Request, db: DbSession) -> User:
     found = device_member(db, username, _header(request, "x-auth-key"))
     if found is None:
         logger.warning(
-            "KOReader sync refused a sign in as %s from %s",
-            clipped(username),
+            "KOReader sync refused a sign in from %s",
             client_address(request),
+            extra=logs.event("device_sign_in.refused", door="kosync", peer=client_address(request)),
         )
         raise kosync.unauthorized()
+    logs.bind_member(found.id)
     return found
 
 
@@ -247,9 +248,10 @@ def revoke_member_kosync_password(
     end_every_session(target)
     db.commit()
     logger.warning(
-        "An admin, user id %s, signed %s out of every session and device",
+        "An admin, user id %s, signed user id %s out of every session and device",
         admin.id,
-        clipped(target.username),
+        target.id,
+        extra=logs.event("member_sessions.ended", account_id=target.id, admin_id=admin.id),
     )
 
 

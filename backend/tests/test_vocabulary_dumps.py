@@ -8,12 +8,14 @@ name.
 
 import gzip
 import io
+import json
 from pathlib import Path
 
 import pytest
 
 import vocabularies
 import vocabulary_dumps
+from tests.helpers import rendered_records
 from vocabulary_dumps import ConversionFailed
 
 FIXTURES = Path(__file__).parent / "fixtures" / "vocabularies"
@@ -231,3 +233,22 @@ class TestTheDataFileBound:
         with pytest.raises(ConversionFailed, match="past 565 bytes"):
             vocabulary_dumps.convert(_schemes()["gnd"], _release(GND), tmp_path / "gnd.jsonl")
         assert list(tmp_path.iterdir()) == []
+
+
+class TestAForeignIdentifier:
+    def test_nodes_whose_id_is_not_the_publishers_are_passed_over_and_counted_once(self, tmp_path):
+        preferred = "https://d-nb.info/standards/elementset/gnd#preferredNameForTheSubjectHeading"
+        nodes = [
+            {"@id": "https://d-nb.info/gnd/4000030-8", preferred: [{"@value": "Abfall"}]},
+            {"@id": "http://example.invalid/elsewhere/1", preferred: [{"@value": "Fremd"}]},
+            {"@id": "http://example.invalid/elsewhere/2", preferred: [{"@value": "Fremder"}]},
+        ]
+        release = io.BytesIO(gzip.compress(json.dumps([nodes]).encode()))
+        out = tmp_path / "gnd.jsonl"
+
+        with rendered_records() as records:
+            converted = vocabulary_dumps.convert(_schemes()["gnd"], release, out)
+        entries = list(vocabularies.read_entries(out, _schemes()["gnd"], converted))
+
+        passed = [r["count"] for r in records if r["event"] == "vocabulary_node.passed_over"]
+        assert ([entry.subject for entry in entries], passed) == (["Abfall"], [2])

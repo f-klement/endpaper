@@ -35,6 +35,7 @@ from errors import AnswerUnhandledErrors, is_api_path, render_error_page
 from refusals import DECLARED
 from tests.bindings import ModuleNames
 from tests.corpus import BACKEND, application_modules
+from tests.helpers import rendered_records
 
 TREE_GUARDS = {
     "TestNoRefusalBorrowsAStatusTheSchemaTypesDifferently": ("application_modules",),
@@ -194,6 +195,19 @@ class TestUnhandledExceptions:
 
         # The detail has to go somewhere, or the bug is invisible to operators.
         assert any("Unhandled error" in record.message for record in caplog.records)
+
+    def test_the_failure_is_recorded_as_a_failed_request_by_its_type(self, client, exploding_route):
+        from fastapi.testclient import TestClient
+
+        import main
+
+        with (
+            rendered_records() as records,
+            TestClient(main.app, raise_server_exceptions=False) as safe_client,
+        ):
+            safe_client.get("/boom-test", headers=JSON)
+
+        assert [r["error"] for r in records if r["event"] == "request.failed"] == ["RuntimeError"]
 
     def test_the_failure_names_the_route_template_never_a_token_in_the_path(
         self, client, exploding_route, caplog

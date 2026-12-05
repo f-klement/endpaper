@@ -23,6 +23,7 @@ read once rather than three times per row.
 
 import ast
 import inspect
+import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
@@ -69,6 +70,7 @@ from models import (
 )
 from schemas.book import BookCreate, admits_a_container
 from schemas.tag import MAX_TAG_NAME
+from tests.helpers import rendered_records
 
 HEADER = (
     "Title,Author,ISBN13,My Rating,Publisher,Number of Pages,"
@@ -3544,3 +3546,15 @@ class TestHarvestKeysAnswer:
         keys = importing.HarvestKeys({"oai:x:1": {3, 4}}, {})
 
         assert keys.answer("oai:x:1") == recognition.Tied(frozenset({3, 4}))
+
+
+class TestAnImportIsLoggedAsItsMember:
+    def test_the_completion_is_recorded_under_the_import_job_by_counts_and_never_by_title(self, db, member):
+        with rendered_records() as records:
+            Import.for_member(db, member.id).apply(
+                parse(row("Zoltranine Quest", isbn="9780441013593")), create_missing=True
+            )
+
+        [done] = [r for r in records if r["event"] == "import.completed"]
+        assert (done["job"], done["member_id"], done["created"]) == ("import.csv", member.id, 1)
+        assert "Zoltranine" not in json.dumps(records)

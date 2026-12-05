@@ -32,6 +32,11 @@ from tests.helpers import (
 )
 
 
+def _completed(records: list[dict[str, Any]]) -> dict[str, Any]:
+    (completed,) = [record for record in records if record["event"] == "request.completed"]
+    return completed
+
+
 class TestRegister:
     def test_first_account_becomes_admin(self, client):
         res = client.post("/auth/register", json={"username": "first", "password": "pw12345678"})
@@ -208,6 +213,20 @@ class TestAConfirmationCodeIsMailedAfterTheResponse:
 
         assert res.status_code == 204
 
+    def test_a_confirmation_is_named_as_the_account_and_binds_no_member(self, client, db, confirming):
+        """A code proves an address and signs nobody in, so no record may say a member acted."""
+        self._register(client)
+        [(_, _, body)] = confirming
+        code = re.search(r"Your confirmation code is: (\S+)", body)
+        assert code is not None
+
+        with rendered_records() as records:
+            client.post("/auth/verify", json={"username": "kim", "code": code[1]})
+
+        kim = db.query(User).filter(User.username == "kim").one()
+        (verified,) = [record for record in records if record["event"] == "account_email.verified"]
+        assert (verified["account_id"], [r["event"] for r in records if "member_id" in r]) == (kim.id, [])
+
     def test_a_send_that_fails_is_a_log_line_and_the_account_stands(
         self, client, db, confirming, monkeypatch, caplog
     ):
@@ -369,16 +388,18 @@ class TestASignInIsLoggedAsAnEvent:
         assert (refused["event"], refused["reason"]) == ("sign_in.refused", "credentials")
         assert "a-password-typed-here" not in json.dumps(records)
 
-    def test_a_refused_account_names_the_member(self, client, admin, monkeypatch):
+    def test_a_refused_account_is_named_as_the_account_and_binds_no_member(self, client, admin, monkeypatch):
+        """Nobody signed in, so no record of the request may say a member acted."""
         monkeypatch.setattr(accounts, "sign_in_refusal", lambda _db, _user: "Not yet.")
         with rendered_records() as records:
             client.post("/auth/login", json={"username": "admin", "password": "password123"})
         (refused,) = self._events(records)
-        assert (refused["event"], refused["reason"], refused["member_id"]) == (
+        assert (refused["event"], refused["reason"], refused["account_id"]) == (
             "sign_in.refused",
             "account",
             admin["user"]["id"],
         )
+        assert [record["event"] for record in records if "member_id" in record] == []
 
 
 class TestAuthConfig:
@@ -536,6 +557,13 @@ class TestProxyMode:
 
     def test_me_without_a_header_is_401(self, client):
         assert client.get("/auth/me").status_code == 401
+
+    def test_the_request_record_names_the_member_the_header_resolves_to(self, client, db):
+        with rendered_records() as records:
+            client.get("/auth/me", headers=proxy_headers("kim"))
+
+        kim = db.query(User).filter(User.username == "kim").one()
+        assert _completed(records)["member_id"] == kim.id
 
     def test_a_bearer_token_alone_is_not_enough(self, client, admin):
         """The header is the only identity this mode accepts. A token minted
@@ -734,19 +762,21 @@ class TestSwitchAccount:
         assert res.status_code == 403
         assert db.query(User).filter(User.username == "another").first() is None
 
-    def test_it_is_logged_with_both_names(self, client, admin, test_account, caplog):
-        with caplog.at_level(logging.WARNING):
+    def test_it_is_logged_with_both_ids_and_neither_name(self, client, admin, test_account):
+        with rendered_records() as records:
             client.post(
                 "/auth/switch",
                 json={"username": "tester", "password": "pw12345678"},
                 headers=admin["headers"],
             )
 
-        switches = [r for r in caplog.records if "switched into" in r.message]
-        assert switches
-        assert switches[0].levelno == logging.WARNING
-        assert "'admin'" in switches[0].getMessage()
-        assert "'tester'" in switches[0].getMessage()
+        (switch,) = [record for record in records if record["event"] == "test_account.switched"]
+        assert (switch["level"], switch["admin_id"], switch["account_id"]) == (
+            "warning",
+            admin["user"]["id"],
+            test_account["id"],
+        )
+        assert "tester" not in json.dumps(records)
 
 
 class TestSwitchInLdapMode:
@@ -1489,8 +1519,7 @@ class TestADirectoryFailureCannotBeMadeToForgeALogLine:
         the attribute has a strict validator: `uid`, the shipped default, has
         none, and `uidNumber` on an RFC 2307 schema does.
         `escape_filter_chars` leaves CR and LF alone, so under
-        `logger.exception` the traceback wrote the forged line as its own,
-        past the `clipped` on the argument beside it.
+        `logger.exception` the traceback wrote the forged line as its own.
 
         The message below reproduces ldap3's own, so the arm stays honest
         about what a traceback would carry; the interpolation is an f-string
@@ -1525,7 +1554,7 @@ class TestADirectoryFailureCannotBeMadeToForgeALogLine:
         """What the traceback was traded for, asserted rather than assumed.
 
         Dropping to `logger.error` gives up the frames. The exception class is
-        the half worth keeping, and `repr` is what keeps it, so an operator can
+        the half worth keeping, and its name is logged, so an operator can
         still tell a refused value from an unreachable server.
         """
 
@@ -1542,6 +1571,26 @@ class TestADirectoryFailureCannotBeMadeToForgeALogLine:
             self._sign_in(client)
 
         assert any("LDAPInvalidValueError" in record.getMessage() for record in caplog.records)
+
+    def test_a_refused_value_writes_neither_the_name_nor_the_password(self, client, monkeypatch) -> None:
+        """ldap3 puts the filter, and so the name typed, into the refusal's message."""
+
+        class _ADirectoryThatRefusesTheValue(FakeConnection):
+            def search(self, search_base: str, search_filter: str, attributes: list[str]) -> None:
+                raise LDAPInvalidValueError(f"value '{search_filter}' non valid for attribute 'uidNumber'")
+
+        install_directory(monkeypatch, [_ADirectoryThatRefusesTheValue(bind_results=[True], entries=[])])
+
+        with rendered_records() as records:
+            client.post("/auth/login", json={"username": "kim-typed-this", "password": "typed-secret-1"})
+
+        (failure,) = [record for record in records if record["event"] == "ldap_sign_in.failed"]
+        written = json.dumps(records)
+        assert (failure["error"], "kim-typed-this" in written, "typed-secret-1" in written) == (
+            "LDAPInvalidValueError",
+            False,
+            False,
+        )
 
 
 class TestALoginNameIsNotCheckedAgainstTheRegistrationPattern:

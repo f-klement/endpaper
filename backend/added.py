@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 import config
 import fetch
+import logs
 import metadata
 import roster_log
 import settings_store
@@ -232,7 +233,12 @@ def _loaded(row: CatalogueTarget) -> targets.Target | None:
         target = _built(lambda: _target_of(row))
         _check_text(target)
     except Refused as unreadable:
-        logger.warning("Skipped the typed catalogue %s: %s", row.source, unreadable)
+        logger.warning(
+            "Skipped the typed catalogue %s: %s",
+            row.source,
+            unreadable,
+            extra=logs.event("typed_catalogue.skipped", source=row.source, code=unreadable.code),
+        )
         return None
     return target
 

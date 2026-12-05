@@ -131,6 +131,7 @@ from sqlalchemy.orm import Session
 
 import config
 import fetch
+import logs
 import targets
 from enums import CatalogueSource, CredentialProvenance, SettingKey
 from models import CatalogueCredential, Setting
@@ -1354,6 +1355,7 @@ class Credential:
                 "Withheld a catalogue credential set for %s from a request to %s",
                 self.origin,
                 reached,
+                extra=logs.event("catalogue_credential.withheld", origin=self.origin, reached=reached),
             )
             return {}
         raw = f"{self.username}:{self.password}".encode()

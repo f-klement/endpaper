@@ -1,6 +1,7 @@
 """Tests for routers/patron.py: a patron joining with the desk's invite, signing in, and a session's reach."""
 
 import dataclasses
+import json
 import re
 from datetime import date, datetime, timedelta
 from typing import Any, get_args
@@ -56,7 +57,7 @@ from models import (
 )
 from ratelimit import RateLimit, SlidingWindowLimiter
 from schemas.fees import FeeTermsIn
-from tests.helpers import a_minute_ago, a_pickup, a_private_copy_of, proxy_headers
+from tests.helpers import a_minute_ago, a_pickup, a_private_copy_of, proxy_headers, rendered_records
 
 JOIN = "/api/patron/join"
 HTTPS = {"X-Forwarded-Proto": "https"}
@@ -227,6 +228,15 @@ def _session_routes() -> list[tuple[str, str]]:
 
 
 class TestSigningIn:
+    def test_a_patron_session_names_no_member_and_nothing_the_patron_typed_or_is_called(self, client, joined):
+        """A patron is not a member, so nothing is bound (owner, Q284)."""
+        with rendered_records() as records:
+            client.get(ME, headers=_session(client))
+
+        written = json.dumps(records)
+        assert [record for record in records if "member_id" in record] == []
+        assert ("anna.k" in written, "Kern" in written, GOOD in written) == (False, False, False)
+
     def test_a_joined_patron_reads_their_first_name_and_nothing_of_their_contact(self, client, joined):
         res = client.get(ME, headers=_session(client))
 

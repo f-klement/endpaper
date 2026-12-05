@@ -19,7 +19,7 @@ cannot.
 
 import ast
 import io
-import logging
+import json
 import tokenize
 from pathlib import Path
 from typing import Final, NamedTuple
@@ -37,6 +37,7 @@ from tags import (
     tidy,
 )
 from tests.corpus import BACKEND, application_sources, shipped_modules
+from tests.helpers import rendered_records
 from tests.test_importing import selects
 from tests.test_shelf import ARCHIVE_TABLES_DECLARATION
 
@@ -1074,17 +1075,20 @@ class TestTheCeilingOnABook:
 
         assert attach(book, book.tags[0]) is True
 
-    def test_the_drop_is_logged(self, db, book, caplog) -> None:
+    def test_the_drop_is_logged_by_its_book_and_never_the_tags_name(self, db, book) -> None:
         """A dropped name came out of a member's own file and nothing regenerates
-        it, so a silent drop is a loss with nowhere to read it off."""
+        it, so a silent drop is a loss with nowhere to read it off. The record
+        names the book and not the tag, which a member typed on a shelf the log's
+        reader may not see."""
         self._fill(db, book, MAX_TAGS_PER_BOOK)
         tag = Mint(db).get_or_mint("Holiday reads")
         assert tag is not None
 
-        with caplog.at_level(logging.INFO, logger="endpaper.tags"):
+        with rendered_records() as records:
             attach(book, tag)
 
-        assert "Holiday reads" in caplog.text
+        assert [r["book_id"] for r in records if r["event"] == "tag.dropped"] == [book.id]
+        assert "Holiday reads" not in json.dumps(records)
 
     def test_room_is_asked_before_a_name_is_minted(self, db, book) -> None:
         """The check the importer makes before `attach` makes it again: without

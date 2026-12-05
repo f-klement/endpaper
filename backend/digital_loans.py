@@ -38,16 +38,17 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final, NamedTuple, cast
 
 from sqlalchemy import ColumnElement, CursorResult, and_, func, or_, update
-from sqlalchemy.orm import Query, Session, joinedload
+from sqlalchemy.orm import Query, Session, joinedload, object_session
 
 import digital_copies
 import lending
+import logs
 import mail_text
 import mailer
 import marking
 import settings_store
 from config import secret_key
-from database import hold_book_ceilings
+from database import hold_book_ceilings, log_on_commit
 from enums import DigitalLoanStatus, OwnershipStatus, SettingKey
 from errors import MetAnotherChange
 from models import DIGITAL_LOAN_MARK_LENGTH, LOAN_PERIOD_MAX_DAYS, Book, DigitalLoan, User
@@ -172,6 +173,7 @@ def borrow(db: Session, book: Book, member: User, now: datetime) -> DigitalLoan:
     db.add(loan)
     db.flush()
     _refuse_past_the_limits(db, book, member, now)
+    log_on_commit(db, logger, "Lent a file", "digital_loan.created", digital_loan_id=loan.id, book_id=book.id)
     return loan
 
 
@@ -244,6 +246,22 @@ def give_back(loan: DigitalLoan, now: datetime) -> None:
     if status(loan, now) is not DigitalLoanStatus.ACTIVE:
         raise AlreadyEnded
     loan.given_back_at = now
+    _log_given_back(loan)
+
+
+def _log_given_back(loan: DigitalLoan) -> None:
+    """`digital_loan.given_back` once the session holding `loan` commits; nothing for a
+    loan no session holds, which no commit will write."""
+    db = object_session(loan)
+    if db is not None:
+        log_on_commit(
+            db,
+            logger,
+            "Gave back a file",
+            "digital_loan.given_back",
+            digital_loan_id=loan.id,
+            book_id=loan.book_id,
+        )
 
 
 def end_all(db: Session, book_id: int, now: datetime) -> None:
@@ -465,7 +483,12 @@ def link_mail(
     try:
         config = mailer.checked_config(db, recipients=(member.email,))
     except mailer.MailRefused as refusal:
-        logger.info("No file loan mail for loan id %d: %s", loan.id, refusal)
+        logger.info(
+            "No file loan mail for loan id %d: %s",
+            loan.id,
+            refusal,
+            extra=logs.event("file_loan_mail.skipped", loan_id=loan.id),
+        )
         return None
     subject, body = link_mail_text(
         mail_text.voice(db),

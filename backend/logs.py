@@ -232,14 +232,22 @@ def job(kind: str) -> Iterator[str]:
 
     Every record inside carries `job` (`kind`, such as `sip2.connection`) and `job_id`, and
     `bind_member` reaches it as it does a request's. Opened inside a request, it stands in
-    for the request's context until it closes.
+    for the request's context until it closes, and **keeps the request's `request_id`**, so
+    a backup or an import a request runs joins its `request.completed`.
     """
     job_id = secrets.token_hex(16)
-    opened = _context.set(_Context({"job": kind, "job_id": job_id}))
+    opened = _context.set(_Context(_request_id_carried() | {"job": kind, "job_id": job_id}))
     try:
         yield job_id
     finally:
         _context.reset(opened)
+
+
+def _request_id_carried() -> dict[str, object]:
+    """The open context's `request_id`, for a job opened inside it, or nothing."""
+    open_context = _context.get()
+    request_id = None if open_context is None else open_context.opened_with.get("request_id")
+    return {} if request_id is None else {"request_id": request_id}
 
 
 def _words(name: str) -> list[str]:

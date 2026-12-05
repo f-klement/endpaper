@@ -838,8 +838,8 @@ repeat the argument.
 |  | [A liveness guard on an instrument reads the magnitude, never the key](decisions.md#a-liveness-guard-on-an-instrument-reads-the-magnitude-never-the-key) | 125 |
 |  | [An instrument's reach is bounded by the container types its walker knows](decisions.md#an-instruments-reach-is-bounded-by-the-container-types-its-walker-knows) | 353 |
 |  | [The directory username is bounded where the row is written, not by a column constraint](decisions.md#the-directory-username-is-bounded-where-the-row-is-written-not-by-a-column-constraint) | 777 |
-|  | [A refused name is logged in full, and a dict of directory results is not clipped](decisions.md#a-refused-name-is-logged-in-full-and-a-dict-of-directory-results-is-not-clipped) | 191 |
-|  | [The one username log line an unauthenticated caller reaches composes both bounds](decisions.md#the-one-username-log-line-an-unauthenticated-caller-reaches-composes-both-bounds) | 247 |
+|  | [A directory sign in is logged by account id, never by name](decisions.md#a-directory-sign-in-is-logged-by-account-id-never-by-name) | 161 |
+|  | [`member_id` is who acts, `account_id` what is acted upon](decisions.md#member_id-is-who-acts-account_id-what-is-acted-upon) | 64 |
 |  | [A receiver of the public tree blocks the publish, or says at its own site why it does not](decisions.md#a-receiver-of-the-public-tree-blocks-the-publish-or-says-at-its-own-site-why-it-does-not) | 797 |
 |  | [One function scans the commit and sends it, because two of them cannot be kept in step](decisions.md#one-function-scans-the-commit-and-sends-it-because-two-of-them-cannot-be-kept-in-step) | 482 |
 |  | [The commit subject is a publication channel, and the publish fails rather than rewriting it](decisions.md#the-commit-subject-is-a-publication-channel-and-the-publish-fails-rather-than-rewriting-it) | 265 |
@@ -886,7 +886,7 @@ repeat the argument.
 |  | [A coverage gap is answered where the instrument is configured or the code is tested, never by a figure](decisions.md#a-coverage-gap-is-answered-where-the-instrument-is-configured-or-the-code-is-tested-never-by-a-figure) | 331 |
 |  | [A webhook address is refused where the URL parser would raise, at save and at send](decisions.md#a-webhook-address-is-refused-where-the-url-parser-would-raise-at-save-and-at-send) | 198 |
 |  | [An error whose message can quote a value is logged by its type, place and frames](decisions.md#an-error-whose-message-can-quote-a-value-is-logged-by-its-type-place-and-frames) | 260 |
-|  | [Structured logs through the standard library, not structlog (ticket 919, 2026-12-04)](decisions.md#structured-logs-through-the-standard-library-not-structlog-ticket-919-2026-12-04) | 427 |
+|  | [Structured logs through the standard library, not structlog (ticket 919, 2026-12-04)](decisions.md#structured-logs-through-the-standard-library-not-structlog-ticket-919-2026-12-04) | 628 |
 |  | [A route's crash is answered inside the app, so the server logs it once](decisions.md#a-routes-crash-is-answered-inside-the-app-so-the-server-logs-it-once) | 256 |
 |  | [A security waiver in the application stays at its line, and is held by value](decisions.md#a-security-waiver-in-the-application-stays-at-its-line-and-is-held-by-value) | 449 |
 |  | [A suppression comment is read the way ruff reads it, and may not name a policing rule](decisions.md#a-suppression-comment-is-read-the-way-ruff-reads-it-and-may-not-name-a-policing-rule) | 321 |
@@ -926,7 +926,7 @@ repeat the argument.
 |  | [A file's location lands on an existing book only when the formats agree](decisions.md#a-files-location-lands-on-an-existing-book-only-when-the-formats-agree) | 240 |
 |  | [A file is recognised by its location or by KOReader's fingerprint, asked before the add](decisions.md#a-file-is-recognised-by-its-location-or-by-koreaders-fingerprint-asked-before-the-add) | 813 |
 |  | [A highlight is its own table, private by default, and identified at its source](decisions.md#a-highlight-is-its-own-table-private-by-default-and-identified-at-its-source) | 656 |
-|  | [KOReader progress sync is served here, under `/kosync`](decisions.md#koreader-progress-sync-is-served-here-under-kosync) | 725 |
+|  | [KOReader progress sync is served here, under `/kosync`](decisions.md#koreader-progress-sync-is-served-here-under-kosync) | 740 |
 |  | [A digital copy is requested and granted, not lent](decisions.md#a-digital-copy-is-requested-and-granted-not-lent) | 459 |
 |  | [A file's stated ISBN is offered to the catalogue, and the catalogue wins per field](decisions.md#a-files-stated-isbn-is-offered-to-the-catalogue-and-the-catalogue-wins-per-field) | 349 |
 |  | [A Readwise deletion removes the row rather than hiding it](decisions.md#a-readwise-deletion-removes-the-row-rather-than-hiding-it) | 90 |

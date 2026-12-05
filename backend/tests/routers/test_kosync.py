@@ -6,7 +6,7 @@ missing `percentage` is how it learns a document is new. The member half is
 the sync password and the link from a document to a Book.
 """
 
-import logging
+import json
 from datetime import timedelta
 
 import pytest
@@ -14,6 +14,7 @@ import pytest
 import kosync
 from enums import ReadStatus
 from models import TITLE_MAX, KosyncDocument, ReadingProgress, User, UserBook
+from tests.helpers import rendered_records
 
 DIGEST = "0123456789abcdef0123456789abcdef"
 OTHER = "fedcba9876543210fedcba9876543210"
@@ -69,6 +70,15 @@ class TestSigningADeviceIn:
         res = client.get("/kosync/users/auth", headers=sign_in(client, member))
         assert res.status_code == 200
         assert res.json() == {"authorized": "OK"}
+
+    def test_the_request_record_names_the_member_a_device_signs_in_as(self, client, member):
+        device = sign_in(client, member)
+
+        with rendered_records() as records:
+            client.get("/kosync/users/auth", headers=device)
+
+        (completed,) = [record for record in records if record["event"] == "request.completed"]
+        assert completed["member_id"] == member["user"]["id"]
 
     def test_a_wrong_key_and_an_unknown_member_are_one_answer(self, client, member):
         device = sign_in(client, member)
@@ -128,20 +138,34 @@ class TestSigningADeviceIn:
         )
         assert res.status_code == 200
 
-    def test_a_refused_sign_in_is_logged_without_the_key(self, client, member, caplog):
-        key = "f" * 32
-        with caplog.at_level(logging.WARNING, logger="endpaper.kosync"):
-            client.get("/kosync/users/auth", headers={"x-auth-user": "nobody", "x-auth-key": key})
-        logged = [r.getMessage() for r in caplog.records if r.name == "endpaper.kosync"]
-        assert len(logged) == 1
-        assert "'nobody'" in logged[0]
-        assert key not in logged[0]
+    def test_a_refused_sign_in_records_neither_the_typed_name_nor_the_key(self, client, member):
+        typed = {"x-auth-user": "KOSYNC-NAME-MARKER", "x-auth-key": "KOSYNC-KEY-MARKER"}
+        with rendered_records() as records:
+            client.get("/kosync/users/auth", headers=typed)
+
+        (refused,) = [record for record in records if record["event"] == "device_sign_in.refused"]
+        assert refused["door"] == "kosync"
+        rendered = json.dumps(records)
+        assert "KOSYNC-NAME-MARKER" not in rendered
+        assert "KOSYNC-KEY-MARKER" not in rendered
 
     def test_an_admin_signs_a_members_devices_out(self, client, admin, member):
         device = sign_in(client, member)
         res = client.delete(f"/api/kosync/members/{member['user']['id']}/password", headers=admin["headers"])
         assert res.status_code == 204
         assert client.get("/kosync/users/auth", headers=device).status_code == 401
+
+    def test_an_admin_revoke_records_the_member_by_id_and_never_by_name(self, client, admin, db):
+        target = User(username="KOSYNC-TARGET-MARKER")
+        db.add(target)
+        db.commit()
+        with rendered_records() as records:
+            res = client.delete(f"/api/kosync/members/{target.id}/password", headers=admin["headers"])
+
+        assert res.status_code == 204
+        (ended,) = [record for record in records if record["event"] == "member_sessions.ended"]
+        assert (ended["account_id"], ended["admin_id"]) == (target.id, admin["user"]["id"])
+        assert "KOSYNC-TARGET-MARKER" not in json.dumps(records)
 
     def test_the_admin_revoke_ends_the_members_tokens_too(self, client, admin, member):
         """Under directory auth an issued token stays good for its week, so a

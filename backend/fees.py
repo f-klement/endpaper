@@ -75,6 +75,7 @@ the patron owed, with the payer noted on the receipt: the seam is `Payment`,
 which would carry who paid, and `pay`'s lock and allocation stay as they are.
 """
 
+import logging
 import os
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
@@ -91,6 +92,7 @@ from sqlalchemy.sql.elements import ColumnElement
 import lending
 import settings_store
 import tallies
+from database import log_on_commit
 from enums import FeeKind, FeeLogEvent, FeePer, PaymentMethod, ReplacementSource, SettingKey, SettlementKind
 from models import (
     FEE_CAP_MAX_MINOR,
@@ -112,6 +114,8 @@ from models import (
 from money import EXPONENTS
 from schemas.fees import CardFeeTermsIn, FeeTermsIn
 from schemas.library import OpeningHours, zone_named
+
+logger = logging.getLogger("endpaper.fees")
 
 #: A rule's key: the patron category, then the collection, null for the default on either side.
 type RuleKey = tuple[int | None, int | None]
@@ -384,9 +388,9 @@ def freeze(db: Session, loan: Loan, now: datetime, until: datetime | None = None
 
     Nothing where fees are not in force, the loan carries no rule or no due
     date, or the charge comes to nothing: a free rule, a return on time, days
-    inside the grace, or a cap the loan's earlier fees have reached. Not
-    flushed or committed: the caller's transaction carries the fee with the
-    return or the renewal, or neither.
+    inside the grace, or a cap the loan's earlier fees have reached. Flushed
+    for its id but not committed: the caller's transaction carries the fee with
+    the return or the renewal, or neither.
     """
     terms = _terms(db)
     if terms is None or loan.fee_rule_id is None or loan.due_at is None or loan.loaned_to_patron_id is None:
@@ -411,6 +415,8 @@ def freeze(db: Session, loan: Loan, now: datetime, until: datetime | None = None
         charged_at=now,
     )
     db.add(fee)
+    # Flushed for its id, which `fee.charged` names so a waiver or a refund joins it.
+    db.flush()
     _count_charged(db, fee)
     return fee
 
@@ -429,9 +435,26 @@ def _late_until(loan: Loan, end: datetime) -> datetime:
 
 
 def _count_charged(db: Session, fee: Fee) -> None:
-    """Count a fee charged, by its kind, with its amount, whatever its copy (`tallies.count_money`)."""
+    """Count a fee charged, by its kind, with its amount, whatever its copy (`tallies.count_money`).
+    Logged by `_log_charged`."""
+    _log_charged(db, fee)
     tallies.count_money(
         db, tallies.Measure.CHARGED, fee.charged_at, fee.currency, fee.amount_minor, detail=fee.kind.value
+    )
+
+
+def _log_charged(db: Session, fee: Fee) -> None:
+    """`fee.charged`, once the charge commits: every charge, a card fee's included, which no tally counts."""
+    log_on_commit(
+        db,
+        logger,
+        "Charged a fee",
+        "fee.charged",
+        fee_id=fee.id,
+        kind=fee.kind,
+        currency=fee.currency,
+        amount_minor=fee.amount_minor,
+        loan_id=fee.loan_id,
     )
 
 
@@ -816,6 +839,17 @@ def pay(
     tallies.count_money(
         db, tallies.Measure.PAID, now, receipt.currency, receipt.total_minor, detail=receipt.method.value
     )
+    log_on_commit(
+        db,
+        logger,
+        "Took a payment",
+        "fee.paid",
+        receipt_id=receipt.id,
+        method=receipt.method,
+        currency=receipt.currency,
+        total_minor=receipt.total_minor,
+        fees=len(owing),
+    )
     return receipt, True
 
 
@@ -883,6 +917,9 @@ def waive(
     db.flush()
     lending.forget_settled_fees(db, fee.patron_id)
     tallies.count_money(db, tallies.Measure.WAIVED, now, fee.currency, amount)
+    log_on_commit(
+        db, logger, "Waived a fee", "fee.waived", fee_id=fee.id, currency=fee.currency, amount_minor=amount
+    )
     return settlement
 
 
@@ -1154,6 +1191,16 @@ def give_refund(
     )
     db.add(refund)
     db.flush()
+    log_on_commit(
+        db,
+        logger,
+        "Gave a refund",
+        "refund.given",
+        refund_id=refund.id,
+        fee_id=fee.id,
+        currency=fee.currency,
+        amount_minor=refunding.amount_minor,
+    )
     return refund, True
 
 
@@ -1171,6 +1218,7 @@ def void_refund(db: Session, refund: Refund, reason: str, by: User, now: datetim
     refund.voided_by_user_id = by.id
     refund.void_reason = reason
     db.flush()
+    log_on_commit(db, logger, "Voided a refund", "refund.voided", refund_id=refund.id)
 
 
 def refunds_of(db: Session, patron_id: int) -> list[Refund]:
@@ -1226,6 +1274,7 @@ def void(db: Session, receipt: Receipt, reason: str, by: User, now: datetime) ->
     tallies.count_money(
         db, tallies.Measure.VOIDED, now, receipt.currency, receipt.total_minor, detail=method.value
     )
+    log_on_commit(db, logger, "Voided a receipt", "receipt.voided", receipt_id=receipt.id)
 
 
 def _given_back(db: Session, receipt_id: int) -> bool:
@@ -1686,6 +1735,7 @@ def charge_card_fee(db: Session, patron: Patron, by: User, now: datetime) -> Fee
     )
     db.add(fee)
     db.flush()
+    _log_charged(db, fee)
     return fee
 
 

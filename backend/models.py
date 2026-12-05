@@ -62,6 +62,7 @@ from sqlalchemy.types import TypeDecorator
 import cover_store
 import covers
 import filing
+import logs
 from accession import ACCESSION_LENGTH, EXISTING_NUMBER_MAX, MAX_SERIAL, mint
 from authors import AUTHOR_NAME_MAX
 from database import Base, on_commit
@@ -1508,7 +1509,11 @@ class Instance(Base):
         """
         stored = covers.storable(url)
         if url and stored is None:
-            logger.warning("Discarded a cover URL that is not renderable: %r", url[:120])
+            logger.warning(
+                "Discarded a cover URL that is not renderable: %s",
+                logs.host(url),
+                extra=logs.event("cover_url.discarded", host=logs.host(url)),
+            )
         return stored
 
 

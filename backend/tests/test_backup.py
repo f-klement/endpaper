@@ -101,6 +101,7 @@ from tests.helpers import (
     PNG_BYTES,
     WEBP_BYTES,
     image_bytes,
+    rendered_records,
     sealed_before_the_origin_was_bound,
     store_plaintext,
 )
@@ -5255,3 +5256,25 @@ class TestTheTalliesRestore:
 
         db.expire_all()
         assert tallies.epoch(db) == datetime(2026, 1, 2, 3, 4, 5)
+
+
+class TestARestoreIsLoggedAsItsJob:
+    def test_a_dropped_cover_url_is_recorded_by_its_host_under_the_restorers_job(
+        self, client, admin, library, db
+    ):
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        book = next(row for row in manifest["tables"]["books"] if row["id"] == library["book"]["id"])
+        instance = next(row for row in manifest["tables"]["instances"] if row["id"] == book["instance_id"])
+        instance["cover_url"] = "//evil.invalid/x.jpg?token=QZ7SECRET"
+
+        with rendered_records() as records:
+            backup.restore(db, rewrite(data, manifest), _RESTORER)
+
+        [dropped] = [r for r in records if r["event"] == "archive_cover_url.dropped"]
+        assert (dropped["host"], dropped["job"], dropped["member_id"]) == (
+            "evil.invalid",
+            "backup.restore",
+            _RESTORER.id,
+        )
+        assert "QZ7SECRET" not in json.dumps(records)

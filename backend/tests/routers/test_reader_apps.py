@@ -7,6 +7,7 @@ What each document says is `tests/test_reader_feed.py`; the lending rules are
 
 import base64
 import io
+import json
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ import settings_store
 from enums import RightsBasis, SettingKey
 from models import Book, DigitalCopy, DigitalLoan
 from tests.conftest import TEST_PASSWORD
-from tests.helpers import epub_bytes
+from tests.helpers import epub_bytes, rendered_records
 
 
 @pytest.fixture
@@ -91,6 +92,15 @@ class TestSigningIn:
         assert res.status_code == 200
         assert [entry["href"] for entry in res.json()["navigation"]] == ["/opds/loans", "/opds/lendable"]
 
+    def test_the_request_record_names_the_member_an_app_signs_in_as(self, client, member):
+        app = app_of(client, member)
+
+        with rendered_records() as records:
+            client.get("/opds", headers=app)
+
+        (completed,) = [record for record in records if record["event"] == "request.completed"]
+        assert completed["member_id"] == member["user"]["id"]
+
     def test_the_account_password_does_not_sign_in(self, client, member):
         app_of(client, member)
         assert client.get("/opds", headers=basic("member", TEST_PASSWORD)).status_code == 401
@@ -116,6 +126,16 @@ class TestSigningIn:
         with caplog.at_level("WARNING", logger="endpaper.reader_feed"):
             client.get("/opds", headers=basic("member", "wrong"))
         assert len([record for record in caplog.records if record.name == "endpaper.reader_feed"]) == 1
+
+    def test_a_wrong_credential_is_recorded_without_either_half(self, client, member):
+        with rendered_records() as records:
+            client.get("/opds", headers=basic("READER-NAME-MARKER", "READER-KEY-MARKER"))
+
+        (refused,) = [record for record in records if record["event"] == "device_sign_in.refused"]
+        assert refused["door"] == "reader_feed"
+        rendered = json.dumps(records)
+        assert "READER-NAME-MARKER" not in rendered
+        assert "READER-KEY-MARKER" not in rendered
 
     def test_an_unknown_path_is_404_and_not_the_page(self, client, member):
         res = client.get("/opds/nowhere", headers=app_of(client, member))

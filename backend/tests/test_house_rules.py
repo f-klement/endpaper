@@ -10006,11 +10006,11 @@ _BYTE_DOORS: Final[dict[str, str]] = {
     "opds.py::read_page": "tests/test_opds.py::TestAPageIsReadOrRefusedByName",
     "backup.py::read_manifest": "tests/test_backup.py::TestAnArchiveIsReadOrRefusedByName",
     "backup.py::_manifest_bytes": "tests/test_backup.py::TestAnArchiveIsReadOrRefusedByName",
-    "backup.py::restore": (
+    "backup.py::_restore": (
         "second round: reopens what `read_manifest` read, then reads each cover "
         "after the commit, where one it cannot read is declined alone"
     ),
-    "backup.py::build_archive": "writes an archive, reads none",
+    "backup.py::_build_archive": "writes an archive, reads none",
     "marking.py::_opened": (
         "second round: a file the operator put in the lending store, which "
         "`check` and `stream` open; not a zip, a method the container format "

@@ -20819,43 +20819,26 @@ in full; and the username claim in the access token and the cover cookie is unbo
 but never read. The funnel comment, the house rules class heading and the arm pinning the lockout each
 say which of the two they mean.
 
-## A refused name is logged in full, and a dict of directory results is not clipped
+## A directory sign in is logged by account id, never by name
 
-Two sites in the directory path look inconsistent and are not.
+Ticket 919 phase 2c. Every line in `auth_backends`, `accounts`, `stations` and `patron_access`
+names a member, an account or a patron by its id, and never a username, a DN, a card number, a
+patron's name or a label. A refusal with no account to name is tied to its request by the request
+id. With no name logged there is nothing to escape, so these modules no longer call `clipped`, and
+the guard pinning `%r` against it went. An LDAP failure logs the exception class only, because ldap3
+puts the search filter, and so the typed name, in its message. A referral is counted and named by
+its host alone, through `logs.host`, because its URL carries a DN. The service bind failure logs the
+result code, its name and the diagnostic as fields, never the result dict, which carries the matched
+DN. Each line is held by a rendered records test driving it with a marker name:
+`TestNoDirectoryRecordNamesTheAccount`, `TestNoAccountRecordNamesAPerson`,
+`TestNoStationRecordNamesAPerson`, `TestNoPatronRecordNamesThePatron`.
 
-**The refused name is logged in full, clipped.** The refusal is a lockout of a legitimate member and a
-width alone does not say which directory entry is broken. A username is not a credential here, and the
-same value is logged clipped on the success path. Forgery is handled by the repr inside `clipped`,
-volume by its ceiling, and rate by a full bind and search per attempt.
+## `member_id` is who acts, `account_id` what is acted upon
 
-**`Connection.result` is logged bare, and what makes that safe is `dict.__repr__` rather than anything
-at the site.** `%s` of a dict reprs each member, so a directory `message` carrying a newline comes out
-escaped. Clipping the dict instead would cut a realistic Active Directory bind failure from 206
-characters to 203 and take the operator's only diagnostic for a misconfigured service bind with it, to
-close a channel that is not open: the caller controls the rate there and the configured directory
-controls the size. **The consequence to carry forward is the readability improvement that would break
-it**: logging a member of that dict directly loses the escaping, and needs `clipped`.
-
-## The one username log line an unauthenticated caller reaches composes both bounds
-
-The proxy door's refusal logs `clipped(username[:80])` under `%s`. The slice bounds the input;
-`clipped` reprs and bounds that repr. Neither alone is tightest, because an escape costs up to four
-characters per character: over a 4000 character header the slice under `%r` emits 82, 162 and 322
-characters for an ordinary, newline and NUL input, the clipper alone emits 203 for all three, and the
-composition emits 82, 162 and 203.
-
-**Where composing is not tightest it costs two characters**, at a repr of 201, and one at 202. Those
-are the widths where the repr passes the logged value ceiling by less than the three characters the
-ellipsis adds, so the clip spends 203 where the slice alone would have spent 201 or 202. Both are
-reachable from an eighty character slice: 201 from twenty NULs, fifty nine newlines and one ordinary
-character, 202 from forty NULs and forty ordinary ones. Over all of Unicode a character reprs to one,
-two, four, six or ten characters, so the repr does not step uniformly.
-
-**The row that decides it is the hostile one.** This line fires only where the regex has just refused
-the value, so the ordinary header is the one input it never sees, and the hand slice is looser by 119
-characters on the input it does. Composing also puts the line inside the population of the module rule
-pairing every `clipped` argument with its conversion, which skipped it while the argument was
-unwrapped.
+Ticket 919 phase 2c. A call site field overrides the context's, so naming the subject of an admin's
+action `member_id` would erase the admin the request is bound to. A request that authenticates
+nobody binds no member and writes no `member_id`: a refused sign in and a confirmation code name the
+account as `account_id`, since a code proves an address and signs nobody in.
 
 ## A receiver of the public tree blocks the publish, or says at its own site why it does not
 
@@ -22371,6 +22354,21 @@ quote the URL is written as its type. `logs.host` is the one host rule, describe
 webhook address is refused where the URL parser would raise*. A refusal raised by `fetch`
 names the URL without its query or a login.
 
+**A ticker's pass is a log job** (phase 2d1). The notice ticker's pass (`notice_ticker.pass`),
+the Readwise ticker's pass (`readwise_ticker.pass`) and an admin page (`admin_page`, run on a
+thread of its own, so it inherits no context) each open `logs.job`, so every record one pass
+writes shares a `job_id`. A Readwise pull names its member as `account_id`, not by binding: one
+pass pulls for many members. A job opened inside a request carries that request's `request_id`.
+
+**A state change is logged on its commit, not at its call** (phase 2d2).
+`database.log_on_commit` queues the record on `on_commit`, so a lend that rolls back writes no
+`loan.created`; its fields are read at the call, since a row read inside the commit listener is
+expired. A loan, hold or fee event names ids and amounts and never the patron or a fee's reason
+(owner Q284). A settings write is logged once, by `settings_store.set_value` after its commit, by
+the key and never the value; the ticker heartbeat and the sender health are not logged, since one
+is written every tick and would bury real changes. A tag's name stays out of every record: a
+member typed it, on a shelf the log's reader may not see.
+
 ## A route's crash is answered inside the app, so the server logs it once
 
 Starlette's `ServerErrorMiddleware` calls the `Exception` handler and then re-raises to the server,
@@ -22983,7 +22981,8 @@ Owner's rulings, 2026-10-15, from the reading tools research.
 - **401 is the only refusal of identity, and one answer for all three causes.** Any other
   status makes a device queue the push and send it again once, at its next connection;
   telling an unknown name from a wrong key would say who has an account. A refusal is logged
-  once at warning with the name clipped and the address, never the key; nothing rate limits
+  once at warning as `device_sign_in.refused`, by the client's address and never the typed
+  name or the key, as the reader feed logs its own (ticket 919 phase 2d1); nothing rate limits
   it, because sixteen random characters are not guessed.
 - **Ending every session revokes the sync password too.** `accounts.end_every_session` is the
   one function setting an account's session cutoff and revokes the sync password with it, so

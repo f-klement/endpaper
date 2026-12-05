@@ -2,6 +2,7 @@
 
 import ast
 import contextlib
+import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -47,7 +48,7 @@ from routers import loans as loans_module
 from schemas import LoanCreate
 from schemas.fees import FeeTermsIn
 from tests.conftest import _make_account
-from tests.helpers import a_minute_ago, a_pickup, items, selects_for
+from tests.helpers import a_minute_ago, a_pickup, items, rendered_records, selects_for
 
 #: The module tree the `ast` guards in this file read.
 BACKEND = Path(__file__).resolve().parent.parent.parent
@@ -5771,3 +5772,26 @@ class TestTheInboxMeetsTheQueue:
         self._second_copy(db, admin, title["book_id"])
         [entry] = client.get("/api/holds/fillable", headers=_station_for(client, admin)).json()
         assert (entry["card_last_four"], entry["card_number"]) == ("4321", None)
+
+
+class TestTheLoanEventsAreLogged:
+    """A lend and a return are logged by ids once they commit, and a patron's card
+    number and name never reach a record (owner, Q284)."""
+
+    def test_a_lend_to_a_patron_is_logged_by_ids_and_never_by_card_or_name(self, client, admin, book):
+        patron = _register_patron(client, admin, card_number="CARD-QX93", surname="Zebulonsky")
+
+        with rendered_records() as records:
+            made = _lend_to_patron(client, admin["headers"], book["id"], patron["id"]).json()
+
+        [created] = [record for record in records if record["event"] == "loan.created"]
+        assert (created["loan_id"], created["book_id"]) == (made["id"], book["id"])
+        assert "CARD-QX93" not in json.dumps(records)
+        assert "Zebulonsky" not in json.dumps(records)
+
+    def test_a_return_is_logged_with_whether_it_was_late(self, client, admin, loan):
+        with rendered_records() as records:
+            client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+
+        [returned] = [record for record in records if record["event"] == "loan.returned"]
+        assert (returned["loan_id"], returned["late"]) == (loan["id"], False)

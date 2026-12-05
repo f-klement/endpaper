@@ -3,6 +3,7 @@
 import ast
 import dataclasses
 import functools
+import json
 import re
 from datetime import datetime
 from typing import Final
@@ -18,7 +19,7 @@ import targets
 from enums import CatalogueSource, Locale, SettingKey, Ticker
 from tests.conftest import forget_any_encryption_key
 from tests.corpus import application_sources
-from tests.helpers import store_plaintext
+from tests.helpers import rendered_records, store_plaintext
 
 TREE_GUARDS = {
     "TestAnOverriddenSettingIsReadWhereItIsPinned": ("application_sources",),
@@ -2169,3 +2170,24 @@ class TestTheAppsOwnSecretsAreSealedAtRest:
         """A new key named like a secret and left out of `SECRET_KEYS` would be stored in plaintext."""
         named = {key for key in SettingKey if key.value.endswith(("_password", "_token", "_secret", "_key"))}
         assert named <= settings_store.SECRET_KEYS, sorted(named - settings_store.SECRET_KEYS)
+
+
+class TestASettingsWriteIsLoggedByItsKey:
+    def test_a_secret_is_recorded_by_its_key_and_never_its_value(self, db, encryption_key):
+        with rendered_records() as records:
+            settings_store.set_value(db, SettingKey.GOOGLE_BOOKS_API_KEY, "AIzaSy-QZ7MARKER-1234")
+        changed = [r["setting"] for r in records if r["event"] == "setting.changed"]
+        assert changed == [SettingKey.GOOGLE_BOOKS_API_KEY.value]
+        assert "QZ7MARKER" not in json.dumps(records)
+
+    def test_a_json_write_is_recorded_by_its_key(self, db):
+        with rendered_records() as records:
+            settings_store.set_json(db, SettingKey.CATALOGUE_SOURCES, {"order": []})
+        changed = [r["setting"] for r in records if r["event"] == "setting.changed"]
+        assert changed == [SettingKey.CATALOGUE_SOURCES.value]
+
+    def test_the_tickers_heartbeat_is_not_recorded(self, db):
+        with rendered_records() as records:
+            settings_store.record_beat(db, Ticker.OVERDUE, datetime(2026, 1, 1), ok=True)
+            db.commit()
+        assert not [r for r in records if r["event"] == "setting.changed"]
