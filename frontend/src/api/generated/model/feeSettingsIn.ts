@@ -19,11 +19,16 @@
  * charged beside every replacement, null for none (ticket 844). **Left out,
  * each keeps what is stored**, so a form that does not offer them yet clears
  * neither; sent, null clears it.
+ *
+ * `lost_after_days` is how many calendar days past due a patron's loan is
+ * declared lost by the ticker, null for never (owner, Q188); left out, it
+ * keeps what is stored, as the lost amounts do.
  */
 export interface FeeSettingsIn {
   block_at_minor?: number | null;
   currency?: string | null;
   enabled: boolean;
+  lost_after_days?: number | null;
   lost_processing_minor?: number | null;
   lost_replacement_minor?: number | null;
 }

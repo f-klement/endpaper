@@ -95,6 +95,7 @@ from models import (
     Pickup,
     User,
 )
+from schemas.fees import LOST_AFTER_DAYS_MAX
 from schemas.library import OpeningHours
 from shelf import Shelf, held_copies_of
 
@@ -895,3 +896,127 @@ def prune(db: Session, now: datetime) -> int:
     # loans the admin confirmed (`removable`).
     lending.prune_closed_holds_before(db, cutoff)
     return lending.prune_closed_before(db, cutoff) + digital_loans.prune_ended_before(db, cutoff)
+
+
+# ── Lost loans (ticket 844) ───────────────────────────────────────────────────
+
+#: The most loans one automatic declare closes: a library switching the delay
+#: on over years of old loans spreads them over ticks rather than holding the
+#: desk's write lock for all of them at once (design section 6).
+LOST_BATCH: Final = 500
+
+
+@dataclass(frozen=True)
+class Typed:
+    """The replacement an admin chose at a declare: an amount, or None for none."""
+
+    chosen: fees.Replacement | None
+
+
+def declare_lost(
+    db: Session, loan: Loan, now: datetime, by_user_id: int | None, typed: Typed | None = None
+) -> None:
+    """Declare this open loan lost: freeze its overdue fee, charge its loss,
+    close it as lost and move its copy to lost. Flushed, not committed.
+
+    **The one declare**, for the desk's `POST /api/loans/{id}/lost` and the
+    ticker's `declare_overdue_lost` alike, so an automatic declare charges and
+    records exactly what a hand one does. `typed` is the amount an admin
+    chose; None charges the computed replacement (`fees.replacement_for`).
+    `by_user_id` is None for the ticker.
+
+    **Under `lending.hold_open`**, so a return racing it runs first or second,
+    never beside it. **Charged before the close**: the close takes a patron who
+    asked to be forgotten off the loan, and a charge after it would find nobody
+    to name. Raises `lending.AlreadyClosed` for a loan that came back,
+    `lending.OwnershipMoved` for a copy an edit moved meanwhile, and
+    `fees.Conflict` for a typed amount nobody can owe.
+    """
+    lending.hold_open(db, loan)
+    fees.freeze(db, loan, now)
+    replacement = fees.replacement_for(db, loan) if typed is None else typed.chosen
+    fees.charge_loss(db, loan, replacement, by_user_id, now)
+    lending.close_as_lost(loan, now, by_user_id)
+    lending.lose(db, loan.book)
+
+
+def lost_after_days(db: Session) -> int | None:
+    """How many calendar days past due a patron's loan is declared lost by the
+    ticker, or None for never (owner, Q188), and for a row no route could have
+    written."""
+    raw = settings_store.get_raw(db, SettingKey.LOST_AFTER_DAYS)
+    if not (raw.isascii() and raw.isdigit()):
+        return None
+    days = int(raw)
+    return days if 1 <= days <= LOST_AFTER_DAYS_MAX else None
+
+
+def declare_overdue_lost(db: Session, now: datetime) -> int:
+    """Declare lost every patron's loan `lost_after_days` calendar days past due
+    in the library's zone, `LOST_BATCH` at most, and say how many. Commits each.
+
+    The ticker runs it after the digest, and `POST /api/loans/lost/run` runs it
+    now. **Each through `declare_lost`**, with the computed charge and nobody
+    named as declaring it; no mail is sent, since the overdue mail stops by
+    itself once the loan is closed. Which loans is `lending.to_declare_lost`'s.
+
+    **One commit per loan**, so a loan returned or edited between the
+    selection and its declare is rolled back alone and skipped, its fee and its
+    log line with it, while the others stand. A second run finds the declared
+    loans closed and declares nothing again. Nothing in a household, which
+    keeps the stored delay but lends to no patron.
+    """
+    days = lost_after_days(db)
+    if days is None or not settings_store.library_mode(db):
+        return 0
+    due_before = _lost_before(db, now, days)
+    declared = 0
+    for loan in lending.to_declare_lost(db, due_before, LOST_BATCH):
+        declared += _declare_one(db, loan, now, due_before)
+    return declared
+
+
+def _lost_before(db: Session, now: datetime, days: int) -> datetime:
+    """The naive UTC instant a loan due before is `days` calendar days late:
+    the start, in the library's zone, of the day after the last due date that
+    is. A late day is a date after the due date, as `fees.charge` counts one,
+    in UTC where the library names no zone."""
+    zone = fees.zone(db) or UTC
+    first_too_recent = library_today(db, now) - timedelta(days=days - 1)
+    return datetime.combine(first_too_recent, time(), zone).astimezone(UTC).replace(tzinfo=None)
+
+
+def _declare_one(db: Session, loan: Loan, now: datetime, due_before: datetime) -> int:
+    """Declare one loan and commit it, or roll it back and skip it: 1 or 0.
+
+    **Held and read afresh before anything is written**, then declared only if
+    the held row still meets `lending.to_declare_lost`'s terms: a claim, a
+    renewal or a move to the reading room landing between the selection and
+    this loan's turn in the batch would otherwise be declared and charged
+    regardless. The desk's declare skips this check on purpose, since a claim
+    may end by a declare (Q189); the ticker's must not. The copy's trash is not
+    re-read: a lent copy cannot be trashed (Q229).
+    """
+    try:
+        lending.hold_open(db, loan)
+        if not _still_to_declare(loan, due_before):
+            db.rollback()
+            return 0
+        declare_lost(db, loan, now, None)
+    except lending.AlreadyClosed, lending.OwnershipMoved:
+        db.rollback()
+        return 0
+    db.commit()
+    return 1
+
+
+def _still_to_declare(loan: Loan, due_before: datetime) -> bool:
+    """Whether a held, refreshed loan still meets `lending.to_declare_lost`'s
+    own terms on the loan row."""
+    return (
+        loan.claimed_returned_at is None
+        and loan.loaned_to_patron_id is not None
+        and not loan.in_building
+        and loan.due_at is not None
+        and loan.due_at < due_before
+    )

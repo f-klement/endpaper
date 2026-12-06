@@ -230,6 +230,13 @@
 - A patron's own card says how many loans and open requests they may hold, and a refused request says it was the limit of open requests. Under Settings, Lending, the members' borrowing category picker says in the reader's language when the chosen category has since been deleted.
 - A library's link resolver can send a reader to a record in the published catalogue by OpenURL, from its DOI, ISBN or title.
 - In library mode, the overdue reminder channels can be told how many pickups wait to be fetched and how many held titles wait to be filled, in the overdue reminder and on their own whenever those numbers change, behind a library setting, off by default.
+- A library can have long overdue loans declared lost and charged automatically, after a number of days set as `lost_after_days` in the fee settings API.
+- The library statistics show authors without an authority identifier, groups of possible duplicate titles, records taken from each catalogue, the last backup built and the last restore, and the schema version; the statistics tabs answer the arrow keys, Home and End.
+- A patron can sign in at a Lectern under My card to see their own card; it signs out after 90 seconds untouched and clears the Lectern, after 15 minutes in any case, and on a reload, and its session is refused without that Lectern's own live token.
+- Experimental Readium LCP: through the API, a member sets an LCP passphrase and a loan of a linked file is served its licence as an .lcpl file.
+- Admins can put every message the server sends in the library's own words, per language, with a live preview (Settings, Messages).
+- The library statistics have an hours tab with the scheduled hours, visits, loans per open hour and the busy times over the opening hours. An admin can type visits in per day or month or import a door counter's file, and issue a door counter's token, shown once, that opens the visit import alone.
+- Staff can declare a loan lost, record that a borrower claims it came back, and withdraw the claim, from the loans list and a patron's record; a copy with no loan can be marked lost and found again from the book page and a stocktake's lists; the desk says when a refund is due on a found copy whose replacement was paid.
 
 ## v0.22.0
 

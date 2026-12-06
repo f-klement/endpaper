@@ -27,6 +27,7 @@ from auth import (
     create_access_token,
     get_current_user,
     get_visit_caller,
+    get_visit_importer,
     is_station_route,
 )
 from enums import PaperSize, SettingKey, StationKind
@@ -132,10 +133,11 @@ def _join(client, admin, member) -> dict[str, str]:
 
 
 def _reaches_get_current_user(dependant: Dependant) -> bool:
-    """Whether a route reaches a member identity: `get_current_user`, or the
-    visit router's caller, which accepts a station on the same marked handlers."""
+    """Whether a route reaches a member identity: `get_current_user`, the
+    visit router's caller, which accepts a station on the same marked handlers,
+    or the visit import's, which calls `get_current_user` past a counter."""
     return any(
-        dep.call in (get_current_user, get_visit_caller) or _reaches_get_current_user(dep)
+        dep.call in (get_current_user, get_visit_caller, get_visit_importer) or _reaches_get_current_user(dep)
         for dep in dependant.dependencies
     )
 

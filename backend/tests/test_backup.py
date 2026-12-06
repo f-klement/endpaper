@@ -29,7 +29,7 @@ import respx
 from hypothesis import given
 from hypothesis import strategies as st
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 import accession
 import backup
@@ -53,6 +53,7 @@ from enums import (
     FilingRuleName,
     HarvestFormat,
     OwnershipStatus,
+    RightsBasis,
     SettingKey,
     TagCategory,
 )
@@ -81,6 +82,8 @@ from models import (
     Classification,
     ClassificationSchemeRow,
     CoverImage,
+    DigitalCopy,
+    DigitalLoan,
     Harvest,
     Instance,
     Loan,
@@ -89,6 +92,7 @@ from models import (
     OpdsServer,
     Quote,
     Tag,
+    User,
     UserBook,
     VocabularyCopy,
     VocabularyLabel,
@@ -383,6 +387,25 @@ class TestRoundTrip:
         assert all(counts), counts
         assert [db.query(table).count() for table in tables] == counts
 
+    def test_the_visits_counted_at_the_door_come_back(self, client, admin, library, db):
+        from enums import VisitSource
+        from models import VisitDay, VisitMonth
+
+        entered = datetime(2026, 11, 2, 9, 0)
+        db.add(VisitDay(day=date(2026, 11, 2), visits=41, source=VisitSource.COUNTER, entered_at=entered))
+        db.add(VisitMonth(year=2026, month=10, visits=900, entered_at=entered))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        db.query(VisitDay).delete()
+        db.query(VisitMonth).delete()
+        db.commit()
+
+        backup.restore(db, data, _RESTORER)
+
+        db.expire_all()
+        day, month = db.query(VisitDay).one(), db.query(VisitMonth).one()
+        assert (day.visits, day.source, month.visits) == (41, VisitSource.COUNTER, 900)
+
     def test_the_author_merges_come_back(self, client, admin, library, db):
         """The bug this table was added for, end to end.
 
@@ -625,6 +648,59 @@ class TestRoundTrip:
 
         assert res.status_code == 200
         assert res.json()["quotes"] == 0
+
+    def test_a_members_lcp_passphrase_and_a_loans_licence_come_back(
+        self, client, admin, member, make_book, db
+    ):
+        """Losing the member id but keeping the digest would refuse every later licence fetch."""
+        book = make_book(admin["headers"], title="A file", format="ebook")["id"]
+        db.add(
+            DigitalCopy(
+                book_id=book,
+                store_path="a.epub",
+                rights_basis=RightsBasis.OWN_WORK,
+                attested_at=datetime(2026, 11, 30),
+                lcp_content_id="c",
+            )
+        )
+        loan = DigitalLoan(
+            book_id=book,
+            borrower_user_id=member["user"]["id"],
+            started_at=datetime(2026, 11, 30),
+            ends_at=datetime(2026, 12, 21),
+            lcp_licence_id="licence-1",
+            lcp_licence='{"id": "licence-1"}',
+        )
+        db.add(loan)
+        account = db.get(User, member["user"]["id"])
+        account.lcp_member_id, account.lcp_passphrase_digest, account.lcp_passphrase_hint = (
+            "m-1",
+            "d" * 64,
+            "a hint",
+        )
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        loan.lcp_licence_id = loan.lcp_licence = None
+        account.lcp_member_id = account.lcp_passphrase_digest = account.lcp_passphrase_hint = None
+        db.commit()
+
+        client.post(
+            "/api/backup/restore",
+            params={"confirm": True},
+            files={"file": ("backup.zip", data, "application/zip")},
+            headers=admin["headers"],
+        )
+
+        db.expire_all()
+        restored = db.get(User, member["user"]["id"])
+        assert (restored.lcp_member_id, restored.lcp_passphrase_digest, restored.lcp_passphrase_hint) == (
+            "m-1",
+            "d" * 64,
+            "a hint",
+        )
+        assert [(r.lcp_licence_id, r.lcp_licence) for r in db.query(DigitalLoan).all()] == [
+            ("licence-1", '{"id": "licence-1"}')
+        ]
 
     def test_the_reading_statuses_come_back(self, client, admin, library, db):
         data = client.get("/api/backup", headers=admin["headers"]).content
@@ -5331,3 +5407,38 @@ class TestARestoreIsLoggedAsItsJob:
             _RESTORER.id,
         )
         assert "QZ7SECRET" not in json.dumps(records)
+
+
+class TestTheBackupRecord:
+    def test_building_an_archive_records_its_size(self, client, admin, library):
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        with SessionLocal() as fresh:
+            assert settings_store.backups(fresh).archive_bytes == len(data)
+
+    def test_an_archive_whose_record_cannot_be_written_is_still_answered(
+        self, admin, library, db, monkeypatch
+    ):
+        def refuse() -> None:
+            raise OperationalError("COMMIT", {}, Exception("database is locked"))
+
+        monkeypatch.setattr(db, "commit", refuse)
+        data = backup.build_archive(db)
+        monkeypatch.undo()
+
+        assert backup.read_manifest(data)["tables"]
+        assert settings_store.backups(db) == settings_store.Backups(None, None, None)
+
+    def test_restoring_an_older_archive_keeps_the_later_build_and_stamps_the_restore(
+        self, client, admin, library, db
+    ):
+        older = client.get("/api/backup", headers=admin["headers"]).content
+        client.get("/api/backup", headers=admin["headers"])
+        with SessionLocal() as fresh:
+            later = settings_store.backups(fresh)
+
+        backup.restore(db, older, _RESTORER)
+
+        with SessionLocal() as fresh:
+            found = settings_store.backups(fresh)
+        assert (found.archived_at, found.archive_bytes) == (later.archived_at, later.archive_bytes)
+        assert found.restored_at is not None

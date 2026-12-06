@@ -122,6 +122,7 @@ class TestTheSettings:
             "block_at_minor": None,
             "lost_replacement_minor": None,
             "lost_processing_minor": None,
+            "lost_after_days": None,
             "in_force": False,
         }
 
@@ -134,6 +135,7 @@ class TestTheSettings:
             "block_at_minor": 1000,
             "lost_replacement_minor": None,
             "lost_processing_minor": None,
+            "lost_after_days": None,
             "in_force": True,
         }
 
@@ -888,6 +890,7 @@ class TestTheBillWithholdsAnUnseenCopy:
             "loaned_at": None,
             "due_at": None,
             "returned_at": None,
+            "lost_at": None,
         }
 
 

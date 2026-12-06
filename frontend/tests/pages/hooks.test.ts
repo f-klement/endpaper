@@ -17,9 +17,11 @@ import {
   getFindPatronsQueryKey,
   getSearchPatronsQueryKey,
 } from "../../src/api/generated/endpoints/patrons/patrons";
+import { getCountPickupsQueryKey } from "../../src/api/generated/endpoints/pickups/pickups";
 import {
   AuthMode,
   LabelKind,
+  Locale,
   type UserOut,
 } from "../../src/api/generated/model";
 import {
@@ -30,14 +32,22 @@ import {
   sweepFolder,
   useFolderSweep,
   useGoBack,
+  useCopyLoss,
   useLabelPrint,
+  useLoanLoss,
   useRegisterPatron,
   useRowWrite,
   useSession,
 } from "../../src/pages/hooks";
 import { partialMd5 } from "../../src/lib/fileDigest";
 import { FILES_PER_LOOKUP } from "../../src/lib/fileLanding";
-import { makePatron, makeUser, resetIds } from "../factories";
+import {
+  makeBook,
+  makeLoan,
+  makePatron,
+  makeUser,
+  resetIds,
+} from "../factories";
 import {
   createTestQueryClient,
   heldOpen,
@@ -1247,5 +1257,212 @@ describe("useRegisterPatron", () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(onDone.mock.calls[0]?.[0]).toEqual(registered);
     expect(api.calls.some((call) => call.url === "/api/patrons")).toBe(false);
+  });
+});
+
+describe("useLoanLoss", () => {
+  it("declares a loan lost with no amount, so the server charges the computed replacement", async () => {
+    api.on("/api/loans/5/lost", { body: makeLoan({ id: 5 }) }, "POST");
+    const changed = vi.fn<() => void>();
+    const { result } = renderHookWithProviders(() => useLoanLoss(changed));
+
+    act(() => result.current.declareLost(5));
+
+    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(api.lastCall("/api/loans/5/lost", "POST")?.body).toBeUndefined();
+  });
+
+  it("takes a claim and withdraws it on the loan's own claim route", async () => {
+    api.on("/api/loans/5/claim", { body: makeLoan({ id: 5 }) });
+    const changed = vi.fn<() => void>();
+    const { result } = renderHookWithProviders(() => useLoanLoss(changed));
+
+    act(() => result.current.claimReturned(5));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    act(() => result.current.withdrawClaim(5));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+
+    expect(api.calls.map((call) => call.method)).toEqual(["POST", "DELETE"]);
+  });
+
+  it("holds a loan busy while a write on it is on its way", async () => {
+    const held = heldOpen();
+    api.on("/api/loans/5/lost", held.respond);
+    const { result } = renderHookWithProviders(() => useLoanLoss());
+
+    act(() => result.current.declareLost(5));
+
+    await waitFor(() => expect(result.current.busyIds).toEqual(new Set([5])));
+    held.release({ body: makeLoan({ id: 5 }) });
+    await waitFor(() => expect(result.current.busyIds).toEqual(new Set()));
+  });
+
+  it("words a claim refused as claimed already", async () => {
+    api.on("/api/loans/5/claim", {
+      status: 409,
+      body: { detail: { message: "x", code: "claimed" } },
+    });
+    const { result } = renderHookWithProviders(() => useLoanLoss());
+
+    act(() => result.current.claimReturned(5));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "This loan is claimed returned already.",
+      }),
+    );
+  });
+
+  it("words a claim refused as claimed already in German", async () => {
+    api.on("/api/loans/5/claim", {
+      status: 409,
+      body: { detail: { message: "x", code: "claimed" } },
+    });
+    const { result } = renderHookWithProviders(() => useLoanLoss(), {
+      locale: Locale.de,
+    });
+
+    act(() => result.current.claimReturned(5));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "Diese Ausleihe ist schon als zurückgegeben gemeldet.",
+      }),
+    );
+  });
+
+  it("words a withdrawal refused for a loan with no claim", async () => {
+    api.on("/api/loans/5/claim", {
+      status: 409,
+      body: { detail: { message: "x", code: "not_claimed" } },
+    });
+    const { result } = renderHookWithProviders(() => useLoanLoss());
+
+    act(() => result.current.withdrawClaim(5));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "This loan carries no claim.",
+      }),
+    );
+  });
+
+  it("words a declare refused for a loan that is closed already", async () => {
+    api.on("/api/loans/5/lost", {
+      status: 409,
+      body: { detail: { message: "x", code: "not_out" } },
+    });
+    const { result } = renderHookWithProviders(() => useLoanLoss());
+
+    act(() => result.current.declareLost(5));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "This loan is closed already, or its copy changed.",
+      }),
+    );
+  });
+
+  it("leaves a refusal it has no words for in the server's own", async () => {
+    api.on("/api/loans/5/lost", {
+      status: 403,
+      body: { detail: "Admin access required" },
+    });
+    const { result } = renderHookWithProviders(() => useLoanLoss());
+
+    act(() => result.current.declareLost(5));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "Admin access required",
+      }),
+    );
+  });
+});
+
+describe("useCopyLoss", () => {
+  it("remembers a copy it marked lost and one it found, by book id", async () => {
+    api.on("/api/books/3/lost", { body: makeBook({ id: 3 }) });
+    api.on("/api/books/4/found", { body: makeBook({ id: 4 }) });
+    const changed = vi.fn<() => void>();
+    const { result } = renderHookWithProviders(() => useCopyLoss(changed));
+
+    act(() => result.current.markLost(3));
+    act(() => result.current.markFound(4));
+
+    await waitFor(() =>
+      expect(result.current.settled).toEqual(
+        new Map([
+          [3, "lost"],
+          [4, "found"],
+        ]),
+      ),
+    );
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
+  it("finding a copy makes the fetch inbox count stale", async () => {
+    api.on("/api/books/4/found", { body: makeBook({ id: 4 }) });
+    const { result, queryClient } = renderHookWithProviders(() =>
+      useCopyLoss(),
+    );
+    // Kept past the test client's zero gcTime, since nothing observes it here.
+    queryClient.setQueryDefaults(getCountPickupsQueryKey(), {
+      gcTime: Infinity,
+    });
+    queryClient.setQueryData(getCountPickupsQueryKey(), { count: 0 });
+
+    act(() => result.current.markFound(4));
+
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState(getCountPickupsQueryKey())?.isInvalidated,
+      ).toBe(true),
+    );
+  });
+
+  it("holds a copy busy while its mark is on its way", async () => {
+    const held = heldOpen();
+    api.on("/api/books/3/found", held.respond);
+    const { result } = renderHookWithProviders(() => useCopyLoss());
+
+    act(() => result.current.markFound(3));
+
+    await waitFor(() => expect(result.current.busyIds).toEqual(new Set([3])));
+    held.release({ body: makeBook({ id: 3 }) });
+    await waitFor(() => expect(result.current.busyIds).toEqual(new Set()));
+  });
+
+  it("words a mark refused for a copy on loan", async () => {
+    api.on("/api/books/3/lost", {
+      status: 409,
+      body: { detail: { message: "x", code: "copy_on_loan" } },
+    });
+    const { result } = renderHookWithProviders(() => useCopyLoss());
+
+    act(() => result.current.markLost(3));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "This copy is on loan: declare its loan lost instead.",
+      }),
+    );
+    expect(result.current.settled).toEqual(new Map());
+  });
+
+  it("words a found refused for a copy that is not lost", async () => {
+    api.on("/api/books/3/found", {
+      status: 409,
+      body: { detail: { message: "x", code: "not_lost" } },
+    });
+    const { result } = renderHookWithProviders(() => useCopyLoss());
+
+    act(() => result.current.markFound(3));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "This copy is not lost.",
+      }),
+    );
   });
 });

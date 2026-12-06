@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   StatisticsComparison,
@@ -10,11 +10,15 @@ import { Button, ErrorState, Spinner } from "../../components";
 import { useTranslation, type MessageKey } from "../../i18n";
 import { feeExponent, formatFee } from "../../lib/money";
 import { Page, PageHeader } from "../components";
+import BusyTimes from "./components/BusyTimes";
 import CollectionsUse from "./components/CollectionsUse";
+import DoorCounter from "./components/DoorCounter";
 import MostLent from "./components/MostLent";
 import OverviewTile, { type Written } from "./components/OverviewTile";
 import PeriodBar from "./components/PeriodBar";
 import StocktakeWalks from "./components/StocktakeWalks";
+import SystemFacts from "./components/SystemFacts";
+import VisitsEntry from "./components/VisitsEntry";
 import WeedingList from "./components/WeedingList";
 import { useFigures } from "./hooks";
 import { OVERVIEW, type PeriodChoice, type StatisticsView } from "./types";
@@ -37,6 +41,7 @@ const VIEW_NAMES: Record<StatisticsView, MessageKey> = {
   [StatisticsTab.catalogue]: "libraryStats.tab.catalogue",
   [StatisticsTab.stocktake]: "libraryStats.tab.stocktake",
   [StatisticsTab.devices]: "libraryStats.tab.devices",
+  [StatisticsTab.hours]: "libraryStats.tab.hours",
   [StatisticsTab.system]: "libraryStats.tab.system",
 };
 
@@ -47,8 +52,14 @@ const VIEW_NAMES: Record<StatisticsView, MessageKey> = {
  * **Which tiles and which tabs arrive is the server's decision**: a member is
  * sent no figure computed from patron data and offered no system tab, so this
  * page draws whatever it is sent and holds no list of what a member may see.
+ * The one exception is the visits' hand entry, whose routes refuse a member:
+ * it is drawn for `isAdmin` alone, rather than drawn to fail.
  */
-export default function LibraryStatisticsPage() {
+export default function LibraryStatisticsPage({
+  isAdmin = false,
+}: {
+  isAdmin?: boolean;
+}) {
   const { t } = useTranslation();
   const [choice, setChoice] = useState<PeriodChoice>(FIRST_CHOICE);
   const [view, setView] = useState<StatisticsView>(OVERVIEW);
@@ -61,20 +72,40 @@ export default function LibraryStatisticsPage() {
       <PageHeader icon="chart" title={t("libraryStats.title")} />
       <PeriodBar choice={choice} span={overview?.period} onChange={setChoice} />
       <ViewTabs views={[OVERVIEW, ...tabs]} view={view} onChange={setView} />
-      <Body
-        isAsked={isAsked}
-        isLoading={isLoading}
-        error={error}
-        refetch={refetch}
-        tiles={overview?.tiles}
-        money={moneyIn(overview?.currency, overview?.currency_exponent)}
-      />
-      <TabTables view={view} choice={choice} />
+      <div
+        id={PANEL_ID}
+        role="tabpanel"
+        aria-labelledby={tabId(view)}
+        className="flex flex-col gap-4"
+      >
+        <Body
+          isAsked={isAsked}
+          isLoading={isLoading}
+          error={error}
+          refetch={refetch}
+          tiles={overview?.tiles}
+          money={moneyIn(overview?.currency, overview?.currency_exponent)}
+        />
+        <TabTables view={view} choice={choice} isAdmin={isAdmin} />
+      </div>
     </Page>
   );
 }
 
-/** The overview and each tab the server offered, as one strip. */
+/** The panel every tab controls: one, redrawn for whichever is selected. */
+const PANEL_ID = "library-stats-panel";
+
+function tabId(view: StatisticsView): string {
+  return `library-stats-tab-${view}`;
+}
+
+/**
+ * The overview and each tab the server offered, as one strip.
+ *
+ * A tab list as the ARIA pattern has it: only the selected tab is in the tab
+ * order, and the arrow keys, Home and End select another and move focus to
+ * it, so the strip is one stop for a keyboard rather than one per tab.
+ */
 function ViewTabs({
   views,
   view,
@@ -85,17 +116,28 @@ function ViewTabs({
   onChange: (view: StatisticsView) => void;
 }) {
   const { t } = useTranslation();
+  const onKeyDown = (event: KeyboardEvent) => {
+    const next = steppedTo(views, view, event.key);
+    if (next === undefined) return;
+    event.preventDefault();
+    onChange(next);
+    document.getElementById(tabId(next))?.focus();
+  };
   return (
     <div
       role="tablist"
       aria-label={t("libraryStats.tabsLabel")}
       className="flex flex-wrap gap-2"
+      onKeyDown={onKeyDown}
     >
       {views.map((entry) => (
         <Button
           key={entry}
+          id={tabId(entry)}
           role="tab"
           aria-selected={view === entry}
+          aria-controls={PANEL_ID}
+          tabIndex={view === entry ? 0 : -1}
           variant={view === entry ? "primary" : "secondary"}
           onClick={() => onChange(entry)}
         >
@@ -104,6 +146,25 @@ function ViewTabs({
       ))}
     </div>
   );
+}
+
+/** Where each key moves along the strip, the arrows wrapping at either end. */
+const STEPS: Readonly<Record<string, (at: number, count: number) => number>> = {
+  ArrowRight: (at, count) => (at + 1) % count,
+  ArrowLeft: (at, count) => (at - 1 + count) % count,
+  Home: () => 0,
+  End: (_at, count) => count - 1,
+};
+
+/** The view `key` selects from `view`, or undefined for a key the strip ignores. */
+function steppedTo(
+  views: StatisticsView[],
+  view: StatisticsView,
+  key: string,
+): StatisticsView | undefined {
+  const step = Object.hasOwn(STEPS, key) ? STEPS[key] : undefined;
+  if (!step) return undefined;
+  return views[step(views.indexOf(view), views.length)];
 }
 
 interface BodyProps {
@@ -160,14 +221,32 @@ function moneyIn(
 function TabTables({
   view,
   choice,
+  isAdmin,
 }: {
   view: StatisticsView;
   choice: PeriodChoice;
+  isAdmin: boolean;
 }) {
+  // Read once: a clock read in render is impure, and the year moves once a year.
+  const [thisYear] = useState(() => new Date().getFullYear());
+  if (view === StatisticsTab.hours) {
+    return (
+      <>
+        <BusyTimes choice={choice} />
+        {isAdmin && (
+          <>
+            <VisitsEntry thisYear={thisYear} />
+            <DoorCounter />
+          </>
+        )}
+      </>
+    );
+  }
   if (view === StatisticsTab.stocktake)
     return <StocktakeWalks choice={choice} />;
   if (view === StatisticsTab.circulation) return <MostLent choice={choice} />;
   if (view === StatisticsTab.money) return <CashUpLink />;
+  if (view === StatisticsTab.system) return <SystemFacts />;
   if (view !== StatisticsTab.collection) return null;
   return (
     <>

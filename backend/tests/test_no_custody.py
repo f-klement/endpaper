@@ -85,6 +85,7 @@ ROUTES_TAKING_A_FILE = {
     ("POST", "/api/imports/marc/preview"): "a MARCXML record set",
     ("POST", "/api/imports/preview"): "another app's CSV export",
     ("POST", "/api/settings/login-image"): "the login page's background image",
+    ("POST", "/api/statistics/visits/import"): "a door counter's day counts, a few lines of text",
     ("POST", "/api/welcome/images"): "an image for the welcome screen, re-encoded on arrival",
 }
 

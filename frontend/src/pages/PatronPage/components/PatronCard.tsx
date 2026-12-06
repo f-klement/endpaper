@@ -2,6 +2,10 @@ import { ErrorState, Spinner } from "../../../components";
 import type { PasswordSetVia } from "../../../api/generated/model";
 import { useTranslation, type MessageKey } from "../../../i18n";
 import { longMonthDate } from "../../../lib/date";
+import {
+  LECTERN_PATRON_CAP_MS,
+  LECTERN_PATRON_IDLE_MS,
+} from "../../../lib/visit";
 import { PATRON_HOME_IDLE_MS, type UsePatronResult } from "../hooks";
 import MyFees from "./MyFees";
 import MyLoans from "./MyLoans";
@@ -18,9 +22,16 @@ const SET_VIA_TEXT: Record<PasswordSetVia, MessageKey> = {
  * A signed in patron: their first name, when their password was last set, until
  * when their card is valid where the library says so, their own loans and fees,
  * and Sign out. **Nothing of their contact details**, which
- * `/api/patron/me` does not send either: the Lectern's panel will draw the same.
+ * `/api/patron/me` does not send either: the Lectern's panel draws the same,
+ * saying its own idle (`atLectern`).
  */
-export default function PatronCard({ patron }: { patron: UsePatronResult }) {
+export default function PatronCard({
+  patron,
+  atLectern = false,
+}: {
+  patron: UsePatronResult;
+  atLectern?: boolean;
+}) {
   const { t, locale } = useTranslation();
   const { me } = patron;
 
@@ -52,11 +63,16 @@ export default function PatronCard({ patron }: { patron: UsePatronResult }) {
         </>
       )}
       <p className="text-xs text-paper-600 dark:text-paper-400">
-        {t("patron.idle", { count: PATRON_HOME_IDLE_MS / 60_000 })}
+        {atLectern
+          ? t("lectern.patronIdle", {
+              seconds: LECTERN_PATRON_IDLE_MS / 1000,
+              minutes: LECTERN_PATRON_CAP_MS / 60_000,
+            })
+          : t("patron.idle", { count: PATRON_HOME_IDLE_MS / 60_000 })}
       </p>
       <button
         type="button"
-        onClick={patron.signOut}
+        onClick={() => patron.signOut()}
         disabled={patron.isSigningOut}
         className="w-full py-2.5 rounded-lg border border-paper-200 text-sm font-semibold text-paper-800 hover:bg-paper-50 dark:border-paper-700 dark:text-paper-100 dark:hover:bg-paper-800"
       >

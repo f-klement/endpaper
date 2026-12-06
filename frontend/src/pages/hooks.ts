@@ -52,6 +52,8 @@ import {
 } from "../api/generated/endpoints/auth/auth";
 import {
   getListDigitalReferencesQueryKey,
+  getMarkFoundMutationOptions,
+  getMarkLostMutationOptions,
   useBulkAction,
   getListMissingDigitalReferencesQueryKey,
   listDigitalReferencesUnderRoot,
@@ -69,8 +71,11 @@ import { useGetPublicLegalPages } from "../api/generated/endpoints/library/libra
 import {
   getApproveLoanRequestMutationOptions,
   getCancelLoanRequestMutationOptions,
+  getClaimReturnedMutationOptions,
+  getDeclareLostMutationOptions,
   getDeclineLoanRequestMutationOptions,
   getReturnLoanMutationOptions,
+  getWithdrawClaimMutationOptions,
 } from "../api/generated/endpoints/loans/loans";
 import {
   getCardPdfUrl,
@@ -98,6 +103,8 @@ import {
   type LabelsPrintedOut,
   type LabelStockOut,
   type LegalPages,
+  type BookOut,
+  type LoanOut,
   type LoanRequestOut,
   type PlannedLabel,
   type PrinterProfileOut,
@@ -556,6 +563,141 @@ export function useLoanReturn(): UseLoanReturnResult {
   };
 }
 
+export interface UseLoanLossResult {
+  /** Every loan with a declare, a claim or a withdrawal on its way. */
+  busyIds: ReadonlySet<number>;
+  declareLost: (loanId: number) => void;
+  claimReturned: (loanId: number) => void;
+  withdrawClaim: (loanId: number) => void;
+  /** The last refusal, in the reader's words where the desk knows its code. */
+  error: unknown;
+}
+
+/** The refusals of a declare or a claim, by the `code` in `backend/routers/loans.py`. */
+const LOSS_REFUSALS: Record<string, MessageKey> = {
+  not_out: "loans.refused.notOut",
+  claimed: "loans.refused.claimed",
+  not_claimed: "loans.refused.notClaimed",
+};
+
+/**
+ * Declaring a loan lost, and taking or withdrawing a borrower's claim that it
+ * came back (ticket 844), from any list of loans.
+ *
+ * **The declare sends no body**, so the server charges the computed
+ * replacement; typing an amount is the money screens' (phase 6). Each write
+ * makes its book stale as well as the loans, since a declare moves the copy
+ * off the shelf. `onChanged` is the caller's own view of the loan, such as a
+ * patron's record, which no general group names.
+ */
+export function useLoanLoss(onChanged?: () => void): UseLoanLossResult {
+  const { t } = useTranslation();
+  const invalidate = useInvalidate();
+  const changed = (loan: LoanOut) => {
+    invalidate.book(loan.book_id);
+    onChanged?.();
+  };
+  const declaring = useRowWrite(
+    getDeclareLostMutationOptions,
+    "loanId",
+    changed,
+  );
+  const claiming = useRowWrite(
+    getClaimReturnedMutationOptions,
+    "loanId",
+    changed,
+  );
+  const withdrawing = useRowWrite(
+    getWithdrawClaimMutationOptions,
+    "loanId",
+    changed,
+  );
+  return {
+    busyIds: new Set([
+      ...declaring.pendingRows,
+      ...claiming.pendingRows,
+      ...withdrawing.pendingRows,
+    ]),
+    declareLost: (loanId) => declaring.mutate({ loanId }),
+    claimReturned: (loanId) => claiming.mutate({ loanId }),
+    withdrawClaim: (loanId) => withdrawing.mutate({ loanId }),
+    error: inOwnWords(
+      declaring.error ?? claiming.error ?? withdrawing.error,
+      LOSS_REFUSALS,
+      t,
+    ),
+  };
+}
+
+export interface UseCopyLossResult {
+  /** Every copy with a mark lost or a found on its way. */
+  busyIds: ReadonlySet<number>;
+  /** What this screen did to each copy it marked, by book id. */
+  settled: ReadonlyMap<number, "lost" | "found">;
+  markLost: (bookId: number) => void;
+  markFound: (bookId: number) => void;
+  error: unknown;
+}
+
+/** The refusals of a mark lost or a found, by the `code` in `backend/routers/books.py`. */
+const COPY_LOSS_REFUSALS: Record<string, MessageKey> = {
+  copy_on_loan: "copyLoss.refused.copyOnLoan",
+  not_on_the_shelf: "copyLoss.refused.notOnTheShelf",
+  not_lost: "copyLoss.refused.notLost",
+};
+
+/**
+ * Marking a copy with no loan lost, and finding a lost one (ticket 844), from
+ * the book page or a stocktake's lists.
+ *
+ * `settled` is for a list that is not read again, such as a closed walk's
+ * frozen result: it says the copy was dealt with, where the list still names
+ * it missing. `onChanged` is the caller's own view, such as the walk's report.
+ */
+export function useCopyLoss(onChanged?: () => void): UseCopyLossResult {
+  const { t } = useTranslation();
+  const invalidate = useInvalidate();
+  const [settled, setSettled] = useState<ReadonlyMap<number, "lost" | "found">>(
+    new Map(),
+  );
+  const changedTo = (how: "lost" | "found") => (book: BookOut) => {
+    setSettled((before) => new Map(before).set(book.id, how));
+    invalidate.book(book.id);
+    // A found copy may be captured for a hold, which files a pickup: the
+    // fetch inbox and its Desk count are in the loans set.
+    invalidate.loans();
+    onChanged?.();
+  };
+  const losing = useRowWrite(
+    getMarkLostMutationOptions,
+    "bookId",
+    changedTo("lost"),
+  );
+  const finding = useRowWrite(
+    getMarkFoundMutationOptions,
+    "bookId",
+    changedTo("found"),
+  );
+  return {
+    busyIds: new Set([...losing.pendingRows, ...finding.pendingRows]),
+    settled,
+    markLost: (bookId) => losing.mutate({ bookId }),
+    markFound: (bookId) => finding.mutate({ bookId }),
+    error: inOwnWords(losing.error ?? finding.error, COPY_LOSS_REFUSALS, t),
+  };
+}
+
+/** A refusal whose code `refusals` words, in the reader's language; any other error as it came. */
+function inOwnWords(
+  error: unknown,
+  refusals: Record<string, MessageKey>,
+  t: Translate,
+): unknown {
+  const code = refusalCode(error);
+  const key = code ? refusals[code] : undefined;
+  return key ? new Error(t(key)) : error;
+}
+
 export interface UseLoanRequestDecisionsResult {
   /** The requests with an answer on its way, so their buttons wait. */
   busyIds: ReadonlySet<number>;
@@ -661,18 +803,12 @@ export function useLoanRequestDecisions(): UseLoanRequestDecisionsResult {
     },
     decline: (requestId) => declining.mutate({ requestId }),
     cancel: (requestId) => cancelling.mutate({ requestId }),
-    error: inAnswerersWords(
+    error: inOwnWords(
       approving.error ?? declining.error ?? cancelling.error,
+      DECISION_REFUSALS,
       t,
     ),
   };
-}
-
-/** A refusal of an answer in the reader's language; any other error as it came. */
-function inAnswerersWords(error: unknown, t: Translate): unknown {
-  const code = refusalCode(error);
-  const key = code ? DECISION_REFUSALS[code] : undefined;
-  return key ? new Error(t(key)) : error;
 }
 
 // ── Where a picked file is ──────────────────────────────────────────────────

@@ -377,6 +377,68 @@ describe("DeskPage", () => {
     );
   });
 
+  it("words a renewal refused for a loan claimed returned in German", async () => {
+    api.on("/api/loans/desk/renew", {
+      status: 409,
+      body: { detail: { message: "x", code: "claimed_returned" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />, {
+      locale: Locale.de,
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: de["desk.mode.renew"] }));
+    await user.type(screen.getByLabelText(de["desk.code"]), `${ISBN}{Enter}`);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Diese Ausleihe ist als zurückgegeben gemeldet: vor dem Verlängern die Meldung zurücknehmen.",
+    );
+  });
+
+  it("says a refund is due on a found copy whose replacement was paid, naming no amount", async () => {
+    api.on("/api/loans/desk/return", {
+      body: { outcome: "done", copies: [copy()], refund_due: true },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+
+    expect(
+      await screen.findByText("A refund is due on it, from the patron's fees."),
+    ).toBeInTheDocument();
+  });
+
+  it("a found copy put aside for a hold still says a refund is due", async () => {
+    api.on("/api/loans/desk/return", {
+      body: {
+        outcome: "held",
+        copies: [copy()],
+        held: { pickup_id: 3, surname: "Lindqvist", initial: "A" },
+        refund_due: true,
+      },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+
+    expect(
+      await screen.findByText(
+        "Put the copy aside for collection: held for LINDQVIST, A.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("A refund is due on it, from the patron's fees."),
+    ).toBeInTheDocument();
+  });
+
+  it("says no refund is due on a return that owes none", async () => {
+    api.on("/api/loans/desk/return", {
+      body: { outcome: "done", copies: [copy()], refund_due: false },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await scan(ISBN);
+
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(screen.queryByText(/A refund is due/)).not.toBeInTheDocument();
+  });
+
   it("leaves a 403 on checkout in the server's own words", async () => {
     api.on("/api/loans/desk/checkout", {
       status: 403,

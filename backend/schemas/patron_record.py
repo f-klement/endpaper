@@ -71,6 +71,11 @@ class RecordLoanOut(BaseModel):
     loaned_at: UtcDateTime
     due_at: UtcDateTime | None = None
     returned_at: UtcDateTime | None = None
+    #: Set on a loan closed as lost (ticket 844): `returned_at` carries the same
+    #: instant, and this is what tells the history to say lost, not back.
+    lost_at: UtcDateTime | None = None
+    #: Set on an open loan the borrower says came back (ticket 844).
+    claimed_returned_at: UtcDateTime | None = None
     overdue: bool = False
     in_building: bool = False
 

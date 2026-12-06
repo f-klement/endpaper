@@ -15,8 +15,10 @@ hold each later route to it.
 """
 
 import base64
+import logging
 import secrets
-from typing import Annotated, Final
+from datetime import UTC, datetime
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
@@ -24,25 +26,34 @@ from pydantic import ValidationError
 
 import credentials
 import digital_copies
+import digital_loans
+import downloads
 import fetch
 import lcp
+import lcp_licences
+import logs
+import patron_access
 import settings_store
-from auth import require_admin
-from dependencies import BookForAdmin, DbSession, RowId
+from auth import require_admin, verify_password
+from dependencies import BookForAdmin, CurrentUser, DbSession, RowId
 from digital_copies import Refusal
 from enums import LcpServerVersion, SettingKey
-from models import Book, User
+from models import Book, DigitalLoan, User
 from ratelimit import login_key, login_limiter
 from refusals import refuses
 from schemas.lcp import (
     LcpContentIn,
     LcpLinkOut,
     LcpNotificationIn,
+    LcpPassphraseIn,
+    LcpPassphraseOut,
     LcpProbeOut,
     LcpSettingsIn,
     LcpSettingsOut,
 )
 from shelf import Shelf
+
+logger = logging.getLogger("endpaper.lcp")
 
 
 @refuses(status.HTTP_404_NOT_FOUND)
@@ -402,3 +413,147 @@ async def take_lcp_notification(
     the admin's route. The credential is checked before the body is read.
     """
     return await _link(db, client, book, payload.uuid)
+
+
+# ── A member's passphrase and a loan's licence ────────────────────────────────
+
+
+@router.get("/passphrase", response_model=LcpPassphraseOut)
+def get_lcp_passphrase(servers: Configured, current_user: CurrentUser) -> LcpPassphraseOut:
+    """Whether the caller has set an LCP passphrase, and its hint. Never the passphrase."""
+    return _passphrase(current_user)
+
+
+@router.put("/passphrase", response_model=LcpPassphraseOut)
+def set_lcp_passphrase(
+    servers: Configured, payload: LcpPassphraseIn, current_user: CurrentUser, db: DbSession
+) -> LcpPassphraseOut:
+    """Set the passphrase the caller's LCP licences open with, and its hint.
+
+    Experimental: verified against the test profile only. Only its digest is
+    stored. A licence already issued keeps the passphrase it was issued
+    under. **422** for a passphrase under eight characters, a common
+    password, the user name or the account's own password, and for a hint
+    that contains it.
+    """
+    _refuse_a_guessable_passphrase(payload.passphrase, current_user)
+    lcp_licences.set_passphrase(db, current_user, payload.passphrase, payload.hint)
+    db.commit()
+    return _passphrase(current_user)
+
+
+def _refuse_a_guessable_passphrase(passphrase: str, member: User) -> None:
+    """422 for a passphrase a guesser tries first, or the one the account signs in with.
+
+    **Anyone holding one of the member's licence files can test guesses
+    offline** against its `key_check`, at SHA 256 speed, and the digest opens
+    every licence the member holds. The card number rule is a patron's and
+    has nothing to compare here.
+    """
+    if patron_access.password_refusal(passphrase, member.username, card_number="") is not None:
+        raise _refused("passphrase", "Choose a passphrase that is not a common password or your user name.")
+    if member.password_hash and verify_password(passphrase, member.password_hash):
+        raise _refused("passphrase", "Choose a passphrase that is not your account password.")
+
+
+def _passphrase(member: User) -> LcpPassphraseOut:
+    return LcpPassphraseOut(
+        has_passphrase=member.lcp_passphrase_digest is not None, hint=member.lcp_passphrase_hint
+    )
+
+
+#: The media type of a licence, LCP 1.0 section 2.
+LICENCE_MEDIA_TYPE: Final = "application/vnd.readium.lcp.license.v1.0+json"
+
+
+class LicenceResponse(Response):
+    """A licence body. A class of its own so the handler's annotation is a
+    subclass of `Response`, which is what `tests/test_declared_media_types.py`
+    selects a route that sends bytes by; exactly `Response` means no body at
+    all, and the licence's declared content would then be refused."""
+
+    media_type = LICENCE_MEDIA_TYPE
+
+
+#: The 200 the licence route declares: the licence, saved as a `.lcpl` file.
+_LICENCE: Final[dict[int | str, dict[str, Any]]] = {
+    200: {"content": {LicenceResponse.media_type: {}}, "headers": downloads.DOWNLOAD_DISPOSITION}
+}
+
+#: The sentence a borrower reads beside each code of a licence the server did
+#: not issue. **Fixed, never the failure's own text**: that names the License
+#: Server's private address, which is the admin's to read, in the log.
+_NOT_ISSUED: Final[dict[str, str]] = {
+    "lcp_credentials_refused": "The library's License Server refused this application's credentials.",
+    "lcp_unreachable": "The library's License Server could not be reached.",
+    "lcp_unexpected": "The library's License Server answered something this application cannot read.",
+}
+
+#: The sentence beside each refused licence's code.
+_NOT_SERVED: Final[dict[lcp_licences.Refusal, str]] = {
+    lcp_licences.Refusal.LOAN_ENDED: "This loan has ended.",
+    lcp_licences.Refusal.NO_PASSPHRASE: "Set an LCP passphrase first.",
+}
+
+
+def _now() -> datetime:
+    """Naive UTC, the frame a loan's columns hold; read once per request."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+@router.get(
+    "/loans/{loan_id}/licence", status_code=status.HTTP_200_OK, response_class=Response, responses=_LICENCE
+)
+@refuses(status.HTTP_404_NOT_FOUND)
+async def get_lcp_licence(
+    client: LcpClient, loan_id: RowId, db: DbSession, current_user: CurrentUser
+) -> LicenceResponse:
+    """The Readium LCP licence of the caller's own loan, as a `.lcpl` file.
+
+    Experimental: verified against the test profile only. Issued by the
+    library's License Server at the first fetch, for the loan's end and the
+    caller's passphrase, and the same licence on every later fetch.
+    **The borrower's own loan only**: another member's loan, an admin's
+    included, is 404, as an unknown loan and a loan whose file has no LCP
+    link are. **410** with `loan_ended`; **409** with `no_lcp_passphrase` or
+    `unknown_lcp_content`; **502** where the server cannot answer.
+    """
+    loan = digital_loans.held_by(db, current_user.id).filter(DigitalLoan.id == loan_id).first()
+    if loan is None or lcp_licences.content_of(loan) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan not found")
+    name = f"loan-{loan.mark}.lcpl"
+    try:
+        document = await lcp_licences.licence(db, client, loan, _now())
+    except lcp_licences.Refused as refused:
+        raise _licence_refused(refused.reason) from None
+    except lcp.LcpError as failure:
+        raise _issue_failed(failure, loan.id) from None
+    headers = {**downloads.attachment(name), "Cache-Control": "private, no-store"}
+    return LicenceResponse(document.encode(), headers=headers)
+
+
+def _licence_refused(reason: lcp_licences.Refusal) -> HTTPException:
+    """The 410 an ended loan answers, and the 409 a borrower with no passphrase does."""
+    detail = {"message": _NOT_SERVED[reason], "code": reason.value}
+    if reason is lcp_licences.Refusal.LOAN_ENDED:
+        return HTTPException(status_code=status.HTTP_410_GONE, detail=detail)
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+def _issue_failed(failure: lcp.LcpError, loan_id: int) -> HTTPException:
+    """The 409 for content the server no longer holds, and the 502 for any other failure.
+
+    The 502 is logged with the loan's id alone, for the admin, whose probe
+    of the settings says what the server did.
+    """
+    if isinstance(failure, lcp.UnknownContent):
+        detail = {"message": "The License Server holds no content by that id.", "code": "unknown_lcp_content"}
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+    code = _FAILED.get(type(failure), "lcp_unexpected")
+    logger.warning(
+        "The License Server issued no licence",
+        extra=logs.event("lcp_licence.not_issued", digital_loan_id=loan_id),
+    )
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY, detail={"message": _NOT_ISSUED[code], "code": code}
+    )

@@ -6,12 +6,18 @@ import { hourMinute, numericDate } from "../../lib/date";
 import { loanState, overdueText } from "../../lib/loanState";
 import { Button } from "../../components";
 import CoverImage from "./CoverImage";
+import LoanLossVerbs, { ClaimedMark, type LoanLossActions } from "./LoanLoss";
 import { patronFullName } from "../types";
 
 interface LoanRowProps {
   loan: LoanOut;
   isReturning: boolean;
   onMarkReturned: (loanId: number) => void;
+  /**
+   * Declare lost and the claim's verbs, on an open loan, where the screen
+   * offers them; nothing where it is left out (ticket 844).
+   */
+  loss?: LoanLossActions;
 }
 
 /**
@@ -66,12 +72,13 @@ export default function LoanRow({
   loan,
   isReturning,
   onMarkReturned,
+  loss,
 }: LoanRowProps) {
   const { t, locale } = useTranslation();
   // The one read of the return stamp this component makes. Both facts come out
   // of `loanState` together, so no two of the places below can disagree about
   // the same row.
-  const { isOpen, returnedOn } = loanState(loan);
+  const { isOpen, returnedOn, lostOn } = loanState(loan);
 
   return (
     <div className={`card p-4 ${frameClass(isOpen, loan.is_overdue)}`}>
@@ -91,6 +98,7 @@ export default function LoanRow({
           </p>
           <PastTheLimit loan={loan} />
           <ReadingRoomMark loan={loan} />
+          <Claim loan={loan} isOpen={isOpen} />
           <Deadline loan={loan} isOpen={isOpen} />
           <TimeOut loan={loan} isOpen={isOpen} />
           <p className="text-xs text-paper-600 dark:text-paper-400">
@@ -100,13 +108,7 @@ export default function LoanRow({
                 card is still drawing as open. It is null or a printable date
                 and never anything else falsy, which is what makes the `&&`
                 safe: React prints a falsy number as text. */}
-            {returnedOn && (
-              <span className="ml-2 text-green-800 dark:text-green-400">
-                {t("loans.returnedOn", {
-                  date: numericDate(returnedOn, locale),
-                })}
-              </span>
-            )}
+            {returnedOn && <ClosedOn returnedOn={returnedOn} lostOn={lostOn} />}
           </p>
         </div>
       </div>
@@ -121,6 +123,13 @@ export default function LoanRow({
         >
           {t("loans.markReturned")}
         </Button>
+      )}
+      {isOpen && loss && (
+        <LoanLossVerbs
+          loanId={loan.id}
+          claimed={loan.claimed_returned_at != null}
+          actions={loss}
+        />
       )}
     </div>
   );
@@ -246,4 +255,36 @@ function TimeOut({ loan, isOpen }: { loan: LoanOut; isOpen: boolean }) {
       {t(daysOut === 1 ? "loans.outForOne" : "loans.outFor", { days: daysOut })}
     </p>
   );
+}
+
+/**
+ * The day a closed loan ended: lost where it was declared lost, which closes
+ * it with a return stamp at the same instant, so it never reads as returned.
+ */
+function ClosedOn({
+  returnedOn,
+  lostOn,
+}: {
+  returnedOn: string;
+  lostOn: string | null;
+}) {
+  const { t, locale } = useTranslation();
+  if (lostOn !== null) {
+    return (
+      <span className="ml-2 text-danger-700 dark:text-danger-300">
+        {t("loans.lostOn", { date: numericDate(lostOn, locale) })}
+      </span>
+    );
+  }
+  return (
+    <span className="ml-2 text-green-800 dark:text-green-400">
+      {t("loans.returnedOn", { date: numericDate(returnedOn, locale) })}
+    </span>
+  );
+}
+
+/** The claim's pill on an open loan; a returned loan's claim is its history, not a state. */
+function Claim({ loan, isOpen }: { loan: LoanOut; isOpen: boolean }) {
+  if (!isOpen || loan.claimed_returned_at == null) return null;
+  return <ClaimedMark claimedAt={loan.claimed_returned_at} />;
 }

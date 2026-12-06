@@ -10,7 +10,13 @@ import { LEGAL_TITLE, LegalLinks, LegalPageBody } from "../../components";
 import { usePublicLegalPages } from "../../hooks";
 import { Catalogue } from "../../StationPage";
 import { useLecternPass, useWakeOnInput, useWelcomeRead } from "../hooks";
+import MyCard from "./MyCard";
 import WelcomeScreen from "./WelcomeScreen";
+
+interface LecternProps {
+  /** The reset between visitors, at once: `useClearBetweenVisitors`. */
+  clear: () => void;
+}
 
 /**
  * One visitor's Lectern: the catalogue in the building, and a small line for
@@ -27,7 +33,7 @@ import WelcomeScreen from "./WelcomeScreen";
  * Lectern read. The welcome screen's two reads are public and need no token,
  * and so does the legal pages' read under the catalogue (ticket 872).
  */
-export default function Lectern() {
+export default function Lectern({ clear }: LecternProps) {
   const { t, locale } = useTranslation();
   const pass = useLecternPass();
   const [asleep, setAsleep] = useState(true);
@@ -45,6 +51,9 @@ export default function Lectern() {
     <>
       {/* Inert while covered, so a key cannot tab into what nobody can see. */}
       <div ref={catalogue} inert={asleep}>
+        <div className="flex justify-end px-4 pt-3">
+          <MyCard clearLectern={clear} />
+        </div>
         <Catalogue />
         <LecternLegalLinks />
         {pass && (

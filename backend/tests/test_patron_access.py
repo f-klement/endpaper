@@ -355,6 +355,64 @@ class TestTheBoundsOfSigningIn:
         assert later == patron_access.SignInRefused("unrecognised")
 
 
+@pytest.mark.usefixtures("cheap", "account")
+class TestTheBoundAtALectern:
+    def _spray_at(self, db, device, names, at, start=0):
+        return [
+            patron_access.sign_in(db, f"name{index}", "x", at, device=device)
+            for index in range(start, start + names)
+        ]
+
+    def test_the_twentieth_failure_in_an_hour_rests_its_sign_in_even_for_the_right_password(self, db):
+        at = now()
+        self._spray_at(db, 7, patron_access.LECTERN_REST_AFTER - 1, at)
+        assert isinstance(patron_access.sign_in(db, "anna.k", GOOD, at, device=7), PatronSession)
+        self._spray_at(db, 7, 1, at, start=100)
+
+        refused = patron_access.sign_in(db, "anna.k", GOOD, at + timedelta(minutes=14), device=7)
+
+        assert refused == patron_access.SignInRefused("lectern")
+
+    def test_nineteen_failures_leave_it_open(self, db):
+        at = now()
+        self._spray_at(db, 7, patron_access.LECTERN_REST_AFTER - 1, at)
+
+        assert isinstance(patron_access.sign_in(db, "anna.k", GOOD, at, device=7), PatronSession)
+
+    def test_its_rest_leaves_another_lectern_and_home_open(self, db):
+        at = now()
+        self._spray_at(db, 7, patron_access.LECTERN_REST_AFTER, at)
+
+        assert isinstance(patron_access.sign_in(db, "anna.k", GOOD, at, device=8), PatronSession)
+        assert isinstance(patron_access.sign_in(db, "anna.k", GOOD, at), PatronSession)
+
+    def test_its_rest_ends_after_fifteen_minutes_with_a_fresh_count(self, db):
+        at = now()
+        self._spray_at(db, 7, patron_access.LECTERN_REST_AFTER, at)
+        later = at + patron_access.REST_FOR
+        self._spray_at(db, 7, patron_access.LECTERN_REST_AFTER - 1, later, start=100)
+
+        assert isinstance(patron_access.sign_in(db, "anna.k", GOOD, later, device=7), PatronSession)
+
+    def test_a_resting_lectern_counts_nothing_against_the_name_typed(self, db):
+        at = now()
+        self._spray_at(db, 7, patron_access.LECTERN_REST_AFTER, at)
+        for _ in range(patron_access.REST_AFTER):
+            patron_access.sign_in(db, "anna.k", "wrong-guess", at, device=7)
+
+        assert isinstance(patron_access.sign_in(db, "anna.k", GOOD, at), PatronSession)
+
+    def test_failures_an_hour_apart_never_rest_it(self, db):
+        at = now()
+        half = patron_access.LECTERN_REST_AFTER // 2
+        self._spray_at(db, 7, half, at)
+        self._spray_at(db, 7, half, at + patron_access.PAGE_WINDOW, start=100)
+
+        assert isinstance(
+            patron_access.sign_in(db, "anna.k", GOOD, at + patron_access.PAGE_WINDOW, device=7), PatronSession
+        )
+
+
 class TestEveryFailureSpendsOneComparison:
     """The dummy bcrypt for a name nobody holds is what keeps the time no roster."""
 
@@ -468,12 +526,60 @@ class TestASession:
 
         assert patron_access.live_session(db, session.account_id + 1, session.id, now()) is None
 
-    def test_a_session_bound_to_a_device_is_refused_until_the_device_check_exists(self, db):
-        session = self._open(db, now())
-        session.device_id = 1
-        db.commit()
+    @pytest.mark.parametrize(
+        ("claimed", "presented"),
+        [
+            pytest.param(7, None, id="no Lectern token beside it"),
+            pytest.param(7, 8, id="another Lectern's token beside it"),
+            pytest.param(None, 7, id="a token claiming no Lectern"),
+            pytest.param(8, 8, id="a token claiming another Lectern"),
+        ],
+    )
+    def test_a_session_opened_at_a_lectern_is_refused_away_from_it(self, db, claimed, presented):
+        session = patron_access.sign_in(db, "anna.k", GOOD, now(), device=7)
+        assert isinstance(session, PatronSession)
 
-        assert patron_access.live_session(db, session.account_id, session.id, now()) is None
+        live = patron_access.live_session(
+            db, session.account_id, session.id, now(), claimed_device=claimed, device=presented
+        )
+
+        assert live is None
+
+    def test_a_session_opened_at_a_lectern_acts_beside_that_lecterns_token(self, db):
+        session = patron_access.sign_in(db, "anna.k", GOOD, now(), device=7)
+        assert isinstance(session, PatronSession)
+
+        live = patron_access.live_session(
+            db, session.account_id, session.id, now(), claimed_device=7, device=7
+        )
+
+        assert live is session
+
+    def test_a_token_from_home_claiming_a_lectern_is_refused(self, db):
+        session = self._open(db, now())
+
+        live = patron_access.live_session(
+            db, session.account_id, session.id, now(), claimed_device=7, device=7
+        )
+
+        assert live is None
+
+    def test_a_session_at_a_lectern_ends_fifteen_minutes_after_it_began_however_used(self, db):
+        at = now()
+        session = patron_access.sign_in(db, "anna.k", GOOD, at, device=7)
+        assert isinstance(session, PatronSession)
+        beside = {"claimed_device": 7, "device": 7}
+
+        for minutes in range(1, 15):
+            assert patron_access.live_session(
+                db, session.account_id, session.id, at + timedelta(minutes=minutes), **beside
+            )
+        assert (
+            patron_access.live_session(
+                db, session.account_id, session.id, at + timedelta(minutes=15), **beside
+            )
+            is None
+        )
 
     def test_a_password_change_ends_every_other_session_and_keeps_this_one(self, db, monkeypatch):
         monkeypatch.setattr(patron_access, "hash_password", lambda plain: "rehashed")

@@ -16,6 +16,7 @@ import {
   type ScanRefusal,
 } from "../../../lib/scanRouting";
 import { BarcodeScanner, modeAccent } from "../../components";
+import { useCopyLoss, type UseCopyLossResult } from "../../hooks";
 import {
   SEARCH_MIN,
   useCloseWalk,
@@ -94,6 +95,7 @@ function Shown({
 }) {
   const { t } = useTranslation();
   const stocktake = useStocktake(id);
+  const loss = useAdminCopyLoss(isAdmin, stocktake.reread);
   if (stocktake.isLoading) return <Spinner label={t("common.loading")} />;
   // A walk that is gone keeps the copy last read, which would offer scanning;
   // `Refused` has said why.
@@ -106,7 +108,7 @@ function Shown({
       />
     );
   return stocktake.walk.closed_at ? (
-    <Closed walk={stocktake.walk} />
+    <Closed walk={stocktake.walk} loss={loss} />
   ) : (
     <Open
       walk={stocktake.walk}
@@ -114,6 +116,7 @@ function Shown({
       fileHere={fileHere}
       target={filingTarget(stocktake.walk, isAdmin)}
       reread={stocktake.reread}
+      loss={loss}
     />
   );
 }
@@ -127,7 +130,13 @@ function Another() {
   );
 }
 
-function Closed({ walk }: { walk: StocktakeOut }) {
+function Closed({
+  walk,
+  loss,
+}: {
+  walk: StocktakeOut;
+  loss?: UseCopyLossResult;
+}) {
   const { t, locale } = useTranslation();
   return (
     <section className="space-y-4">
@@ -138,7 +147,7 @@ function Closed({ walk }: { walk: StocktakeOut }) {
         })}
       </h2>
       <p>{t("stocktake.scanned", { count: walk.report.sightings })}</p>
-      <Report report={walk.report} />
+      <Report report={walk.report} loss={loss} />
       <Another />
     </section>
   );
@@ -168,6 +177,7 @@ function Open({
   fileHere: FileHere,
   target,
   reread,
+  loss,
 }: {
   walk: StocktakeOut;
   sightings: UseSightingsResult;
@@ -176,6 +186,8 @@ function Open({
   target: FilingTarget | null;
   /** Read the live report again, once copies were filed on this shelf. */
   reread: () => void;
+  /** Mark lost and Found on the lists, for an admin; absent for anybody else. */
+  loss?: UseCopyLossResult;
 }) {
   const { t } = useTranslation();
   const closing = useCloseWalk(walk.id);
@@ -229,7 +241,7 @@ function Open({
         </div>
       )}
       <CopySearch stocktakeId={walk.id} disabled={closing.isClosing} />
-      <Report report={walk.report} fileHere={fileHere} />
+      <Report report={walk.report} fileHere={fileHere} loss={loss} />
       {closing.error != null && (
         <ErrorState
           error={closing.error}
@@ -463,4 +475,18 @@ function Candidate({
       )}
     </li>
   );
+}
+
+/**
+ * Mark lost on the missing list and Found on the unexpected one, for an admin
+ * in their own session (ticket 844); a station passes no admin, and the book
+ * routes refuse a member in library mode. A mark reads the open walk again,
+ * since a lost copy is no longer expected on the shelf.
+ */
+function useAdminCopyLoss(
+  isAdmin: boolean,
+  reread: () => void,
+): UseCopyLossResult | undefined {
+  const loss = useCopyLoss(reread);
+  return isAdmin ? loss : undefined;
 }

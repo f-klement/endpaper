@@ -1,12 +1,19 @@
 """Tests for backend/routers/statistics.py."""
 
-from datetime import UTC, datetime
+import re
+from collections.abc import Iterator
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from alembic.script import ScriptDirectory
+from fastapi.routing import APIRoute, iter_route_contexts
 
+import main
+import schema
 import settings_store
+import tallies
 from enums import SettingKey
-from models import Book, Loan, Patron, Stocktake
+from models import Book, Loan, Patron, Stocktake, TallyHour, VisitDay
 
 OVERVIEW = "/api/statistics/overview"
 
@@ -53,6 +60,19 @@ def test_a_custom_period_running_backwards_is_answered_400(client, admin, librar
         headers=admin["headers"],
     )
     assert res.status_code == 400
+
+
+SYSTEM = "/api/statistics/system"
+
+
+def test_a_member_is_refused_the_system_facts(client, member, library_mode):
+    assert client.get(SYSTEM, headers=member["headers"]).status_code == 403
+
+
+def test_the_system_facts_name_the_schema_head_and_no_backup_yet(client, admin, library_mode):
+    head = ScriptDirectory.from_config(schema._alembic_config()).get_current_head()
+    body = client.get(SYSTEM, headers=admin["headers"]).json()
+    assert body == {"schema_head": head, "archived_at": None, "archive_bytes": None, "restored_at": None}
 
 
 SNAPSHOTS = "/api/statistics/snapshots"
@@ -212,3 +232,180 @@ def test_the_overview_names_the_librarys_currency(client, db, admin, library_mod
     settings_store.set_value(db, SettingKey.FEE_CURRENCY, "JPY")
     body = client.get(OVERVIEW, headers=admin["headers"]).json()
     assert (body["currency"], body["currency_exponent"]) == ("JPY", 0)
+
+
+BUSY_TIMES = "/api/statistics/busy-times"
+VISITS = "/api/statistics/visits"
+IMPORT = "/api/statistics/visits/import"
+
+
+def _upload(content: bytes) -> dict:
+    return {"file": ("counter.csv", content, "text/csv")}
+
+
+def test_a_member_reads_the_hours_tab_and_the_busy_times(client, member, library_mode):
+    tabs = client.get(OVERVIEW, headers=member["headers"]).json()["tabs"]
+    res = client.get(BUSY_TIMES, headers=member["headers"])
+    assert ("hours" in tabs, res.status_code, len(res.json()["week"])) == (True, 200, 0)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", VISITS),
+        ("put", f"{VISITS}/days/2026-11-02"),
+        ("delete", f"{VISITS}/days/2026-11-02"),
+        ("put", f"{VISITS}/months/2026/10"),
+        ("delete", f"{VISITS}/months/2026/10"),
+    ],
+)
+def test_a_member_may_not_read_or_enter_visits(client, member, library_mode, method, path):
+    res = client.request(method, path, json={"visits": 4}, headers=member["headers"])
+    assert res.status_code == 403
+
+
+def test_a_member_may_not_import_a_counter_file(client, member, library_mode):
+    res = client.post(IMPORT, files=_upload(b"2026-11-02,4\n"), headers=member["headers"])
+    assert res.status_code == 403
+
+
+def test_a_day_typed_in_is_answered_with_its_year(client, admin, library_mode):
+    res = client.put(f"{VISITS}/days/2026-11-02", json={"visits": 41}, headers=admin["headers"])
+    assert res.json()["days"] == [{"day": "2026-11-02", "visits": 41, "source": "hand"}]
+
+
+def test_a_day_to_come_is_answered_400(client, admin, library_mode):
+    to_come = (datetime.now(UTC) + timedelta(days=2)).date().isoformat()
+    res = client.put(f"{VISITS}/days/{to_come}", json={"visits": 41}, headers=admin["headers"])
+    assert res.status_code == 400
+
+
+def test_a_day_in_a_month_typed_in_whole_is_answered_409_by_code(client, admin, library_mode):
+    client.put(f"{VISITS}/months/2026/10", json={"visits": 900}, headers=admin["headers"])
+    res = client.put(f"{VISITS}/days/2026-10-02", json={"visits": 41}, headers=admin["headers"])
+    assert (res.status_code, res.json()["detail"]["code"]) == (409, "month_counted_whole")
+
+
+def test_a_whole_month_holding_a_day_is_answered_409_by_code(client, admin, library_mode):
+    client.put(f"{VISITS}/days/2026-10-02", json={"visits": 41}, headers=admin["headers"])
+    res = client.put(f"{VISITS}/months/2026/10", json={"visits": 900}, headers=admin["headers"])
+    assert (res.status_code, res.json()["detail"]["code"]) == (409, "month_counted_by_day")
+
+
+def test_a_counter_file_is_answered_with_the_days_it_set(client, admin, library_mode):
+    content = b"day,visits\n2026-11-02,4\n2026-11-03,5\n"
+    res = client.post(IMPORT, files=_upload(content), headers=admin["headers"])
+    assert res.json() == {"days": 2, "first": "2026-11-02", "last": "2026-11-03"}
+
+
+def test_a_malformed_counter_file_is_answered_400_naming_its_line(client, admin, library_mode):
+    res = client.post(IMPORT, files=_upload(b"2026-11-02,4\n2026-11-03,many\n"), headers=admin["headers"])
+    assert (res.status_code, res.json()["detail"].startswith("Line 2:")) == (400, True)
+
+
+def test_a_counter_file_over_the_bound_is_answered_413(client, admin, library_mode):
+    res = client.post(IMPORT, files=_upload(b"x" * (128 * 1024 + 1)), headers=admin["headers"])
+    assert res.status_code == 413
+
+
+def test_a_counter_file_reaching_a_month_typed_in_whole_is_answered_409(client, admin, library_mode):
+    client.put(f"{VISITS}/months/2026/10", json={"visits": 900}, headers=admin["headers"])
+    res = client.post(IMPORT, files=_upload(b"2026-10-02,4\n"), headers=admin["headers"])
+    assert (res.status_code, res.json()["detail"]["code"]) == (409, "month_counted_whole")
+
+
+def test_a_members_busy_times_leave_out_restricted_shelves_and_payments(client, db, member, library_mode):
+    cell = {"year": 2026, "month": 10, "weekday": 1, "hour": 9}
+    db.add(TallyHour(**cell, measure=tallies.Measure.ISSUED.value, restricted=False, value=3))
+    db.add(TallyHour(**cell, measure=tallies.Measure.ISSUED.value, restricted=True, value=4))
+    db.add(TallyHour(**cell | {"hour": 10}, measure=tallies.Measure.PAID.value, restricted=False, value=500))
+    db.commit()
+    res = client.get(BUSY_TIMES, params={"on": "2026-10-15"}, headers=member["headers"])
+    assert res.json()["cells"] == [{"weekday": 1, "hour": 9, "value": 3}]
+
+
+def test_a_dated_first_line_that_is_no_day_is_refused_not_passed_over_as_a_header(
+    client, admin, library_mode
+):
+    res = client.post(IMPORT, files=_upload(b"2026-02-30,40\n2026-11-02,4\n"), headers=admin["headers"])
+    assert (res.status_code, res.json()["detail"].startswith("Line 1 ")) == (400, True)
+
+
+def test_a_day_far_to_come_is_answered_400_when_removed(client, admin, library_mode):
+    assert client.delete(f"{VISITS}/days/9999-12-31", headers=admin["headers"]).status_code == 400
+
+
+# ── The door counter's token ──────────────────────────────────────────────────
+
+COUNTER = f"{VISITS}/counter"
+HTTPS = {"X-Forwarded-Proto": "https"}
+
+
+def _issued(client, admin) -> dict:
+    res = client.post(COUNTER, headers=admin["headers"])
+    assert res.status_code == 200, res.text
+    return {"Authorization": f"Bearer {res.json()['token']}"}
+
+
+def test_a_door_counter_posts_its_file_with_its_own_token(client, db, admin, library_mode):
+    res = client.post(IMPORT, files=_upload(b"2026-11-02,4\n"), headers=_issued(client, admin))
+    row = db.get(VisitDay, date(2026, 11, 2))
+    assert (res.status_code, row.source, row.entered_by_user_id) == (200, "counter", None)
+
+
+def test_the_counters_token_is_answered_once_and_kept_only_as_its_digest(client, db, admin, library_mode):
+    token = _issued(client, admin)["Authorization"].removeprefix("Bearer ")
+    shown = client.get(COUNTER, headers=admin["headers"]).json()
+    kept = settings_store.get_raw(db, SettingKey.VISIT_COUNTER)
+    assert (shown["issued"], "token" in shown, token in kept, len(token) > 40) == (True, False, False, True)
+
+
+def test_a_revoked_counter_token_is_refused_at_once(client, admin, library_mode):
+    headers = _issued(client, admin)
+    client.delete(COUNTER, headers=admin["headers"])
+    assert client.post(IMPORT, files=_upload(b"2026-11-02,4\n"), headers=headers).status_code == 401
+
+
+def test_issuing_a_counter_token_again_ends_the_one_before(client, admin, library_mode):
+    first = _issued(client, admin)
+    _issued(client, admin)
+    assert client.post(IMPORT, files=_upload(b"2026-11-02,4\n"), headers=first).status_code == 401
+
+
+def test_a_member_may_not_issue_a_counter_token(client, member, library_mode):
+    assert client.post(COUNTER, headers=member["headers"]).status_code == 403
+
+
+def test_a_counter_token_is_refused_under_proxy_auth(client, admin, library_mode, monkeypatch):
+    headers = _issued(client, admin)
+    monkeypatch.setenv("AUTH_MODE", "proxy")
+    assert client.post(IMPORT, files=_upload(b"2026-11-02,4\n"), headers=headers).status_code == 401
+
+
+def _served() -> Iterator[tuple[str, set[str]]]:
+    """Every served route's path and methods, as `include_router` serves them."""
+    for context in iter_route_contexts(main.app.routes):
+        route = context.original_route
+        if isinstance(route, APIRoute):
+            yield context.path_format or route.path_format, set(context.methods or route.methods or ())
+
+
+def test_a_counter_token_opens_every_other_route_as_it_opens_for_nobody(client, admin, library_mode):
+    headers = _issued(client, admin)
+    admitted = []
+    swept = 0
+    for path_format, methods in _served():
+        if path_format == IMPORT:
+            continue
+        path = re.sub(r"\{\w+\}", "1", path_format.replace("{ext}", "jpg"))
+        for method in methods:
+            swept += 1
+            # Over HTTPS, as `test_stations` sweeps: a route refusing plain HTTP
+            # before it reads the caller would answer both 409 and compare nothing.
+            anonymous = client.request(method, path, headers=HTTPS).status_code
+            answer = client.request(method, path, headers=headers | HTTPS).status_code
+            if answer != anonymous:
+                admitted.append((method, path_format, answer))
+    assert admitted == []
+    # A walk that found no routes would pass the line above vacuously.
+    assert swept > 100

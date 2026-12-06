@@ -1,13 +1,16 @@
 """What the library statistics page reads: a tab's tiles over one period, the
 stocktake's table, the collection and circulation tables, the weeding list,
-the cash up, and which month ends were snapshotted and how the ticker beats."""
+the cash up, the busy times, the visits entered, and which month ends were
+snapshotted and how the ticker beats."""
 
 from datetime import date
 
 from pydantic import BaseModel, Field
 
-from enums import BookCondition, PaymentMethod, StatisticsMetric, StatisticsTab, Ticker, Till
+from enums import BookCondition, PaymentMethod, StatisticsMetric, StatisticsTab, Ticker, Till, VisitSource
+from models import VISITS_A_DAY_MAX, VISITS_A_MONTH_MAX
 from schemas.common import UtcDateTime
+from schemas.library import OpeningSpan
 
 
 class StatisticsSpanOut(BaseModel):
@@ -146,6 +149,18 @@ class StatisticsSnapshotsOut(BaseModel):
     tickers: list[StatisticsBeatOut]
 
 
+class StatisticsSystemOut(BaseModel):
+    """The system tab's facts that are no count: the schema head the database
+    is stamped at (SYS7), and the last archive built, its size, and the last
+    restore (SYS2). Each is null where none is recorded. The release is the
+    page's own, built into the same image."""
+
+    schema_head: str | None
+    archived_at: UtcDateTime | None
+    archive_bytes: int | None = Field(ge=0)
+    restored_at: UtcDateTime | None
+
+
 class StatisticsLentOut(BaseModel):
     """One copy among the most lent in the period (USE6), with its loans in it."""
 
@@ -265,3 +280,89 @@ class StatisticsCashUpOut(BaseModel):
     refunded: list[StatisticsRefundLineOut]
     refunds_voided: list[StatisticsRefundLineOut]
     totals: list[StatisticsTillTotalOut]
+
+
+class StatisticsBusyHourOut(BaseModel):
+    """One cell of the busy times: the desk's count at one hour of one weekday."""
+
+    #: ISO, Monday 1.
+    weekday: int = Field(ge=1, le=7)
+    #: The hour of the library's day, 0 to 23.
+    hour: int = Field(ge=0, le=23)
+    value: int = Field(ge=0)
+
+
+class StatisticsBusyTimesOut(BaseModel):
+    """HRS3: the desk's load by weekday and hour over the whole months of the
+    period, and the usual week's opening hours to draw it over."""
+
+    period: StatisticsSpanOut
+    #: False where the period cuts a month, or reaches back before counting
+    #: began: the hour rows hold no day, so only whole months are read.
+    complete: bool
+    #: The cells holding a count; a cell left out is none.
+    cells: list[StatisticsBusyHourOut]
+    #: Each weekday's opening spans, Monday first; empty where no hours were entered.
+    week: list[list[OpeningSpan]]
+
+
+class StatisticsVisitsIn(BaseModel):
+    """Visits typed in for one day."""
+
+    visits: int = Field(ge=0, le=VISITS_A_DAY_MAX)
+
+
+class StatisticsMonthVisitsIn(BaseModel):
+    """Visits typed in for one whole month."""
+
+    visits: int = Field(ge=0, le=VISITS_A_MONTH_MAX)
+
+
+class StatisticsVisitDayOut(BaseModel):
+    """One day's visits as stored, and whether they were typed in or imported."""
+
+    day: date
+    visits: int = Field(ge=0)
+    source: VisitSource
+
+
+class StatisticsVisitMonthOut(BaseModel):
+    """One month's visits as entered: a whole total, or its days."""
+
+    month: int = Field(ge=1, le=12)
+    #: The month typed in as one total, or null.
+    whole: int | None = Field(ge=0)
+    #: How many of its days hold a count, and their sum.
+    days: int = Field(ge=0)
+    counted: int = Field(ge=0)
+
+
+class StatisticsVisitsYearOut(BaseModel):
+    """What was entered for one year's visits: every month, and each day counted."""
+
+    year: int
+    months: list[StatisticsVisitMonthOut]
+    days: list[StatisticsVisitDayOut]
+
+
+class StatisticsVisitsImportOut(BaseModel):
+    """What a counter's file set: how many days, from the first to the last."""
+
+    days: int = Field(ge=1)
+    first: date
+    last: date
+
+
+class StatisticsCounterOut(BaseModel):
+    """Whether a door counter's token is in force, and when it was issued and ends. Never the token."""
+
+    issued: bool
+    issued_at: UtcDateTime | None = None
+    ends_at: UtcDateTime | None = None
+
+
+class StatisticsCounterIssuedOut(BaseModel):
+    """A door counter's token, answered once: only its digest is kept."""
+
+    token: str
+    counter: StatisticsCounterOut

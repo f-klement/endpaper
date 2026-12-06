@@ -4,6 +4,7 @@ import dataclasses
 import re
 import sys
 from datetime import date, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy.orm import Session
@@ -125,8 +126,16 @@ class TestARefusal:
 
         assert mail_text.refusal("reset.body", body) is Refusal.MISSING_PLACEHOLDER
 
-    def test_a_field_named_twice(self):
+    def test_a_field_holding_a_filled_text_named_twice(self):
         assert mail_text.refusal("code.endsOn", "on {date}, {date}") is Refusal.REPEATED_PLACEHOLDER
+
+    def test_a_field_holding_the_librarys_fieldless_text_named_twice(self):
+        text = "{day} {month} {month} {year}"
+
+        assert mail_text.refusal("date.long", text) is Refusal.REPEATED_PLACEHOLDER
+
+    def test_a_field_holding_a_record_value_named_twice_passes(self):
+        assert mail_text.refusal("patron.greeting", "Hello {name}, and welcome back, {name},") is None
 
     def test_an_attribute_of_a_field(self):
         assert mail_text.refusal("patron.greeting", "Hello {name.__class__},") is Refusal.FIELD_ACCESS
@@ -340,6 +349,20 @@ class TestSaying:
         said = mail_text.say(Voice(Locale.EN), "patron.greeting", name=mail_text.datum("{count}"))
 
         assert said == "Hello {count},"
+
+    def test_a_text_wrapped_as_a_record_value_refuses_rather_than_repeats(self):
+        voice = Voice(Locale.EN)
+        written = mail_text.long_date(voice, date(2026, 5, 4))
+
+        with pytest.raises(TypeError, match="name"):
+            mail_text.say(voice, "patron.greeting", name=mail_text.datum(written))
+
+    def test_a_text_typed_any_refuses_rather_than_repeats(self):
+        voice = Voice(Locale.EN)
+        entry: dict[str, Any] = {"name": mail_text.say(voice, "verify.subject")}
+
+        with pytest.raises(TypeError, match="name"):
+            mail_text.say(voice, "patron.greeting", **entry)
 
     def test_one_takes_the_singular_and_every_other_count_the_plural(self):
         assert [mail_text.counted(Voice(Locale.DE), "overdue.days", count) for count in (0, 1, 2)] == [

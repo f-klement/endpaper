@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 
 import { useTranslation } from "../i18n";
 import Icon from "./Icon";
@@ -24,6 +24,9 @@ interface ModalProps {
 export default function Modal({ title, onClose, children }: ModalProps) {
   const { t } = useTranslation();
   const ref = useRef<HTMLDialogElement>(null);
+  // Its own id per dialog: a dialog opened from inside another, as a
+  // confirmation from a record, would otherwise be named by the outer title.
+  const titleId = useId();
 
   useEffect(() => {
     const dialog = ref.current;
@@ -36,10 +39,14 @@ export default function Modal({ title, onClose, children }: ModalProps) {
   return (
     <dialog
       ref={ref}
-      aria-labelledby="modal-title"
+      aria-labelledby={titleId}
       // The native close fires on Escape and on the backdrop, so the parent
-      // hears about both without a keydown listener of its own.
-      onClose={onClose}
+      // hears about both without a keydown listener of its own. React bubbles
+      // `close` through its own tree, so without the target check a dialog
+      // closed inside another, as a confirmation in a record, closes both.
+      onClose={(event) => {
+        if (event.target === ref.current) onClose();
+      }}
       onClick={(event) => {
         // A click on the dialog's own box lands on the backdrop, because the
         // content sits in a child. Clicking outside the content closes.
@@ -50,7 +57,7 @@ export default function Modal({ title, onClose, children }: ModalProps) {
       <div className="p-5">
         <div className="flex items-start justify-between gap-4 mb-3">
           <h2
-            id="modal-title"
+            id={titleId}
             className="text-base font-semibold text-paper-900 dark:text-paper-100"
           >
             {title}

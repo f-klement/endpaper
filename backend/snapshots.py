@@ -51,7 +51,6 @@ from models import (
     StockMonth,
     outside_restricted,
 )
-from schemas.library import OpeningSpan
 from shelf import Shelf
 
 #: A key with no value: no collection, no category. The tallies' spelling, so
@@ -357,7 +356,7 @@ def _take_hours(db: Session, month: Month) -> None:
         HoursMonth(
             year=month.year,
             month=month.month,
-            scheduled_minutes=sum(_minutes(span) for spans in open_days for span in spans),
+            scheduled_minutes=sum(span.minutes for spans in open_days for span in spans),
             open_days=len(open_days),
             closed_days=len(days) - len(open_days),
         )
@@ -367,12 +366,6 @@ def _take_hours(db: Session, month: Month) -> None:
 def _days_of(month: Month) -> list[date]:
     first = month.first_day()
     return [first + timedelta(days=offset) for offset in range(month.last_day().day)]
-
-
-def _minutes(span: OpeningSpan) -> int:
-    """A span's length. Both ends are `HH:MM` on one day (`WallClock`)."""
-    opens, closes = (int(part[:2]) * 60 + int(part[3:]) for part in (span.opens, span.closes))
-    return closes - opens
 
 
 # ── What was owed ─────────────────────────────────────────────────────────────

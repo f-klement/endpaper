@@ -33,6 +33,8 @@ import LoanRequestPanel from "./components/LoanRequestPanel";
 import MaintenancePanel from "./components/MaintenancePanel";
 import NoteList from "./components/NoteList";
 import OwnershipPicker from "./components/OwnershipPicker";
+import CopyLossPanel from "./components/CopyLossPanel";
+import { useCopyLoss, type UseCopyLossResult } from "../hooks";
 import KosyncDocuments from "./components/KosyncDocuments";
 import ProgressPanel from "./components/ProgressPanel";
 import QuoteList from "./components/QuoteList";
@@ -161,6 +163,7 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
   const libraryLink = useLibraryLink(bookId);
   const libraryMode = useLibraryMode();
   const queue = useBookQueue(bookId, libraryMode);
+  const copyLoss = useCopyLoss();
   // Above the early returns, because hooks are. Null until the book lands, and
   // the page shows a spinner until then, so no section is ever drawn against a
   // default computed from a book that was not there.
@@ -265,6 +268,7 @@ export default function BookDetail({ currentUser }: BookDetailProps) {
             canDeleteTags={currentUser.is_admin}
             pendingHeadings={pendingHeadings}
             headingField={headingField}
+            copyLoss={copyLossFor(copyLoss, book, currentUser, libraryMode)}
           />
 
           <CollapsibleSection
@@ -560,6 +564,8 @@ interface FilingSectionProps {
   pendingHeadings: UseBookPendingHeadingsResult;
   /** Headings offered from a local vocabulary copy, in library mode. */
   headingField: UseBookHeadingFieldResult;
+  /** Mark lost and Found, for a reader who may; null for anybody else. */
+  copyLoss: UseCopyLossResult | null;
 }
 
 /** Where the book sits in this library: its tags, shelf and collection. */
@@ -576,6 +582,7 @@ function FilingSection({
   canDeleteTags,
   pendingHeadings,
   headingField,
+  copyLoss,
 }: FilingSectionProps) {
   const { t } = useTranslation();
 
@@ -600,6 +607,7 @@ function FilingSection({
         value={book.ownership ?? OwnershipStatus.owned}
         onChange={actions.setOwnership}
       />
+      {copyLoss && <CopyLossPanel book={book} loss={copyLoss} />}
 
       <ShelfPanel
         book={book}
@@ -904,4 +912,19 @@ function OpenAccess({ book }: { book: BookOut }) {
       error={openAccess.error}
     />
   );
+}
+
+/**
+ * Mark lost and Found, where this reader may use them, as `book_to_lose` in
+ * `backend/dependencies.py` allows: an admin, or in a household the member
+ * who added the copy (owner, Q191 of ticket 844). Null for anybody else.
+ */
+function copyLossFor(
+  loss: UseCopyLossResult,
+  book: BookOut,
+  viewer: UserOut,
+  libraryMode: boolean,
+): UseCopyLossResult | null {
+  if (viewer.is_admin) return loss;
+  return !libraryMode && book.added_by?.id === viewer.id ? loss : null;
 }

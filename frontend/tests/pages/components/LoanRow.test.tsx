@@ -4,7 +4,8 @@ import { screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { Locale } from "../../../src/api/generated/model";
-import { hourMinute } from "../../../src/lib/date";
+import { hourMinute, numericDate } from "../../../src/lib/date";
+import type { LoanLossActions } from "../../../src/pages/components";
 import LoanRow from "../../../src/pages/components/LoanRow";
 import {
   endOfDay,
@@ -15,13 +16,14 @@ import {
 } from "../../factories";
 import { renderLocalised } from "../../utils";
 
-function row(overrides = {}) {
+function row(overrides = {}, loss?: LoanLossActions) {
   resetIds();
   return renderLocalised(
     <LoanRow
       loan={makeLoan({ book: makeBook({ title: "Piranesi" }), ...overrides })}
       isReturning={false}
       onMarkReturned={vi.fn<(loanId: number) => void>()}
+      loss={loss}
     />,
   );
 }
@@ -353,3 +355,71 @@ describe("a reading room loan", () => {
     expect(screen.queryByText(/^Due /)).not.toBeInTheDocument();
   });
 });
+
+describe("LoanRow, a loan that went missing", () => {
+  const STAMP = "2026-03-01T09:00:00Z";
+  const DAY = numericDate(STAMP, Locale.en);
+
+  it("says once that a loan declared lost was lost that day, never that it came back", () => {
+    row({ returned_at: STAMP, lost_at: STAMP });
+
+    expect(screen.getByText(`Lost ${DAY}`)).toBeInTheDocument();
+    expect(screen.getAllByText(/^Lost/)).toHaveLength(1);
+    expect(screen.queryByText(/^Returned /)).not.toBeInTheDocument();
+  });
+
+  it("marks an open loan claimed returned with the day of the claim", () => {
+    row({ claimed_returned_at: STAMP });
+
+    expect(screen.getByText(`Claimed returned ${DAY}`)).toBeInTheDocument();
+  });
+
+  it("drops the claim's mark once the loan is back", () => {
+    row({ claimed_returned_at: STAMP, returned_at: STAMP });
+
+    expect(screen.queryByText(/^Claimed returned/)).not.toBeInTheDocument();
+  });
+
+  it("offers declare lost on an open loan where the screen passes the verbs", () => {
+    row({}, lossActions());
+
+    expect(
+      screen.getByRole("button", { name: "Declare lost" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no loss verb on a loan that is back", () => {
+    row({ returned_at: STAMP }, lossActions());
+
+    expect(
+      screen.queryByRole("button", { name: "Declare lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers no loss verb where the screen passes none", () => {
+    row();
+
+    expect(
+      screen.queryByRole("button", { name: "Declare lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers withdrawing the claim on a claimed loan", () => {
+    row({ claimed_returned_at: STAMP }, lossActions());
+
+    expect(
+      screen.getByRole("button", { name: "Withdraw the claim" }),
+    ).toBeInTheDocument();
+  });
+});
+
+function lossActions(): LoanLossActions {
+  return {
+    mayDeclare: true,
+    mayClaim: true,
+    isBusy: false,
+    declareLost: vi.fn<(loanId: number) => void>(),
+    claimReturned: vi.fn<(loanId: number) => void>(),
+    withdrawClaim: vi.fn<(loanId: number) => void>(),
+  };
+}

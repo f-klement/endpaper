@@ -10,11 +10,15 @@ import settings_store
 from auth import (
     ALGORITHM,
     BCRYPT_MAX_BYTES,
+    counter_token,
     create_access_token,
     hash_password,
+    issue_counter_token,
     verify_password,
 )
 from config import secret_key
+from enums import SettingKey
+from models import User
 from tests.helpers import PNG_BYTES
 
 # A cost-12 hash of "legacy-password", in the format passlib wrote before the
@@ -151,3 +155,31 @@ def test_bcrypt_cost_is_not_below_the_library_default():
     cost = int(hash_password("x").split("$")[2])
     default_cost = int(bcrypt.gensalt().decode().split("$")[2])
     assert cost >= default_cost
+
+
+class TestTheCounterTokenOnTheAdminsScreen:
+    """A counter token every post is refused with must not read as issued."""
+
+    @pytest.fixture
+    def admin_id(self, db) -> int:
+        user = User(username="counter-admin", password_hash="x", is_admin=True)
+        db.add(user)
+        db.commit()
+        return user.id
+
+    def test_a_token_just_issued_reads_as_in_force(self, db, admin_id):
+        issue_counter_token(db, admin_id)
+        assert counter_token(db) is not None
+
+    def test_a_token_past_its_end_reads_as_none_issued(self, db, admin_id):
+        issue_counter_token(db, admin_id)
+        held = settings_store.get_json(db, SettingKey.VISIT_COUNTER)
+        ended = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
+        settings_store.set_json(db, SettingKey.VISIT_COUNTER, {**held, "ends_at": ended.isoformat()})
+        assert counter_token(db) is None
+
+    def test_a_token_a_restore_ended_reads_as_none_issued(self, db, admin_id):
+        issue_counter_token(db, admin_id)
+        settings_store.bump_token_epoch(db)
+        db.commit()
+        assert counter_token(db) is None

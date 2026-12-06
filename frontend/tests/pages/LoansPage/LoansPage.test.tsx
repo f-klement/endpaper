@@ -1,10 +1,11 @@
 /** Tests for src/pages/LoansPage. */
 
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { getGetFeatureFlagsQueryKey } from "../../../src/api/generated/endpoints/settings/settings";
 import LoansPage from "../../../src/pages/LoansPage";
 import {
   endOfDay,
@@ -782,3 +783,115 @@ describe("the approval queue on the loans page", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(worded);
   });
 });
+
+describe("a loan that went missing, on the loans page", () => {
+  const LENDER = makeUser({ id: 50 });
+  const ADMIN = makeUser({ id: 51, is_admin: true });
+
+  function oneLoan() {
+    onLoans({
+      body: makeLoanPage([
+        makeLoan({
+          id: 5,
+          book_id: 7,
+          loaned_by_user_id: LENDER.id,
+          book: makeBook({ id: 7, title: "Dune" }),
+        }),
+      ]),
+    });
+  }
+
+  it("lets the member who lent a loan at home declare it lost", async () => {
+    oneLoan();
+    renderWithProviders(<LoansPage currentUser={LENDER} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Declare lost" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers another member at home no loss verb", async () => {
+    oneLoan();
+    renderWithProviders(<LoansPage currentUser={MEMBER} />);
+
+    await screen.findByText("Dune");
+    expect(
+      screen.queryByRole("button", { name: "Declare lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers an admin at home no claim, which is the library's alone", async () => {
+    oneLoan();
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Declare lost" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Claims returned" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers an admin in a library the claim", async () => {
+    oneLoan();
+    inALibrary();
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+
+    expect(
+      await screen.findByRole("button", { name: "Claims returned" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers the member who lent a loan in a library no loss verb", async () => {
+    oneLoan();
+    inALibrary();
+    const { queryClient } = renderWithProviders(
+      <LoansPage currentUser={LENDER} />,
+    );
+
+    await screen.findByText("Dune");
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<{ library_mode: boolean }>(
+          getGetFeatureFlagsQueryKey(),
+        )?.library_mode,
+      ).toBe(true),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Declare lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("words a declare refused for a loan closed already", async () => {
+    oneLoan();
+    api.on("/api/loans/5/lost", {
+      status: 409,
+      body: { detail: { message: "x", code: "not_out" } },
+    });
+    renderWithProviders(<LoansPage currentUser={LENDER} />);
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Declare lost" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Declare lost" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This loan is closed already, or its copy changed.",
+    );
+  });
+});
+
+function inALibrary() {
+  api.on("/api/settings/features", {
+    body: {
+      google_books_ready: false,
+      goodreads_lookup_enabled: false,
+      default_locale: "en",
+      library_mode: true,
+    },
+  });
+}

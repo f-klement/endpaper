@@ -5,8 +5,10 @@
  * 831, phase 7).
  *
  * **The token is never here.** `api/mutator.ts` holds it, in the tab's
- * `sessionStorage`, and attaches it to `/api/patron/` alone; this module only
- * hands it over after a sign in and asks whether one is held.
+ * `sessionStorage` at home and in memory alone at a Lectern, and attaches it
+ * to `/api/patron/` alone; this module only hands it over after a sign in and
+ * asks whether one is held. The Lectern's panel draws the same session with
+ * its own idle (`pages/VisitPage`).
  */
 
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -101,11 +103,31 @@ export interface UsePatronResult {
   isSigningIn: boolean;
   refusal: SignInRefusal | null;
   error: unknown;
-  signOut: () => void;
+  /**
+   * `afterwards` runs once the server answered, or failed to: whatever clears
+   * the token after a sign out must wait for it, since the request reads the
+   * token only when it goes, a tick after the press.
+   */
+  signOut: (afterwards?: () => void) => void;
   isSigningOut: boolean;
 }
 
-export function usePatron(): UsePatronResult {
+/** The session, and the `/me` query a page with an idle asks again on use. */
+export interface UsePatronSessionResult extends UsePatronResult {
+  recheck: {
+    dataUpdatedAt: number;
+    errorUpdatedAt: number;
+    isFetching: boolean;
+    refetch: () => Promise<unknown>;
+  };
+}
+
+/**
+ * Signing in and out, who is signed in, and forgetting every patron answer
+ * once signed out, **with no idle of its own**: the page at home adds its
+ * thirty minutes (`usePatron`), the Lectern's panel its ninety seconds.
+ */
+export function usePatronSession(): UsePatronSessionResult {
   const queryClient = useQueryClient();
   const signInMutation = usePatronSignIn({
     mutation: {
@@ -124,18 +146,39 @@ export function usePatron(): UsePatronResult {
   const signOutMutation = usePatronSignOut({
     mutation: { onSettled: () => clearPatronToken() },
   });
-  const signOut = () => signOutMutation.mutate();
+  const signOut = (afterwards?: () => void) =>
+    signOutMutation.mutate(undefined, { onSettled: afterwards });
   // Signed out on screen from the press, not from the answer: a sign out with
   // no answer would otherwise leave the name drawn for as long as it hangs.
   const signedIn = useSignedIn() && !signOutMutation.isPending;
   const me = usePatronMe({ query: { enabled: signedIn, retry: false } });
 
-  // Whatever ended the session (Sign out, the idle below, or a 401 on a
+  // Whatever ended the session (Sign out, the page's idle, or a 401 on a
   // recheck once the server's own idle or cap passed), nothing of the patron
   // stays cached.
   useEffect(() => {
     if (!signedIn) forgetPatronAnswers(queryClient);
   }, [signedIn, queryClient]);
+
+  return {
+    signedIn,
+    me: signedIn ? me.data : undefined,
+    meError: me.error,
+    signIn: (body, onRefused) =>
+      signInMutation.mutate({ data: body }, { onError: onRefused }),
+    isSigningIn: signInMutation.isPending,
+    refusal: signInRefusalOf(signInMutation.error),
+    error: signInMutation.error,
+    signOut,
+    isSigningOut: signOutMutation.isPending,
+    recheck: me,
+  };
+}
+
+/** A patron's own page at home: the session, signed out after `PATRON_HOME_IDLE_MS` untouched. */
+export function usePatron(): UsePatronResult {
+  const { recheck: me, ...patron } = usePatronSession();
+  const { signedIn, signOut } = patron;
 
   useIdleTimer(
     () => {
@@ -155,18 +198,7 @@ export function usePatron(): UsePatronResult {
     },
   );
 
-  return {
-    signedIn,
-    me: signedIn ? me.data : undefined,
-    meError: me.error,
-    signIn: (body, onRefused) =>
-      signInMutation.mutate({ data: body }, { onError: onRefused }),
-    isSigningIn: signInMutation.isPending,
-    refusal: signInRefusalOf(signInMutation.error),
-    error: signInMutation.error,
-    signOut,
-    isSigningOut: signOutMutation.isPending,
-  };
+  return patron;
 }
 
 /**

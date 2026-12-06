@@ -2,7 +2,6 @@
 
 import contextlib
 from collections.abc import Callable, Container, Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final, Literal, cast
 
@@ -88,7 +87,7 @@ from schemas import (
     UserOut,
 )
 from schemas.common import MAX_ROW_ID
-from schemas.loan import DeclareLostIn, ReplacementOut
+from schemas.loan import DeclareLostIn, LostRunOut, ReplacementOut
 from shelf import Shelf, joined_station
 from shelving import Shelving
 
@@ -993,6 +992,20 @@ async def notify_overdue(
     so a manual run also quiets the next scheduled one for the interval.
     """
     return OverdueNotifyResult(**await notifications.run_digest(db))
+
+
+@router.post("/lost/run", response_model=LostRunOut)
+def run_lost(db: DbSession, current_user: Annotated[User, Depends(require_admin)]) -> LostRunOut:
+    """Declare lost now the loans the ticker would, and say how many (ticket 844).
+
+    Beside the digest's "send now", and for its reasons: a person can try the
+    delay without waiting an hour, and a deployment that stops the ticker calls
+    this from cron. `circulation.declare_overdue_lost` says which loans, what
+    they are charged, and that each commits on its own. Nothing where no delay
+    is set. Admin only, and refused to a station: it charges patrons nobody at
+    the counter chose.
+    """
+    return LostRunOut(declared=circulation.declare_overdue_lost(db, _now()))
 
 
 # The circulation desk. Every route below is declared **before**
@@ -2328,8 +2341,9 @@ def declare_lost(
 ) -> LoanOut:
     """Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.
 
-    **One transaction, under `lending.hold_open`**, so a return racing the
-    declare runs second and finds the loan closed, and the declare racing a
+    **One transaction, through `circulation.declare_lost`**, the declare the
+    ticker's automatic one shares, under `lending.hold_open`: a return racing
+    the declare runs second and finds the loan closed, and the declare racing a
     return answers 409 `not_out`. The overdue fee is frozen at the declare
     first and kept (owner, Q185); nothing accrues after it, since the loan is
     closed. The copy becomes `lost` until a desk return or the book page finds it.
@@ -2338,10 +2352,6 @@ def declare_lost(
     beside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,
     or the one an admin typed or cleared in the body (`DeclareLostIn`). 409
     `fees_not_in_force` for a typed amount that nobody can owe.
-    **Charged before the close**, as the overdue fee is frozen before it: the
-    close takes a patron who asked to be forgotten off the loan, and a charge
-    after it would find nobody to name.
-
     An admin's, and any joined station's whoever enrolled it (owner, Q187 and
     Q233); in a household, also the member's who lent it (owner, Q191).
     `_refuse_a_declare_by` says so.
@@ -2357,13 +2367,7 @@ def declare_lost(
     typed = _typed_replacement(payload, current_user, db)
     now = _now()
     try:
-        lending.hold_open(db, loan)
-        fees.freeze(db, loan, now)
-        fees.charge_loss(
-            db, loan, fees.replacement_for(db, loan) if typed is None else typed.chosen, current_user.id, now
-        )
-        lending.close_as_lost(loan, now, current_user.id)
-        lending.lose(db, loan.book)
+        circulation.declare_lost(db, loan, now, current_user.id, typed)
     except (lending.AlreadyClosed, lending.OwnershipMoved) as closed:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -2377,14 +2381,7 @@ def declare_lost(
     return _loan_with_relations(loan.id, db, current_user, now)
 
 
-@dataclass(frozen=True)
-class _Typed:
-    """The replacement an admin chose at a declare: an amount, or None for none."""
-
-    chosen: fees.Replacement | None
-
-
-def _typed_replacement(payload: DeclareLostIn | None, user: User, db: Session) -> _Typed | None:
+def _typed_replacement(payload: DeclareLostIn | None, user: User, db: Session) -> circulation.Typed | None:
     """The replacement the body chose, or None where it chose nothing and the
     computed amount stands. **Only an admin in their own session chooses**:
     a typed or cleared amount is a judgement against a person, as a hand
@@ -2397,7 +2394,7 @@ def _typed_replacement(payload: DeclareLostIn | None, user: User, db: Session) -
             status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin in their own session sets the amount"
         )
     amount = payload.amount_minor
-    return _Typed(None if amount is None else fees.Replacement(amount, ReplacementSource.TYPED))
+    return circulation.Typed(None if amount is None else fees.Replacement(amount, ReplacementSource.TYPED))
 
 
 def _refuse_a_declare_by(loan: Loan, user: User, db: Session) -> None:

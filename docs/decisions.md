@@ -1505,12 +1505,17 @@ English; a placeholder left unfilled raises rather than sends.
 **The library's texts meet one rule: the send's, not the house's** (ticket 920, owner Q281,
 Q282). `mail_text.refusal` refuses only what would break a send or reach past a format
 field: an unknown key, an unbalanced brace, a placeholder the shipped text lacks or one it
-takes left out, a placeholder named twice, an attribute, index, conversion or spec, a blank
+takes left out, a field that may hold a text the server wrote (a date, an ends phrase, a
+where paragraph, a days phrase, a month, a title) named twice, an attribute, index, conversion or spec, a blank
 text, a control character, a line or paragraph separator in a subject, and over 200
-characters for a subject or 2,000 otherwise. A repeat is refused because a field's value can
+characters for a subject or 2,000 otherwise. Such a repeat is refused because a field's value can
 itself be a filled text, so a repeat multiplies at each level of a composed message: four
 drafts reached tens of gigabytes. Named once each, a composed message is bounded by its
-texts, and no shipped text repeats one. No dash rule, no German addressing rule and no link check: the words are the
+texts, and no shipped text repeats one. A field filled from a record or a number may repeat:
+its value is fixed by the send, so a repeat adds a copy and multiplies nothing. Which is which
+is `mail_text.Fields`; mypy holds each `say` call's argument types to it, and `_said` refuses
+at run time a text in a field that may repeat, since `datum`, a cast and `Any` pass mypy. A
+fieldless text is held to once as well, since its length is the library's to choose. No dash rule, no German addressing rule and no link check: the words are the
 library's. The shipped catalogue keeps both house rules by test, and passes `refusal` by
 test. Every shipped placeholder is required, which is what keeps `{code}` and `{link}` in a
 security mail. `MESSAGES` and `SHARED` partition the catalogue's keys, refused at import, so
@@ -1543,6 +1548,16 @@ which its sender calls and `POST /api/mail-texts/preview` calls with fixed sampl
 what an admin previews is what goes out; the overdue digest and the patron notice send
 `digest_mail_text` and `patron_mail_text`. The sample code `1O1O-1O1O-1O1O` is drawn outside
 the code alphabet. A message without a preview is refused at import.
+
+**A save over a text another admin reset answers 409**, as the insert race does, rather than
+500: either the insert of a first override meets the other save's row, or the update of a
+row meets the reset that deleted it. The screen tells the admin to reload.
+
+**The mail texts screen keeps no copy of the rule** (ticket 920 phase 5). Refusals arrive
+from the preview and the save, keyed by field (`ApiError.refusals`); a save's refusal
+belongs to the editor that asked and leaves a field once that text is edited. The patron
+messages are left off outside library mode by a client table that can only under offer, an
+unknown message being drawn under Staff.
 
 ### The overdue digest excludes private books, on every channel
 
@@ -29055,6 +29070,33 @@ Experimental: verified against the test profile only.
   method, which leaves only browsers without Fetch Metadata where the member typed the feed's
   Basic credentials.
 
+### The LCP licence per loan (ticket 842 L3, 2026-12-06)
+
+Experimental, API only: no page sets the passphrase or offers the licence yet.
+
+- **The licence is issued at the first fetch, not at the borrow**, so every lending door gets
+  one and no HTTP call runs inside the borrow's hold on the Book. It is stored on the loan, id
+  and document, because neither server version re-serves a licence; one conditional UPDATE
+  (`lcp_licence_id IS NULL`) claims it, so one licence exists per loan whatever races, and a
+  losing fetch revokes its own. A licence the loan cannot store is revoked before the refusal.
+  A failed revoke is logged as `lcp_licence.surplus_kept` with the licence id.
+- **The member is named by a random `users.lcp_member_id`** drawn at the first passphrase, never
+  an account id or a card number. The user key is the stored SHA 256 of the member's passphrase
+  (Q166), unsalted by the protocol, so a licence file lets its holder test guesses: a common
+  password, the user name and the account's own password are refused, in `routers/lcp.py`
+  because the Protocols layer may not import Identity.
+- **The licence route serves the borrower's own loan only**, through `held_by`, an admin
+  included; no LCP link is 404. A License Server failure answers a fixed sentence from
+  `_NOT_ISSUED` and logs the loan id, never the server's address. The route's type is accepted
+  by the download mutator (`DOWNLOAD_ACCEPT`); a licence screen fetches through `downloadFile`,
+  never the generated hook, which parses JSON.
+- **A borrower of a file linked to LCP keeps the clear marked download beside the licence**
+  (owner, Q288, keep both): the download route does not refuse a linked file, though the clear
+  copy defeats the point of linking for that borrower.
+- **Changing the passphrase leaves issued licences alone.** Under owner Q295 a file loan
+  does not renew, so L4 has no renew that refreshes `lcp_licence`; the stored licence keeps its
+  end until the loan closes.
+
 ## The library card number (2026-11-27)
 
 Ticket 827 phase 1: Endpaper issues a patron's card number, and the desk reads it.
@@ -29594,6 +29636,30 @@ Ticket 826 phase 2, the frontend.
 - **A patron renews as the desk does**: under their category's terms
   (`circulation.borrower_terms`), onto an open day, and with the loan's late fee frozen first,
   so a renewal from the card cannot erase the late days owed.
+
+### A patron signs in at a Lectern (ticket 826 phase 5, 2026-12-06)
+
+- **A patron session opened at a Lectern is bound to it**: its row and its token name the
+  Lectern, and it is refused without that Lectern's own live token in `X-Lectern-Token`
+  (`patron_access._at_its_device`: row, claim and header must agree, and a home token claiming a
+  Lectern is refused). It dies with the Lectern's revocation, and a header naming no live Lectern
+  is 401, never read as home. A token copied together with its Lectern token works elsewhere,
+  which the wording in `auth.LECTERN_HEADER` says.
+- **A Lectern's patron sign in rests `REST_FOR` after `LECTERN_REST_AFTER` (20) failures in an
+  hour**, counted in the database on a `lectern:<id>` row before any name is counted; the rest
+  starts a fresh hour. The rest check and the count are not one claim (the `_lectern_failure`
+  docstring). A resting Lectern still spends the typed name's per minute count, because
+  `login_limiter.check` runs first; a dead Lectern header spends none, since the router resolves
+  it before the limiter.
+- **At a Lectern the patron token lives in page memory only and neither storage is read for
+  it**: a reload signs out (design D4). A session lasts `LECTERN_CAP`, 15 minutes, whatever its
+  use.
+- **A token held while My card is closed is signed out, and the idle is built in two steps**:
+  the unanswered "Still there?" signs out and then runs the Lectern's reset between visitors
+  (`useLecternPatronIdle`; the reset waits for the sign out to settle, since it drops the token
+  the request carries), and the cap signs out alone.
+- **The Lectern draws no invite or reset code door**: a forgotten password goes to the desk, so
+  the design's per Lectern bound on code guessing is not built; the per address bound stands.
 
 ### A patron's forgotten password (2026-11-30)
 
@@ -30310,6 +30376,65 @@ Analytics A6, ticket 904, owner Q248, Q249, Q258 and Q265. Money is an admin's a
   the library's zone, taken and voided, totalled per till and method. A void is totalled at the
   till its receipt was taken at, since a receipt keeps no station for its void.
 
+### The catalogue tiles and the system tab (2026-12-06)
+
+Analytics A7, ticket 905, owner Q218.
+
+- **A figure nothing narrows declares `analytics.UNFILTERED`**, a type of its own, so a filter
+  bar listing `Filter` never offers "nothing" and an empty set of filters still reads as
+  forgotten.
+- **The duplicates tile counts groups, not pairs**: candidate groups by `identity.work_key` over
+  one row per title, as the Duplicates page offers them, so three records of one work are one
+  thing to merge. Its label says groups.
+- **The catalogue records tile counts records kept, not lookups**: nothing records a lookup
+  yet, so it counts titles by the catalogue their record came from. **A title counts in the
+  period its first library copy came**, since an instance stores no time; counting any copy
+  would count an old record again for each copy added.
+- **The backup record outlives a restore**: the last archive built and its size are the
+  deployment's, kept over a restore, which stamps itself; the archive's own copy is older by
+  construction. **A record that cannot be written never costs the archive**: it is logged and
+  rolled back, and the download is answered.
+- **The release on the system tab is the page's**: the backend knows no release, so the page
+  writes the version it was built as beside the schema revision the database is stamped at, both
+  from one image.
+
+### Visits counted at the door, and the counter's token (ticket 906 A8, 2026-12-06)
+
+Owners Q221 B and Q289.
+
+- **One month is counted one way**, a total or its days, so no reader chooses between them. A
+  counter file is all or nothing and replaces each day it names, so posting it twice changes
+  nothing. Every write takes the month's row first.
+- **No row reads as nobody counted, never as nobody came.** HRS5 is partial where a month
+  reached holds no count. It owes a snapshotted month as many days as it kept open (how many,
+  not which), and today's table for the rest; with no hours entered every past day is owed.
+- **A door counter's token is a scope (`COUNTER_SCOPE`) beside `COVER_SCOPE`**, not a station
+  kind: no enrolment, no change to `stations`, and one route, the visit import. The setting
+  keeps the token's digest, so a reissue or a revoke ends it at once and a restore ends it by
+  the epoch. An admin reads a token past its end, or ended by a restore, as none issued.
+- **The token belongs to the library, not to the admin who issued it.** Demoting or deleting
+  that admin does not end it; revoking is how an admin who leaves is cut off. Requiring a live
+  admin would break the counter silently when one is deleted.
+- **Issuing a token answers 409 `counter_under_proxy` under proxy auth**, where the token is refused.
+
+### Lost and claimed at the desk and on the record (ticket 844 phase 5, 2026-12-06)
+
+- **A loan declared lost closes with a return stamp at the same instant**, so every place that
+  dates a closed loan (the loan card, the record's history under Ended loans, the receipt) reads
+  `lostOn` from `loanState` first and never says returned.
+- **Which verbs ask first.** Declare lost, Claims returned and the book page's Found each go
+  behind a `ConfirmDialog`: Found cancels the unpaid replacement and turns the paid part into
+  a refund due, and Mark lost again charges nobody, so it cannot be taken back. Mark lost and
+  the stocktake's Found stay one click: Mark lost moves no money and Found undoes it, and a scan
+  proves the copy is there. Withdrawing a claim asks nothing, since it restores the loan as it
+  was.
+- **The declare sends no body**, so the server charges the computed replacement.
+- **A screen offers a verb only to a reader the server allows**: an admin; in a household, the
+  member who lent the loan or added the copy; the claim in library mode alone. The stocktake
+  offers the loss verbs to admins only, and the Overdue page offers none.
+- **The desk's refund line names no amount and no giver**: any joined station gives a refund
+  too (Q187, Q233). A station's Declare lost waits for phase 6.
+
 ## A joined scanning station (2026-11-23)
 
 **A joined station's credential is a scoped token accepted by marked handlers and refused with a
@@ -30538,6 +30663,24 @@ Ticket 844, the refund half; owner Q186, Q187, Q233, Q248, Q258 and Q269.
   `refunded` part and FEE7 nets it. Both read the ledger, so there is no tally measure.
 - **A member's own session reads a paid found line**, because a station reads as its member and
   could not refund without it.
+
+### Long overdue loans are declared lost on their own (2026-12-06)
+
+Ticket 844 phase 4, owner Q188.
+
+- **The ticker and `POST /api/loans/lost/run` declare through `circulation.declare_lost`**, the
+  one declare the desk shares, after `lost_after_days` in the fee settings; empty means never.
+  Each loan commits alone, so a loan returned or moved meanwhile rolls back alone with its fee
+  and its log line, and a run declares at most `circulation.LOST_BATCH`, oldest due first.
+- **The selection's terms are checked again on the held row.** A claim, a renewal or a reading
+  room move landing mid batch stops that loan's declare and charges nothing. The trash is not
+  read again, since a lent copy cannot be trashed (Q229).
+- **Reading room loans are left out**, as the patron notice leaves them (Q197). A patron's loan
+  of a private copy is declared, since the run tells no reader of it.
+- **The delay counts local calendar days in the library's zone**, as `fees.charge` counts a late
+  date.
+- **The run works in a worker thread**, off the ticker's event loop, since a backlog of a whole
+  batch of declares would stall every other chore.
 
 ### A copy on loan is refused the trash and a merge away (2026-11-30)
 

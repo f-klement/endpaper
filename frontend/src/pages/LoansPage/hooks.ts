@@ -12,8 +12,10 @@ import type {
   PageLoanOut,
 } from "../../api/generated/model";
 import {
+  useLoanLoss,
   useLoanRequestDecisions,
   useLoanReturn,
+  type UseLoanLossResult,
   type UseLoanRequestDecisionsResult,
 } from "../hooks";
 
@@ -57,6 +59,8 @@ export interface UseLoansResult {
 
   returningIds: ReadonlySet<number>;
   markReturned: (loanId: number) => void;
+  /** Declare lost and the claim's verbs (ticket 844). */
+  loss: UseLoanLossResult;
 }
 
 export function useLoans(): UseLoansResult {
@@ -76,6 +80,7 @@ export function useLoans(): UseLoansResult {
   const overdue = useMyOverdue({ query: { staleTime: 60_000 } });
 
   const returning = useLoanReturn();
+  const loss = useLoanLoss();
   const page = loans.data ?? NO_ROWS;
 
   return {
@@ -93,6 +98,7 @@ export function useLoans(): UseLoansResult {
 
     returningIds: returning.returningIds,
     markReturned: returning.markReturned,
+    loss,
   };
 }
 

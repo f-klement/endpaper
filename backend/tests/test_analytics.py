@@ -14,7 +14,11 @@ import fees
 import settings_store
 import tallies
 from analytics import METRICS, Filter, Period, PeriodRefused
+from authors import author_key
 from enums import (
+    AuthorityProvenance,
+    AuthorityScheme,
+    AuthoritySupplier,
     BookCondition,
     BookFormat,
     ClassificationScheme,
@@ -32,8 +36,10 @@ from enums import (
     StatisticsPeriod,
     StatisticsTab,
     Till,
+    VisitSource,
 )
 from models import (
+    AuthorIdentifier,
     Book,
     BorrowerYear,
     CirculationMonth,
@@ -42,6 +48,7 @@ from models import (
     DigitalCopy,
     Fee,
     Harvest,
+    HoursMonth,
     Loan,
     Patron,
     PatronCategory,
@@ -52,7 +59,10 @@ from models import (
     StockMonth,
     Stocktake,
     TallyDay,
+    TallyHour,
     User,
+    VisitDay,
+    VisitMonth,
 )
 from schemas.fees import FeeTermsIn
 
@@ -129,11 +139,12 @@ class TestTheRegistry:
     def test_an_item_free_metric_split_by_patron_is_unfinished(self):
         broken = dict(METRICS)
         issues = METRICS[StatisticsMetric.ISSUES]
-        broken[StatisticsMetric.ISSUES] = replace(issues, filters=issues.filters | {Filter.PATRON_CATEGORY})
+        split = analytics._narrowed_by(issues) | {Filter.PATRON_CATEGORY}
+        broken[StatisticsMetric.ISSUES] = replace(issues, filters=split)
         assert analytics.unfinished(broken, analytics._READERS) == {"issues"}
 
     def test_a_patron_metric_may_be_split_by_patron(self):
-        assert Filter.PATRON_CATEGORY in METRICS[StatisticsMetric.VALID_CARDS].filters
+        assert Filter.PATRON_CATEGORY in analytics._narrowed_by(METRICS[StatisticsMetric.VALID_CARDS])
 
     def test_two_metrics_sharing_a_code_are_both_unfinished(self):
         broken = dict(METRICS)
@@ -439,6 +450,55 @@ class TestCatalogueQuality:
                 )
             )
         assert _catalogue(db, StatisticsMetric.AUTHORITY_WORK).value == 1
+
+    def test_an_author_no_identifier_names_is_unidentified(self, db, lender):
+        _copy(db, lender, title="Dune", author="Frank Herbert")
+        _copy(db, lender, title="Lathe of Heaven", author="Ursula K. Le Guin")
+        db.add(
+            AuthorIdentifier(
+                author_key=author_key("Frank Herbert"),
+                scheme=AuthorityScheme.GND,
+                identifier="118549871",
+                provenance=AuthorityProvenance.CATALOGUE,
+                asserted_by=AuthoritySupplier.CATALOGUE,
+            )
+        )
+        parts = dict(_catalogue(db, StatisticsMetric.AUTHORITY_WORK).parts)
+        assert (parts["authors"], parts["unidentified_authors"]) == (2, 1)
+
+    def test_a_private_books_author_is_none_of_the_librarys(self, db, lender):
+        _copy(db, lender, title="Dune", author="Frank Herbert", is_private=True)
+        parts = dict(_catalogue(db, StatisticsMetric.AUTHORITY_WORK).parts)
+        assert (parts["authors"], parts["unidentified_authors"]) == (0, 0)
+
+    def test_two_records_of_one_work_are_one_candidate_group(self, db, lender):
+        first = _copy(db, lender, title="Dune", author="Frank Herbert")
+        _copy(db, lender, instance=first.instance)
+        _copy(db, lender, title="Dune", author="Frank Herbert")
+        reading = _catalogue(db, StatisticsMetric.DUPLICATES)
+        assert (reading.value, reading.parts) == (1, (("titles", 2),))
+
+    def test_two_copies_of_one_title_are_no_candidate(self, db, lender):
+        first = _copy(db, lender, title="Dune", author="Frank Herbert")
+        _copy(db, lender, instance=first.instance)
+        assert _catalogue(db, StatisticsMetric.DUPLICATES).value == 0
+
+    def test_a_private_record_is_no_candidate_beside_the_librarys(self, db, lender):
+        _copy(db, lender, title="Dune", author="Frank Herbert")
+        _copy(db, lender, title="Dune", author="Frank Herbert", is_private=True)
+        assert _catalogue(db, StatisticsMetric.DUPLICATES).value == 0
+
+    def test_titles_added_in_the_period_are_counted_by_their_catalogue(self, db, lender):
+        _copy(db, lender, record_origin=RecordOrigin.DNB, added_at=datetime(2026, 11, 5))
+        _copy(db, lender, record_origin=RecordOrigin.MANUAL, added_at=datetime(2026, 11, 5))
+        _copy(db, lender, record_origin=RecordOrigin.DNB, added_at=datetime(2026, 10, 5))
+        reading = _catalogue(db, StatisticsMetric.CATALOGUE_RECORDS)
+        assert (reading.value, reading.parts) == (1, (("dnb", 1),))
+
+    def test_a_title_catalogued_before_the_period_is_not_counted_for_a_copy_added_in_it(self, db, lender):
+        first = _copy(db, lender, record_origin=RecordOrigin.DNB, added_at=datetime(2026, 10, 5))
+        _copy(db, lender, instance=first.instance, added_at=datetime(2026, 11, 5))
+        assert _catalogue(db, StatisticsMetric.CATALOGUE_RECORDS).value == 0
 
     def test_a_copy_with_only_an_existing_number_lacks_an_accession(self, db, lender):
         _copy(db, lender, existing_number="A 12")
@@ -1611,3 +1671,187 @@ class TestTheMoneyIsBoundedInTheLibrarysZone:
         october = Period(date(2026, 10, 1), date(2026, 11, 1))
         november = _money(db, StatisticsMetric.FEES_SETTLED).value
         assert (november, _money(db, StatisticsMetric.FEES_SETTLED, october).value) == (200, 0)
+
+
+# ── Hours, busy times and visits ──────────────────────────────────────────────
+
+OCTOBER = Period(date(2026, 10, 1), date(2026, 11, 1))
+#: Mondays 09:00 to 12:00. November 2026 has five Mondays.
+MONDAY_MORNINGS = {"week": {"mon": [{"opens": "09:00", "closes": "12:00"}]}}
+
+
+def _opening_hours(db) -> None:
+    settings_store.set_json(db, SettingKey.OPENING_HOURS, MONDAY_MORNINGS)
+
+
+def _hours(db, metric: StatisticsMetric, span: Period = MONTH) -> analytics.Reading:
+    read = analytics.family(db, StatisticsTab.HOURS, span, None, NOW, admin=True)
+    return next(tile for tile in read.tiles if tile.metric is metric).reading
+
+
+def _visit_day(db, day: date, visits: int, source: VisitSource = VisitSource.HAND) -> None:
+    db.add(VisitDay(day=day, visits=visits, source=source, entered_at=NOW))
+    db.flush()
+
+
+class TestScheduledHours:
+    def test_the_month_running_reads_the_table_in_force_as_whole(self, db):
+        _opening_hours(db)
+        reading = _hours(db, StatisticsMetric.SCHEDULED_HOURS)
+        assert (reading.value, _parts(reading), reading.complete) == (
+            5 * 180,
+            {"open_days": 5, "closed_days": 25},
+            True,
+        )
+
+    def test_a_past_month_with_a_snapshot_reads_the_snapshot(self, db):
+        _opening_hours(db)
+        db.add(HoursMonth(year=2026, month=10, scheduled_minutes=600, open_days=2, closed_days=29))
+        db.flush()
+        reading = _hours(db, StatisticsMetric.SCHEDULED_HOURS, OCTOBER)
+        assert (reading.value, reading.complete) == (600, True)
+
+    def test_a_past_month_without_a_snapshot_is_read_from_the_table_as_partial(self, db):
+        _opening_hours(db)
+        reading = _hours(db, StatisticsMetric.SCHEDULED_HOURS, OCTOBER)
+        assert (reading.value, reading.complete) == (4 * 180, False)
+
+    def test_no_hours_entered_reads_partial(self, db):
+        assert _hours(db, StatisticsMetric.SCHEDULED_HOURS).complete is False
+
+    def test_loans_per_open_hour_are_issues_and_renewals_over_the_hours_in_hundredths(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        _opening_hours(db)
+        tallies.count(db, tallies.Measure.ISSUED, NOW, by=2)
+        tallies.count(db, tallies.Measure.RENEWED, NOW)
+        reading = _hours(db, StatisticsMetric.LOANS_PER_OPEN_HOUR)
+        assert (reading.value, _parts(reading)) == (20, {"loans": 3, "open_minutes": 900})
+
+    def test_loans_per_open_hour_mid_month_divide_by_the_hours_open_so_far(self, db):
+        """On 10 November the month's Mondays so far are the 2nd and the 9th:
+        six hours, not the fifteen the whole month will hold."""
+        _counting_since(db, datetime(2026, 1, 1))
+        _opening_hours(db)
+        tallies.count(db, tallies.Measure.ISSUED, datetime(2026, 11, 3, 10, 0), by=3)
+        tenth = datetime(2026, 11, 10, 12, 0)
+        read = analytics.family(db, StatisticsTab.HOURS, MONTH, None, tenth, admin=True)
+        per_hour = StatisticsMetric.LOANS_PER_OPEN_HOUR
+        reading = next(tile for tile in read.tiles if tile.metric is per_hour).reading
+        assert (reading.value, _parts(reading)) == (50, {"loans": 3, "open_minutes": 360})
+
+    def test_loans_per_open_hour_with_no_hours_open_is_none(self, db):
+        tallies.count(db, tallies.Measure.ISSUED, NOW, by=2)
+        assert _hours(db, StatisticsMetric.LOANS_PER_OPEN_HOUR).value == 0
+
+
+#: The Mondays of November 2026 before the 30th, the day `NOW` falls on.
+MONDAYS = (date(2026, 11, 2), date(2026, 11, 9), date(2026, 11, 16), date(2026, 11, 23))
+
+
+def _mondays_counted(db, days: tuple[date, ...] = MONDAYS) -> None:
+    for day in days:
+        _visit_day(db, day, 40)
+
+
+class TestVisits:
+    def test_days_are_read_by_how_they_were_counted(self, db):
+        _visit_day(db, date(2026, 11, 2), 40, VisitSource.COUNTER)
+        _visit_day(db, date(2026, 11, 3), 7)
+        reading = _hours(db, StatisticsMetric.VISITS)
+        assert (reading.value, _parts(reading)) == (47, {"counter": 40, "hand": 7})
+
+    def test_every_open_day_before_today_counted_reads_whole(self, db):
+        _opening_hours(db)
+        _mondays_counted(db)
+        assert _hours(db, StatisticsMetric.VISITS).complete is True
+
+    def test_one_open_day_uncounted_reads_partial(self, db):
+        _opening_hours(db)
+        _mondays_counted(db, MONDAYS[:-1])
+        assert _hours(db, StatisticsMetric.VISITS).complete is False
+
+    def test_with_no_hours_entered_every_day_before_today_is_owed_a_count(self, db):
+        _mondays_counted(db)
+        assert _hours(db, StatisticsMetric.VISITS).complete is False
+
+    def test_a_month_nobody_counted_reads_partial_not_as_nobody_coming(self, db):
+        reading = _hours(db, StatisticsMetric.VISITS)
+        assert (reading.value, reading.complete) == (0, False)
+
+    def test_a_month_typed_in_whole_counts_where_the_period_holds_all_of_it(self, db):
+        db.add(VisitMonth(year=2026, month=10, visits=900, entered_at=NOW))
+        db.flush()
+        reading = _hours(db, StatisticsMetric.VISITS, OCTOBER)
+        assert (reading.value, _parts(reading)["hand"], reading.complete) == (900, 900, True)
+
+    def test_a_month_typed_in_whole_counts_nothing_in_a_period_cutting_it(self, db):
+        db.add(VisitMonth(year=2026, month=10, visits=900, entered_at=NOW))
+        _visit_day(db, date(2026, 11, 2), 40)
+        reading = _hours(db, StatisticsMetric.VISITS, Period(date(2026, 10, 15), date(2026, 12, 1)))
+        assert (reading.value, reading.complete) == (40, False)
+
+    def test_a_month_not_yet_reached_owes_no_count(self, db):
+        _opening_hours(db)
+        _mondays_counted(db)
+        reading = _hours(db, StatisticsMetric.VISITS, Period(date(2026, 11, 1), date(2027, 1, 1)))
+        assert reading.complete is True
+
+    def test_a_month_its_snapshot_kept_closed_owes_no_count_though_the_table_opens_it_now(self, db):
+        _opening_hours(db)
+        db.add(HoursMonth(year=2026, month=10, scheduled_minutes=0, open_days=0, closed_days=31))
+        db.flush()
+        assert _hours(db, StatisticsMetric.VISITS, OCTOBER).complete is True
+
+    def test_a_month_owes_as_many_days_as_its_snapshot_kept_open_not_those_the_table_opens_now(self, db):
+        """October's four Mondays are counted, but five days were open then."""
+        _opening_hours(db)
+        db.add(HoursMonth(year=2026, month=10, scheduled_minutes=900, open_days=5, closed_days=26))
+        _mondays_counted(db, (date(2026, 10, 5), date(2026, 10, 12), date(2026, 10, 19), date(2026, 10, 26)))
+        assert _hours(db, StatisticsMetric.VISITS, OCTOBER).complete is False
+
+    def test_visits_are_an_overview_tile(self, db):
+        _visit_day(db, date(2026, 11, 2), 40)
+        assert _tile(db, StatisticsMetric.VISITS).reading.value == 40
+
+
+def _busy(
+    db, hour: int, measure: tallies.Measure, value: int, *, restricted: bool = False, month: int = 10
+) -> None:
+    cell = {"year": 2026, "month": month, "weekday": 1, "hour": hour}
+    db.add(TallyHour(**cell, measure=measure.value, restricted=restricted, value=value))
+    db.flush()
+
+
+def _cells(found: analytics.BusyTimes) -> dict[int, int]:
+    return {cell.hour: cell.value for cell in found.cells}
+
+
+class TestBusyTimes:
+    def test_a_member_reads_the_desks_work_on_open_shelves_alone(self, db):
+        _busy(db, 9, tallies.Measure.ISSUED, 3)
+        _busy(db, 9, tallies.Measure.RETURNED, 2)
+        _busy(db, 9, tallies.Measure.ISSUED, 4, restricted=True)
+        _busy(db, 10, tallies.Measure.PAID, 500)
+        assert _cells(analytics.busy_times(db, OCTOBER, NOW, admin=False)) == {9: 5}
+
+    def test_an_admin_also_reads_restricted_shelves_and_payments(self, db):
+        _busy(db, 9, tallies.Measure.ISSUED, 3)
+        _busy(db, 9, tallies.Measure.ISSUED, 4, restricted=True)
+        _busy(db, 10, tallies.Measure.PAID, 500)
+        assert _cells(analytics.busy_times(db, OCTOBER, NOW, admin=True)) == {9: 7, 10: 500}
+
+    def test_a_period_cutting_a_month_reads_the_whole_months_inside_it_as_partial(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        _busy(db, 9, tallies.Measure.ISSUED, 3, month=10)
+        _busy(db, 9, tallies.Measure.ISSUED, 4, month=11)
+        found = analytics.busy_times(db, Period(date(2026, 10, 15), date(2026, 12, 1)), NOW, admin=True)
+        assert (_cells(found), found.complete) == ({9: 4}, False)
+
+    def test_whole_months_counted_throughout_read_whole(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        assert analytics.busy_times(db, OCTOBER, NOW, admin=True).complete is True
+
+    def test_the_usual_week_is_drawn_monday_first(self, db):
+        _opening_hours(db)
+        week = analytics.busy_times(db, OCTOBER, NOW, admin=False).week
+        assert ([span.minutes for span in week[0]], len(week), week[1]) == ([180], 7, ())

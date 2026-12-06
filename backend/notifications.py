@@ -2520,12 +2520,14 @@ def _last_day(expires_at: datetime | None, zone: tzinfo) -> date:
 
 
 #: A purge the ticker runs on its beat: given a session and the naive UTC now,
-#: it flushes and the ticker commits.
-Purge = Callable[[Session, datetime], None]
+#: it flushes and the ticker commits. What it returns is not read, so a chore
+#: answering a count (`circulation.declare_overdue_lost`) runs as one too.
+Purge = Callable[[Session, datetime], object]
 
 
 async def ticker(*purges: Purge) -> None:
-    """Run the digest and the patron notices once an hour, forever, and each of `purges` after them.
+    """Run the digest, the automatic declare lost and the patron notices once an
+    hour, forever, and each of `purges` after them.
 
     **The purges are handed in by `main.lifespan`, never imported here.**
     `patron_access.purge` is one, and `patron_access` imports `accounts`,
@@ -2559,11 +2561,18 @@ async def ticker(*purges: Purge) -> None:
     **Each chore leaves a heartbeat** (`_beat`), success or failure, so the
     statistics page can tell a ticker that stopped from one that fails (SYS3).
     A purge beats under its module's name, a `Ticker` member.
+
+    **The automatic declare lost runs after the digest** (ticket 844), as a
+    purge does, in its own session and its own try, so neither stops the
+    other; it commits each loan itself (`circulation.declare_overdue_lost`).
+    **In a worker thread**, since a backlog is up to `circulation.LOST_BATCH`
+    declares and commits, and on the loop they would stall every request.
     """
     while True:
         await asyncio.sleep(TICK_SECONDS)
         with logs.job("notice_ticker.pass"):
             _beat(Ticker.OVERDUE.value, await _digest_once())
+            _beat(Ticker.LOST.value, await asyncio.to_thread(_run_purge, circulation.declare_overdue_lost))
             _beat(Ticker.PICKUP_READY.value, await _notice_once(run_ready_notices, "ready"))
             _beat(Ticker.PICKUP_LAPSING.value, await _notice_once(run_lapsing_notices, "lapsing"))
             _beat(Ticker.DUE_SOON.value, await _notice_once(run_due_soon_notices, "due soon"))

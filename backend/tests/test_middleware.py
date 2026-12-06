@@ -221,6 +221,19 @@ class TestBodySizeLimit:
         )
         assert res.status_code != 413
 
+    def test_a_counter_file_is_refused_at_its_own_bound_before_the_caller_is_read(self, client):
+        """The visit import takes a file of 128 KB, so the door holds it to that
+        rather than to the image limit an anonymous caller could otherwise spool.
+
+        The path is the one the app serves the import at, not a copy of it, so
+        moving the route without the middleware turns this red."""
+        res = client.post(
+            client.app.url_path_for("import_visits"),
+            headers={"content-length": str(256 * 1024)},
+            content=b"",
+        )
+        assert (res.status_code, res.json()["detail"]) == (413, "Request body must be 192 KB or smaller")
+
     def test_an_upload_that_declares_no_length_is_refused(self, client, admin):
         """Without a length there is nothing to check in advance, and the spool
         is bounded only by how long the client keeps sending."""

@@ -88,6 +88,8 @@ const FORMATS = {
   time: { hour: "numeric", minute: "numeric", second: "numeric" },
   wallClock: { hour: "numeric", minute: "2-digit" },
   weekday: { weekday: "long" },
+  shortWeekday: { weekday: "short" },
+  month: { month: "long" },
 } as const;
 
 type Format = keyof typeof FORMATS;
@@ -494,6 +496,19 @@ export function wallClock(reading: string, locale: Locale): string {
  */
 export function weekdayName(index: number, locale: Locale): string {
   return formatted("weekday", new Date(2024, 0, 1 + index), locale);
+}
+
+/** `weekdayName` abbreviated, for a narrow column: `Mon`, `Mo`. */
+export function shortWeekdayName(index: number, locale: Locale): string {
+  return formatted("shortWeekday", new Date(2024, 0, 1 + index), locale);
+}
+
+/**
+ * The name of a month alone, January at 1: `January`, `Januar`. Read off 2024,
+ * so the platform spells it rather than a catalogue.
+ */
+export function monthName(month: number, locale: Locale): string {
+  return formatted("month", new Date(2024, month - 1, 1), locale);
 }
 
 /** The units `timeAgo` words a span in, coarsest first, each with its length in seconds. */

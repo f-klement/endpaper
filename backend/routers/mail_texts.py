@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
 
 import accounts
 import digital_loans
@@ -293,20 +294,22 @@ def _refuse(texts: Mapping[str, str]) -> None:
 
 
 def _flush_or_409(db: Session) -> None:
-    """409, with nothing written, when another admin saved the same new key meanwhile.
+    """409, with nothing written, when another admin changed a key of this save meanwhile.
 
-    `_store` found no row and added one, and the other save committed its own
-    between: the `(locale, key)` key refuses the second insert. Without this
-    the save answers 500.
+    Two races, each a 500 without this. `_store` found no row and added one,
+    and the other save committed its own between: the `(locale, key)` key
+    refuses the second insert. Or `_store` found a row and changed it, and a
+    reset deleted it between: the UPDATE matches no row, which SQLAlchemy
+    raises as `StaleDataError`.
     """
     try:
         db.flush()
-    except IntegrityError as taken:
+    except (IntegrityError, StaleDataError) as lost:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Another admin saved this text meanwhile. Reload and save again.",
-        ) from taken
+            detail="Another admin changed this text meanwhile. Reload and save again.",
+        ) from lost
 
 
 def _language(locale: str) -> Locale:

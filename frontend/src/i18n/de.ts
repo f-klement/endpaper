@@ -118,6 +118,21 @@ export const de: Messages = {
   "ownership.filterAll": "Beliebig",
   "ownership.explain":
     "Ob ein Exemplar wirklich hier steht. Unabhängig davon, ob es gelesen wurde.",
+  "copyLoss.isLost":
+    "Dieses Exemplar ist verloren. Wiedergefunden stellt es zurück ins Regal; eine als verloren gemeldete Ausleihe bleibt verloren.",
+  "copyLoss.markLost": "Als verloren markieren",
+  "copyLoss.markLostExplain":
+    "Für ein Exemplar, das ohne Ausleihe im Regal fehlt. Ein ausgeliehenes Exemplar geht verloren, indem seine Ausleihe als verloren gemeldet wird.",
+  "copyLoss.found": "Wiedergefunden",
+  "copyLoss.foundTitle": "Dieses Exemplar wiedergefunden?",
+  "copyLoss.foundExplain":
+    "Das Exemplar kommt zurück ins Regal. Eine noch offene Ersatzgebühr darauf wird erlassen, eine bereits bezahlte wird zur fälligen Erstattung. Ein erneutes Markieren als verloren berechnet niemandem etwas.",
+  "copyLoss.refused.copyOnLoan":
+    "Dieses Exemplar ist ausgeliehen: stattdessen seine Ausleihe als verloren melden.",
+  "copyLoss.refused.notOnTheShelf":
+    "Nur ein Exemplar im Regal kann als verloren markiert werden.",
+  "copyLoss.refused.notLost": "Dieses Exemplar ist nicht verloren.",
+  "copyLoss.failed": "Das Exemplar konnte nicht geändert werden.",
   "ownership.confirmSelected": "Als im Regal markieren",
   "ownership.markNotOwned": "Als nicht im Besitz markieren",
   "ownership.bulkResult":
@@ -434,6 +449,24 @@ export const de: Messages = {
   "loans.loanedToBy": "Verliehen an {to} von {by}",
   "loans.loanedToExternalBy": "Verliehen an {name} (ohne Konto) von {by}",
   "loans.returnedOn": "Zurück am {date}",
+  "loans.lostOn": "Verloren am {date}",
+  "loans.lost": "Verloren",
+  "loans.claimedOn": "Als zurückgegeben gemeldet am {date}",
+  "loans.declareLost": "Als verloren melden",
+  "loans.claimReturned": "Rückgabe gemeldet",
+  "loans.withdrawClaim": "Meldung zurücknehmen",
+  "loans.declareLostTitle": "Diese Ausleihe als verloren melden?",
+  "loans.declareLostExplain":
+    "Die Ausleihe wird als verloren geschlossen, und das Exemplar fehlt im Regal, bis es gefunden wird. Die Ausleihe an Benutzer:innen wird nach den Gebühren der Bibliothek berechnet.",
+  "loans.claimTitle": "Als zurückgegeben melden?",
+  "loans.claimExplain":
+    "Die Ausleihe bleibt offen und zählt weiter zu den Ausleihen der Person, wird aber nicht mehr gemahnt, und die Verspätung endet heute. Eine Rückgabe, eine Verlustmeldung oder das Zurücknehmen der Meldung beendet sie.",
+  "loans.refused.notOut":
+    "Diese Ausleihe ist schon geschlossen, oder das Exemplar hat sich geändert.",
+  "loans.refused.claimed":
+    "Diese Ausleihe ist schon als zurückgegeben gemeldet.",
+  "loans.refused.notClaimed": "Für diese Ausleihe liegt keine Meldung vor.",
+  "loans.lossFailed": "Die Ausleihe konnte nicht geändert werden.",
   "loans.lentPastLimit": "Von {by} über das Ausleihlimit hinaus verliehen",
   "loans.markReturned": "Als zurück markieren",
   "loans.updating": "Wird aktualisiert...",
@@ -682,6 +715,8 @@ export const de: Messages = {
   "libraryStats.part.catalogue": "Ein Katalog",
   "libraryStats.part.unknown": "Unbekannt",
   "libraryStats.part.titles": "Titel",
+  "libraryStats.part.authors": "Verfasser",
+  "libraryStats.part.unidentifiedAuthors": "Verfasser ohne Normdaten",
   "libraryStats.part.existingOnly": "Nur eine bisherige Nummer",
   "libraryStats.part.nearDuplicates": "Wie ein anderer geschrieben",
   "libraryStats.part.locations": "Standorte",
@@ -703,9 +738,12 @@ export const de: Messages = {
   "libraryStats.metric.recordOrigin": "Herkunft der Titelaufnahmen",
   "libraryStats.metric.editedHere": "Hier bearbeitete Titelaufnahmen",
   "libraryStats.metric.authorityWork": "Zu bestätigende Schlagwörter",
+  "libraryStats.metric.duplicates": "Gruppen möglicher Doppelter",
   "libraryStats.metric.copyIdentity": "Exemplare ohne Zugangsnummer",
   "libraryStats.metric.classificationCoverage": "Klassifizierte Titel",
   "libraryStats.metric.locationHygiene": "Standorte",
+  "libraryStats.metric.catalogueRecords":
+    "Aus einem Katalog übernommene Datensätze",
   "libraryStats.metric.stocktakes": "Abgeschlossene Inventuren",
   "libraryStats.metric.missingAtStocktake": "Bei der Inventur vermisst",
   "libraryStats.metric.misplaced": "Verstellte Exemplare",
@@ -860,6 +898,77 @@ export const de: Messages = {
   "libraryStats.tab.stocktake": "Inventur",
   "libraryStats.tab.devices": "Geräte",
   "libraryStats.tab.system": "System",
+  "libraryStats.system.title": "Installation",
+  "libraryStats.system.release": "Version",
+  "libraryStats.system.schema": "Datenbankschema",
+  "libraryStats.system.archived": "Zuletzt erstellte Sicherung",
+  "libraryStats.system.archiveSize": "Größe der letzten Sicherung",
+  "libraryStats.system.restored": "Letzte Wiederherstellung",
+  "libraryStats.system.never": "Nie",
+  "libraryStats.tab.hours": "Öffnungszeiten und Besuche",
+  "libraryStats.metric.scheduledHours": "Geplante Öffnungsstunden",
+  "libraryStats.metric.visits": "Besuche",
+  "libraryStats.metric.loansPerOpenHour": "Ausleihen je Öffnungsstunde",
+  "libraryStats.part.doorCounter": "Besucherzähler",
+  "libraryStats.part.typedIn": "Von Hand eingetragen",
+  "libraryStats.part.openDays": "Öffnungstage",
+  "libraryStats.part.closedDays": "Schließtage",
+  "libraryStats.part.loansAndRenewals": "Ausleihen und Verlängerungen",
+  "libraryStats.part.hoursOpen": "Geöffnete Stunden",
+  "libraryStats.busy.title": "Betrieb an der Theke",
+  "libraryStats.busy.caption":
+    "Ausleihen, Rückgaben und Verlängerungen nach Wochentag und Stunde. Die üblichen Öffnungszeiten sind umrandet.",
+  "libraryStats.busy.partial":
+    "Gezählt werden nur die vollen Monate im Zeitraum, daher kann die Zahl zu niedrig sein.",
+  "libraryStats.busy.none":
+    "In den vollen Monaten des Zeitraums wurde an der Theke nichts gezählt.",
+  "libraryStats.busy.numbers": "Zahlen zeigen",
+  "libraryStats.busy.weekday": "Wochentag",
+  "libraryStats.visits.title": "Erfasste Besuche",
+  "libraryStats.visits.year": "Jahr",
+  "libraryStats.visits.month": "Monat",
+  "libraryStats.visits.whole": "Ganzer Monat",
+  "libraryStats.visits.notWhole": "nicht erfasst",
+  "libraryStats.visits.daysCounted": "Gezählte Tage",
+  "libraryStats.visits.counted": "Summe der Tage",
+  "libraryStats.visits.remove": "Entfernen",
+  "libraryStats.visits.removeMonth": "Summe für {month} entfernen",
+  "libraryStats.visits.dayForm": "Besuche an einem Tag",
+  "libraryStats.visits.monthForm": "Besuche in einem ganzen Monat",
+  "libraryStats.visits.day": "Tag",
+  "libraryStats.visits.count": "Besuche",
+  "libraryStats.visits.save": "Speichern",
+  "libraryStats.visits.removeDay": "Diesen Tag entfernen",
+  "libraryStats.visits.import": "Datei eines Besucherzählers einlesen",
+  "libraryStats.visits.importHint":
+    "Eine Zeile je Tag: das Datum als JJJJ-MM-TT und die Zahl, getrennt durch Komma, Semikolon oder Tabulator.",
+  "libraryStats.visits.imported":
+    "{days} Tage gesetzt, vom {first} bis zum {last}.",
+  "libraryStats.visits.couldNotSave":
+    "Die Besuche konnten nicht gespeichert werden.",
+  "libraryStats.visits.countedWhole":
+    "Dieser Monat ist als eine Summe erfasst. Zum Zählen der Tage zuerst die Summe entfernen.",
+  "libraryStats.visits.countedByDay":
+    "Dieser Monat ist nach Tagen erfasst. Zum Erfassen als Summe zuerst die Tage entfernen.",
+  "libraryStats.counter.title": "Türzähler",
+  "libraryStats.counter.open": "Türzähler einrichten",
+  "libraryStats.counter.close": "Schließen",
+  "libraryStats.counter.hint":
+    "Ein Türzähler sendet seine Datei mit einem eigenen Token an diese Adresse. Das Token öffnet nichts anderes, und der Server behält nur einen Hashwert davon.",
+  "libraryStats.counter.address": "Adresse",
+  "libraryStats.counter.token": "Token",
+  "libraryStats.counter.none": "Kein Token für einen Türzähler ist gültig.",
+  "libraryStats.counter.inForce":
+    "Ein Token wurde am {issued} ausgegeben und gilt bis {ends}.",
+  "libraryStats.counter.shownOnce":
+    "Das Token jetzt kopieren: Es wird nur dieses eine Mal angezeigt. Ein neues beendet dieses.",
+  "libraryStats.counter.issue": "Token ausgeben",
+  "libraryStats.counter.reissue": "Neues Token ausgeben",
+  "libraryStats.counter.revoke": "Token beenden",
+  "libraryStats.counter.underProxy":
+    "Ein Türzähler kann nicht senden, wo ein Proxy die Anmeldung übernimmt.",
+  "libraryStats.counter.couldNotSave":
+    "Das Token konnte nicht geändert werden.",
   "libraryStats.walks.title": "Im Zeitraum abgeschlossene Inventuren",
   "libraryStats.walks.none": "Im Zeitraum wurde keine Inventur abgeschlossen.",
   "libraryStats.walks.location": "Standort oder Sammlung",
@@ -1454,6 +1563,13 @@ export const de: Messages = {
     "Der Zugang dieses Lesepults ist abgelaufen. Das Personal kann ihn erneuern.",
   "lectern.pass": "{label}, Zugang bis {date}",
   "lectern.welcome": "Willkommensbildschirm",
+  "lectern.myCard": "Mein Ausweis",
+  "lectern.patronForgot": "Passwort vergessen? Bitte an der Theke fragen.",
+  "lectern.patronIdle":
+    "Die Anmeldung endet nach {seconds} Sekunden ohne Nutzung und {minutes} Minuten nach dem Anmelden.",
+  "lectern.stillThere": "Noch da?",
+  "lectern.stillThereText": "Die Anmeldung endet in {seconds} Sekunden.",
+  "lectern.stillHere": "Weiter angemeldet bleiben",
   "catalogueFilters.label": "Katalog eingrenzen",
   "catalogueFilters.anyTag": "Alle Schlagwörter",
   "catalogueFilters.anyFormat": "Alle Formate",
@@ -2012,6 +2128,7 @@ export const de: Messages = {
   "patronReceipt.patron": "{name}, Ausweis {card}",
   "patronReceipt.due": "Fällig {date}",
   "patronReceipt.returned": "zurück {date}",
+  "patronReceipt.lost": "verloren {date}",
   "patronReceipt.withheldTitle": "einem hier nicht angezeigten Exemplar",
   "patronFees.handCharge": "Gebühr: {reason}",
   "patronFees.manual": "Gebühr von Hand",
@@ -2244,12 +2361,12 @@ export const de: Messages = {
   "patronRecord.unseenCopy": "Ein nicht sichtbares Exemplar",
   "patronRecord.due": "Fällig am {date}",
   "patronRecord.overdue": "Überfällig",
-  "patronRecord.history": "Zurückgegeben",
-  "patronRecord.noHistory":
-    "Es sind keine zurückgegebenen Ausleihen gespeichert.",
+  "patronRecord.history": "Beendete Ausleihen",
+  "patronRecord.noHistory": "Es sind keine beendeten Ausleihen gespeichert.",
   "patronRecord.returned": "Ausgeliehen {out}, zurück {back}",
+  "patronRecord.lost": "Ausgeliehen {out}, verloren {lost}",
   "patronRecord.historyMore":
-    "Nur die letzten {count} zurückgegebenen Ausleihen sind aufgeführt. Weitere sind gespeichert.",
+    "Nur die letzten {count} beendeten Ausleihen sind aufgeführt. Weitere sind gespeichert.",
   "patronRecord.blocksLending":
     "Der offene Betrag ist so hoch, dass bis zu einer Zahlung keine weitere Ausleihe möglich ist.",
   "patronRecord.feeLine": "{what}: {owed}",
@@ -3707,6 +3824,8 @@ export const de: Messages = {
   "desk.cameraOff": "Kamera schließen",
   "desk.done": "Erledigt.",
   "desk.found": "Gefunden. Das Exemplar steht wieder im Regal.",
+  "desk.refundDue":
+    "Darauf ist eine Erstattung aus den Gebühren der Person fällig.",
   "desk.held":
     "Das Exemplar zur Abholung zurücklegen: vorgemerkt für {surname}, {initial}.",
   "desk.heldOneName":
@@ -3894,6 +4013,8 @@ export const de: Messages = {
   "stocktake.matchedByIsbn":
     "Nur über die ISBN erkannt: Das kann ein anderes Exemplar dieses Titels sein.",
   "stocktake.foundBySearch": "Über die Suche gefunden",
+  "stocktake.markedLost": "Als verloren markiert",
+  "stocktake.foundAgain": "Wieder im Regal",
   "stocktake.search.title": "Ein Exemplar ohne Code finden",
   "stocktake.search.label": "Ein Exemplar ohne Code: Titel, Autor oder ISBN",
   "stocktake.search.submit": "Suchen",
@@ -4228,4 +4349,116 @@ export const de: Messages = {
     "Eine andere Anfrage hat diesen Titel inzwischen geändert. Bitte erneut versuchen.",
   "holds.refused.notWaiting":
     "Diese Vormerkung wartet nicht mehr: bedient, aufgehoben oder abgelaufen.",
+  "settings.mail.title": "Nachrichten",
+  "settings.mail.summary":
+    "Der Wortlaut jeder Mail und Meldung, die der Server versendet, in den Worten der Bibliothek.",
+  "mailTexts.intro":
+    "Jede Nachricht des Servers besteht aus Sätzen. Jeder davon lässt sich in die Worte der Bibliothek fassen; wo keiner gespeichert ist, geht der mitgelieferte Text hinaus.",
+  "mailTexts.inForce": "{language}, in Gebrauch",
+  "mailTexts.group.patrons": "Benutzer:innen",
+  "mailTexts.group.security": "Konten und Sicherheit",
+  "mailTexts.group.staff": "Personal",
+  "mailTexts.group.shared": "Gemeinsame Wörter",
+  "mailTexts.badge.shipped": "Mitgelieferter Text",
+  "mailTexts.badge.library": "Wortlaut der Bibliothek",
+  "mailTexts.badge.changed": "Mitgelieferter Text geändert",
+  "mailTexts.badge.notInUse": "Nicht in Gebrauch",
+  "mailTexts.channel.mail": "Mail",
+  "mailTexts.channel.telegram": "Telegram",
+  "mailTexts.channel.webhook": "Webhook",
+  "mailTexts.webhookDigest":
+    "Die Webhook-Übersicht trägt Daten und keine Sätze, daher wird hier nichts davon bearbeitet.",
+  "mailTexts.sharedSummary":
+    "Grüße, Daten und andere Wörter, die mehrere Nachrichten lesen",
+  "mailTexts.edit": "Bearbeiten",
+  "mailTexts.editFor": "{message} bearbeiten",
+  "mailTexts.backToList": "Zurück zu allen Nachrichten",
+  "mailTexts.readsShared":
+    "Diese Nachricht liest auch die gemeinsamen Wörter, etwa den Gruß und das Datum.",
+  "mailTexts.openShared": "Gemeinsame Wörter bearbeiten",
+  "mailTexts.sharedHint":
+    "Diese Wörter stehen in jeder Nachricht, die sie liest. Die Vorschau jeder Nachricht zeigt sie an ihrer Stelle.",
+  "mailTexts.save": "Speichern",
+  "mailTexts.resetMessage":
+    "Mitgelieferten Text für die ganze Nachricht verwenden",
+  "mailTexts.resetConfirm":
+    "Für jeden Satz von {message} den mitgelieferten Text verwenden? Der Wortlaut der Bibliothek in dieser Sprache wird gelöscht.",
+  "mailTexts.resetKeyConfirm":
+    "Für {field} in {message} den mitgelieferten Text verwenden? Der Wortlaut der Bibliothek dafür wird gelöscht.",
+  "mailTexts.resetKey": "Mitgelieferten Text verwenden",
+  "mailTexts.writtenBy": "Geschrieben von {name}",
+  "mailTexts.notInUseNotice":
+    "Nicht in Gebrauch: Eine neue Version hat geändert, was dieser Satz nennen muss. Bis er angepasst ist, geht der mitgelieferte Text hinaus.",
+  "mailTexts.changedNotice":
+    "Der mitgelieferte Text hat sich geändert, seit die Bibliothek ihren eigenen geschrieben hat. Der Wortlaut der Bibliothek geht weiter hinaus.",
+  "mailTexts.shippedThen": "Mitgeliefert, als die Bibliothek ihren schrieb",
+  "mailTexts.shippedNow": "Jetzt mitgeliefert",
+  "mailTexts.keepMine": "Eigenen behalten",
+  "mailTexts.useNew": "Neuen Text verwenden",
+  "mailTexts.preview": "Vorschau",
+  "mailTexts.previewRefused":
+    "Die Vorschau wartet, bis jeder Satz oben versendet werden kann.",
+  "mailTexts.previewFailed": "Die Vorschau konnte nicht geschrieben werden.",
+  "mailTexts.insert": "{name} einfügen",
+  "mailTexts.required": "Jeder ist nötig: Er hält die Mail brauchbar.",
+  "mailTexts.shipped": "Mitgeliefert:",
+  "mailTexts.shippedBlank": "nichts",
+  "mailTexts.form.one": "{label}, für eines",
+  "mailTexts.form.other": "{label}, für mehrere",
+  "mailTexts.role.subject": "Betreff",
+  "mailTexts.role.greeting": "Gruß",
+  "mailTexts.role.greetingUnnamed": "Gruß ohne Namen",
+  "mailTexts.role.intro": "Einleitung",
+  "mailTexts.role.entry": "Zeile je Buch",
+  "mailTexts.role.entryReadingRoom": "Zeile je Buch, im Lesesaal entliehen",
+  "mailTexts.role.ask": "Abschließende Bitte",
+  "mailTexts.role.fee": "Gebühr",
+  "mailTexts.role.closing": "Schlussabsatz",
+  "mailTexts.role.body": "Text",
+  "mailTexts.role.text": "Text",
+  "mailTexts.role.whereLink": "Wo, mit Link",
+  "mailTexts.role.whereNoLink": "Wo, ohne Link",
+  "mailTexts.role.ends": "Wann der Link endet",
+  "mailTexts.role.endsInAnHour": "Code endet binnen einer Stunde",
+  "mailTexts.role.endsOn": "Code endet an einem Datum",
+  "mailTexts.role.more": "Ausgelassene Bücher",
+  "mailTexts.role.noName": "Entleiher:in ohne Namen",
+  "mailTexts.role.untitled": "Buch ohne Titel",
+  "mailTexts.role.days": "Tage überfällig",
+  "mailTexts.role.inbox": "Zahlen der Theke",
+  "mailTexts.role.long": "Datum",
+  "mailTexts.role.short": "Uhrzeit",
+  "mailTexts.role.month": "Monat {number}",
+  "mailTexts.message.patronOverdue": "Überfällige Bücher",
+  "mailTexts.message.ready": "Zur Abholung bereit",
+  "mailTexts.message.lapsing": "Bald abholen",
+  "mailTexts.message.dueSoon": "Bald zurückzugeben",
+  "mailTexts.message.fileLoan": "Link zur Dateiausleihe",
+  "mailTexts.message.verify": "Adressprüfung",
+  "mailTexts.message.invite": "Einladung zum Konto",
+  "mailTexts.message.reset": "Passwort zurücksetzen",
+  "mailTexts.message.passwordChanged": "Passwort geändert",
+  "mailTexts.message.overdueDigest": "Übersicht überfälliger Bücher",
+  "mailTexts.message.deskCounts": "Zahlen der Theke",
+  "mailTexts.message.patronSignIn":
+    "Gescheiterte Anmeldungen von Benutzer:innen",
+  "mailTexts.message.patronResets": "Passwortrücksetzungen an ihrer Grenze",
+  "mailTexts.refusal.brace":
+    "Eine geschweifte Klammer ist ohne Gegenstück. Zwei in Folge schreiben eine.",
+  "mailTexts.refusal.unknownPlaceholder":
+    "Der Satz nennt einen Platzhalter, den er nicht nimmt.",
+  "mailTexts.refusal.missingPlaceholder":
+    "Dem Satz fehlt ein Platzhalter, den er braucht.",
+  "mailTexts.refusal.repeatedPlaceholder":
+    "Der Satz nennt einen Platzhalter zweimal, den der Server mit einem seiner eigenen Texte füllt; einmal genügt.",
+  "mailTexts.refusal.fieldAccess":
+    "Ein Platzhalter steht mit Punkt oder eckiger Klammer, das kann keine Nachricht füllen.",
+  "mailTexts.refusal.formatSpec":
+    "Ein Platzhalter trägt einen Doppelpunkt oder ein Ausrufezeichen, das kann keine Nachricht füllen.",
+  "mailTexts.refusal.empty": "Der Satz ist leer.",
+  "mailTexts.refusal.control":
+    "Der Satz enthält ein Zeichen, das keine Nachricht tragen kann; ein Betreff nimmt keinen Zeilenumbruch.",
+  "mailTexts.refusal.tooLong":
+    "Der Satz ist zu lang: 200 Zeichen für einen Betreff, sonst 2.000.",
+  "mailTexts.refusal.other": "Dieser Satz kann so nicht versendet werden.",
 };

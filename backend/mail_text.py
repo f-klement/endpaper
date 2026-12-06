@@ -32,7 +32,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from string import Formatter
 from types import MappingProxyType
-from typing import Final, Literal, NewType
+from typing import Final, Literal, NewType, TypedDict, Unpack, get_args, get_type_hints
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -567,16 +567,26 @@ def _field_refusal(text: str, allowed: Set[str], required: Set[str]) -> Refusal 
 
 
 def _count_refusal(named: list[str], required: Set[str]) -> Refusal | None:
-    # A field's value can itself be a filled text (`{date}` holds `{month}`, `{ends}`
-    # holds `{date}`), so a field named n times at each of four levels repeats the
-    # innermost n**4 times: four 2,000 character drafts reach tens of gigabytes in
-    # one `str.format`. Named once each, a composed value grows linearly in the texts
-    # it is built from. No shipped text names a field twice; the catalogue test holds it.
-    if len(named) != len(set(named)):
+    if _repeats_a_text(named):
         return Refusal.REPEATED_PLACEHOLDER
     if required - set(named):
         return Refusal.MISSING_PLACEHOLDER
     return None
+
+
+def _repeats_a_text(named: list[str]) -> bool:
+    # A field holding a text this module wrote (`{date}` holds `{month}`, `{ends}`
+    # holds `{date}`) named n times at each of four levels repeats the innermost
+    # n**4 times: four 2,000 character drafts reach tens of gigabytes in one
+    # `str.format`. So such a field is named once. A field in `REPEATABLE` holds a
+    # record value or a number, which no text of the library's can lengthen, so a
+    # text naming it k times renders to at most its own length plus k copies of a
+    # value the send fixed: one level of repetition, never a product. A fieldless
+    # text such as `{month}` is not in it, since its length is the library's to
+    # choose, which a repeat would multiply. Removing the `REPEATABLE` test refuses
+    # a leaf twice again; removing the count lets the product back in.
+    counts = Counter(named)
+    return any(counts[field] > 1 for field in counts.keys() - REPEATABLE)
 
 
 def _one_field_refusal(
@@ -596,7 +606,12 @@ def _one_field_refusal(
 #: A text this module wrote: what `say` and its helpers return, and the one type a
 #: send takes, so mypy refuses a string written anywhere else on its way out.
 #: Constructed here alone, which `test_house_rules` holds.
-Said = NewType("Said", str)
+class Said(str):
+    # A class rather than a `NewType`, so a text keeps its kind at run time: `datum`
+    # and a `Datum` cast return the very object, and so does a value typed `Any`,
+    # which is how `_said` still finds a text sent into a field that may repeat.
+    __slots__ = ()
+
 
 #: One line of a message: a text this module wrote, or the blank between paragraphs.
 Line = Said | Literal[""]
@@ -608,9 +623,58 @@ Datum = NewType("Datum", str)
 #: An address for a `{link}` field. Built by `link`, which refuses whitespace.
 Link = NewType("Link", str)
 
-#: What a text's fields take. A bare `str` is not among them, so a word written
-#: in code, a `strftime` month included, is refused by mypy before it is sent.
-FieldValue = Said | Datum | Link | int
+
+class Fields(TypedDict, total=False):
+    """Every field a text takes, and what a send fills it with.
+
+    A bare `str` is not among them, so a word written in code, a `strftime`
+    month included, is refused by mypy before it is sent. A field typed without
+    `Said` never holds a text this module wrote, which is what `REPEATABLE` is
+    derived from. mypy holds each `say` call's argument types to these, but
+    not a value typed `Any`, nor a text wrapped by `datum` or cast to `Datum`;
+    `_said` refuses those at run time.
+    """
+
+    amount: Datum
+    borrower: Datum | Said
+    ceiling: int
+    code: Datum
+    count: int
+    date: Said
+    day: int
+    days: Said
+    downloads: int
+    due: Said
+    ends: Said
+    hold_after: int
+    hour: Datum
+    hours: int
+    library: Datum
+    link: Link
+    minute: Datum
+    month: Said
+    name: Datum
+    page_after: int
+    rest_after: int
+    time: Said
+    title: Datum | Said
+    to_fetch: int
+    to_fill: int
+    until: Said
+    username: Datum
+    where: Said
+    year: int
+
+
+def _holds_a_text(hint: object) -> bool:
+    return Said in (get_args(hint) or (hint,))
+
+
+#: The fields a text may name more than once: those a send fills from a record
+#: or a number, never from another text (`refusal`, `_repeats_a_text`).
+REPEATABLE: Final = frozenset(
+    name for name, hint in get_type_hints(Fields).items() if not _holds_a_text(hint)
+)
 
 
 def datum(value: str) -> Datum:
@@ -712,7 +776,7 @@ def shipped(locale: Locale, key: str) -> str:
     return CATALOGUES[locale].get(key, ENGLISH[key])
 
 
-def say(voice: Voice, key: str, /, **fields: FieldValue) -> Said:
+def say(voice: Voice, key: str, /, **fields: Unpack[Fields]) -> Said:
     """The `key` sentence, filled from `fields`.
 
     The library's text in the voice's language first, then the shipped text in
@@ -720,20 +784,37 @@ def say(voice: Voice, key: str, /, **fields: FieldValue) -> Said:
     a sentence German lacks. Raises `KeyError` for a key English lacks and for a
     placeholder not given.
     """
+    return _said(voice, key, fields)
+
+
+def _said(voice: Voice, key: str, fields: Mapping[str, object]) -> Said:
+    _refuse_a_text_where_one_may_repeat(fields)
     return Said(_template(voice, key).format(**fields))
+
+
+def _refuse_a_text_where_one_may_repeat(fields: Mapping[str, object]) -> None:
+    # `refusal` lets a `REPEATABLE` field repeat because its value is fixed by the
+    # send. A text in one would let a library's text multiply another's at every
+    # level, the product `_repeats_a_text` exists to stop. mypy misses a text
+    # typed `Any` or wrapped by `datum`, so this is the check that holds.
+    misrouted = sorted(
+        name for name, value in fields.items() if name in REPEATABLE and isinstance(value, Said)
+    )
+    if misrouted:
+        raise TypeError(f"a text in a field that may repeat: {', '.join(misrouted)}")
 
 
 def _template(voice: Voice, key: str) -> str:
     return voice.overrides.get(key, shipped(voice.locale, key))
 
 
-def counted(voice: Voice, key: str, count: int, /, **fields: FieldValue) -> Said:
+def counted(voice: Voice, key: str, count: int, /, **fields: Unpack[Fields]) -> Said:
     """`say` of `key.one` for one and `key.other` otherwise, with `count` filled.
 
     The two forms both languages have. A language with more would add its own rule here.
     """
     form = "one" if count == 1 else "other"
-    return say(voice, f"{key}.{form}", count=count, **fields)
+    return _said(voice, f"{key}.{form}", {**fields, "count": count})
 
 
 def long_date(voice: Voice, value: date) -> Said:

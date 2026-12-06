@@ -15,7 +15,17 @@ import { loanState, readingRoomText } from "../../../lib/loanState";
 import { formatFee } from "../../../lib/money";
 import { calendarToday, hasExpired, patronListName } from "../../types";
 import { OVERDUE, PROCESSING, REPLACEMENT, type LoanWords } from "../types";
-import { usePatronExport, usePatronRecord } from "../hooks";
+import {
+  ClaimedMark,
+  LoanLossVerbs,
+  LostMark,
+  type LoanLossActions,
+} from "../../components";
+import {
+  usePatronExport,
+  usePatronRecord,
+  usePatronRecordLoss,
+} from "../hooks";
 import NotesBox from "./NotesBox";
 import PlaceHoldBox from "./PlaceHoldBox";
 
@@ -76,7 +86,12 @@ function RecordBody({
   return (
     <div className="grid gap-4 text-sm">
       <DeskFacts record={record} />
-      <OpenLoans loans={record.open_loans} />
+      <OpenLoans
+        patronId={record.id}
+        loans={record.open_loans}
+        isAdmin={isAdmin}
+        libraryMode={libraryMode}
+      />
       <History record={record} />
       <Owed record={record} />
       <NotesBox patronId={record.id} notes={record.notes} isAdmin={isAdmin} />
@@ -135,9 +150,32 @@ function dueText(loan: RecordLoanOut, locale: Locale, t: Translate): string {
   return t("patronRecord.due", { date: numericDate(loan.due_at, locale) });
 }
 
-/** The books out, oldest first, each overdue one said so in words. */
-function OpenLoans({ loans }: { loans: RecordLoanOut[] }) {
-  const { t, locale } = useTranslation();
+/**
+ * The books out, oldest first, each overdue one said so in words, each claimed
+ * one marked. An admin declares a loan lost or takes a claim here (ticket 844);
+ * a member reads the record and is offered neither, as the server refuses them.
+ */
+function OpenLoans({
+  patronId,
+  loans,
+  isAdmin,
+  libraryMode,
+}: {
+  patronId: number;
+  loans: RecordLoanOut[];
+  isAdmin: boolean;
+  libraryMode: boolean;
+}) {
+  const { t } = useTranslation();
+  const loss = usePatronRecordLoss(patronId);
+  const actions = (loanId: number): LoanLossActions => ({
+    mayDeclare: isAdmin,
+    mayClaim: isAdmin && libraryMode,
+    isBusy: loss.busyIds.has(loanId),
+    declareLost: loss.declareLost,
+    claimReturned: loss.claimReturned,
+    withdrawClaim: loss.withdrawClaim,
+  });
   return (
     <section>
       <h3 className={HEADING}>{t("patrons.openLoans")}</h3>
@@ -146,24 +184,56 @@ function OpenLoans({ loans }: { loans: RecordLoanOut[] }) {
       ) : (
         <ul className="mt-0.5">
           {loans.map((loan) => (
-            <li key={loan.id}>
-              <LoanTitle loan={loan} />{" "}
-              <span className={QUIET}>
-                {t("patrons.outSince", {
-                  date: numericDate(loan.loaned_at, locale),
-                })}
-                {loan.due_at != null && `, ${dueText(loan, locale, t)}`}
-              </span>
-              {loan.overdue === true && (
-                <span className="ml-2 text-xs font-medium text-danger-600 dark:text-danger-300">
-                  {t("patronRecord.overdue")}
-                </span>
-              )}
-            </li>
+            <OpenLoanLine
+              key={loan.id}
+              loan={loan}
+              actions={actions(loan.id)}
+            />
           ))}
         </ul>
       )}
+      {loss.error != null && (
+        <ErrorState error={loss.error} fallback={t("loans.lossFailed")} />
+      )}
     </section>
+  );
+}
+
+/** One book out: when it went, when it is due, and whether it is late or claimed. */
+function OpenLoanLine({
+  loan,
+  actions,
+}: {
+  loan: RecordLoanOut;
+  actions: LoanLossActions;
+}) {
+  const { t, locale } = useTranslation();
+  const claimedAt = loan.claimed_returned_at ?? null;
+  return (
+    <li>
+      <LoanTitle loan={loan} />{" "}
+      <span className={QUIET}>
+        {t("patrons.outSince", {
+          date: numericDate(loan.loaned_at, locale),
+        })}
+        {loan.due_at != null && `, ${dueText(loan, locale, t)}`}
+      </span>
+      {loan.overdue === true && (
+        <span className="ml-2 text-xs font-medium text-danger-600 dark:text-danger-300">
+          {t("patronRecord.overdue")}
+        </span>
+      )}
+      {claimedAt !== null && (
+        <span className="ml-2">
+          <ClaimedMark claimedAt={claimedAt} />
+        </span>
+      )}
+      <LoanLossVerbs
+        loanId={loan.id}
+        claimed={claimedAt !== null}
+        actions={actions}
+      />
+    </li>
   );
 }
 
@@ -189,7 +259,7 @@ function LoanTitle({ loan }: { loan: RecordLoanOut }) {
 
 /** The returned loans kept, newest first, and a line where more are kept than shown. */
 function History({ record }: { record: PatronRecordOut }) {
-  const { t, locale } = useTranslation();
+  const { t } = useTranslation();
   return (
     <section>
       <h3 className={HEADING}>{t("patronRecord.history")}</h3>
@@ -198,15 +268,7 @@ function History({ record }: { record: PatronRecordOut }) {
       ) : (
         <ul className="mt-0.5">
           {record.history.map((loan) => (
-            <li key={loan.id}>
-              <LoanTitle loan={loan} />{" "}
-              <span className={QUIET}>
-                {t("patronRecord.returned", {
-                  out: numericDate(loan.loaned_at, locale),
-                  back: numericDate(loanState(loan).returnedOn, locale),
-                })}
-              </span>
-            </li>
+            <HistoryLine key={loan.id} loan={loan} />
           ))}
         </ul>
       )}
@@ -216,6 +278,34 @@ function History({ record }: { record: PatronRecordOut }) {
         </p>
       )}
     </section>
+  );
+}
+
+/**
+ * One loan that ended: back, or lost where it was declared lost (ticket 844),
+ * which closes it at the same instant and so must never read as back.
+ */
+function HistoryLine({ loan }: { loan: RecordLoanOut }) {
+  const { t, locale } = useTranslation();
+  const { returnedOn, lostOn } = loanState(loan);
+  const out = numericDate(loan.loaned_at, locale);
+  return (
+    <li>
+      <LoanTitle loan={loan} />{" "}
+      <span className={QUIET}>
+        {lostOn === null
+          ? t("patronRecord.returned", {
+              out,
+              back: numericDate(returnedOn, locale),
+            })
+          : t("patronRecord.lost", { out, lost: numericDate(lostOn, locale) })}
+      </span>
+      {lostOn !== null && (
+        <span className="ml-2">
+          <LostMark />
+        </span>
+      )}
+    </li>
   );
 }
 

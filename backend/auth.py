@@ -1,7 +1,10 @@
-"""Passwords and tokens: hashing, the session, cover, station and patron tokens, and the
-dependencies that resolve the signed in member.
+"""Passwords and tokens: hashing, the session, cover, station, patron and door counter
+tokens, and the dependencies that resolve the signed in member.
 """
 
+import hashlib
+import hmac
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -18,10 +21,12 @@ import logs
 import settings_store
 from config import auth_mode, secret_key
 from database import get_db
-from enums import AuthMode, StationKind
+from enums import AuthMode, SettingKey, StationKind
 from models import Station, User, is_switch_target
 from refusals import refuses
 from shelf import join_station, joined_station
+
+logger = logging.getLogger("endpaper.auth")
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week
@@ -106,6 +111,23 @@ VISITOR_SCOPE = "visitor"
 # catalogue's rows plus where they stand, on one revocable row.
 LECTERN_PASS_DAYS = 90
 
+# ── A door counter's token ────────────────────────────────────────────────────
+#
+# A gate counter posts its file to the visit import on a schedule (owner Q289),
+# so it holds a credential of its own, never an admin's: a token minted with
+# `scope: counter` that **acts as nobody**. `sub` is the admin who issued it,
+# because the claims check requires a subject, and nothing resolves it. The
+# setting `visit_counter` holds the SHA-256 of the one token in force, never the
+# token, so issuing another or revoking ends it at once, and a restore ends it
+# with every other token by the epoch. `get_current_user` asks for no scope, so
+# every route refuses it by omission; `get_visit_importer`, on the import alone,
+# is the one dependency that asks for it.
+COUNTER_SCOPE = "counter"
+
+# A year: a counter is set up once and rarely visited. Not for ever, so a
+# device thrown out with the token in it stops on its own.
+COUNTER_TOKEN_DAYS = 365
+
 #: How often a joined device's `last_seen_at` is written at most. A station
 #: scanning a shelf makes a request a second; a write per request would be a
 #: write per scan, and the admin's list needs only to the minute.
@@ -123,6 +145,17 @@ SEEN_EVERY: Final = timedelta(minutes=1)
 # reason: a token on a public screen is readable by anybody at it.
 PATRON_SCOPE = "patron"
 PATRON_SESSION_CLAIM = "patron_session"
+#: The Lectern a session was opened at (826 phase 5), only on such a token.
+PATRON_DEVICE_CLAIM = "device"
+
+#: Where a Lectern's own token travels beside a patron's, on every request
+#: under `/api/patron` from its screen. **A patron token bound to a Lectern is
+#: refused without that Lectern's own live token** (`patron_access.live_session`),
+#: and dies when the Lectern is revoked. Not more: the Lectern's token sits in
+#: the same browser, so whoever copies both can use the pair elsewhere. A
+#: header of its own rather than a second bearer, so neither token is ever read
+#: as the other.
+LECTERN_HEADER: Final = "X-Lectern-Token"
 
 #: Which scope each kind of joined device's token carries. The claim naming its
 #: row is spelled as the scope, so a token cannot name a row of the other kind
@@ -233,19 +266,32 @@ def create_lectern_token(db: Session, station: Station) -> str:
     return _encode_device(db, station, None)
 
 
-def create_patron_token(db: Session, account_id: int, session_id: int, ends_at: datetime) -> str:
+def create_patron_token(
+    db: Session, account_id: int, session_id: int, ends_at: datetime, device_id: int | None = None
+) -> str:
     """Mint a signed in patron's token. `ends_at` is the session's cap, naive UTC.
 
     The row decides whether the token still works; the expiry only stops a
-    token outliving the cap if the row's check were ever skipped.
+    token outliving the cap if the row's check were ever skipped. `device_id`
+    is the Lectern the session was opened at, None from home.
     """
-    return _encode(
-        db, account_id, None, scope=PATRON_SCOPE, ends_at=ends_at, claims={PATRON_SESSION_CLAIM: session_id}
-    )
+    claims: dict[str, object] = {PATRON_SESSION_CLAIM: session_id}
+    if device_id is not None:
+        claims[PATRON_DEVICE_CLAIM] = device_id
+    return _encode(db, account_id, None, scope=PATRON_SCOPE, ends_at=ends_at, claims=claims)
 
 
-def patron_claims(token: str, db: Session) -> tuple[int, int] | None:
-    """The account and session ids a genuine patron token names, or None.
+@dataclass(frozen=True)
+class PatronClaims:
+    """What a genuine patron token names: its account, its session, and its Lectern if any."""
+
+    account_id: int
+    session_id: int
+    device_id: int | None
+
+
+def patron_claims(token: str, db: Session) -> PatronClaims | None:
+    """What a genuine patron token names, or None.
 
     Genuine means signed, of `scope: patron`, and minted since the last
     restore, so a restore ends every patron session as it ends every other.
@@ -254,12 +300,13 @@ def patron_claims(token: str, db: Session) -> tuple[int, int] | None:
     if payload is None:
         return None
     session_id = payload.get(PATRON_SESSION_CLAIM)
+    device_id = payload.get(PATRON_DEVICE_CLAIM)
     # `isascii()` beside `isdigit()`, or a superscript digit passes the check
     # and `int()` raises on it (`TestAnAlphanumericPredicateIsAlwaysNarrowedToAscii`).
     sub = str(payload["sub"])
     if not isinstance(session_id, int) or not (sub.isascii() and sub.isdigit()):
         return None
-    return int(sub), session_id
+    return PatronClaims(int(sub), session_id, device_id if isinstance(device_id, int) else None)
 
 
 def _encode_device(db: Session, station: Station, username: str | None) -> str:
@@ -609,7 +656,7 @@ def get_visit_caller(
     visit router alone (`routers/visit.py`), so the token reaches nothing else.
     Refused under proxy auth, as a station's is: the upstream owns identity.
     """
-    lectern = _lectern(token, db)
+    lectern = live_lectern(token, db)
     if lectern is not None:
         return VisitCaller(lectern=lectern, key=f"lectern:{lectern.id}")
     user = _current_user(request, token, db)
@@ -620,7 +667,12 @@ def get_visit_caller(
     return VisitCaller(lectern=None, key=f"station:{station}" if station is not None else f"member:{user.id}")
 
 
-def _lectern(token: str | None, db: Session) -> Station | None:
+def live_lectern(token: str | None, db: Session) -> Station | None:
+    """The joined, live Lectern a genuine Lectern token names, or None; marks it seen.
+
+    Read for `/api/visit` and, beside a patron's token, under `/api/patron`
+    (`LECTERN_HEADER`). None under proxy auth, as a station's is.
+    """
     if token is None or auth_mode() is AuthMode.PROXY:
         return None
     payload = _token_claims(token, db, VISITOR_SCOPE)
@@ -628,6 +680,114 @@ def _lectern(token: str | None, db: Session) -> Station | None:
     if lectern is not None:
         _mark_seen(db, lectern)
     return lectern
+
+
+@dataclass(frozen=True)
+class CounterToken:
+    """The door counter's token in force, as the admin's screen shows it: never the token."""
+
+    issued_at: datetime
+    ends_at: datetime
+    #: The admin who issued it; the id alone, as every log line names one.
+    issued_by_user_id: int
+
+
+def issue_counter_token(db: Session, admin_id: int) -> tuple[str, CounterToken]:
+    """Mint a door counter's token and make it the one in force, ending any before it.
+
+    **The token exists in this return value and nowhere else**: the setting
+    keeps its digest. Commits, as every settings write does.
+    """
+    issued = datetime.now(UTC).replace(tzinfo=None)
+    held = CounterToken(issued, issued + timedelta(days=COUNTER_TOKEN_DAYS), admin_id)
+    token = _encode(db, admin_id, None, scope=COUNTER_SCOPE, ends_at=held.ends_at)
+    settings_store.set_json(
+        db,
+        SettingKey.VISIT_COUNTER,
+        {
+            "digest": _counter_digest(token),
+            "issued_at": held.issued_at.isoformat(),
+            "ends_at": held.ends_at.isoformat(),
+            "issued_by_user_id": admin_id,
+            # A restore bumps the epoch, which ends the token; kept so the
+            # admin's screen stops reporting it as issued from then on.
+            "epoch": settings_store.token_epoch(db),
+        },
+    )
+    logger.info(
+        "Admin id %d issued a door counter's token",
+        admin_id,
+        extra=logs.event("counter.issued", admin_id=admin_id),
+    )
+    return token, held
+
+
+def counter_token(db: Session) -> CounterToken | None:
+    """The door counter's token in force, or None where none was issued, it was
+    revoked, it ran out or a restore ended it. **Every post it makes is refused
+    in each of those**, so the admin's screen must not show it as issued."""
+    held = settings_store.get_json(db, SettingKey.VISIT_COUNTER)
+    try:
+        counter = CounterToken(
+            datetime.fromisoformat(held["issued_at"]),
+            datetime.fromisoformat(held["ends_at"]),
+            int(held["issued_by_user_id"]),
+        )
+    except KeyError, TypeError, ValueError:
+        return None
+    return counter if _counter_alive(counter, held.get("epoch"), db) else None
+
+
+def _counter_alive(counter: CounterToken, epoch: object, db: Session) -> bool:
+    """Whether a counter token issued is unexpired and was issued since the last restore."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return counter.ends_at > now and epoch == settings_store.token_epoch(db)
+
+
+def revoke_counter_token(db: Session, admin_id: int) -> None:
+    """End the door counter's token at once. None in force is no change. Commits."""
+    settings_store.set_value(db, SettingKey.VISIT_COUNTER, None)
+    logger.info(
+        "Admin id %d revoked the door counter's token",
+        admin_id,
+        extra=logs.event("counter.revoked", admin_id=admin_id),
+    )
+
+
+def _counter_digest(token: str) -> str:
+    """What the setting keeps of a counter's token. SHA-256 rather than bcrypt,
+    as `stations.secret_digest`: the token is long and random, so nothing is
+    left for a slow hash to slow down."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _is_the_counter(token: str | None, db: Session) -> bool:
+    """Whether `token` is the door counter's token in force: genuine, of its
+    scope, unexpired, minted since the last restore, and the one whose digest
+    the setting holds. Refused under proxy auth, as a Lectern's is."""
+    if token is None or auth_mode() is AuthMode.PROXY:
+        return False
+    held = settings_store.get_json(db, SettingKey.VISIT_COUNTER).get("digest")
+    if not isinstance(held, str) or not hmac.compare_digest(held, _counter_digest(token)):
+        return False
+    return _token_claims(token, db, COUNTER_SCOPE) is not None
+
+
+@refuses(401, 403)
+def get_visit_importer(
+    request: Request,
+    token: Annotated[str | None, Depends(oauth2_scheme)],
+    db: Annotated[Session, Depends(get_db)],
+) -> int | None:
+    """The admin posting a visit file, by id, or None for the door counter.
+
+    **The one dependency that accepts a counter's token**, and it is on the
+    visit import alone (`routers.statistics.counter_router`). Anybody else is
+    `require_admin`'s: 401 without a session, 403 for a member.
+    """
+    if _is_the_counter(token, db):
+        return None
+    return require_admin(get_current_user(request, token, db)).id
 
 
 def _current_user(request: Request, token: str | None, db: Session) -> User | None:

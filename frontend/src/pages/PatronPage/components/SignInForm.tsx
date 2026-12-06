@@ -16,8 +16,18 @@ const REFUSAL_TEXT: Record<Exclude<SignInRefusal, "other">, MessageKey> = {
  * A patron's username and password. **The password field is emptied on any
  * refusal**, and the form offers to remember nothing beyond what the browser's
  * own password manager does with `autoComplete`.
+ *
+ * **At a Lectern (`atLectern`) it offers to remember nothing at all**, since
+ * the next reader at a public screen would be offered the name, and it links
+ * nowhere off the Lectern's screen: a forgotten password is the desk's there.
  */
-export default function SignInForm({ patron }: { patron: UsePatronResult }) {
+export default function SignInForm({
+  patron,
+  atLectern = false,
+}: {
+  patron: UsePatronResult;
+  atLectern?: boolean;
+}) {
   const { t } = useTranslation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -41,7 +51,7 @@ export default function SignInForm({ patron }: { patron: UsePatronResult }) {
         label={t("patron.username")}
         value={username}
         onChange={setUsername}
-        autoComplete="username"
+        autoComplete={atLectern ? "off" : "username"}
       />
       <Field
         id="patron-password"
@@ -49,7 +59,7 @@ export default function SignInForm({ patron }: { patron: UsePatronResult }) {
         value={password}
         onChange={setPassword}
         type="password"
-        autoComplete="current-password"
+        autoComplete={atLectern ? "off" : "current-password"}
       />
       <Refusal patron={patron} />
       <button
@@ -59,13 +69,28 @@ export default function SignInForm({ patron }: { patron: UsePatronResult }) {
       >
         {patron.isSigningIn ? t("patron.signingIn") : t("patron.signIn")}
       </button>
-      <Link
-        to="/patron/reset"
-        className="block text-center text-sm text-accent-700 hover:underline dark:text-accent-300"
-      >
-        {t("patron.forgot")}
-      </Link>
+      <Forgot atLectern={atLectern} />
     </form>
+  );
+}
+
+/** Where a forgotten password is mended: the reset page at home, the desk at a Lectern. */
+function Forgot({ atLectern }: { atLectern: boolean }) {
+  const { t } = useTranslation();
+  if (atLectern) {
+    return (
+      <p className="text-center text-sm text-paper-600 dark:text-paper-400">
+        {t("lectern.patronForgot")}
+      </p>
+    );
+  }
+  return (
+    <Link
+      to="/patron/reset"
+      className="block text-center text-sm text-accent-700 hover:underline dark:text-accent-300"
+    >
+      {t("patron.forgot")}
+    </Link>
   );
 }
 

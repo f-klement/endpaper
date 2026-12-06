@@ -1682,6 +1682,7 @@ class TestOneClockPerRequest:
         "list_overdue": 1,
         "my_overdue": 1,
         "notify_overdue": 0,
+        "run_lost": 1,
         "return_loan": 1,
         "declare_lost": 1,
         "lost_charge": 0,
@@ -1734,6 +1735,7 @@ class TestOneClockPerRequest:
         "list_overdue": [lambda ctx: ctx.client.get("/api/loans/overdue", headers=ctx.headers)],
         "my_overdue": [lambda ctx: ctx.client.get("/api/loans/overdue/mine", headers=ctx.headers)],
         "notify_overdue": [lambda ctx: ctx.client.post("/api/loans/overdue/notify", headers=ctx.headers)],
+        "run_lost": [lambda ctx: ctx.client.post("/api/loans/lost/run", headers=ctx.headers)],
         "return_loan": [lambda ctx: ctx.client.put(f"/api/loans/{ctx.loan_id}/return", headers=ctx.headers)],
         "declare_lost": [lambda ctx: ctx.client.post(f"/api/loans/{ctx.loan_id}/lost", headers=ctx.headers)],
         "lost_charge": [

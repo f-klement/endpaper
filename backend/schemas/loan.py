@@ -472,6 +472,12 @@ class DeclareLostIn(BaseModel):
     amount_minor: int | None = Field(default=None, ge=1, le=FEE_CAP_MAX_MINOR)
 
 
+class LostRunOut(BaseModel):
+    """How many loans an automatic declare lost closed (ticket 844)."""
+
+    declared: int = Field(ge=0)
+
+
 class ReplacementOut(BaseModel):
     """What a declare lost of this loan would charge with no amount typed, so
     the dialog can prefill it and name where it came from. All null where

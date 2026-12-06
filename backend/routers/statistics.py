@@ -8,28 +8,37 @@ second with the 404 `library_mode_only` answers. What each figure means is
 """
 
 from datetime import UTC, date, datetime
-from typing import Annotated, NamedTuple
+from typing import Annotated, Final, NamedTuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, UploadFile, status
 from sqlalchemy.exc import IntegrityError
 
 import analytics
+import auth
 import fees
 import settings_store
 import snapshots
-from auth import get_current_user, require_admin
+import visits
+from auth import get_current_user, get_visit_importer, require_admin
+from config import auth_mode
 from dependencies import CurrentUser, DbSession, library_mode_only
-from enums import StatisticsComparison, StatisticsPeriod, StatisticsTab, Ticker
+from enums import AuthMode, StatisticsComparison, StatisticsPeriod, StatisticsTab, Ticker
+from models import User
 from money import EXPONENTS
 from schemas.statistics import (
     StatisticsBeatOut,
+    StatisticsBusyHourOut,
+    StatisticsBusyTimesOut,
     StatisticsCashLineOut,
     StatisticsCashUpOut,
     StatisticsCollectionOut,
     StatisticsCollectionsOut,
+    StatisticsCounterIssuedOut,
+    StatisticsCounterOut,
     StatisticsIdleOut,
     StatisticsLentOut,
     StatisticsMonthOut,
+    StatisticsMonthVisitsIn,
     StatisticsMostLentOut,
     StatisticsOverviewOut,
     StatisticsPartOut,
@@ -39,9 +48,15 @@ from schemas.statistics import (
     StatisticsSnapshotsOut,
     StatisticsSpanOut,
     StatisticsStocktakesOut,
+    StatisticsSystemOut,
     StatisticsTileOut,
     StatisticsTillTotalOut,
     StatisticsUncheckedOut,
+    StatisticsVisitDayOut,
+    StatisticsVisitMonthOut,
+    StatisticsVisitsImportOut,
+    StatisticsVisitsIn,
+    StatisticsVisitsYearOut,
     StatisticsWalkOut,
     StatisticsWeedingOut,
 )
@@ -50,6 +65,15 @@ router = APIRouter(
     prefix="/api/statistics",
     tags=["statistics"],
     dependencies=[Depends(get_current_user), Depends(library_mode_only)],
+)
+
+#: The visit import alone, apart from `router` because a door counter posts to
+#: it and holds no session (owner Q289): `get_visit_importer` admits the
+#: counter's token or an admin, and nothing else on this page admits the token.
+counter_router = APIRouter(
+    prefix="/api/statistics",
+    tags=["statistics"],
+    dependencies=[Depends(get_visit_importer), Depends(library_mode_only)],
 )
 
 
@@ -255,6 +279,21 @@ def read_snapshots(db: DbSession) -> StatisticsSnapshotsOut:
     return _snapshots(db)
 
 
+@router.get("/system", response_model=StatisticsSystemOut, dependencies=[Depends(require_admin)])
+def read_system(db: DbSession) -> StatisticsSystemOut:
+    """The schema head, the last archive built and its size, and the last restore.
+
+    Admin only, as every system figure is (owner, Q218).
+    """
+    found = analytics.system(db)
+    return StatisticsSystemOut(
+        schema_head=found.schema_head,
+        archived_at=found.backups.archived_at,
+        archive_bytes=found.backups.archive_bytes,
+        restored_at=found.backups.restored_at,
+    )
+
+
 @router.post("/snapshots", response_model=StatisticsSnapshotsOut, dependencies=[Depends(require_admin)])
 def take_snapshots(db: DbSession) -> StatisticsSnapshotsOut:
     """Take every month end owed now, as a tick does, and answer the ledger.
@@ -308,3 +347,206 @@ def read_cash_up(
         refunds_voided=[_refund_line(line) for line in found.refunds_voided],
         totals=[StatisticsTillTotalOut.model_validate(total, from_attributes=True) for total in found.totals],
     )
+
+
+@router.get("/busy-times", response_model=StatisticsBusyTimesOut)
+def read_busy_times(db: DbSession, user: CurrentUser, chosen: Chosen) -> StatisticsBusyTimesOut:
+    """HRS3: the desk's loans, returns and renewals by weekday and hour over the
+    whole months of the period, and the usual week's opening hours.
+
+    Item free, so every member reads it; an admin's cells also count payments
+    (`analytics.busy_times`). 400 for a period refused (`_chosen`).
+    """
+    found = analytics.busy_times(db, chosen.span, _now(), admin=user.is_admin)
+    return StatisticsBusyTimesOut(
+        period=_span(chosen.span),
+        complete=found.complete,
+        cells=[StatisticsBusyHourOut.model_validate(cell, from_attributes=True) for cell in found.cells],
+        week=[list(day) for day in found.week],
+    )
+
+
+# ── Visits counted at the door (HRS5) ─────────────────────────────────────────
+#
+# Admin only: the hand entry is (design section 7, owner Q218 B). The figure
+# itself is item free and on every member's hours tab.
+
+#: A day entered into a month typed in whole, or a whole month into one holding days.
+MONTH_COUNTED_WHOLE: Final = "month_counted_whole"
+MONTH_COUNTED_BY_DAY: Final = "month_counted_by_day"
+#: A door counter's token asked for under proxy auth.
+COUNTER_UNDER_PROXY: Final = "counter_under_proxy"
+
+_FIRST_YEAR, _LAST_YEAR = analytics.DAYS[0].year, analytics.DAYS[1].year
+Year = Annotated[int, Path(ge=_FIRST_YEAR, le=_LAST_YEAR)]
+Month = Annotated[int, Path(ge=1, le=12)]
+Admin = Annotated[User, Depends(require_admin)]
+
+
+def _visits_year(db: DbSession, number: int) -> StatisticsVisitsYearOut:
+    found = visits.year(db, number)
+    return StatisticsVisitsYearOut(
+        year=found.year,
+        months=[
+            StatisticsVisitMonthOut.model_validate(entry, from_attributes=True) for entry in found.months
+        ],
+        days=[StatisticsVisitDayOut.model_validate(entry, from_attributes=True) for entry in found.days],
+    )
+
+
+def _refuse_a_day_to_come(db: DbSession, first: date) -> None:
+    """400 for a day, or a month starting on `first`, outside `analytics.DAYS` or not yet begun."""
+    earliest, latest = analytics.DAYS
+    if not earliest <= first <= latest or first > analytics.today(db, _now()):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Visits are counted for a day that has begun."
+        )
+
+
+def _conflict(refused: visits.VisitsRefused, code: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": code})
+
+
+@router.get("/visits", response_model=StatisticsVisitsYearOut, dependencies=[Depends(require_admin)])
+def read_visits(
+    db: DbSession,
+    year: Annotated[
+        int | None, Query(ge=_FIRST_YEAR, le=_LAST_YEAR, description="This year when omitted")
+    ] = None,
+) -> StatisticsVisitsYearOut:
+    """What was entered for one year's visits: every month, and each day counted."""
+    return _visits_year(db, year or analytics.today(db, _now()).year)
+
+
+@router.put("/visits/days/{day}", response_model=StatisticsVisitsYearOut)
+def enter_day_visits(
+    day: date, payload: StatisticsVisitsIn, db: DbSession, admin: Admin
+) -> StatisticsVisitsYearOut:
+    """Set one day's visits, typed in, and answer its year.
+
+    400 for a day not yet begun or outside `analytics.DAYS`; 409
+    `month_counted_whole` where its month was typed in as one total.
+    """
+    _refuse_a_day_to_come(db, day)
+    try:
+        visits.enter_day(db, day, payload.visits, admin.id, _now())
+    except visits.MonthCountedWhole as refused:
+        raise _conflict(refused, MONTH_COUNTED_WHOLE) from None
+    db.commit()
+    return _visits_year(db, day.year)
+
+
+@router.delete("/visits/days/{day}", response_model=StatisticsVisitsYearOut)
+def remove_day_visits(day: date, db: DbSession, admin: Admin) -> StatisticsVisitsYearOut:
+    """Remove one day's count, typed in or imported, and answer its year. A day holding none is no change.
+
+    400 for a day not yet begun or outside `analytics.DAYS`, as entering one is.
+    """
+    _refuse_a_day_to_come(db, day)
+    visits.forget_day(db, day, admin.id)
+    db.commit()
+    return _visits_year(db, day.year)
+
+
+@router.put("/visits/months/{year}/{month}", response_model=StatisticsVisitsYearOut)
+def enter_month_visits(
+    year: Year, month: Month, payload: StatisticsMonthVisitsIn, db: DbSession, admin: Admin
+) -> StatisticsVisitsYearOut:
+    """Set one month's visits as one total, and answer its year.
+
+    400 for a month not yet begun; 409 `month_counted_by_day` where a day of it holds a count.
+    """
+    _refuse_a_day_to_come(db, date(year, month, 1))
+    try:
+        visits.enter_month(db, year, month, payload.visits, admin.id, _now())
+    except visits.MonthCountedByDay as refused:
+        raise _conflict(refused, MONTH_COUNTED_BY_DAY) from None
+    db.commit()
+    return _visits_year(db, year)
+
+
+@router.delete("/visits/months/{year}/{month}", response_model=StatisticsVisitsYearOut)
+def remove_month_visits(year: Year, month: Month, db: DbSession, admin: Admin) -> StatisticsVisitsYearOut:
+    """Remove one month's whole total, and answer its year. Its days, if any, stay."""
+    visits.forget_month(db, year, month, admin.id)
+    db.commit()
+    return _visits_year(db, year)
+
+
+@counter_router.post("/visits/import", response_model=StatisticsVisitsImportOut)
+def import_visits(
+    db: DbSession,
+    # unbounded ok: set by `get_visit_importer` from the admin's session, never by the caller.
+    importer: Annotated[int | None, Depends(get_visit_importer)],
+    file: Annotated[UploadFile, File()],
+) -> StatisticsVisitsImportOut:
+    """Set each day's visits from a door counter's file: one `YYYY-MM-DD` and a
+    count a line, split by a comma, a semicolon or a tab, an optional header.
+    Posted by an admin, or by the door counter with its own token, which
+    reaches this route alone.
+
+    **All or nothing.** 413 for a file over `visits.IMPORT_BYTES_MAX`; 400,
+    naming the line, for one `visits.parse` refuses; 409 `month_counted_whole`
+    where a day falls in a month typed in as one total. Each day replaces
+    what it held, so posting the same file twice changes nothing.
+    """
+    content = file.file.read(visits.IMPORT_BYTES_MAX + 1)
+    if len(content) > visits.IMPORT_BYTES_MAX:
+        raise HTTPException(
+            status_code=413,
+            detail=f"A counter file is at most {visits.IMPORT_BYTES_MAX // 1024} KB.",
+        )
+    try:
+        rows = visits.parse(content, analytics.today(db, _now()))
+    except visits.VisitsRefused as refused:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(refused)) from None
+    try:
+        visits.import_days(db, rows, importer, _now())
+    except visits.MonthCountedWhole as refused:
+        raise _conflict(refused, MONTH_COUNTED_WHOLE) from None
+    db.commit()
+    days = [row.day for row in rows]
+    return StatisticsVisitsImportOut(days=len(rows), first=min(days), last=max(days))
+
+
+# ── The door counter's token (owner Q289) ─────────────────────────────────────
+
+
+def _counter_out(held: auth.CounterToken | None) -> StatisticsCounterOut:
+    if held is None:
+        return StatisticsCounterOut(issued=False)
+    return StatisticsCounterOut(issued=True, issued_at=held.issued_at, ends_at=held.ends_at)
+
+
+@router.get("/visits/counter", response_model=StatisticsCounterOut, dependencies=[Depends(require_admin)])
+def read_counter(db: DbSession) -> StatisticsCounterOut:
+    """Whether a door counter's token is in force, and when it was issued and ends. Never the token."""
+    return _counter_out(auth.counter_token(db))
+
+
+@router.post("/visits/counter", response_model=StatisticsCounterIssuedOut)
+def issue_counter(db: DbSession, admin: Admin) -> StatisticsCounterIssuedOut:
+    """Issue the door counter's token, ending any before it, and answer it **once**.
+
+    The counter sends it as a bearer token to `POST /api/statistics/visits/import`,
+    the one route it opens. Only its digest is kept, so a lost token is issued again.
+    409 `counter_under_proxy` under proxy auth, where the token is refused: the
+    upstream owns identity, and a token minted here would walk round it.
+    """
+    if auth_mode() is AuthMode.PROXY:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "A door counter cannot post where a proxy signs people in.",
+                "code": COUNTER_UNDER_PROXY,
+            },
+        )
+    token, held = auth.issue_counter_token(db, admin.id)
+    return StatisticsCounterIssuedOut(token=token, counter=_counter_out(held))
+
+
+@router.delete("/visits/counter", response_model=StatisticsCounterOut)
+def revoke_counter(db: DbSession, admin: Admin) -> StatisticsCounterOut:
+    """End the door counter's token at once. None in force is no change."""
+    auth.revoke_counter_token(db, admin.id)
+    return _counter_out(None)

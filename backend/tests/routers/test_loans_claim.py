@@ -273,3 +273,13 @@ class TestAClaimOnACopyTheAdminCannotSee:
         assert _claim(client, admin["headers"], {"id": hidden}).status_code == 404
         db.expire_all()
         assert db.get(Loan, hidden).claimed_returned_at is None
+
+
+class TestTheStaffRecord:
+    def test_an_open_loan_carries_its_claim_date(self, client, admin, loan, clock):
+        clock.now = CLAIMED_AT
+        assert _claim(client, admin["headers"], loan).status_code == 200
+        record = client.get(f"/api/patron-records/{loan['patron_id']}", headers=admin["headers"]).json()
+        assert [held["claimed_returned_at"] for held in record["open_loans"]] == [
+            f"{CLAIMED_AT.isoformat()}Z"
+        ]

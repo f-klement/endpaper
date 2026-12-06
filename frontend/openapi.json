@@ -1069,6 +1069,20 @@
         "title": "Body_import_marc",
         "type": "object"
       },
+      "Body_import_visits": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_visits",
+        "type": "object"
+      },
       "Body_preview_import": {
         "properties": {
           "file": {
@@ -6709,6 +6723,18 @@
             ],
             "title": "Loaned At"
           },
+          "lost_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost At"
+          },
           "returned_at": {
             "anyOf": [
               {
@@ -7150,7 +7176,7 @@
         "type": "object"
       },
       "FeeSettingsIn": {
-        "description": "The library wide fee settings, written whole.\n\n**Fees switch on only with a currency**, and with the library's time\nzone, which the library profile holds (`schemas.library.LibraryProfileIn`):\na late day is a calendar date in the library. The route refuses the switch\nwhile none is stored. `block_at_minor` null is no limit.\n\n`lost_replacement_minor` is the replacement a lost copy with no price in\nthe library's currency is charged, and `lost_processing_minor` the fee\ncharged beside every replacement, null for none (ticket 844). **Left out,\neach keeps what is stored**, so a form that does not offer them yet clears\nneither; sent, null clears it.",
+        "description": "The library wide fee settings, written whole.\n\n**Fees switch on only with a currency**, and with the library's time\nzone, which the library profile holds (`schemas.library.LibraryProfileIn`):\na late day is a calendar date in the library. The route refuses the switch\nwhile none is stored. `block_at_minor` null is no limit.\n\n`lost_replacement_minor` is the replacement a lost copy with no price in\nthe library's currency is charged, and `lost_processing_minor` the fee\ncharged beside every replacement, null for none (ticket 844). **Left out,\neach keeps what is stored**, so a form that does not offer them yet clears\nneither; sent, null clears it.\n\n`lost_after_days` is how many calendar days past due a patron's loan is\ndeclared lost by the ticker, null for never (owner, Q188); left out, it\nkeeps what is stored, as the lost amounts do.",
         "properties": {
           "block_at_minor": {
             "anyOf": [
@@ -7179,6 +7205,19 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "lost_after_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost After Days"
           },
           "lost_processing_minor": {
             "anyOf": [
@@ -7257,6 +7296,17 @@
             "title": "In Force",
             "type": "boolean"
           },
+          "lost_after_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost After Days"
+          },
           "lost_processing_minor": {
             "anyOf": [
               {
@@ -7287,7 +7337,8 @@
           "block_at_minor",
           "in_force",
           "lost_replacement_minor",
-          "lost_processing_minor"
+          "lost_processing_minor",
+          "lost_after_days"
         ],
         "title": "FeeSettingsOut",
         "type": "object"
@@ -9386,6 +9437,54 @@
         "title": "LcpLinkOut",
         "type": "object"
       },
+      "LcpPassphraseIn": {
+        "description": "The passphrase a member's LCP licences open with, and the hint a reader shows for it.\n\nExperimental: verified against the test profile only. Only the\npassphrase's digest is stored. **Choose one you use nowhere else**:\nanyone holding one of your licence files can test guesses against it. A\ncommon password, the user name and the account's own password are\nrefused, and so is a hint that gives the passphrase away, since every\nlicence carries the hint in the clear.",
+        "properties": {
+          "hint": {
+            "maxLength": 200,
+            "title": "Hint",
+            "type": "string"
+          },
+          "passphrase": {
+            "maxLength": 256,
+            "minLength": 8,
+            "title": "Passphrase",
+            "type": "string"
+          }
+        },
+        "required": [
+          "passphrase",
+          "hint"
+        ],
+        "title": "LcpPassphraseIn",
+        "type": "object"
+      },
+      "LcpPassphraseOut": {
+        "description": "Whether the member has set an LCP passphrase, and its hint. Never the passphrase.",
+        "properties": {
+          "has_passphrase": {
+            "title": "Has Passphrase",
+            "type": "boolean"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          }
+        },
+        "required": [
+          "has_passphrase",
+          "hint"
+        ],
+        "title": "LcpPassphraseOut",
+        "type": "object"
+      },
       "LcpProbeOut": {
         "description": "How the servers answered a test: every one answered, credentials refused,\nunreachable, or an answer this client cannot read.",
         "properties": {
@@ -10583,6 +10682,21 @@
           "password"
         ],
         "title": "LoginRequest",
+        "type": "object"
+      },
+      "LostRunOut": {
+        "description": "How many loans an automatic declare lost closed (ticket 844).",
+        "properties": {
+          "declared": {
+            "minimum": 0.0,
+            "title": "Declared",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "declared"
+        ],
+        "title": "LostRunOut",
         "type": "object"
       },
       "MailMessageOut": {
@@ -16511,6 +16625,18 @@
             ],
             "title": "Book Id"
           },
+          "claimed_returned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed Returned At"
+          },
           "due_at": {
             "anyOf": [
               {
@@ -16536,6 +16662,18 @@
             "format": "date-time",
             "title": "Loaned At",
             "type": "string"
+          },
+          "lost_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost At"
           },
           "overdue": {
             "default": false,
@@ -18994,6 +19132,72 @@
         "title": "StatisticsBeatOut",
         "type": "object"
       },
+      "StatisticsBusyHourOut": {
+        "description": "One cell of the busy times: the desk's count at one hour of one weekday.",
+        "properties": {
+          "hour": {
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Hour",
+            "type": "integer"
+          },
+          "value": {
+            "minimum": 0.0,
+            "title": "Value",
+            "type": "integer"
+          },
+          "weekday": {
+            "maximum": 7.0,
+            "minimum": 1.0,
+            "title": "Weekday",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "weekday",
+          "hour",
+          "value"
+        ],
+        "title": "StatisticsBusyHourOut",
+        "type": "object"
+      },
+      "StatisticsBusyTimesOut": {
+        "description": "HRS3: the desk's load by weekday and hour over the whole months of the\nperiod, and the usual week's opening hours to draw it over.",
+        "properties": {
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsBusyHourOut"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "period": {
+            "$ref": "#/components/schemas/StatisticsSpanOut"
+          },
+          "week": {
+            "items": {
+              "items": {
+                "$ref": "#/components/schemas/OpeningSpan"
+              },
+              "type": "array"
+            },
+            "title": "Week",
+            "type": "array"
+          }
+        },
+        "required": [
+          "period",
+          "complete",
+          "cells",
+          "week"
+        ],
+        "title": "StatisticsBusyTimesOut",
+        "type": "object"
+      },
       "StatisticsCashLineOut": {
         "description": "One receipt on the cash up; its number is its id. Names no patron and no member.",
         "properties": {
@@ -19211,6 +19415,62 @@
         "title": "StatisticsComparison",
         "type": "string"
       },
+      "StatisticsCounterIssuedOut": {
+        "description": "A door counter's token, answered once: only its digest is kept.",
+        "properties": {
+          "counter": {
+            "$ref": "#/components/schemas/StatisticsCounterOut"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "counter"
+        ],
+        "title": "StatisticsCounterIssuedOut",
+        "type": "object"
+      },
+      "StatisticsCounterOut": {
+        "description": "Whether a door counter's token is in force, and when it was issued and ends. Never the token.",
+        "properties": {
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "issued": {
+            "title": "Issued",
+            "type": "boolean"
+          },
+          "issued_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issued At"
+          }
+        },
+        "required": [
+          "issued"
+        ],
+        "title": "StatisticsCounterOut",
+        "type": "object"
+      },
       "StatisticsIdleOut": {
         "description": "One copy on the weeding list. No borrower; `last_lent` is the first of the month of its newest loan.",
         "properties": {
@@ -19350,9 +19610,11 @@
           "record_origin",
           "edited_here",
           "authority_work",
+          "duplicates",
           "copy_identity",
           "classification_coverage",
           "location_hygiene",
+          "catalogue_records",
           "stocktakes",
           "missing_at_stocktake",
           "misplaced",
@@ -19384,7 +19646,10 @@
           "fees_settled",
           "fees_outstanding",
           "fees_accruing",
-          "fee_collection_rate"
+          "fee_collection_rate",
+          "scheduled_hours",
+          "visits",
+          "loans_per_open_hour"
         ],
         "title": "StatisticsMetric",
         "type": "string"
@@ -19408,6 +19673,22 @@
           "month"
         ],
         "title": "StatisticsMonthOut",
+        "type": "object"
+      },
+      "StatisticsMonthVisitsIn": {
+        "description": "Visits typed in for one whole month.",
+        "properties": {
+          "visits": {
+            "maximum": 3100000.0,
+            "minimum": 0.0,
+            "title": "Visits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "visits"
+        ],
+        "title": "StatisticsMonthVisitsIn",
         "type": "object"
       },
       "StatisticsMostLentOut": {
@@ -19720,6 +20001,66 @@
         "title": "StatisticsStocktakesOut",
         "type": "object"
       },
+      "StatisticsSystemOut": {
+        "description": "The system tab's facts that are no count: the schema head the database\nis stamped at (SYS7), and the last archive built, its size, and the last\nrestore (SYS2). Each is null where none is recorded. The release is the\npage's own, built into the same image.",
+        "properties": {
+          "archive_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Bytes"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "restored_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restored At"
+          },
+          "schema_head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Head"
+          }
+        },
+        "required": [
+          "schema_head",
+          "archived_at",
+          "archive_bytes",
+          "restored_at"
+        ],
+        "title": "StatisticsSystemOut",
+        "type": "object"
+      },
       "StatisticsTab": {
         "description": "A tab of the library statistics page, which a figure's tile opens (design section 10).",
         "enum": [
@@ -19731,6 +20072,7 @@
           "catalogue",
           "stocktake",
           "devices",
+          "hours",
           "system"
         ],
         "title": "StatisticsTab",
@@ -19821,6 +20163,145 @@
           "last_closed"
         ],
         "title": "StatisticsUncheckedOut",
+        "type": "object"
+      },
+      "StatisticsVisitDayOut": {
+        "description": "One day's visits as stored, and whether they were typed in or imported.",
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/VisitSource"
+          },
+          "visits": {
+            "minimum": 0.0,
+            "title": "Visits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "visits",
+          "source"
+        ],
+        "title": "StatisticsVisitDayOut",
+        "type": "object"
+      },
+      "StatisticsVisitMonthOut": {
+        "description": "One month's visits as entered: a whole total, or its days.",
+        "properties": {
+          "counted": {
+            "minimum": 0.0,
+            "title": "Counted",
+            "type": "integer"
+          },
+          "days": {
+            "minimum": 0.0,
+            "title": "Days",
+            "type": "integer"
+          },
+          "month": {
+            "maximum": 12.0,
+            "minimum": 1.0,
+            "title": "Month",
+            "type": "integer"
+          },
+          "whole": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Whole"
+          }
+        },
+        "required": [
+          "month",
+          "whole",
+          "days",
+          "counted"
+        ],
+        "title": "StatisticsVisitMonthOut",
+        "type": "object"
+      },
+      "StatisticsVisitsImportOut": {
+        "description": "What a counter's file set: how many days, from the first to the last.",
+        "properties": {
+          "days": {
+            "minimum": 1.0,
+            "title": "Days",
+            "type": "integer"
+          },
+          "first": {
+            "format": "date",
+            "title": "First",
+            "type": "string"
+          },
+          "last": {
+            "format": "date",
+            "title": "Last",
+            "type": "string"
+          }
+        },
+        "required": [
+          "days",
+          "first",
+          "last"
+        ],
+        "title": "StatisticsVisitsImportOut",
+        "type": "object"
+      },
+      "StatisticsVisitsIn": {
+        "description": "Visits typed in for one day.",
+        "properties": {
+          "visits": {
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Visits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "visits"
+        ],
+        "title": "StatisticsVisitsIn",
+        "type": "object"
+      },
+      "StatisticsVisitsYearOut": {
+        "description": "What was entered for one year's visits: every month, and each day counted.",
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsVisitDayOut"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "months": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsVisitMonthOut"
+            },
+            "title": "Months",
+            "type": "array"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "months",
+          "days"
+        ],
+        "title": "StatisticsVisitsYearOut",
         "type": "object"
       },
       "StatisticsWalkOut": {
@@ -20898,7 +21379,8 @@
           "due_soon",
           "prune",
           "patron_access",
-          "snapshots"
+          "snapshots",
+          "lost"
         ],
         "title": "Ticker",
         "type": "string"
@@ -21414,6 +21896,15 @@
         ],
         "title": "VisitBookOut",
         "type": "object"
+      },
+      "VisitSource": {
+        "description": "How a day's visits reached the statistics (owner, Q221 B).",
+        "enum": [
+          "hand",
+          "counter"
+        ],
+        "title": "VisitSource",
+        "type": "string"
       },
       "VocabularyLoadPhase": {
         "description": "Where a background load of a vocabulary's local copy stands.\n\nHeld in memory by `vocabulary_copy` and never stored: a load that finished\nis a `vocabulary_copies` row, and one under way when the process stopped is\nsimply not running any more.",
@@ -32456,7 +32947,7 @@
         ]
       },
       "put": {
-        "description": "Replace the fee settings, and answer them as stored.\n\n**422** for fees switched on without a currency, a code that is not a\ncurrency, and a limit outside 1 to `FEE_BLOCK_MAX_MINOR`; and, as a\nvalidation entry of type `time_zone_missing`, for fees switched on while\nthe library profile stores no time zone (`fees.zone`), which is the zone's\none writer. **409** `currency_in_use`, changing\nnothing, for a currency changed or cleared while `fees.currency_in_use`:\nthe stored amounts would be read in the new one. A limit cleared in the\nsame request does not refuse it; a rule or a fee, once written, keeps the\ncurrency. The lost amounts count as the limit does, as this write leaves\nthem; a lost amount left out keeps what is stored.",
+        "description": "Replace the fee settings, and answer them as stored.\n\n**422** for fees switched on without a currency, a code that is not a\ncurrency, and a limit outside 1 to `FEE_BLOCK_MAX_MINOR`; and, as a\nvalidation entry of type `time_zone_missing`, for fees switched on while\nthe library profile stores no time zone (`fees.zone`), which is the zone's\none writer. **409** `currency_in_use`, changing\nnothing, for a currency changed or cleared while `fees.currency_in_use`:\nthe stored amounts would be read in the new one. A limit cleared in the\nsame request does not refuse it; a rule or a fee, once written, keeps the\ncurrency. The lost amounts count as the limit does, as this write leaves\nthem; a lost amount left out keeps what is stored, and so does the delay\nbefore an automatic declare.",
         "operationId": "set_fee_settings",
         "requestBody": {
           "content": {
@@ -34898,6 +35389,192 @@
         ]
       }
     },
+    "/api/lcp/loans/{loan_id}/licence": {
+      "get": {
+        "description": "The Readium LCP licence of the caller's own loan, as a `.lcpl` file.\n\nExperimental: verified against the test profile only. Issued by the\nlibrary's License Server at the first fetch, for the loan's end and the\ncaller's passphrase, and the same licence on every later fetch.\n**The borrower's own loan only**: another member's loan, an admin's\nincluded, is 404, as an unknown loan and a loan whose file has no LCP\nlink are. **410** with `loan_ended`; **409** with `no_lcp_passphrase` or\n`unknown_lcp_content`; **502** where the server cannot answer.",
+        "operationId": "get_lcp_licence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loan_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Loan Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/vnd.readium.lcp.license.v1.0+json": {}
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Content-Disposition": {
+                "description": "Names the saved file: `attachment; filename=\"...\"`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Get Lcp Licence",
+        "tags": [
+          "lcp"
+        ]
+      }
+    },
+    "/api/lcp/passphrase": {
+      "get": {
+        "description": "Whether the caller has set an LCP passphrase, and its hint. Never the passphrase.",
+        "operationId": "get_lcp_passphrase",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LcpPassphraseOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Get Lcp Passphrase",
+        "tags": [
+          "lcp"
+        ]
+      },
+      "put": {
+        "description": "Set the passphrase the caller's LCP licences open with, and its hint.\n\nExperimental: verified against the test profile only. Only its digest is\nstored. A licence already issued keeps the passphrase it was issued\nunder. **422** for a passphrase under eight characters, a common\npassword, the user name or the account's own password, and for a hint\nthat contains it.",
+        "operationId": "set_lcp_passphrase",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LcpPassphraseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LcpPassphraseOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set Lcp Passphrase",
+        "tags": [
+          "lcp"
+        ]
+      }
+    },
     "/api/lcp/settings": {
       "get": {
         "description": "The LCP settings, without the password. Experimental: verified against the test profile only.",
@@ -37132,6 +37809,53 @@
         "x-station": true
       }
     },
+    "/api/loans/lost/run": {
+      "post": {
+        "description": "Declare lost now the loans the ticker would, and say how many (ticket 844).\n\nBeside the digest's \"send now\", and for its reasons: a person can try the\ndelay without waiting an hour, and a deployment that stops the ticker calls\nthis from cron. `circulation.declare_overdue_lost` says which loans, what\nthey are charged, and that each commits on its own. Nothing where no delay\nis set. Admin only, and refused to a station: it charges patrons nobody at\nthe counter chose.",
+        "operationId": "run_lost",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LostRunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Run Lost",
+        "tags": [
+          "loans"
+        ]
+      }
+    },
     "/api/loans/overdue": {
       "get": {
         "description": "The overdue loans themselves, for the page the banner links to (#102).\n\n**The same rule as the banner's count, because it is the same audience.**\n`notifications.overdue_for_viewer` is rooted at `Shelf.seen_by`, so a\nprivate book somebody else added cannot reach here, and `sees_every_loan`\ndecides the rest: a member reads the loans they lent or borrowed, staff\nread every overdue loan on their shelf, and **in library mode so does every\nmember**, because a volunteer chasing a book somebody else lent out is what\nthat mode is for. The widening is about who is party to a loan and never\nabout which books exist: the Shelf is applied before either arm.\n\n**Not `list_loans(overdue_only=True)`, which is a wider set**, though in\nlibrary mode the two sets meet. That one is\nrooted at the Shelf and stops there: it has no lender-or-borrower arm, so a\nmember sees every overdue loan over a book they can see, housemates'\nincluded. Pointing this page at it would list more rows than the banner\ncounted, which is the same fact disagreeing with itself on two screens.\nThe loans page keeps that endpoint, because a loans list is a list of the\nhousehold's loans by design.\n\n**Honours the in app channel's switch**, exactly as `my_overdue` does. That\nsetting is spelled \"show overdue loans in the app\", and this page is what\nit shows; a page that went on listing them when the channel was off would\nmake the switch a lie about half its surface. The loans page is not\naffected: a loan list is not the reminder channel.\n\nDeclared **before** `/{loan_id}/return`, per the route-order rule: a literal\nfirst segment declared after a path parameter is a segment the parameter can\nswallow. `/overdue` and `/overdue/mine` cannot collide with each other,\nbecause they differ in segment count rather than in a parameter's value.\n\nEager loading here and none in `overdue_for_viewer`, which is the seam that\nfunction's docstring describes: it hands out the query so the count caller\ncan stay at one statement and no ORM objects, and a caller that renders\ntitles adds the loads it needs.",
@@ -37791,7 +38515,7 @@
     },
     "/api/loans/{loan_id}/lost": {
       "post": {
-        "description": "Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.\n\n**One transaction, under `lending.hold_open`**, so a return racing the\ndeclare runs second and finds the loan closed, and the declare racing a\nreturn answers 409 `not_out`. The overdue fee is frozen at the declare\nfirst and kept (owner, Q185); nothing accrues after it, since the loan is\nclosed. The copy becomes `lost` until a desk return or the book page finds it.\n\n**A patron's loan is charged its replacement** and the processing fee\nbeside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,\nor the one an admin typed or cleared in the body (`DeclareLostIn`). 409\n`fees_not_in_force` for a typed amount that nobody can owe.\n**Charged before the close**, as the overdue fee is frozen before it: the\nclose takes a patron who asked to be forgotten off the loan, and a charge\nafter it would find nobody to name.\n\nAn admin's, and any joined station's whoever enrolled it (owner, Q187 and\nQ233); in a household, also the member's who lent it (owner, Q191).\n`_refuse_a_declare_by` says so.\n\n**The copy moves by `lending.lose`**, conditional on the ownership read, so\nan ownership edit committing between the read and the write answers the\nsame 409 rather than being overwritten.",
+        "description": "Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.\n\n**One transaction, through `circulation.declare_lost`**, the declare the\nticker's automatic one shares, under `lending.hold_open`: a return racing\nthe declare runs second and finds the loan closed, and the declare racing a\nreturn answers 409 `not_out`. The overdue fee is frozen at the declare\nfirst and kept (owner, Q185); nothing accrues after it, since the loan is\nclosed. The copy becomes `lost` until a desk return or the book page finds it.\n\n**A patron's loan is charged its replacement** and the processing fee\nbeside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,\nor the one an admin typed or cleared in the body (`DeclareLostIn`). 409\n`fees_not_in_force` for a typed amount that nobody can owe.\nAn admin's, and any joined station's whoever enrolled it (owner, Q187 and\nQ233); in a household, also the member's who lent it (owner, Q191).\n`_refuse_a_declare_by` says so.\n\n**The copy moves by `lending.lose`**, conditional on the ownership read, so\nan ownership edit committing between the read and the write answers the\nsame 409 rather than being overwritten.",
         "operationId": "declare_lost",
         "parameters": [
           {
@@ -40848,7 +41572,7 @@
     },
     "/api/patron/sign-in": {
       "post": {
-        "description": "Sign a patron in with their username and password.\n\n401 with one body for every failure; 429 for a name resting or held, said of\na name whether or not an account holds it, for the name and address's own\nminute (`ratelimit.LOGIN_LIMIT`, keyed apart from a member's), and for an\naddress past its hourly failures over every name\n(`ratelimit.PATRON_SIGN_IN_FAILURE_LIMIT`). Never reaches\n`auth_backends.authenticate`: a patron account is held here in every mode.",
+        "description": "Sign a patron in with their username and password.\n\n401 with one body for every failure; 429 for a name resting or held, said of\na name whether or not an account holds it, for the name and address's own\nminute (`ratelimit.LOGIN_LIMIT`, keyed apart from a member's), and for an\naddress past its hourly failures over every name\n(`ratelimit.PATRON_SIGN_IN_FAILURE_LIMIT`). Never reaches\n`auth_backends.authenticate`: a patron account is held here in every mode.\n\nAt a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):\nthe session is bound to that Lectern and counted there, and its sign in\nrests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).",
         "operationId": "patron_sign_in",
         "requestBody": {
           "content": {
@@ -45896,6 +46620,131 @@
         ]
       }
     },
+    "/api/statistics/busy-times": {
+      "get": {
+        "description": "HRS3: the desk's loans, returns and renewals by weekday and hour over the\nwhole months of the period, and the usual week's opening hours.\n\nItem free, so every member reads it; an admin's cells also count payments\n(`analytics.busy_times`). 400 for a period refused (`_chosen`).",
+        "operationId": "read_busy_times",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StatisticsPeriod",
+              "default": "month"
+            }
+          },
+          {
+            "description": "A day inside the period; today when omitted",
+            "in": "query",
+            "name": "on",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A day inside the period; today when omitted",
+              "title": "On"
+            }
+          },
+          {
+            "description": "A custom period's first day",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A custom period's first day",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "A custom period's last day",
+            "in": "query",
+            "name": "last",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A custom period's last day",
+              "title": "Last"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsBusyTimesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Busy Times",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
     "/api/statistics/cash-up": {
       "get": {
         "description": "One day's receipts taken and voided and refunds given and voided, with\ntheir totals per till and method.\n\nAdmin only: money is (`analytics.Privacy.MONEY`). 400 for a day outside\n`analytics.DAYS`.",
@@ -46605,6 +47454,63 @@
         ]
       }
     },
+    "/api/statistics/system": {
+      "get": {
+        "description": "The schema head, the last archive built and its size, and the last restore.\n\nAdmin only, as every system figure is (owner, Q218).",
+        "operationId": "read_system",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsSystemOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read System",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
     "/api/statistics/tabs/{tab}": {
       "get": {
         "description": "One tab's tiles over one period, beside the comparison asked for.\n\nA tab holding nothing the reader may read answers with no tiles rather\nthan 403: which figures a member reads is `analytics.readable_by`'s, and\n`tabs` already leaves that tab out. 400 for a period refused (`_chosen`).",
@@ -46742,6 +47648,695 @@
           }
         ],
         "summary": "Read Tab",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/visits": {
+      "get": {
+        "description": "What was entered for one year's visits: every month, and each day counted.",
+        "operationId": "read_visits",
+        "parameters": [
+          {
+            "description": "This year when omitted",
+            "in": "query",
+            "name": "year",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2999,
+                  "minimum": 1900,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "This year when omitted",
+              "title": "Year"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsVisitsYearOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Visits",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/visits/counter": {
+      "delete": {
+        "description": "End the door counter's token at once. None in force is no change.",
+        "operationId": "revoke_counter",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsCounterOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Revoke Counter",
+        "tags": [
+          "statistics"
+        ]
+      },
+      "get": {
+        "description": "Whether a door counter's token is in force, and when it was issued and ends. Never the token.",
+        "operationId": "read_counter",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsCounterOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Counter",
+        "tags": [
+          "statistics"
+        ]
+      },
+      "post": {
+        "description": "Issue the door counter's token, ending any before it, and answer it **once**.\n\nThe counter sends it as a bearer token to `POST /api/statistics/visits/import`,\nthe one route it opens. Only its digest is kept, so a lost token is issued again.\n409 `counter_under_proxy` under proxy auth, where the token is refused: the\nupstream owns identity, and a token minted here would walk round it.",
+        "operationId": "issue_counter",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsCounterIssuedOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Issue Counter",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/visits/days/{day}": {
+      "delete": {
+        "description": "Remove one day's count, typed in or imported, and answer its year. A day holding none is no change.\n\n400 for a day not yet begun or outside `analytics.DAYS`, as entering one is.",
+        "operationId": "remove_day_visits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "day",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "title": "Day",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsVisitsYearOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Remove Day Visits",
+        "tags": [
+          "statistics"
+        ]
+      },
+      "put": {
+        "description": "Set one day's visits, typed in, and answer its year.\n\n400 for a day not yet begun or outside `analytics.DAYS`; 409\n`month_counted_whole` where its month was typed in as one total.",
+        "operationId": "enter_day_visits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "day",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "title": "Day",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatisticsVisitsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsVisitsYearOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Enter Day Visits",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/visits/import": {
+      "post": {
+        "description": "Set each day's visits from a door counter's file: one `YYYY-MM-DD` and a\ncount a line, split by a comma, a semicolon or a tab, an optional header.\nPosted by an admin, or by the door counter with its own token, which\nreaches this route alone.\n\n**All or nothing.** 413 for a file over `visits.IMPORT_BYTES_MAX`; 400,\nnaming the line, for one `visits.parse` refuses; 409 `month_counted_whole`\nwhere a day falls in a month typed in as one total. Each day replaces\nwhat it held, so posting the same file twice changes nothing.",
+        "operationId": "import_visits",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_visits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsVisitsImportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Import Visits",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/visits/months/{year}/{month}": {
+      "delete": {
+        "description": "Remove one month's whole total, and answer its year. Its days, if any, stay.",
+        "operationId": "remove_month_visits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "year",
+            "required": true,
+            "schema": {
+              "maximum": 2999,
+              "minimum": 1900,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "title": "Month",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsVisitsYearOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Remove Month Visits",
+        "tags": [
+          "statistics"
+        ]
+      },
+      "put": {
+        "description": "Set one month's visits as one total, and answer its year.\n\n400 for a month not yet begun; 409 `month_counted_by_day` where a day of it holds a count.",
+        "operationId": "enter_month_visits",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "year",
+            "required": true,
+            "schema": {
+              "maximum": 2999,
+              "minimum": 1900,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "title": "Month",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatisticsMonthVisitsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsVisitsYearOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Enter Month Visits",
         "tags": [
           "statistics"
         ]

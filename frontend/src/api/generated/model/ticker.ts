@@ -22,4 +22,5 @@ export const Ticker = {
   prune: "prune",
   patron_access: "patron_access",
   snapshots: "snapshots",
+  lost: "lost",
 } as const;

@@ -26,6 +26,7 @@ export const EUR_SETTINGS: FeeSettingsOut = {
   block_at_minor: null,
   lost_replacement_minor: null,
   lost_processing_minor: null,
+  lost_after_days: null,
 };
 
 export function category(

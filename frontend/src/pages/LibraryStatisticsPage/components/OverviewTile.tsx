@@ -12,6 +12,7 @@ import {
 } from "../../../api/generated/model";
 import { MeterBar } from "../../../components";
 import { useTranslation, type MessageKey, type Translate } from "../../../i18n";
+import { ORIGIN_LABELS } from "../../types";
 
 const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.copies_held]: "libraryStats.metric.copiesHeld",
@@ -25,10 +26,12 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.record_origin]: "libraryStats.metric.recordOrigin",
   [StatisticsMetric.edited_here]: "libraryStats.metric.editedHere",
   [StatisticsMetric.authority_work]: "libraryStats.metric.authorityWork",
+  [StatisticsMetric.duplicates]: "libraryStats.metric.duplicates",
   [StatisticsMetric.copy_identity]: "libraryStats.metric.copyIdentity",
   [StatisticsMetric.classification_coverage]:
     "libraryStats.metric.classificationCoverage",
   [StatisticsMetric.location_hygiene]: "libraryStats.metric.locationHygiene",
+  [StatisticsMetric.catalogue_records]: "libraryStats.metric.catalogueRecords",
   [StatisticsMetric.stocktakes]: "libraryStats.metric.stocktakes",
   [StatisticsMetric.missing_at_stocktake]:
     "libraryStats.metric.missingAtStocktake",
@@ -74,6 +77,10 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.fees_accruing]: "libraryStats.metric.feesAccruing",
   [StatisticsMetric.fee_collection_rate]:
     "libraryStats.metric.feeCollectionRate",
+  [StatisticsMetric.scheduled_hours]: "libraryStats.metric.scheduledHours",
+  [StatisticsMetric.visits]: "libraryStats.metric.visits",
+  [StatisticsMetric.loans_per_open_hour]:
+    "libraryStats.metric.loansPerOpenHour",
 };
 
 /**
@@ -116,6 +123,8 @@ const PARTS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   ["catalogue", "libraryStats.part.catalogue"],
   ["unknown", "libraryStats.part.unknown"],
   ["titles", "libraryStats.part.titles"],
+  ["authors", "libraryStats.part.authors"],
+  ["unidentified_authors", "libraryStats.part.unidentifiedAuthors"],
   ["existing_only", "libraryStats.part.existingOnly"],
   ["near_duplicates", "libraryStats.part.nearDuplicates"],
   ["locations", "libraryStats.part.locations"],
@@ -175,6 +184,9 @@ const PARTS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
 const METRIC_PARTS: Partial<
   Record<StatisticsMetric, ReadonlyMap<string, MessageKey>>
 > = {
+  [StatisticsMetric.catalogue_records]: new Map<string, MessageKey>(
+    Object.entries(ORIGIN_LABELS),
+  ),
   [StatisticsMetric.stock_by_format]: new Map<string, MessageKey>([
     [BookFormat.hardcover, "copy.format.hardcover"],
     [BookFormat.paperback, "copy.format.paperback"],
@@ -258,6 +270,19 @@ const METRIC_PARTS: Partial<
     ["91_365", "libraryStats.part.owed365"],
     ["over_365", "libraryStats.part.owedOver365"],
   ]),
+  // `hand` is typed in here, where elsewhere it is a record made by hand.
+  [StatisticsMetric.visits]: new Map<string, MessageKey>([
+    ["counter", "libraryStats.part.doorCounter"],
+    ["hand", "libraryStats.part.typedIn"],
+  ]),
+  [StatisticsMetric.scheduled_hours]: new Map<string, MessageKey>([
+    ["open_days", "libraryStats.part.openDays"],
+    ["closed_days", "libraryStats.part.closedDays"],
+  ]),
+  [StatisticsMetric.loans_per_open_hour]: new Map<string, MessageKey>([
+    ["loans", "libraryStats.part.loansAndRenewals"],
+    ["open_minutes", "libraryStats.part.hoursOpen"],
+  ]),
 };
 
 /**
@@ -316,6 +341,16 @@ export function hundredths(value: number, locale: string): string {
   }).format(value / 100);
 }
 
+/** A span the server sends in minutes, written in hours: `12.5 hours`. */
+export function hours(value: number, locale: string): string {
+  return new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit: "hour",
+    unitDisplay: "long",
+    maximumFractionDigits: 1,
+  }).format(value / 60);
+}
+
 /** A whole percent: `45%`. */
 export function percent(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, { style: "percent" }).format(
@@ -329,6 +364,8 @@ const UNITS: Partial<Record<StatisticsMetric, Written>> = {
   [StatisticsMetric.turnover]: hundredths,
   [StatisticsMetric.loan_time]: days,
   [StatisticsMetric.fee_collection_rate]: percent,
+  [StatisticsMetric.scheduled_hours]: hours,
+  [StatisticsMetric.loans_per_open_hour]: hundredths,
 };
 
 /**
@@ -346,11 +383,14 @@ const MONEY: ReadonlySet<StatisticsMetric> = new Set([
  * Figures whose parts are the counts they were worked out from rather than
  * shares of them: turnover is loans over copies, and the mean loan time is
  * over the returns; a lapsed card count stands beside the cards renewed, and
- * the requests filed beside how each was settled. Their parts are written as
- * counts, with no bar.
+ * the requests filed beside how each was settled; the hours scheduled stand
+ * beside the days open and closed, and the loans per open hour over both.
+ * Their parts are written as counts, with no bar.
  */
 const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.turnover,
+  StatisticsMetric.scheduled_hours,
+  StatisticsMetric.loans_per_open_hour,
   StatisticsMetric.loan_time,
   StatisticsMetric.cards_lapsed,
   StatisticsMetric.approval_requests,
@@ -360,11 +400,13 @@ const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
  * Parts that measure something other than a share of the tile's figure: the
  * oldest loan kept is an age beside a count of loans, so it is written and
  * drawn with no bar against that count; a request's mean wait for a
- * decision is in minutes. A measure is read before `ALONGSIDE`.
+ * decision is in minutes; the hours open are sent in minutes. A measure is
+ * read before `ALONGSIDE`.
  */
 const MEASURES: ReadonlyMap<string, Written> = new Map([
   ["oldest_returned_days", days],
   ["decision_minutes", minutes],
+  ["open_minutes", hours],
 ]);
 
 /**

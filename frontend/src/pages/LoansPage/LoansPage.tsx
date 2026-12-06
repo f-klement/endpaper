@@ -1,12 +1,14 @@
 import { Link } from "react-router-dom";
 
 import { Button, EmptyState, ErrorState } from "../../components";
-import type { UserOut } from "../../api/generated/model";
+import type { LoanOut, UserOut } from "../../api/generated/model";
+import { useLibraryMode } from "../../app/hooks";
 import {
   LoanRequestRow,
   LoanRow,
   LoanRowSkeleton,
   Page,
+  type LoanLossActions,
   PageHeader,
 } from "../components";
 import { useTranslation } from "../../i18n";
@@ -28,6 +30,7 @@ export default function LoansPage({ currentUser }: LoansPageProps) {
   const { t } = useTranslation();
   const loans = useLoans();
   const queue = useLoanRequestQueue();
+  const libraryMode = useLibraryMode();
 
   return (
     <Page width="narrow">
@@ -79,6 +82,15 @@ export default function LoansPage({ currentUser }: LoansPageProps) {
         </div>
       )}
 
+      {loans.loss.error != null && (
+        <div className="mb-3">
+          <ErrorState
+            error={loans.loss.error}
+            fallback={t("loans.lossFailed")}
+          />
+        </div>
+      )}
+
       {loans.isLoading ? (
         <LoanRowSkeleton count={SKELETON_COUNT} testId="loan-skeletons" />
       ) : loans.loans.length === 0 ? (
@@ -95,6 +107,7 @@ export default function LoansPage({ currentUser }: LoansPageProps) {
               loan={loan}
               isReturning={loans.returningIds.has(loan.id)}
               onMarkReturned={loans.markReturned}
+              loss={lossFor(loan, currentUser, libraryMode, loans)}
             />
           ))}
         </div>
@@ -176,4 +189,35 @@ function FilterButtons({ loans }: { loans: UseLoansResult }) {
       </Button>
     </>
   );
+}
+
+/**
+ * What this reader may do to a loan that went missing, as the server allows
+ * it (ticket 844): an admin declares and takes claims, the claim in library
+ * mode alone (Q189); in a household the member who lent a loan declares it
+ * (Q191). A station never draws this page.
+ */
+function lossFor(
+  loan: LoanOut,
+  viewer: UserOut,
+  libraryMode: boolean,
+  loans: UseLoansResult,
+): LoanLossActions {
+  const { loss } = loans;
+  return {
+    mayDeclare: viewer.is_admin || lentItAtHome(loan, viewer, libraryMode),
+    mayClaim: viewer.is_admin && libraryMode,
+    isBusy: loss.busyIds.has(loan.id),
+    declareLost: loss.declareLost,
+    claimReturned: loss.claimReturned,
+    withdrawClaim: loss.withdrawClaim,
+  };
+}
+
+function lentItAtHome(
+  loan: LoanOut,
+  viewer: UserOut,
+  libraryMode: boolean,
+): boolean {
+  return !libraryMode && loan.loaned_by_user_id === viewer.id;
 }

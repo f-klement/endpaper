@@ -1,10 +1,12 @@
 import type {
+  FeeLoanOut,
   FeeOut,
+  Locale,
   ReceiptLineOut,
   ReceiptOut,
 } from "../../../api/generated/model";
 import { Button, Modal } from "../../../components";
-import { useTranslation } from "../../../i18n";
+import { useTranslation, type Translate } from "../../../i18n";
 import { numericDate } from "../../../lib/date";
 import { loanState } from "../../../lib/loanState";
 import { formatFee } from "../../../lib/money";
@@ -123,15 +125,28 @@ function FeeDetail({ fee }: { fee: FeeOut }) {
   const { t, locale } = useTranslation();
   const loan = fee.loan;
   if (fee.late_days == null || fee.charged_days == null) return null;
-  const returnedOn = loan ? loanState(loan).returnedOn : null;
+  const ended = loan ? endedText(loan, locale, t) : null;
   const dates = [
     loan?.due_at != null &&
       t("patronReceipt.due", { date: numericDate(loan.due_at, locale) }),
-    returnedOn != null &&
-      t("patronReceipt.returned", {
-        date: numericDate(returnedOn, locale),
-      }),
+    ended,
     t("patronFees.days", { late: fee.late_days, charged: fee.charged_days }),
   ].filter(Boolean);
   return <p className="text-xs">{dates.join(", ")}</p>;
+}
+
+/**
+ * When the loan ended, or null while it is out: lost where it was declared
+ * lost, since that closes it with a return stamp at the same instant (ticket 844).
+ */
+function endedText(
+  loan: FeeLoanOut,
+  locale: Locale,
+  t: Translate,
+): string | null {
+  const { returnedOn, lostOn } = loanState(loan);
+  if (lostOn !== null)
+    return t("patronReceipt.lost", { date: numericDate(lostOn, locale) });
+  if (returnedOn === null) return null;
+  return t("patronReceipt.returned", { date: numericDate(returnedOn, locale) });
 }

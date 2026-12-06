@@ -33,8 +33,10 @@ import {
   hourMinute,
   longMonthDate,
   monthLabel,
+  monthName,
   numericDate,
   shortMonthDate,
+  shortWeekdayName,
   timeAgo,
   wallClock,
   weekdayName,
@@ -265,6 +267,20 @@ describe("weekdayName", () => {
   it("names the week Monday first, per locale", () => {
     expect(weekdayName(0, Locale.en)).toBe("Monday");
     expect(weekdayName(6, Locale.de)).toBe("Sonntag");
+  });
+});
+
+describe("shortWeekdayName", () => {
+  it("abbreviates the week Monday first, per locale", () => {
+    expect(shortWeekdayName(0, Locale.en)).toBe("Mon");
+    expect(shortWeekdayName(6, Locale.de)).toBe("So");
+  });
+});
+
+describe("monthName", () => {
+  it("names a month alone, January at 1, per locale", () => {
+    expect(monthName(1, Locale.en)).toBe("January");
+    expect(monthName(12, Locale.de)).toBe("Dezember");
   });
 });
 

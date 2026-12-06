@@ -415,6 +415,17 @@ const KEYS: Record<string, readonly unknown[]> = {
   // as stored and `useLcpSettings` puts that answer in the cache; the test
   // writes nothing, so no write elsewhere makes it stale.
   getLcpSettings: lcp.getGetLcpSettingsQueryKey(),
+  // Whether the signed in member has an LCP passphrase, and its hint. Under
+  // `/api/lcp`, so a catalogue write leaves it. Only the passphrase PUT moves
+  // it, and that PUT answers the hint as stored: the hook that first writes it
+  // puts that answer in the cache or invalidates this key. No screen reads it
+  // yet.
+  getLcpPassphrase: lcp.getGetLcpPassphraseQueryKey(),
+  // A loan's LCP licence. **No write may invalidate it**: the first fetch has
+  // the License Server issue the licence, and every later one answers the
+  // stored one, so a refetch changes nothing. A renew is the one write that
+  // moves its end, and that refresh belongs to the server, not to this cache.
+  getLcpLicence: lcp.getGetLcpLicenceQueryKey(7),
   // One title's holds queue, the desk's. Under `/api/holds`, so a catalogue
   // write leaves it; a loan write drops it, since a return fills a hold.
   listQueue: holds.getListQueueQueryKey({ book_id: 7 }),
@@ -432,6 +443,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   // hook calling it puts that answer in the cache; no hook calls either yet,
   // and a catalogue write leaves it.
   readSnapshots: statistics.getReadSnapshotsQueryKey(),
+  // The system tab's facts, admin only: the schema head and the last backup
+  // and restore. Read only while that tab is open, and never stale
+  // (`useSystemFacts`), so opening the tab asks again and a catalogue write
+  // leaves it.
+  readSystem: statistics.getReadSystemQueryKey(),
   // One tab of the library statistics, and the stocktake tab's table and
   // list: the overview's neighbours under `/api/statistics`, left alone by
   // every write for the same reason.
@@ -454,6 +470,20 @@ const KEYS: Record<string, readonly unknown[]> = {
   // payment, a waiver or a void changes it, so the fee hooks drop it beside
   // the bill; a catalogue write leaves it.
   readCashUp: statistics.getReadCashUpQueryKey(),
+  // The hours tab's busy times, under `/api/statistics`: the desk's past work by
+  // weekday and hour, which no write here moves, so every write leaves it,
+  // as it leaves the other tabs.
+  readBusyTimes: statistics.getReadBusyTimesQueryKey({
+    period: StatisticsPeriod.month,
+  }),
+  // One year's visits counted at the door, admin only. Each visit write in
+  // `useVisits` answers its year and puts it under this key, and an import
+  // drops the year shown; a catalogue write leaves it.
+  readVisits: statistics.getReadVisitsQueryKey({ year: 2026 }),
+  // Whether a door counter's token is issued, and its dates, never the token.
+  // Issuing and revoking each put their answer here (`useDoorCounter`);
+  // nothing else moves it.
+  readCounter: statistics.getReadCounterQueryKey(),
   // The fetch inbox: one list and its counts. Under `/api/pickups`, so a
   // catalogue write leaves them; the inbox's own verbs and `loans()` drop
   // both, and the counts poll.
@@ -767,6 +797,8 @@ describe("the catalogue is everything derived from the books table", () => {
       "getReceipt",
       "feeLog",
       "getLcpSettings",
+      "getLcpPassphrase",
+      "getLcpLicence",
       // A title's holds queue: patrons waiting, not the books table.
       "listQueue",
       "listFillable",
@@ -775,11 +807,17 @@ describe("the catalogue is everything derived from the books table", () => {
       "readOverview",
       // The snapshot ledger: which month ends were taken, not the books table.
       "readSnapshots",
+      "readSystem",
       "readTab",
       "readStocktakes",
       "readMostLent",
       "readCollections",
       "readCashUp",
+      // The hours tab and the visits typed in or imported: the door and the
+      // desk, not the books table.
+      "readBusyTimes",
+      "readVisits",
+      "readCounter",
     ]) {
       expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
     }

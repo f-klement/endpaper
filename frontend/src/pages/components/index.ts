@@ -28,6 +28,12 @@ export {
   LegalFooter,
   LegalPageBody,
 } from "./LegalLinks";
+export {
+  default as LoanLossVerbs,
+  ClaimedMark,
+  LostMark,
+  type LoanLossActions,
+} from "./LoanLoss";
 export { default as LoanRequestRow } from "./LoanRequestRow";
 export { default as LoanRow } from "./LoanRow";
 export { default as LoanRowSkeleton } from "./LoanRowSkeleton";

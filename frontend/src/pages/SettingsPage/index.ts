@@ -18,5 +18,6 @@ export { default as DataSettingsPage } from "./DataSettingsPage";
 export { default as DevicesSettingsPage } from "./DevicesSettingsPage";
 export { default as LendingSettingsPage } from "./LendingSettingsPage";
 export { default as LibrarySettingsPage } from "./LibrarySettingsPage";
+export { default as MailTextsSettingsPage } from "./MailTextsSettingsPage";
 export { default as PublicCatalogueSettingsPage } from "./PublicCatalogueSettingsPage";
 export { default as WelcomeSettingsPage } from "./WelcomeSettingsPage";

@@ -25,7 +25,7 @@ import routers.auth
 import routers.patron
 import settings_store
 from accounts import now
-from auth import create_cover_token
+from auth import LECTERN_HEADER, create_cover_token
 from database import engine, hold_book_ceilings
 from enums import (
     BookFormat,
@@ -51,7 +51,9 @@ from models import (
     Patron,
     PatronAccount,
     PatronCategory,
+    PatronSession,
     Pickup,
+    Station,
     TallyMonth,
     User,
 )
@@ -495,6 +497,98 @@ def _other_token(client, admin, member, db, kind) -> dict[str, str]:
     door = "/api/stations/redeem" if kind == "station" else "/api/visitor-devices/redeem"
     token = client.post(door, json={"secret": secret}, headers=HTTPS).json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
+
+
+def _lectern_token(client, admin, label="Room") -> str:
+    """A joined Lectern's own token, minted through its door."""
+    body = {"kind": "visitor", "label": label}
+    secret = client.post("/api/stations", json=body, headers=admin["headers"] | HTTPS).json()["secret"]
+    res = client.post("/api/visitor-devices/redeem", json={"secret": secret}, headers=HTTPS)
+    assert res.status_code == 200, res.text
+    return res.json()["access_token"]
+
+
+def _at(lectern: str) -> dict[str, str]:
+    return {LECTERN_HEADER: lectern} | HTTPS
+
+
+def _sign_in_at(client, lectern, username="anna.k", password=GOOD):
+    return client.post(SIGN_IN, json={"username": username, "password": password}, headers=_at(lectern))
+
+
+def _bearer(res) -> dict[str, str]:
+    assert res.status_code == 200, res.text
+    return {"Authorization": f"Bearer {res.json()['access_token']}"}
+
+
+class TestAtALectern:
+    def test_a_session_opened_at_a_lectern_reads_the_card_beside_its_token(self, client, admin, joined):
+        hall = _lectern_token(client, admin)
+
+        res = client.get(ME, headers=_bearer(_sign_in_at(client, hall)) | _at(hall))
+
+        assert (res.status_code, res.json()["first_name"]) == (200, "Anna")
+
+    @pytest.mark.parametrize("beside", ["none", "another"])
+    def test_its_token_is_refused_by_every_session_route_without_that_lecterns_own(
+        self, client, admin, joined, beside
+    ):
+        hall = _lectern_token(client, admin)
+        token = _bearer(_sign_in_at(client, hall))
+        headers = token | (HTTPS if beside == "none" else _at(_lectern_token(client, admin, "Stacks")))
+
+        answers = {
+            client.request(method, path, headers=headers).status_code for method, path in _session_routes()
+        }
+
+        assert answers == {401}
+
+    def test_revoking_the_lectern_ends_it(self, client, admin, db, joined):
+        hall = _lectern_token(client, admin)
+        token = _bearer(_sign_in_at(client, hall))
+        station_id = db.scalars(select(Station.id).where(Station.label == "Room")).one()
+
+        assert (
+            client.delete(f"/api/stations/{station_id}", headers=admin["headers"] | HTTPS).status_code == 204
+        )
+        assert client.get(ME, headers=token | _at(hall)).status_code == 401
+
+    def test_a_sign_in_beside_a_token_naming_no_live_lectern_opens_nothing(self, client, admin, db, joined):
+        hall = _lectern_token(client, admin)
+        station_id = db.scalars(select(Station.id).where(Station.label == "Room")).one()
+        client.delete(f"/api/stations/{station_id}", headers=admin["headers"] | HTTPS)
+
+        refused = {_sign_in_at(client, hall).status_code, _sign_in_at(client, "not-a-token").status_code}
+
+        assert refused == {401}
+        assert db.scalars(select(PatronSession)).all() == []
+
+    def test_a_sign_in_beside_a_dead_lectern_token_spends_nothing_of_the_names_minute(self, client, joined):
+        for _ in range(ratelimit.LOGIN_LIMIT.max_attempts):
+            assert _sign_in_at(client, "not-a-token").status_code == 401
+
+        home = client.post(SIGN_IN, json={"username": "anna.k", "password": GOOD}, headers=HTTPS)
+
+        assert home.status_code == 200
+
+    def test_its_token_lapses_fifteen_minutes_after_the_sign_in(self, client, admin, joined, clock):
+        hall = _lectern_token(client, admin)
+        headers = _bearer(_sign_in_at(client, hall)) | _at(hall)
+        assert client.get(ME, headers=headers).status_code == 200
+
+        clock[0] += timedelta(minutes=15)
+
+        assert client.get(ME, headers=headers).status_code == 401
+
+    @pytest.mark.usefixtures("cheap")
+    def test_the_twentieth_failure_in_an_hour_rests_its_sign_in_across_a_restart(self, client, admin, joined):
+        hall = _lectern_token(client, admin)
+        for index in range(patron_access.LECTERN_REST_AFTER):
+            _sign_in_at(client, hall, f"name{index}", "x")
+        _forget_the_process_limiter()
+
+        assert _sign_in_at(client, hall).status_code == 429
+        assert _sign_in_at(client, _lectern_token(client, admin, "Stacks")).status_code == 200
 
 
 FORGOT = "/api/patron/reset/request"

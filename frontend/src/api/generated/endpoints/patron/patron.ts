@@ -1937,6 +1937,10 @@ export const getPatronSignInUrl = () => {
  * address past its hourly failures over every name
  * (`ratelimit.PATRON_SIGN_IN_FAILURE_LIMIT`). Never reaches
  * `auth_backends.authenticate`: a patron account is held here in every mode.
+ *
+ * At a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):
+ * the session is bound to that Lectern and counted there, and its sign in
+ * rests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).
  * @summary Patron Sign In
  */
 export const patronSignIn = async (
@@ -2010,6 +2014,10 @@ export type PatronSignInMutationVariables = { data: PatronSignIn };
  * address past its hourly failures over every name
  * (`ratelimit.PATRON_SIGN_IN_FAILURE_LIMIT`). Never reaches
  * `auth_backends.authenticate`: a patron account is held here in every mode.
+ *
+ * At a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):
+ * the session is bound to that Lectern and counted there, and its sign in
+ * rests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).
  * @summary Patron Sign In
  */
 export const usePatronSignIn = <

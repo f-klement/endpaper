@@ -58,7 +58,8 @@ export type IconName =
   | "close"
   | "trash"
   | "undo"
-  | "lock";
+  | "lock"
+  | "mail";
 
 /**
  * Path data, on a 24 unit grid.
@@ -139,6 +140,9 @@ const PATHS: Record<IconName, { d: string; fill?: string }> = {
   undo: { d: "M4 9h9.5a5.5 5.5 0 1 1 0 11H8M4 9l4-4M4 9l4 4" },
   lock: {
     d: "M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5zM8 10.5V7a4 4 0 0 1 8 0v3.5",
+  },
+  mail: {
+    d: "M5 5.5h14A1.5 1.5 0 0 1 20.5 7v10a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17V7A1.5 1.5 0 0 1 5 5.5zM4 6.5l8 6.5 8-6.5",
   },
   star: {
     d: "m12 3.8 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 10l5.9-.9z",

@@ -534,7 +534,11 @@ purged so the document returns there. Not a log: `reading_progress` is the log, 
 writes a percent row there only by the rule in `kosync.apply`. The member's sync password
 is two columns on `users`, `kosync_key_digest` and `kosync_key_set_at`. The password itself
 is stored nowhere; its digest travels in an admin's backup archive with the rest of
-`users`, as `password_hash` does.
+`users`, as `password_hash` does. The member's Readium LCP passphrase (experimental) is three
+more: `lcp_passphrase_digest`, its SHA 256 in hex, which opens every licence issued under it;
+`lcp_passphrase_hint`, which every licence carries in the clear; and `lcp_member_id`, a
+random UUID drawn at the first passphrase and kept after, unique, the only name a licence
+gives the member. All three travel in the backup.
 
 **`readwise_books`.** Which Book each book in one member's Readwise account is: Readwise's
 `user_book_id`, the `title`, `author` and `asin` Readwise gave it, and `book_id`, null while
@@ -837,6 +841,14 @@ One row per band holding anything owed.
 **Kept for ever** (owner, Q228): nothing deletes a row from any of the five, and none
 names a person.
 
+**`visit_days` and `visit_months`.** The visits counted at the door (HRS5, owner Q221 B), the
+one figure no system here sees: per `day`, typed in or imported from a door counter's file
+(`source`), or per `(year, month)` typed in as one total. Written by `visits.py` alone. A
+month is counted one way: a month typed in whole holds no day row, and `visits.py` refuses
+the second way, so no reader sums a month twice. No row is a day or month nobody counted,
+never one nobody came. A library wide count naming nobody; `entered_by_user_id` is the admin
+who entered it, set null with their account.
+
 **`patrons`.** A registered borrower who is not a member: a card number (unique, indexed,
 stored upper cased so `a12` and `A12` are one card, the number a person reads off the card and
 never the primary key; issued as eleven digits by `patrons.issue_card_number` when an admin
@@ -928,6 +940,10 @@ nothing accrues after it, since the loan is closed. Finding the copy later leave
 lost. `lending.close_as_lost` is the one writer. **A declare charges the patron the
 copy's replacement** and a processing fee beside it (`fees.charge_loss`, under `fees` below).
 `ck_loans_lost_is_closed` holds that a lost loan carries its `returned_at`.
+**The ticker declares lost automatically** where the `lost_after_days` setting is set (owner,
+Q188): every open loan to a patron that many calendar days past due in the library's zone,
+not claimed, not in the reading room and of a copy not trashed, 500 a tick, through the same
+declare with the computed charge and `lost_by_user_id` null (`circulation.declare_overdue_lost`).
 
 **`loans.claimed_returned_at`** and **`loans.claimed_by_user_id`** (both nullable, the second
 a foreign key to `users`) record an admin taking a borrower's word that a loan came back when
@@ -1325,6 +1341,10 @@ changes. No fee, renewal or overdue reminder applies. `mark` is 16 random hex di
 unique, the one thing the delivered file carries; only this row ties it to a member.
 `downloads` counts the download link's uses, at most three, by one conditional `UPDATE` so
 two requests cannot both take the last (`ck_digital_loans_downloads` keeps it non negative).
+`lcp_licence_id` and `lcp_licence` are the Readium LCP licence issued for the loan
+(experimental), its id, unique, and the document as the License Server signed it. Written
+together at the first fetch by one conditional `UPDATE`, where the loan holds none and is
+active, so a loan keeps one licence whatever races.
 
 * How many active loans a file holds at once is its basis's concurrency, above, and one
   member holds at most one of it. The borrow counts after its own insert under the Book's

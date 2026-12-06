@@ -97,6 +97,9 @@ const LendingSettingsPage = settingsScreen(
 const LibrarySettingsPage = settingsScreen(
   (screens) => screens.LibrarySettingsPage,
 );
+const MailTextsSettingsPage = settingsScreen(
+  (screens) => screens.MailTextsSettingsPage,
+);
 const PublicCatalogueSettingsPage = settingsScreen(
   (screens) => screens.PublicCatalogueSettingsPage,
 );
@@ -226,7 +229,7 @@ export default function AppRoutes({ user, mode, onSignIn }: AppRoutesProps) {
           path="/statistics"
           element={
             <LibraryModeOnly>
-              <LibraryStatisticsPage />
+              <LibraryStatisticsPage isAdmin={user.is_admin} />
             </LibraryModeOnly>
           }
         />
@@ -285,6 +288,7 @@ export default function AppRoutes({ user, mode, onSignIn }: AppRoutesProps) {
           path="/settings/devices"
           element={<DevicesSettingsPage mode={mode} />}
         />
+        <Route path="/settings/mail" element={<MailTextsSettingsPage />} />
         <Route path="/settings/about" element={<AboutSettingsPage />} />
         <Route path="/trash" element={<TrashPage currentUser={user} />} />
         {/* The published catalogue, mounted here **as well as** above the

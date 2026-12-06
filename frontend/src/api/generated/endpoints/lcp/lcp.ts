@@ -25,6 +25,8 @@ import type {
   HTTPValidationError,
   LcpContentIn,
   LcpLinkOut,
+  LcpPassphraseIn,
+  LcpPassphraseOut,
   LcpProbeOut,
   LcpSettingsIn,
   LcpSettingsOut,
@@ -405,6 +407,480 @@ export const useTakeLcpNotification = <
     getTakeLcpNotificationMutationOptions(options),
     queryClient,
   );
+};
+export const getGetLcpLicenceUrl = (loanId: number) => {
+  return `/api/lcp/loans/${loanId}/licence`;
+};
+
+/**
+ * The Readium LCP licence of the caller's own loan, as a `.lcpl` file.
+ *
+ * Experimental: verified against the test profile only. Issued by the
+ * library's License Server at the first fetch, for the loan's end and the
+ * caller's passphrase, and the same licence on every later fetch.
+ * **The borrower's own loan only**: another member's loan, an admin's
+ * included, is 404, as an unknown loan and a loan whose file has no LCP
+ * link are. **410** with `loan_ended`; **409** with `no_lcp_passphrase` or
+ * `unknown_lcp_content`; **502** where the server cannot answer.
+ * @summary Get Lcp Licence
+ */
+export const getLcpLicence = async (
+  loanId: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<unknown> => {
+  return customFetch<unknown>(getGetLcpLicenceUrl(loanId), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetLcpLicenceQueryKey = (loanId: number) => {
+  return [`/api/lcp/loans/${loanId}/licence`] as const;
+};
+
+export const getGetLcpLicenceQueryOptions = <
+  TData = Awaited<ReturnType<typeof getLcpLicence>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getLcpLicence>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetLcpLicenceQueryKey(loanId);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getLcpLicence>>> = ({
+    signal,
+  }) => getLcpLicence(loanId, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: loanId !== null && loanId !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof getLcpLicence>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetLcpLicenceQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getLcpLicence>>
+>;
+export type GetLcpLicenceQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The Readium LCP licence of the caller's own loan, as a `.lcpl` file.
+ *
+ * Experimental: verified against the test profile only. Issued by the
+ * library's License Server at the first fetch, for the loan's end and the
+ * caller's passphrase, and the same licence on every later fetch.
+ * **The borrower's own loan only**: another member's loan, an admin's
+ * included, is 404, as an unknown loan and a loan whose file has no LCP
+ * link are. **410** with `loan_ended`; **409** with `no_lcp_passphrase` or
+ * `unknown_lcp_content`; **502** where the server cannot answer.
+ * @summary Get Lcp Licence
+ */
+export function useGetLcpLicence<
+  TData = Awaited<ReturnType<typeof getLcpLicence>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getLcpLicence>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLcpLicence>>,
+          TError,
+          Awaited<ReturnType<typeof getLcpLicence>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The Readium LCP licence of the caller's own loan, as a `.lcpl` file.
+ *
+ * Experimental: verified against the test profile only. Issued by the
+ * library's License Server at the first fetch, for the loan's end and the
+ * caller's passphrase, and the same licence on every later fetch.
+ * **The borrower's own loan only**: another member's loan, an admin's
+ * included, is 404, as an unknown loan and a loan whose file has no LCP
+ * link are. **410** with `loan_ended`; **409** with `no_lcp_passphrase` or
+ * `unknown_lcp_content`; **502** where the server cannot answer.
+ * @summary Get Lcp Licence
+ */
+export function useGetLcpLicence<
+  TData = Awaited<ReturnType<typeof getLcpLicence>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getLcpLicence>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLcpLicence>>,
+          TError,
+          Awaited<ReturnType<typeof getLcpLicence>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The Readium LCP licence of the caller's own loan, as a `.lcpl` file.
+ *
+ * Experimental: verified against the test profile only. Issued by the
+ * library's License Server at the first fetch, for the loan's end and the
+ * caller's passphrase, and the same licence on every later fetch.
+ * **The borrower's own loan only**: another member's loan, an admin's
+ * included, is 404, as an unknown loan and a loan whose file has no LCP
+ * link are. **410** with `loan_ended`; **409** with `no_lcp_passphrase` or
+ * `unknown_lcp_content`; **502** where the server cannot answer.
+ * @summary Get Lcp Licence
+ */
+export function useGetLcpLicence<
+  TData = Awaited<ReturnType<typeof getLcpLicence>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getLcpLicence>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The Readium LCP licence of the caller's own loan, as a `.lcpl` file.
+ *
+ * Experimental: verified against the test profile only. Issued by the
+ * library's License Server at the first fetch, for the loan's end and the
+ * caller's passphrase, and the same licence on every later fetch.
+ * **The borrower's own loan only**: another member's loan, an admin's
+ * included, is 404, as an unknown loan and a loan whose file has no LCP
+ * link are. **410** with `loan_ended`; **409** with `no_lcp_passphrase` or
+ * `unknown_lcp_content`; **502** where the server cannot answer.
+ * @summary Get Lcp Licence
+ */
+export function useGetLcpLicence<
+  TData = Awaited<ReturnType<typeof getLcpLicence>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  loanId: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getLcpLicence>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetLcpLicenceQueryOptions(loanId, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getGetLcpPassphraseUrl = () => {
+  return `/api/lcp/passphrase`;
+};
+
+/**
+ * Whether the caller has set an LCP passphrase, and its hint. Never the passphrase.
+ * @summary Get Lcp Passphrase
+ */
+export const getLcpPassphrase = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LcpPassphraseOut> => {
+  return customFetch<LcpPassphraseOut>(getGetLcpPassphraseUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetLcpPassphraseQueryKey = () => {
+  return [`/api/lcp/passphrase`] as const;
+};
+
+export const getGetLcpPassphraseQueryOptions = <
+  TData = Awaited<ReturnType<typeof getLcpPassphrase>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof getLcpPassphrase>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetLcpPassphraseQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getLcpPassphrase>>
+  > = ({ signal }) => getLcpPassphrase({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getLcpPassphrase>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetLcpPassphraseQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getLcpPassphrase>>
+>;
+export type GetLcpPassphraseQueryError = Refusal;
+
+/**
+ * Whether the caller has set an LCP passphrase, and its hint. Never the passphrase.
+ * @summary Get Lcp Passphrase
+ */
+export function useGetLcpPassphrase<
+  TData = Awaited<ReturnType<typeof getLcpPassphrase>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getLcpPassphrase>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLcpPassphrase>>,
+          TError,
+          Awaited<ReturnType<typeof getLcpPassphrase>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether the caller has set an LCP passphrase, and its hint. Never the passphrase.
+ * @summary Get Lcp Passphrase
+ */
+export function useGetLcpPassphrase<
+  TData = Awaited<ReturnType<typeof getLcpPassphrase>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getLcpPassphrase>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLcpPassphrase>>,
+          TError,
+          Awaited<ReturnType<typeof getLcpPassphrase>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether the caller has set an LCP passphrase, and its hint. Never the passphrase.
+ * @summary Get Lcp Passphrase
+ */
+export function useGetLcpPassphrase<
+  TData = Awaited<ReturnType<typeof getLcpPassphrase>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getLcpPassphrase>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether the caller has set an LCP passphrase, and its hint. Never the passphrase.
+ * @summary Get Lcp Passphrase
+ */
+export function useGetLcpPassphrase<
+  TData = Awaited<ReturnType<typeof getLcpPassphrase>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof getLcpPassphrase>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetLcpPassphraseQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getSetLcpPassphraseUrl = () => {
+  return `/api/lcp/passphrase`;
+};
+
+/**
+ * Set the passphrase the caller's LCP licences open with, and its hint.
+ *
+ * Experimental: verified against the test profile only. Only its digest is
+ * stored. A licence already issued keeps the passphrase it was issued
+ * under. **422** for a passphrase under eight characters, a common
+ * password, the user name or the account's own password, and for a hint
+ * that contains it.
+ * @summary Set Lcp Passphrase
+ */
+export const setLcpPassphrase = async (
+  lcpPassphraseIn: LcpPassphraseIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LcpPassphraseOut> => {
+  return customFetch<LcpPassphraseOut>(getSetLcpPassphraseUrl(), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(lcpPassphraseIn),
+  });
+};
+
+export const getSetLcpPassphraseMutationKey = () =>
+  ["setLcpPassphrase"] as const;
+
+export const getSetLcpPassphraseMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setLcpPassphrase>>,
+    TError,
+    SetLcpPassphraseMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setLcpPassphrase>>,
+  TError,
+  SetLcpPassphraseMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSetLcpPassphraseMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setLcpPassphrase>>,
+    SetLcpPassphraseMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return setLcpPassphrase(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetLcpPassphraseMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setLcpPassphrase>>
+>;
+export type SetLcpPassphraseMutationBody = LcpPassphraseIn;
+export type SetLcpPassphraseMutationError = Refusal | HTTPValidationError;
+export type SetLcpPassphraseMutationVariables = { data: LcpPassphraseIn };
+
+/**
+ * Set the passphrase the caller's LCP licences open with, and its hint.
+ *
+ * Experimental: verified against the test profile only. Only its digest is
+ * stored. A licence already issued keeps the passphrase it was issued
+ * under. **422** for a passphrase under eight characters, a common
+ * password, the user name or the account's own password, and for a hint
+ * that contains it.
+ * @summary Set Lcp Passphrase
+ */
+export const useSetLcpPassphrase = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof setLcpPassphrase>>,
+      TError,
+      SetLcpPassphraseMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof setLcpPassphrase>>,
+  TError,
+  SetLcpPassphraseMutationVariables,
+  TContext
+> => {
+  return useMutation(getSetLcpPassphraseMutationOptions(options), queryClient);
 };
 export const getGetLcpSettingsUrl = () => {
   return `/api/lcp/settings`;

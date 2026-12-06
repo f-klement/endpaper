@@ -11,7 +11,7 @@ from typing import Annotated, Final, Literal, Self
 from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from enums import LcpServerVersion
-from models import LCP_CONTENT_ID_MAX
+from models import LCP_CONTENT_ID_MAX, LCP_HINT_MAX
 from schemas.common import RowIdField
 
 #: The longest address or provider URI accepted; a longer one is a paste.
@@ -138,3 +138,45 @@ class LcpLinkOut(BaseModel):
 
     book_id: RowIdField
     content_id: str
+
+
+#: The shortest LCP passphrase taken. A reader asks for it once per licence,
+#: and its digest is the key every licence of the member opens with.
+PASSPHRASE_MIN: Final = 8
+#: The longest LCP passphrase taken; a longer one is a paste.
+PASSPHRASE_MAX: Final = 256
+
+
+def _a_hint(value: str) -> str:
+    value = value.strip()
+    if not value or not value.isprintable():
+        raise ValueError("Enter a hint on one line.")
+    return value
+
+
+class LcpPassphraseIn(BaseModel):
+    """The passphrase a member's LCP licences open with, and the hint a reader shows for it.
+
+    Experimental: verified against the test profile only. Only the
+    passphrase's digest is stored. **Choose one you use nowhere else**:
+    anyone holding one of your licence files can test guesses against it. A
+    common password, the user name and the account's own password are
+    refused, and so is a hint that gives the passphrase away, since every
+    licence carries the hint in the clear.
+    """
+
+    passphrase: Annotated[str, Field(min_length=PASSPHRASE_MIN, max_length=PASSPHRASE_MAX)]
+    hint: Annotated[str, Field(max_length=LCP_HINT_MAX), AfterValidator(_a_hint)]
+
+    @model_validator(mode="after")
+    def _the_hint_keeps_the_secret(self) -> Self:
+        if self.passphrase.casefold() in self.hint.casefold():
+            raise ValueError("The hint must not contain the passphrase.")
+        return self
+
+
+class LcpPassphraseOut(BaseModel):
+    """Whether the member has set an LCP passphrase, and its hint. Never the passphrase."""
+
+    has_passphrase: bool
+    hint: str | None

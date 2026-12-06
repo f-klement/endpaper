@@ -2,7 +2,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import { Locale, type LoanOut } from "../../src/api/generated/model";
+import {
+  Locale,
+  type LoanOut,
+  type PatronCardLoanOut,
+} from "../../src/api/generated/model";
 import { interpolate, type Translate } from "../../src/i18n";
 import { en } from "../../src/i18n/en";
 import { loanState, readingRoomText } from "../../src/lib/loanState";
@@ -37,6 +41,7 @@ describe("a loan's return state", () => {
     expect(loanState(makeLoan({ returned_at: null }))).toEqual({
       isOpen: true,
       returnedOn: null,
+      lostOn: null,
     });
   });
 
@@ -49,6 +54,7 @@ describe("a loan's return state", () => {
     ).toEqual({
       isOpen: false,
       returnedOn: "2026-02-20T12:00:00Z",
+      lostOn: null,
     });
   });
 
@@ -60,6 +66,7 @@ describe("a loan's return state", () => {
     expect(loanState(makeLoan({ returned_at: "" }))).toEqual({
       isOpen: true,
       returnedOn: null,
+      lostOn: null,
     });
   });
 
@@ -70,7 +77,24 @@ describe("a loan's return state", () => {
     expect(loanState(makeLoan({ returned_at: undefined }))).toEqual({
       isOpen: true,
       returnedOn: null,
+      lostOn: null,
     });
+  });
+
+  it("calls a loan closed as lost lost, beside the return stamp it closed with", () => {
+    const stamp = "2026-03-01T09:00:00Z";
+
+    expect(loanState(makeLoan({ returned_at: stamp, lost_at: stamp }))).toEqual(
+      { isOpen: false, returnedOn: stamp, lostOn: stamp },
+    );
+  });
+
+  it("reads a patron's own card, which carries no lost stamp, as never lost", () => {
+    const card = {
+      returned_at: "2026-03-01T09:00:00Z",
+    } as unknown as PatronCardLoanOut;
+
+    expect(loanState(card).lostOn).toBeNull();
   });
 
   it("never answers open and returned at once", () => {
@@ -113,7 +137,11 @@ describe("a loan's return state", () => {
     for (const stamp of [null, undefined, "", false, 0, -0, 0n, NaN]) {
       const loan = { returned_at: stamp } as unknown as LoanOut;
 
-      expect(loanState(loan)).toEqual({ isOpen: true, returnedOn: null });
+      expect(loanState(loan)).toEqual({
+        isOpen: true,
+        returnedOn: null,
+        lostOn: null,
+      });
     }
   });
 });

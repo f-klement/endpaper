@@ -151,6 +151,25 @@ class TestSaving:
 
         assert (res.status_code, _stored(db)) == (409, {("en", "verify.subject"): "Theirs"})
 
+    def test_a_text_another_admin_reset_meanwhile_is_409_not_500(self, client, admin, db, monkeypatch):
+        _row(db, "en", "verify.subject", "Before")
+        looked_up = Session.get
+
+        def found_the_row_then_the_other_admin_reset_it(session, entity, ident, *args, **kwargs):
+            """The race: this save found the row, then the other admin's reset deleted it."""
+            found = looked_up(session, entity, ident, *args, **kwargs)
+            if entity is MailTextOverride and session is not db:
+                db.query(MailTextOverride).delete()
+                db.commit()
+            return found
+
+        monkeypatch.setattr(Session, "get", found_the_row_then_the_other_admin_reset_it)
+        res = client.put(
+            f"{URL}/en/verify", json={"texts": {"verify.subject": "Mine"}}, headers=admin["headers"]
+        )
+
+        assert (res.status_code, _stored(db)) == (409, {})
+
     @pytest.mark.parametrize(
         "path",
         [f"{URL}/fr/verify", f"{URL}/en/nothing", f"{URL}/en/invite"],

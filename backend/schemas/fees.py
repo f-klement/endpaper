@@ -34,6 +34,10 @@ def _a_currency(code: str) -> str:
     return code
 
 
+#: The longest delay before the ticker declares a loan lost, ten years (ticket 844).
+LOST_AFTER_DAYS_MAX = 3650
+
+
 class FeeSettingsIn(BaseModel):
     """The library wide fee settings, written whole.
 
@@ -47,6 +51,10 @@ class FeeSettingsIn(BaseModel):
     charged beside every replacement, null for none (ticket 844). **Left out,
     each keeps what is stored**, so a form that does not offer them yet clears
     neither; sent, null clears it.
+
+    `lost_after_days` is how many calendar days past due a patron's loan is
+    declared lost by the ticker, null for never (owner, Q188); left out, it
+    keeps what is stored, as the lost amounts do.
     """
 
     enabled: bool
@@ -54,6 +62,7 @@ class FeeSettingsIn(BaseModel):
     block_at_minor: Annotated[int, Field(ge=1, le=FEE_BLOCK_MAX_MINOR)] | None = None
     lost_replacement_minor: Annotated[int, Field(ge=1, le=FEE_CAP_MAX_MINOR)] | None = None
     lost_processing_minor: Annotated[int, Field(ge=1, le=FEE_CAP_MAX_MINOR)] | None = None
+    lost_after_days: Annotated[int, Field(ge=1, le=LOST_AFTER_DAYS_MAX)] | None = None
 
     @model_validator(mode="after")
     def _on_needs_a_currency(self) -> Self:
@@ -77,6 +86,7 @@ class FeeSettingsOut(BaseModel):
     in_force: bool
     lost_replacement_minor: int | None
     lost_processing_minor: int | None
+    lost_after_days: int | None
 
 
 def _a_name(value: str) -> str:
@@ -256,6 +266,8 @@ class FeeLoanOut(BaseModel):
     loaned_at: UtcDateTime | None = None
     due_at: UtcDateTime | None = None
     returned_at: UtcDateTime | None = None
+    #: Set on a loan closed as lost, at the instant `returned_at` carries (ticket 844).
+    lost_at: UtcDateTime | None = None
 
 
 class FeeOut(BaseModel):

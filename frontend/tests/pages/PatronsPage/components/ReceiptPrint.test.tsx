@@ -5,9 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   FeeKind,
+  Locale,
   PaymentMethod,
   type ReceiptOut,
 } from "../../../../src/api/generated/model";
+import { numericDate } from "../../../../src/lib/date";
 import ReceiptPrint from "../../../../src/pages/PatronsPage/components/ReceiptPrint";
 import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
 
@@ -152,3 +154,53 @@ describe("ReceiptPrint", () => {
     expect(printed()).not.toHaveTextContent("Grace");
   });
 });
+
+describe("ReceiptPrint, the day a late loan ended", () => {
+  const ENDED = "2026-11-19T10:00:00Z";
+
+  it("prints the day a loan came back", () => {
+    printReceipt(withLoan({ returned_at: ENDED }));
+
+    expect(printed()).toHaveTextContent(
+      `returned ${numericDate(ENDED, Locale.en)}`,
+    );
+  });
+
+  it("prints a loan declared lost as lost that day, never as returned", () => {
+    printReceipt(withLoan({ returned_at: ENDED, lost_at: ENDED }));
+
+    expect(printed()).toHaveTextContent(
+      `lost ${numericDate(ENDED, Locale.en)}`,
+    );
+    expect(printed()).not.toHaveTextContent(/returned \d/);
+  });
+
+  it("prints no end on a loan still out", () => {
+    printReceipt(withLoan({ returned_at: null }));
+
+    expect(printed()).not.toHaveTextContent(/returned \d|lost \d/);
+  });
+});
+
+function withLoan(loan: Record<string, unknown>): ReceiptOut {
+  const line = RECEIPT.lines[0]!;
+  return {
+    ...RECEIPT,
+    lines: [
+      {
+        ...line,
+        fee: { ...line.fee, loan: { ...line.fee.loan!, ...loan } },
+      },
+    ],
+  };
+}
+
+function printReceipt(receipt: ReceiptOut) {
+  renderWithProviders(
+    <ReceiptPrint
+      receipt={receipt}
+      exponent={2}
+      onClose={vi.fn<() => void>()}
+    />,
+  );
+}

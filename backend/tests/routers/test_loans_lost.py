@@ -344,3 +344,23 @@ class TestASecondFindAtTheDesk:
                 loans_module._find(stale, session, FEE_NOW, by)
         detail = cast(dict[str, str], refused.value.detail)
         assert (refused.value.status_code, detail["code"]) == (409, loans_module.NOT_OUT)
+
+
+class TestALostLoanReadsLost:
+    def test_the_staff_record_lists_it_lost_at_the_declare(self, client, admin, book, db, clock):
+        library_mode(db)
+        db.commit()
+        patron = _register_patron(client, admin)
+        loan = _lend(client, admin["headers"], book, patron)
+        assert _declare(client, admin["headers"], loan).status_code == 200
+        record = client.get(f"/api/patron-records/{patron['id']}", headers=admin["headers"]).json()
+        assert [(gone["id"], gone["lost_at"]) for gone in record["history"]] == [
+            (loan["id"], f"{FEE_NOW.isoformat()}Z")
+        ]
+
+    def test_a_fee_on_it_names_the_lost_date(self, client, admin, book, clock, charging):
+        patron = _register_patron(client, admin)
+        loan = _lend(client, admin["headers"], book, patron)
+        assert _declare(client, admin["headers"], loan).status_code == 200
+        owed = client.get(f"/api/patrons/{patron['id']}/fees", headers=admin["headers"]).json()
+        assert {fee["loan"]["lost_at"] for fee in owed["fees"]} == {f"{FEE_NOW.isoformat()}Z"}

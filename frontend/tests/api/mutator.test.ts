@@ -306,6 +306,33 @@ describe("errors", () => {
     });
   });
 
+  it("keeps each refused field's code an object detail names", async () => {
+    mockApi().on("/api/mail-texts/en/verify", {
+      status: 400,
+      body: {
+        detail: {
+          message: "Some texts cannot be sent as written.",
+          refusals: { "verify.body": "missing_placeholder" },
+        },
+      },
+    });
+    await expect(
+      customFetch("/api/mail-texts/en/verify"),
+    ).rejects.toMatchObject({
+      refusals: { "verify.body": "missing_placeholder" },
+    });
+  });
+
+  it("drops a refusals map holding anything but codes", async () => {
+    mockApi().on("/api/mail-texts/en/verify", {
+      status: 400,
+      body: { detail: { message: "No.", refusals: { "verify.body": 3 } } },
+    });
+    await expect(
+      customFetch("/api/mail-texts/en/verify"),
+    ).rejects.toMatchObject({ refusals: undefined });
+  });
+
   it("falls back to status text when the body is not JSON", async () => {
     // What a reverse proxy's own error page looks like from here.
     vi.stubGlobal(
@@ -1034,5 +1061,69 @@ describe("a patron's token", () => {
     ).rejects.toMatchObject({ status: 401 });
 
     expect(patronToken()).toBe("patron-jwt");
+  });
+});
+
+function sent(api: ReturnType<typeof mockApi>, header: string) {
+  return (api.fetch.mock.calls.at(-1)![1].headers as Headers).get(header);
+}
+
+describe("a patron's token at a Lectern", () => {
+  const KEY = "endpaper.patron-token";
+
+  beforeEach(() => {
+    clearPatronToken();
+    setLecternToken("lectern");
+  });
+
+  it("is held in the page alone, so neither storage keeps it", () => {
+    onPath("/visit");
+
+    setPatronToken("patron-jwt");
+
+    expect(patronToken()).toBe("patron-jwt");
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("is not read from a tab that kept one at home", async () => {
+    sessionStorage.setItem(KEY, "home-jwt");
+    onPath("/visit");
+    const api = mockApi().on("/api/patron/me", { body: {} });
+
+    await customFetch("/api/patron/me");
+
+    expect(patronToken()).toBeNull();
+    expect(sent(api, "Authorization")).toBeNull();
+  });
+
+  it("travels with the Lectern's own token beside it", async () => {
+    onPath("/visit");
+    setPatronToken("patron-jwt");
+    const api = mockApi().on("/api/patron/me", { body: {} });
+
+    await customFetch("/api/patron/me");
+
+    expect(sent(api, "Authorization")).toBe("Bearer patron-jwt");
+    expect(sent(api, "X-Lectern-Token")).toBe("lectern");
+  });
+
+  it("leaves the Lectern's own requests with one token", async () => {
+    onPath("/visit");
+    const api = mockApi().on("/api/visit/books", { body: [] });
+
+    await customFetch("/api/visit/books");
+
+    expect(sent(api, "X-Lectern-Token")).toBeNull();
+  });
+
+  it("sends no Lectern token from a patron's page at home", async () => {
+    onPath("/patron");
+    setPatronToken("patron-jwt");
+    const api = mockApi().on("/api/patron/me", { body: {} });
+
+    await customFetch("/api/patron/me");
+
+    expect(sent(api, "X-Lectern-Token")).toBeNull();
   });
 });

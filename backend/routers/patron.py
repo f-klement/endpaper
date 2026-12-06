@@ -39,7 +39,14 @@ import patron_access
 import serialisation
 import settings_store
 from accounts import now
-from auth import create_patron_token, oauth2_scheme, patron_claims, request_is_https
+from auth import (
+    LECTERN_HEADER,
+    create_patron_token,
+    live_lectern,
+    oauth2_scheme,
+    patron_claims,
+    request_is_https,
+)
 from database import SessionLocal, hold_book_ceilings
 from dependencies import DbSession, RowId
 from enums import HoldSource, PasswordSetVia, PickupSource, SettingKey
@@ -146,11 +153,37 @@ def join(payload: PatronJoin, request: Request, db: DbSession) -> PatronJoinedOu
 _NOT_RECOGNISED = "Username or password not recognised."
 
 #: What a resting or a held name is told. Said of an unknown name exactly as of a
-#: known one (`patron_access.SignInRefused`), so neither is a roster.
+#: known one (`patron_access.SignInRefused`), so neither is a roster. A resting
+#: Lectern says so whatever name was typed.
 _STANDING = {
     "resting": "Too many attempts; try again in 15 minutes, or reset your password.",
     "held": "Too many attempts; reset your password, or ask at the desk.",
+    "lectern": "Too many attempts at this Lectern. Please ask at the desk.",
 }
+
+#: What a request is told whose Lectern token, beside a patron's, names no live
+#: Lectern: revoked, lapsed, or not a Lectern's at all. The member session's words.
+_NOT_VALIDATED = "Could not validate credentials"
+
+
+def _lectern_beside(request: Request, db: Session) -> int | None:
+    """The id of the live Lectern whose token travels beside this request's, or None from home.
+
+    **401 for a Lectern token that names no live Lectern**, rather than read as
+    a request from home: a revoked Lectern then opens no session at all, and a
+    session it opened ends on its next request.
+    """
+    token = request.headers.get(LECTERN_HEADER)
+    if token is None:
+        return None
+    lectern = live_lectern(token, db)
+    if lectern is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_NOT_VALIDATED,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return lectern.id
 
 
 @router.post("/sign-in", response_model=PatronSignedInOut)
@@ -164,12 +197,18 @@ def patron_sign_in(payload: PatronSignIn, request: Request, db: DbSession) -> Pa
     address past its hourly failures over every name
     (`ratelimit.PATRON_SIGN_IN_FAILURE_LIMIT`). Never reaches
     `auth_backends.authenticate`: a patron account is held here in every mode.
+
+    At a Lectern its own token travels beside the sign in (`auth.LECTERN_HEADER`):
+    the session is bound to that Lectern and counted there, and its sign in
+    rests past `patron_access.LECTERN_REST_AFTER` failures in an hour (429).
     """
     address = f"patron:{client_address(request)}"
     patron_sign_in_failure_limiter.check_without_counting(address)
     key = f"patron:{login_key(payload.username, request)}"
+    # Before the name's minute: a dead Lectern header spends nothing of it.
+    device = _lectern_beside(request, db)
     login_limiter.check(key)
-    result = patron_access.sign_in(db, payload.username, payload.password, now())
+    result = patron_access.sign_in(db, payload.username, payload.password, now(), device=device)
     if isinstance(result, patron_access.SignInRefused):
         patron_access.page_if(db, result.page)
         if result.reason == "unrecognised":
@@ -177,7 +216,9 @@ def patron_sign_in(payload: PatronSignIn, request: Request, db: DbSession) -> Pa
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_NOT_RECOGNISED)
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_STANDING[result.reason])
     login_limiter.reset(key)
-    token = create_patron_token(db, result.account_id, result.id, patron_access.session_ends_at(result))
+    token = create_patron_token(
+        db, result.account_id, result.id, patron_access.session_ends_at(result), result.device_id
+    )
     return PatronSignedInOut(access_token=token)
 
 
@@ -263,20 +304,30 @@ def patron_reset(payload: PatronReset, request: Request, db: DbSession, backgrou
 
 
 @refuses(status.HTTP_401_UNAUTHORIZED)
-def signed_in_patron(token: Annotated[str | None, Depends(oauth2_scheme)], db: DbSession) -> PatronSession:
+def signed_in_patron(
+    request: Request, token: Annotated[str | None, Depends(oauth2_scheme)], db: DbSession
+) -> PatronSession:
     """The patron session this request's token names, live; 401 otherwise.
 
     A `PatronSession`, never a `User`, so no member route can be handed one and
     no `Shelf.seen_by` call can take one (mypy refuses it). Every other token
     is refused here by its scope: a member's, a station's, a Lectern's and a
-    cover cookie's alike.
+    cover cookie's alike. A session opened at a Lectern acts only beside that
+    Lectern's own live token (`auth.LECTERN_HEADER`).
     """
+    device = _lectern_beside(request, db)
     claims = patron_claims(token, db) if token is not None else None
-    session = patron_access.live_session(db, *claims, now()) if claims is not None else None
+    session = (
+        patron_access.live_session(
+            db, claims.account_id, claims.session_id, now(), claimed_device=claims.device_id, device=device
+        )
+        if claims is not None
+        else None
+    )
     if session is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
+            detail=_NOT_VALIDATED,
             headers={"WWW-Authenticate": "Bearer"},
         )
     return session

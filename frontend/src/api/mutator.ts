@@ -52,6 +52,12 @@ export class ApiError extends Error {
      * a page can say when to try again rather than only that it was refused.
      */
     readonly retryAfter?: number,
+    /**
+     * Each refused field's code, when the server named several at once: the
+     * `refusals` map beside the `message`, keyed by the field. A settings
+     * form puts each beside its own field rather than one sentence above all.
+     */
+    readonly refusals?: Readonly<Record<string, string>>,
   ) {
     super(message);
     this.name = "ApiError";
@@ -172,6 +178,11 @@ export function hasLecternToken(): boolean {
  * token lives: a reload at home keeps the patron signed in and closing the
  * tab ends it (owner, Q52). Where storage refuses the write, the token is held
  * in this module instead and the session lasts as long as the page.
+ *
+ * **At a Lectern, in this module alone** (826 phase 5): a reload, a closed tab
+ * or a crash signs the patron out, and nothing of the session is left in the
+ * storage of a public computer. Neither storage is read there either, so a
+ * token a tab kept at home is never sent from the Lectern's screen.
  */
 const PATRON_TOKEN_KEY = "endpaper.patron-token";
 const PATRON_TOKEN_EVENT = "endpaper:patron-token";
@@ -183,6 +194,7 @@ let patronTokenHeld: string | null = null;
 
 /** The signed in patron's token, or null. */
 export function patronToken(): string | null {
+  if (asLectern()) return patronTokenHeld;
   try {
     return sessionStorage.getItem(PATRON_TOKEN_KEY) ?? patronTokenHeld;
   } catch {
@@ -191,13 +203,18 @@ export function patronToken(): string | null {
 }
 
 export function setPatronToken(token: string): void {
+  patronTokenHeld = asLectern() ? token : keptInTheTab(token);
+  window.dispatchEvent(new Event(PATRON_TOKEN_EVENT));
+}
+
+/** Keep `token` in the tab's storage: null once kept, the token itself where storage refuses. */
+function keptInTheTab(token: string): string | null {
   try {
     sessionStorage.setItem(PATRON_TOKEN_KEY, token);
-    patronTokenHeld = null;
+    return null;
   } catch {
-    patronTokenHeld = token;
+    return token;
   }
-  window.dispatchEvent(new Event(PATRON_TOKEN_EVENT));
 }
 
 export function clearPatronToken(): void {
@@ -297,6 +314,7 @@ interface ErrorDetail {
   bookId?: number;
   code?: string;
   count?: number;
+  refusals?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -311,11 +329,13 @@ function objectDetail(detail: object, statusText: string): ErrorDetail {
     book_id: bookId,
     code,
     count,
+    refusals,
   } = detail as {
     message?: unknown;
     book_id?: unknown;
     code?: unknown;
     count?: unknown;
+    refusals?: unknown;
   };
   // The book is kept when the sentence is blank: it is what lets the
   // reader open the copy already on the shelf.
@@ -324,7 +344,21 @@ function objectDetail(detail: object, statusText: string): ErrorDetail {
     bookId: typeof bookId === "number" ? bookId : undefined,
     code: typeof code === "string" ? code : undefined,
     count: Number.isInteger(count) ? (count as number) : undefined,
+    refusals: codesByField(refusals),
   };
+}
+
+/** A `refusals` map of field to code, or undefined where it is not one. */
+function codesByField(
+  refusals: unknown,
+): Readonly<Record<string, string>> | undefined {
+  if (!refusals || typeof refusals !== "object" || Array.isArray(refusals)) {
+    return undefined;
+  }
+  const entries = Object.entries(refusals);
+  return entries.every(([, code]) => typeof code === "string")
+    ? Object.fromEntries(entries as [string, string][])
+    : undefined;
 }
 
 /**
@@ -565,6 +599,18 @@ export function isRedirect(response: Response): boolean {
   return response.type === "opaqueredirect";
 }
 
+/**
+ * Where a Lectern's own token travels beside a patron's, on every request
+ * under `/api/patron/` from its screen: the server refuses a patron session
+ * opened at a Lectern without it (`auth.LECTERN_HEADER`).
+ */
+const LECTERN_HEADER = "X-Lectern-Token";
+
+/** The Lectern's token for a patron's request from its screen, else null. */
+function lecternBeside(url: string): string | null {
+  return isPatronRequest(url) && asLectern() ? lecternToken() : null;
+}
+
 /** The one token a request carries: the patron's under `/api/patron/`, else the Lectern's or the member's. */
 function bearerFor(url: string): string | null {
   if (isPatronRequest(url)) return patronToken();
@@ -581,6 +627,8 @@ function requestHeaders(url: string, options: RequestInit): Headers {
 
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
+  const lectern = lecternBeside(url);
+  if (lectern) headers.set(LECTERN_HEADER, lectern);
   // Never set Content-Type for FormData: the browser has to set it itself so
   // it can include the multipart boundary. Setting it by hand produces a
   // request the server cannot parse.
@@ -700,6 +748,7 @@ async function refusal(response: Response): Promise<ApiError> {
     detail.code,
     detail.count,
     retryAfterSeconds(response),
+    detail.refusals,
   );
 }
 
@@ -742,7 +791,7 @@ function retryAfterSeconds(response: Response): number | undefined {
  * nothing here, so the page arrives anyway.
  */
 const DOWNLOAD_ACCEPT =
-  "text/csv, text/plain, application/marcxml+xml, application/zip, application/pdf, application/epub+zip, application/json";
+  "text/csv, text/plain, application/marcxml+xml, application/zip, application/pdf, application/epub+zip, application/vnd.readium.lcp.license.v1.0+json, application/json";
 
 /**
  * Fetch a file and hand it to the browser as a download.

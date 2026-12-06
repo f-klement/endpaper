@@ -27,6 +27,7 @@ import pytest
 import respx
 from sqlalchemy.exc import OperationalError
 
+import circulation
 import fees
 import mail_text
 import mailer
@@ -702,6 +703,33 @@ async def test_a_failed_digest_beats_as_failed(db, monkeypatch):
     await _ticks(monkeypatch, digest_fails=True)
     db.expire_all()
     assert settings_store.heartbeats(db)[Ticker.OVERDUE].ok is False
+
+
+async def test_a_failed_automatic_declare_leaves_the_digest_and_the_prune_running(db, monkeypatch):
+    def declare(_db, _now) -> int:
+        raise RuntimeError("the declare broke")
+
+    monkeypatch.setattr(circulation, "declare_overdue_lost", declare)
+    await _ticks(monkeypatch)
+    db.expire_all()
+    beats = settings_store.heartbeats(db)
+    assert (beats[Ticker.OVERDUE].ok, beats[Ticker.LOST].ok, beats[Ticker.PRUNE].ok) == (True, False, True)
+
+
+async def test_the_automatic_declare_runs_off_the_event_loop(db, monkeypatch):
+    """Up to a batch of declares, each committed, would stall every request on the loop."""
+    ran_on: list[int] = []
+
+    def declare(_db, _now) -> int:
+        ran_on.append(threading.get_ident())
+        return 0
+
+    monkeypatch.setattr(circulation, "declare_overdue_lost", declare)
+    await _ticks(monkeypatch)
+    db.expire_all()
+    (thread,) = ran_on
+    assert thread != threading.get_ident()
+    assert settings_store.heartbeats(db)[Ticker.LOST].ok is True
 
 
 async def test_a_purge_beats_under_its_modules_name(db, monkeypatch):

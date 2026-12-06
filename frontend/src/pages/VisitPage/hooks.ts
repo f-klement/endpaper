@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 
 import {
   ApiError,
+  clearPatronToken,
   hasLecternToken,
   onLecternPassEnded,
   setLecternToken,
@@ -18,7 +19,14 @@ import type {
   WelcomeScreen,
 } from "../../api/generated/model";
 import { enrolmentSecret, stationPreference } from "../../lib/station";
-import { IDLE_RESET_MS, VISIT_PATH, lecternPreference } from "../../lib/visit";
+import {
+  IDLE_RESET_MS,
+  LECTERN_PATRON_CAP_MS,
+  LECTERN_PATRON_IDLE_MS,
+  STILL_THERE_MS,
+  VISIT_PATH,
+  lecternPreference,
+} from "../../lib/visit";
 import { useIdleTimer } from "../hooks";
 
 /** The `code` a redemption refused under proxy auth carries: `routers/stations.py`. */
@@ -98,6 +106,9 @@ export function usePassEnded(): boolean {
   useEffect(
     () =>
       onLecternPassEnded(() => {
+        // A patron signed in at it too: the panel that would sign them out
+        // is gone with the Lectern's screen.
+        clearPatronToken();
         queryClient.clear();
         setEnded(true);
       }),
@@ -124,21 +135,67 @@ export function useLecternPass(): LecternPassOut | undefined {
  *
  * Returns which visitor this is, for the screen's `key`: **a remount is what
  * clears the typing**, since every field keeps its own state and a list of
- * them to reset would miss the next one added.
+ * them to reset would miss the next one added. And `clear`, the same reset
+ * at once: a patron's panel runs it when its own idle signs them out, since a
+ * patron who walked away is a visitor who walked away (826 phase 5).
+ *
+ * A patron still signed in loses their token here too, for a sign out the
+ * network has not yet answered: the next visitor is never them.
  */
-export function useClearBetweenVisitors(): number {
+export function useClearBetweenVisitors(): {
+  visitor: number;
+  clear: () => void;
+} {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [visitor, setVisitor] = useState(0);
 
-  useIdleTimer(() => {
+  const clear = () => {
+    clearPatronToken();
     queryClient.clear();
     setVisitor((count) => count + 1);
     window.scrollTo(0, 0);
     navigate(VISIT_PATH, { replace: true });
-  }, IDLE_RESET_MS);
+  };
+  useIdleTimer(clear, IDLE_RESET_MS);
 
-  return visitor;
+  return { visitor, clear };
+}
+
+/**
+ * A signed in patron's watch at a Lectern, from the sign in: after
+ * `LECTERN_PATRON_IDLE_MS` untouched it asks whether they are still there,
+ * any touch or key answers yes, and `walkedAway` runs `STILL_THERE_MS` later
+ * unanswered; `capped` runs `LECTERN_PATRON_CAP_MS` after the sign in however
+ * used. Two callbacks because only a patron who walked away takes the
+ * Lectern's reset with them: a capped one is still standing at it.
+ * Whether it is asking, for the panel to draw the question.
+ *
+ * Mounted only while signed in, so its clocks start at the sign in.
+ */
+export function useLecternPatronIdle(
+  walkedAway: () => void,
+  capped: () => void,
+): boolean {
+  const ended = useEffectEvent(walkedAway);
+  const cap = useEffectEvent(capped);
+  const [asking, setAsking] = useState(false);
+
+  useIdleTimer(() => setAsking(true), LECTERN_PATRON_IDLE_MS, {
+    armAtOnce: true,
+    onTouch: () => setAsking(false),
+  });
+  useEffect(() => {
+    if (!asking) return;
+    const timer = setTimeout(() => ended(), STILL_THERE_MS);
+    return () => clearTimeout(timer);
+  }, [asking]);
+  useEffect(() => {
+    const timer = setTimeout(() => cap(), LECTERN_PATRON_CAP_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  return asking;
 }
 
 /** The Lectern's own manifest: `start_url` `/visit`, fullscreen, any orientation. */

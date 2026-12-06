@@ -23,20 +23,24 @@ from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
-from enum import StrEnum
+from enum import Enum, StrEnum
 from types import MappingProxyType
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from sqlalchemy import and_, case, exists, func, or_, select, text, true
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
+import authorship
 import circulation
 import cover_store
 import dialect
 import fees
+import identity
 import lending
 import notifications
+import schema
+import settings_store
 import snapshots
 import tallies
 from enums import (
@@ -57,6 +61,7 @@ from enums import (
     StatisticsPeriod,
     StatisticsTab,
     Till,
+    VisitSource,
 )
 from models import (
     LABEL_PRINTED_AT,
@@ -67,6 +72,7 @@ from models import (
     Collection,
     Fee,
     FeeSettlement,
+    HoursMonth,
     Instance,
     Loan,
     Patron,
@@ -79,9 +85,13 @@ from models import (
     StockMonth,
     Stocktake,
     TallyDay,
+    TallyHour,
     TallyMonth,
+    VisitDay,
+    VisitMonth,
     outside_restricted,
 )
+from schemas.library import OpeningHours, OpeningSpan
 from schemas.stocktake import StocktakeFrozen, StocktakeFrozenCopy
 from shelf import Shelf
 from shelving import Shelving
@@ -125,9 +135,23 @@ class Filter(StrEnum):
     #: Whether the borrower is a patron or a member: a patron filter.
     BORROWER_KIND = "borrower_kind"
     DOOR = "door"
-    #: Declared by a figure nothing narrows, a database's size or a device
-    #: count, so that an empty set still reads as a filter forgotten.
-    NOTHING = "nothing"
+
+
+class Unfiltered(Enum):
+    """What a figure nothing narrows declares in place of its filters, a
+    database's size or a device count. A type of its own rather than a member
+    of `Filter`, so a filter bar listing `Filter` never offers it, and rather
+    than an empty set, so an empty set still reads as filters forgotten
+    (`unfinished`)."""
+
+    UNFILTERED = "unfiltered"
+
+
+#: The one value of `Unfiltered`.
+UNFILTERED: Final = Unfiltered.UNFILTERED
+
+#: What a figure declares it may be narrowed by.
+type Filters = frozenset[Filter] | Literal[Unfiltered.UNFILTERED]
 
 
 #: The filters that split a figure by patron, which makes it patron data
@@ -197,7 +221,7 @@ class Metric:
     tab: StatisticsTab
     sources: frozenset[Source]
     grains: frozenset[Grain]
-    filters: frozenset[Filter]
+    filters: Filters
     privacy: Privacy
 
 
@@ -208,11 +232,15 @@ _PERIOD_GRAINS: Final = frozenset({Grain.DAY, Grain.WEEK, Grain.MONTH, Grain.QUA
 _MONTH_GRAINS: Final = frozenset({Grain.MONTH, Grain.QUARTER, Grain.YEAR})
 #: A day's tally names no copy (Q214 B), so nothing narrows it yet: the filter
 #: bar reads month rows, which A4 does not.
-_TALLY_FILTERS: Final = frozenset({Filter.NOTHING})
+_TALLY_FILTERS: Final[Filters] = UNFILTERED
 
 
 def _state_now(
-    tab: StatisticsTab, code: str, filters: frozenset[Filter], *, privacy: Privacy = Privacy.ITEM_FREE
+    tab: StatisticsTab,
+    code: str,
+    filters: Filters,
+    *,
+    privacy: Privacy = Privacy.ITEM_FREE,
 ) -> Metric:
     """A live figure of the state now."""
     return Metric(
@@ -237,7 +265,7 @@ def _over_the_period(tab: StatisticsTab, code: str) -> Metric:
     )
 
 
-def _loans_over(tab: StatisticsTab, code: str, filters: frozenset[Filter], *, months: bool = False) -> Metric:
+def _loans_over(tab: StatisticsTab, code: str, filters: Filters, *, months: bool = False) -> Metric:
     """An item free figure of loans over the chosen period, from the tallies or the kept loans.
 
     `months`: read from month rows alone, so it takes no grain finer than the month.
@@ -278,8 +306,24 @@ def _money(code: str, grains: frozenset[Grain]) -> Metric:
         tab=StatisticsTab.MONEY,
         sources=frozenset({Source.LIVE}),
         grains=grains,
-        filters=frozenset({Filter.NOTHING}),
+        filters=UNFILTERED,
         privacy=Privacy.MONEY,
+    )
+
+
+def _hours_over(code: str, sources: frozenset[Source]) -> Metric:
+    """A figure of the hours and visits over the chosen period: library wide and item free.
+
+    It takes no filter: a door count and an opening hour belong to no
+    collection, format or location.
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.HOURS,
+        sources=sources,
+        grains=_PERIOD_GRAINS,
+        filters=UNFILTERED,
+        privacy=Privacy.ITEM_FREE,
     )
 
 
@@ -385,11 +429,20 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
         StatisticsMetric.RECORD_ORIGIN: _state_now(StatisticsTab.CATALOGUE, "CAT2", _RECORD_FILTERS),
         StatisticsMetric.EDITED_HERE: _state_now(StatisticsTab.CATALOGUE, "CAT3", _RECORD_FILTERS),
         StatisticsMetric.AUTHORITY_WORK: _state_now(StatisticsTab.CATALOGUE, "CAT4", _RECORD_FILTERS),
+        StatisticsMetric.DUPLICATES: _state_now(StatisticsTab.CATALOGUE, "CAT5", _RECORD_FILTERS),
         StatisticsMetric.COPY_IDENTITY: _state_now(StatisticsTab.CATALOGUE, "CAT6", _STOCK_FILTERS),
         StatisticsMetric.CLASSIFICATION_COVERAGE: _state_now(
             StatisticsTab.CATALOGUE, "CAT7", _RECORD_FILTERS
         ),
         StatisticsMetric.LOCATION_HYGIENE: _state_now(StatisticsTab.CATALOGUE, "CAT8", _STOCK_FILTERS),
+        StatisticsMetric.CATALOGUE_RECORDS: Metric(
+            code="CAT9",
+            tab=StatisticsTab.CATALOGUE,
+            sources=frozenset({Source.LIVE}),
+            grains=_PERIOD_GRAINS,
+            filters=_RECORD_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
         StatisticsMetric.STOCKTAKES: _over_the_period(StatisticsTab.STOCKTAKE, "STK1"),
         StatisticsMetric.MISSING_AT_STOCKTAKE: _over_the_period(StatisticsTab.STOCKTAKE, "STK2"),
         StatisticsMetric.MISPLACED: _over_the_period(StatisticsTab.STOCKTAKE, "STK3"),
@@ -398,7 +451,7 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
         StatisticsMetric.NOT_CHECKED_LATELY: _state_now(
             StatisticsTab.STOCKTAKE, "STK6", frozenset({Filter.LOCATION})
         ),
-        StatisticsMetric.DEVICES: _state_now(StatisticsTab.DEVICES, "DEV1", frozenset({Filter.NOTHING})),
+        StatisticsMetric.DEVICES: _state_now(StatisticsTab.DEVICES, "DEV1", UNFILTERED),
         StatisticsMetric.LABELS: Metric(
             code="DEV8",
             tab=StatisticsTab.DEVICES,
@@ -408,16 +461,21 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
             privacy=Privacy.ITEM_FREE,
         ),
         StatisticsMetric.STORAGE: _state_now(
-            StatisticsTab.SYSTEM, "SYS1", frozenset({Filter.NOTHING}), privacy=Privacy.SYSTEM
+            StatisticsTab.SYSTEM, "SYS1", UNFILTERED, privacy=Privacy.SYSTEM
         ),
         StatisticsMetric.RETENTION: _state_now(
-            StatisticsTab.SYSTEM, "SYS4", frozenset({Filter.NOTHING}), privacy=Privacy.SYSTEM
+            StatisticsTab.SYSTEM, "SYS4", UNFILTERED, privacy=Privacy.SYSTEM
         ),
         StatisticsMetric.FEES_CHARGED: _money("FEE1", _PERIOD_GRAINS),
         StatisticsMetric.FEES_SETTLED: _money("FEE2", _PERIOD_GRAINS),
         StatisticsMetric.FEES_OUTSTANDING: _money("FEE3", _PERIOD_GRAINS),
         StatisticsMetric.FEES_ACCRUING: _money("FEE6", frozenset({Grain.NOW})),
         StatisticsMetric.FEE_COLLECTION_RATE: _money("FEE7", _PERIOD_GRAINS),
+        StatisticsMetric.SCHEDULED_HOURS: _hours_over("HRS1", frozenset({Source.LIVE, Source.SNAPSHOT})),
+        StatisticsMetric.VISITS: _hours_over("HRS5", frozenset({Source.HAND})),
+        StatisticsMetric.LOANS_PER_OPEN_HOUR: _hours_over(
+            "HRS6", frozenset({Source.LIVE, Source.TALLY, Source.SNAPSHOT})
+        ),
     }
 )
 
@@ -1115,7 +1173,11 @@ def _edited_here(ask: _Ask) -> Reading:
 
 
 def _authority_work(ask: _Ask) -> Reading:
-    """CAT4: harvested headings on the titles held that nobody has confirmed, and the titles they sit on."""
+    """CAT4: harvested headings on the titles held that nobody has confirmed, and the titles they sit on;
+    beside them, the authors of the titles held and those no authority identifier names.
+
+    The authors stand beside the figure rather than inside it: a heading is not an author.
+    """
     headings, titles = (
         _stock(ask)
         .select(
@@ -1126,7 +1188,53 @@ def _authority_work(ask: _Ask) -> Reading:
         .filter(PendingHeading.settled_at.is_(None))
         .one()
     )
-    return Reading(headings or 0, (("titles", titles or 0),))
+    named, unnamed = authorship.unidentified(ask.db, _stock(ask))
+    parts = (("titles", titles or 0), ("authors", named), ("unidentified_authors", unnamed))
+    return Reading(headings or 0, parts)
+
+
+def _duplicates(ask: _Ask) -> Reading:
+    """CAT5: groups of titles held that look like one work under two records, and the titles in them.
+
+    The Duplicates page's predicate (`identity.work_key`) over one row per
+    title, so two copies of one title are never a pair. Counted in groups, as
+    that page counts them, rather than in pairs: a group of three is one thing
+    to merge. One statement, unbounded as that page's scan is.
+    """
+    rows = _stock(ask).select(Book.instance_id, Book.title, Book.author).distinct().all()
+    groups = Counter(identity.work_key(title, author) for _instance, title, author in rows)
+    sizes = [size for size in groups.values() if size > 1]
+    return Reading(len(sizes), (("titles", sum(sizes)),))
+
+
+def _catalogue_records(ask: _Ask) -> Reading:
+    """CAT9, the part readable now: titles whose first copy was added in the
+    period, by the catalogue their record came from. Kept records, not lookups.
+
+    Each is a lookup that found a record and was kept; a lookup that found
+    nothing, or whose answer was not taken, is recorded nowhere until A11's
+    tallies. A record replaced since from another catalogue counts under
+    that one.
+
+    **The first copy, not any copy**: `Instance` stores no time of its own, so
+    the earliest copy is the nearest stored time a record came in. Any copy
+    would count a title catalogued years ago again for each copy added since.
+    """
+    start, end = _between(ask)
+    first = func.min(Book.added_at)
+    rows = (
+        _library(ask)
+        .select(Instance.record_origin)
+        .group_by(Book.instance_id, Instance.record_origin)
+        .having(and_(first >= start, first < end))
+        .all()
+    )
+    found = Counter(origin.value for (origin,) in rows if _from_a_catalogue(origin))
+    return Reading(sum(found.values()), tuple(sorted(found.items())))
+
+
+def _from_a_catalogue(origin: RecordOrigin | None) -> bool:
+    return origin is not None and _origin_kind(origin) in {"catalogue", "typed_catalogue"}
 
 
 def _copy_identity(ask: _Ask) -> Reading:
@@ -1494,6 +1602,24 @@ def _retention(ask: _Ask) -> Reading:
     oldest = lending.oldest_back(ask.db)
     days = 0 if oldest is None else (ask.now - oldest).days
     return Reading(due, (("oldest_returned_days", days),))
+
+
+@dataclass(frozen=True)
+class System:
+    """SYS2 and SYS7: the last archive and restore, and the schema head. An admin's alone.
+
+    No release: the backend knows none, and the page writes the one it was
+    built with, which ships in the same image. Nothing here names a path or a
+    host, so the page may show all of it.
+    """
+
+    schema_head: str | None
+    backups: settings_store.Backups
+
+
+def system(db: Session) -> System:
+    """The system tab's facts that are no count (SYS2, SYS7)."""
+    return System(schema_head=schema.revision(db), backups=settings_store.backups(db))
 
 
 # ── Collection and stock (design 4.1) ─────────────────────────────────────────
@@ -1889,6 +2015,221 @@ def _renewals_refused(ask: _Ask) -> Reading:
     whole = _tallied_whole(ask)
     parts = tuple((detail or "unknown", value or 0) for detail, value in rows)
     return Reading(sum(value for _, value in parts), parts, complete=whole and _month_aligned(ask.span))
+
+
+# ── Hours, busy times and visits (design 4.13) ────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Schedule:
+    """The hours a period was scheduled open, and whether every past day of it was kept."""
+
+    minutes: int = 0
+    open_days: int = 0
+    closed_days: int = 0
+    complete: bool = True
+
+
+def _schedule(ask: _Ask, end: date | None = None) -> _Schedule:
+    """The period's scheduled hours: a month end snapshot for each whole month
+    holding one, and the table in force now for every other day. `end` stops
+    the days read from the table before the period's own end.
+
+    **A past day read from today's table is a reconstruction**, since the
+    table may have changed since, so it makes the figure partial; the current
+    month and the days to come read today's table as what is planned. A day
+    with no table at all counts nothing and is partial too.
+    """
+    kept = _kept_hours(ask)
+    found = _Schedule(
+        sum(row.scheduled_minutes for row in kept.values()),
+        sum(row.open_days for row in kept.values()),
+        sum(row.closed_days for row in kept.values()),
+    )
+    table = fees.stored_hours(ask.db)
+    now = today(ask.db, ask.now)
+    current = _month_index(now.year, now.month)
+    for day in _days_of(ask.span):
+        index = _month_index(day.year, day.month)
+        if index not in kept and (end is None or day < end):
+            found = _with_the_day(found, table, day, reconstructed=index < current)
+    return found
+
+
+def _kept_hours(ask: _Ask) -> dict[int, HoursMonth]:
+    """The month end snapshots of the whole months inside the period, by month index."""
+    months = _whole_months(ask.span)
+    if months is None:
+        return {}
+    index = HoursMonth.year * 12 + HoursMonth.month - 1
+    rows = ask.db.query(HoursMonth).filter(index.between(*months)).all()
+    return {_month_index(row.year, row.month): row for row in rows}
+
+
+def _days_of(span: Period) -> list[date]:
+    return [span.start + timedelta(days=offset) for offset in range((span.end - span.start).days)]
+
+
+def _with_the_day(
+    found: _Schedule, table: OpeningHours | None, day: date, *, reconstructed: bool
+) -> _Schedule:
+    if table is None:
+        return replace(found, complete=False)
+    spans = table.spans_on(day)
+    return _Schedule(
+        found.minutes + sum(span.minutes for span in spans),
+        found.open_days + bool(spans),
+        found.closed_days + (not spans),
+        found.complete and not reconstructed,
+    )
+
+
+def _scheduled_hours(ask: _Ask) -> Reading:
+    """HRS1: the minutes scheduled open in the period, beside its open and closed days (DBS 7, 8)."""
+    found = _schedule(ask)
+    parts = (("open_days", found.open_days), ("closed_days", found.closed_days))
+    return Reading(found.minutes, parts, complete=found.complete)
+
+
+def _loans_per_open_hour(ask: _Ask) -> Reading:
+    """HRS6: issues and renewals (CIR3) over the hours scheduled open (HRS1), in hundredths.
+
+    **Over the hours up to the end of today only**: the loans of the days to
+    come are not lent yet, and dividing the current month's loans so far by
+    its whole month of hours read about a fifth of the rate on the sixth day.
+    """
+    loans = _loans_with_renewals(ask)
+    found = _schedule(ask, today(ask.db, ask.now) + timedelta(days=1))
+    per = 0 if found.minutes == 0 else round(loans.value * 6000 / found.minutes)
+    parts = (("loans", loans.value), ("open_minutes", found.minutes))
+    return Reading(per, parts, complete=loans.complete and found.complete)
+
+
+def _visits(ask: _Ask) -> Reading:
+    """HRS5: visits counted at the door in the period, by a counter or by hand (DBS 12, owner Q221 B).
+
+    A day counts where it lies in the period; a month typed in whole counts
+    only where the whole month does, since its days are not known. **Whole only
+    where every day owed a count holds one** (`_counted_whole`), by its own row or
+    its month's total: no row is a day nobody counted, which must not read as
+    nobody coming, and one day counted does not make its month whole.
+    """
+    days = (
+        ask.db.query(VisitDay.day, VisitDay.visits, VisitDay.source)
+        .filter(VisitDay.day >= ask.span.start, VisitDay.day < ask.span.end)
+        .all()
+    )
+    months = _visit_months(ask)
+    counter = sum(visits for _, visits, source in days if source == VisitSource.COUNTER)
+    hand = sum(visits for _, visits, source in days if source != VisitSource.COUNTER) + sum(months.values())
+    complete = _counted_whole(ask, {day for day, _, _ in days}, set(months))
+    return Reading(counter + hand, (("counter", counter), ("hand", hand)), complete=complete)
+
+
+def _visit_months(ask: _Ask) -> dict[int, int]:
+    """The months typed in whole that lie wholly inside the period, by month index."""
+    months = _whole_months(ask.span)
+    if months is None:
+        return {}
+    index = VisitMonth.year * 12 + VisitMonth.month - 1
+    rows = (
+        ask.db.query(VisitMonth.year, VisitMonth.month, VisitMonth.visits)
+        .filter(index.between(*months), VisitMonth.visits.is_not(None))
+        .all()
+    )
+    return {_month_index(year, month): visits or 0 for year, month, visits in rows}
+
+
+def _counted_whole(ask: _Ask, counted: set[date], whole: AbstractSet[int]) -> bool:
+    """Whether every day owed a count holds one, by its own row or its month's total.
+
+    **A month with a month end snapshot owes as many days as the snapshot kept
+    open**, since the snapshot keeps how many and not which: read from today's
+    table, a weekday opened since would owe days that were closed then, and one
+    closed since would forgive days that were open. Every other month owes the
+    days `_owed_days` reads from the table.
+    """
+    kept = _kept_hours(ask)
+    per_month = Counter(_month_index(day.year, day.month) for day in counted)
+    if not all(index in whole or per_month[index] >= row.open_days for index, row in kept.items()):
+        return False
+    owed = _owed_days(ask, kept.keys())
+    return all(day in counted or _month_index(day.year, day.month) in whole for day in owed)
+
+
+def _owed_days(ask: _Ask, kept: AbstractSet[int]) -> list[date]:
+    """The days of the period a count is owed for, outside the months in `kept`:
+    each day before today that the table in force opens, or every day before
+    today where none was entered.
+
+    A past day read from today's table, as `_schedule` reads one; a closed day
+    owes nothing, and today is not over.
+    """
+    table = fees.stored_hours(ask.db)
+    end = min(ask.span.end, today(ask.db, ask.now))
+    owed = [day for day in _days_of(ask.span) if day < end and _month_index(day.year, day.month) not in kept]
+    return [day for day in owed if table is None or table.spans_on(day)]
+
+
+#: What the busy times count for every reader: the desk's loans, returns and
+#: renewals (WRK1). An admin's also count payments, which are money (`Privacy.MONEY`).
+BUSY: Final = (tallies.Measure.ISSUED, tallies.Measure.RETURNED, tallies.Measure.RENEWED)
+
+
+@dataclass(frozen=True)
+class BusyHour:
+    """One cell of the busy times: an ISO weekday, Monday 1, an hour of the library's day, and its count."""
+
+    weekday: int
+    hour: int
+    value: int
+
+
+@dataclass(frozen=True)
+class BusyTimes:
+    """HRS3: the desk's load by weekday and hour over the whole months of a period,
+    with the usual week's opening hours to draw it over.
+
+    `week` holds each weekday's spans, Monday first, and is empty where no
+    hours were entered. Only cells holding a count are sent.
+    """
+
+    cells: tuple[BusyHour, ...]
+    week: tuple[tuple[OpeningSpan, ...], ...]
+    complete: bool
+
+
+def busy_times(db: Session, chosen: Period, now: datetime, *, admin: bool) -> BusyTimes:
+    """HRS3 for this reader, summed over the whole months inside `chosen`.
+
+    **The hour rows hold no day** (owner, Q214 B), so a period cutting a month
+    reads the months wholly inside it and says it is partial; a day or a week
+    reads nothing. A member reads the open shelves' rows alone, as every tally.
+    """
+    ask = _Ask(db, chosen, now, admin)
+    months = _whole_months(chosen)
+    measures = [*BUSY, tallies.Measure.PAID] if admin else list(BUSY)
+    rows: list[Any] = []
+    if months is not None:
+        index = TallyHour.year * 12 + TallyHour.month - 1
+        rows = (
+            db.query(TallyHour.weekday, TallyHour.hour, func.sum(TallyHour.value))
+            .filter(TallyHour.measure.in_([measure.value for measure in measures]), index.between(*months))
+            .filter(_tally_reader(ask, TallyHour.restricted))
+            .group_by(TallyHour.weekday, TallyHour.hour)
+            .order_by(TallyHour.weekday, TallyHour.hour)
+            .all()
+        )
+    cells = tuple(BusyHour(weekday, hour, value or 0) for weekday, hour, value in rows)
+    return BusyTimes(cells, _usual_week(db), _tallied_whole(ask) and _month_aligned(chosen))
+
+
+def _usual_week(db: Session) -> tuple[tuple[OpeningSpan, ...], ...]:
+    table = fees.stored_hours(db)
+    if table is None:
+        return ()
+    week = table.week
+    return tuple(tuple(day) for day in (week.mon, week.tue, week.wed, week.thu, week.fri, week.sat, week.sun))
 
 
 # ── The tables behind the collection and circulation tabs ────────────────────
@@ -2567,9 +2908,11 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.RECORD_ORIGIN: _record_origin,
         StatisticsMetric.EDITED_HERE: _edited_here,
         StatisticsMetric.AUTHORITY_WORK: _authority_work,
+        StatisticsMetric.DUPLICATES: _duplicates,
         StatisticsMetric.COPY_IDENTITY: _copy_identity,
         StatisticsMetric.CLASSIFICATION_COVERAGE: _classification_coverage,
         StatisticsMetric.LOCATION_HYGIENE: _location_hygiene,
+        StatisticsMetric.CATALOGUE_RECORDS: _catalogue_records,
         StatisticsMetric.STOCKTAKES: _stocktakes,
         StatisticsMetric.MISSING_AT_STOCKTAKE: _missing_at_stocktake,
         StatisticsMetric.MISPLACED: _misplaced,
@@ -2585,6 +2928,9 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.FEES_OUTSTANDING: _fees_outstanding,
         StatisticsMetric.FEES_ACCRUING: _fees_accruing,
         StatisticsMetric.FEE_COLLECTION_RATE: _fee_collection_rate,
+        StatisticsMetric.SCHEDULED_HOURS: _scheduled_hours,
+        StatisticsMetric.VISITS: _visits,
+        StatisticsMetric.LOANS_PER_OPEN_HOUR: _loans_per_open_hour,
     }
 )
 
@@ -2616,8 +2962,13 @@ def _split_by_patron(metrics: Mapping[StatisticsMetric, Metric]) -> set[str]:
     return {
         key.value
         for key, metric in metrics.items()
-        if metric.privacy is Privacy.ITEM_FREE and metric.filters & PATRON_FILTERS
+        if metric.privacy is Privacy.ITEM_FREE and _narrowed_by(metric) & PATRON_FILTERS
     }
+
+
+def _narrowed_by(metric: Metric) -> frozenset[Filter]:
+    """The filters `metric` takes: none where it declares `UNFILTERED`."""
+    return frozenset() if metric.filters is UNFILTERED else metric.filters
 
 
 def _sharing_a_code(metrics: Mapping[StatisticsMetric, Metric]) -> set[str]:
@@ -2646,6 +2997,7 @@ OVERVIEW: Final = (
     StatisticsMetric.VALID_CARDS,
     StatisticsMetric.PROCESSING_BACKLOG,
     StatisticsMetric.FEES_OUTSTANDING,
+    StatisticsMetric.VISITS,
 )
 
 

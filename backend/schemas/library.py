@@ -69,6 +69,12 @@ class OpeningSpan(BaseModel):
             raise ValueError("A span closes after it opens, on the same day.")
         return self
 
+    @property
+    def minutes(self) -> int:
+        """How long the span is open. Both ends are `HH:MM` on one day (`WallClock`)."""
+        opens, closes = (int(clock[:2]) * 60 + int(clock[3:]) for clock in (self.opens, self.closes))
+        return closes - opens
+
 
 def _in_order(spans: list[OpeningSpan]) -> list[OpeningSpan]:
     """Sorted, and refused where two overlap, so a reader may print them as

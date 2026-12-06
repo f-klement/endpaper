@@ -611,6 +611,14 @@ PAGE_WINDOW: Final = timedelta(hours=1)
 #: began whatever its use (Q52).
 HOME_IDLE: Final = timedelta(minutes=30)
 HOME_CAP: Final = timedelta(hours=12)
+#: A session opened at a Lectern ends this long after it began whatever its
+#: use: a public screen, where the next reader may not be the patron. Its
+#: screen signs out on its own idle long before (`VisitPage`).
+LECTERN_CAP: Final = timedelta(minutes=15)
+#: Failed sign ins at one Lectern in `PAGE_WINDOW` before its sign in rests
+#: `REST_FOR`: one common password sprayed over many names from one screen,
+#: which no name's own count sees.
+LECTERN_REST_AFTER: Final = 20
 
 #: The one row the deployment wide count lives on. No name key collides: those
 #: carry the `name:` or `door:` prefix.
@@ -625,14 +633,17 @@ class SignInRefused:
     invited but not joined alike. `resting` and `held` are said of a name
     **whether or not an account holds it**, so neither is a roster. `page` is
     whether this failure reached the deployment's ceiling, for the route to
-    page the admins off the request path.
+    page the admins off the request path. `lectern` is the Lectern's own
+    sign in resting, said whatever name was typed.
     """
 
-    reason: Literal["unrecognised", "resting", "held"]
+    reason: Literal["unrecognised", "resting", "held", "lectern"]
     page: bool = False
 
 
-def sign_in(db: Session, username: str, password: str, now: datetime) -> PatronSession | SignInRefused:
+def sign_in(
+    db: Session, username: str, password: str, now: datetime, *, device: int | None = None
+) -> PatronSession | SignInRefused:
     """A new session for this username and password, or why not. Commits.
 
     **The guess is counted before the password is compared** (`_claim`), so a
@@ -641,7 +652,13 @@ def sign_in(db: Session, username: str, password: str, now: datetime) -> PatronS
     yet. Nothing past the count differs between a name an account holds and
     one it does not: an unknown name spends a dummy bcrypt, and fails as a
     wrong password does. A success forgets the name's counts.
+
+    `device` is the live Lectern the sign in came from, or None from home. A
+    session opened there is bound to it, and a resting Lectern refuses before
+    any name is counted, so its rest spends nothing of a patron's own count.
     """
+    if _lectern_resting(db, device, now):
+        return SignInRefused("lectern")
     name = username.strip().lower()
     key = _name_key(name)
     standing = _claim(db, key, now)
@@ -650,11 +667,11 @@ def sign_in(db: Session, username: str, password: str, now: datetime) -> PatronS
     account = db.scalars(select(PatronAccount).where(PatronAccount.username == name)).one_or_none()
     if account is None:
         spend_a_comparison(password)
-        return _failed(db, now)
+        return _failed(db, now, device)
     if not verify_password(password, account.password_hash):
-        return _failed(db, now)
+        return _failed(db, now, device)
     db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
-    session = PatronSession(account_id=account.id, started_at=now, last_seen_at=now)
+    session = PatronSession(account_id=account.id, device_id=device, started_at=now, last_seen_at=now)
     account.last_sign_in_at = now
     db.add(session)
     db.commit()
@@ -662,29 +679,37 @@ def sign_in(db: Session, username: str, password: str, now: datetime) -> PatronS
         "Patron account id %d signed in, session id %d",
         account.id,
         session.id,
-        extra=logs.event("patron_sign_in.succeeded", patron_account_id=account.id),
+        extra=logs.event("patron_sign_in.succeeded", patron_account_id=account.id, lectern_id=device),
     )
     return session
 
 
 def session_ends_at(session: PatronSession) -> datetime:
-    """When this session ends whatever its use: the cap, naive UTC."""
-    return session.started_at + HOME_CAP
+    """When this session ends whatever its use: the cap, naive UTC. A Lectern's is `LECTERN_CAP`."""
+    return session.started_at + (HOME_CAP if session.device_id is None else LECTERN_CAP)
 
 
-def live_session(db: Session, account_id: int, session_id: int, now: datetime) -> PatronSession | None:
+def live_session(
+    db: Session,
+    account_id: int,
+    session_id: int,
+    now: datetime,
+    *,
+    claimed_device: int | None = None,
+    device: int | None = None,
+) -> PatronSession | None:
     """The session a genuine token names, if it may still act; touches it. Commits.
 
     Not ended, of the account the token names, not idle past `HOME_IDLE` and
     not past the cap. A session idle or capped is ended here, so the row says
-    so. **A session bound to a Lectern is refused** until the device check
-    lands with the Lectern panel (826 phase 5): nothing opens one yet, and
-    trusting one without its device's token would let a copy work from home.
+    so. **A session bound to a Lectern is refused without that Lectern's own
+    live token beside it** (`device`, from `auth.LECTERN_HEADER`;
+    `_at_its_device`).
     """
     session = db.get(PatronSession, session_id)
     if session is None or session.account_id != account_id or session.ended_at is not None:
         return None
-    if session.device_id is not None:
+    if not _at_its_device(session, claimed_device, device):
         return None
     if now - session.last_seen_at > HOME_IDLE or now >= session_ends_at(session):
         session.ended_at = now
@@ -693,6 +718,19 @@ def live_session(db: Session, account_id: int, session_id: int, now: datetime) -
     session.last_seen_at = now
     db.commit()
     return session
+
+
+def _at_its_device(session: PatronSession, claimed: int | None, presented: int | None) -> bool:
+    """Whether the token, the row and the request agree on where this session lives.
+
+    A session from home has no Lectern, and its token claims none. One opened
+    at a Lectern is that Lectern's in its row and its token, **and its
+    Lectern's own live token travels beside it**: without that a copy works
+    from home, and from another Lectern it is another screen's patron.
+    """
+    if session.device_id is None:
+        return claimed is None
+    return claimed == session.device_id == presented
 
 
 def end(db: Session, session: PatronSession, now: datetime) -> None:
@@ -722,7 +760,7 @@ def change_password(
     if standing is not None:
         return SignInRefused(standing)
     if not verify_password(old, account.password_hash):
-        return _failed(db, now)
+        return _failed(db, now, session.device_id)
     db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
     refusal = password_refusal(new, account.username, patron.card_number)
     if refusal is not None:
@@ -854,11 +892,52 @@ def _held_at(since_success: Any, now: datetime, *, holds: bool) -> Any:
     return case((since_success >= HOLD_AFTER, now), else_=table.held_at) if holds else table.held_at
 
 
-def _failed(db: Session, now: datetime) -> SignInRefused:
-    """A wrong guess, already counted under its name: the deployment's count. Commits."""
+def _failed(db: Session, now: datetime, device: int | None = None) -> SignInRefused:
+    """A wrong guess, already counted under its name: the deployment's count, and the Lectern's. Commits."""
     page = _deployment_failure(db, now)
+    _lectern_failure(db, device, now)
     db.commit()
     return SignInRefused("unrecognised", page=page)
+
+
+def _lectern_key(device: int) -> str:
+    """The row a Lectern's failures count on. No name or door key collides: those carry their own prefix."""
+    return f"lectern:{device}"
+
+
+def _lectern_resting(db: Session, device: int | None, now: datetime) -> bool:
+    """Whether this Lectern's sign in rests; never for a sign in from home."""
+    row = _failures(db, _lectern_key(device)) if device is not None else None
+    return row is not None and row.resting_until is not None and now < row.resting_until
+
+
+def _lectern_failure(db: Session, device: int | None, now: datetime) -> None:
+    """Count one failure at this Lectern; the one reaching `LECTERN_REST_AFTER` in its hour rests it. Flushes.
+
+    **The crossing is claimed by `_count_in_window`'s compare and set**, so two
+    failures reaching it at once start one rest. The rest starts a fresh hour,
+    so the Lectern meets its full ceiling again once the rest is over. The
+    check (`_lectern_resting`) and this count are not one claim: a guess
+    already past the check when the rest begins still runs, so the bound is
+    `LECTERN_REST_AFTER` plus what is in flight.
+    """
+    if device is None:
+        return
+    key = _lectern_key(device)
+    _count, rests = _count_in_window(db, key, LECTERN_REST_AFTER, now)
+    if not rests:
+        return
+    db.execute(
+        update(PatronSignInFailure)
+        .where(PatronSignInFailure.key == key)
+        .values(resting_until=now + REST_FOR, window_started_at=None, in_window=0, window_paged=False)
+        .execution_options(synchronize_session=False)
+    )
+    logger.warning(
+        "A Lectern's patron sign in rests after %d failures",
+        LECTERN_REST_AFTER,
+        extra=logs.event("patron_sign_in.lectern_rested", lectern_id=device),
+    )
 
 
 def _deployment_failure(db: Session, now: datetime) -> bool:

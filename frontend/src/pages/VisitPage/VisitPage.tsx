@@ -36,9 +36,9 @@ export default function VisitPage({ joined }: VisitPageProps) {
 function JoinedLectern({ joined }: VisitPageProps) {
   const { t } = useTranslation();
   const ended = usePassEnded();
-  const visitor = useClearBetweenVisitors();
+  const { visitor, clear } = useClearBetweenVisitors();
 
-  if (!ended) return <Lectern key={visitor} />;
+  if (!ended) return <Lectern key={visitor} clear={clear} />;
   return (
     <StationMessage
       message={t(joined ? "lectern.passEnded" : "lectern.notJoined")}

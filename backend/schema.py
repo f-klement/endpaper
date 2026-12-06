@@ -23,7 +23,8 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import inspect, text
+from sqlalchemy import String, column, inspect, select, table, text
+from sqlalchemy.orm import Session
 
 import logs
 from database import engine
@@ -56,6 +57,12 @@ def _alembic_config() -> Config:
 def _current_revision() -> str | None:
     with engine.connect() as connection:
         return MigrationContext.configure(connection).get_current_revision()
+
+
+def revision(db: Session) -> str | None:
+    """The revision the database is stamped at, read in the session's own
+    transaction (design SYS7). Alembic's default table: `env.py` names no other."""
+    return db.scalar(select(column("version_num", String)).select_from(table("alembic_version")))
 
 
 def apply_legacy_fixups() -> None:

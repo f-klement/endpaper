@@ -1659,6 +1659,57 @@ describe("BookDetail ownership", () => {
   });
 });
 
+describe("BookDetail marking a copy lost", () => {
+  it("lets the member who added a copy at home mark it lost", async () => {
+    const book = stubLoad();
+    api.on("/api/books/1/lost", {
+      body: { ...book, ownership: OwnershipStatus.lost },
+    });
+    renderDetail(OWNER);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Mark lost" }));
+
+    await waitFor(() =>
+      expect(api.lastCall("/api/books/1/lost", "POST")).toBeDefined(),
+    );
+  });
+
+  it("offers another member at home no mark lost", async () => {
+    stubLoad();
+    renderDetail(OTHER);
+
+    await screen.findByRole("button", { name: "On the shelf" });
+    expect(
+      screen.queryByRole("button", { name: "Mark lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers an admin in a library mark lost on a copy somebody else added", async () => {
+    stubLoad({ libraryMode: true });
+    renderDetail(ADMIN);
+
+    expect(
+      await screen.findByRole("button", { name: "Mark lost" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers the member who added a copy no mark lost in a library", async () => {
+    stubLoad({ libraryMode: true });
+    renderDetail(OWNER);
+
+    await screen.findByRole("button", { name: "On the shelf" });
+    await waitFor(() =>
+      // Asked only once the page reads library mode.
+      expect(api.lastCall("/api/holds", "GET")).toBeDefined(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Mark lost" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
 /** One candidate as the picker receives it. */
 const CANDIDATE = {
   source: "open_library",

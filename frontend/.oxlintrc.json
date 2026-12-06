@@ -232,7 +232,9 @@
     // these on will not report those sites while the directive stands.
     //
     // The other row is a habit: an index used as a key.
-    "react/no-array-index-key": "off", // 11
+    // 12: a stocktake walk row has no id, and two walks of one shelf may share
+    // their times, so the list keys it by place (ticket 905).
+    "react/no-array-index-key": "off", // 12
     "react/set-state-in-effect": "off", // 10
     "react/refs": "off", // 3
     "react/exhaustive-effect-dependencies": "off" // 4

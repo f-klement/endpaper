@@ -1,6 +1,6 @@
 /** Tests for src/components/Modal.tsx. */
 
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -20,6 +20,56 @@ describe("Modal", () => {
     expect(
       screen.getByRole("dialog", { name: "How this works" }),
     ).toBeInTheDocument();
+  });
+
+  it("names a dialog opened inside another by its own title", () => {
+    renderLocalised(
+      <Modal title="A patron's record" onClose={vi.fn<OnClose>()}>
+        <Modal title="Declare this loan lost?" onClose={vi.fn<OnClose>()}>
+          body
+        </Modal>
+      </Modal>,
+    );
+
+    expect(
+      screen.getByRole("dialog", { name: "Declare this loan lost?" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("dialog", { name: "A patron's record" }),
+    ).toBeInTheDocument();
+  });
+
+  it("a dialog closing inside another does not close the outer one", () => {
+    const outer = vi.fn<OnClose>();
+    const inner = vi.fn<OnClose>();
+    renderLocalised(
+      <Modal title="A patron's record" onClose={outer}>
+        <Modal title="Declare this loan lost?" onClose={inner}>
+          body
+        </Modal>
+      </Modal>,
+    );
+
+    fireEvent(
+      screen.getByRole("dialog", { name: "Declare this loan lost?" }),
+      new Event("close"),
+    );
+
+    expect(inner).toHaveBeenCalledOnce();
+    expect(outer).not.toHaveBeenCalled();
+  });
+
+  it("closes when its own dialog closes", () => {
+    const onClose = vi.fn<OnClose>();
+    renderLocalised(
+      <Modal title="T" onClose={onClose}>
+        body
+      </Modal>,
+    );
+
+    fireEvent(screen.getByRole("dialog"), new Event("close"));
+
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("renders what it is given", () => {

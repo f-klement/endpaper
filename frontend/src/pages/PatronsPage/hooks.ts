@@ -65,7 +65,9 @@ import { downloadFile } from "../../api/mutator";
 import {
   EVERY_CARD_PLAN,
   EVERY_PATRON_SEARCH,
+  useLoanLoss,
   useRegisterPatron,
+  type UseLoanLossResult,
 } from "../hooks";
 
 export interface UsePatronWritesResult {
@@ -568,6 +570,23 @@ export function usePatronRecord(patronId: number): UsePatronRecordResult {
     error: query.error,
     refetch: () => void query.refetch(),
   };
+}
+
+/**
+ * Declare lost and the claim's verbs from a patron's record (ticket 844).
+ * Each one drops the record, which lists the loan, and the patron's fees,
+ * which a declare charges.
+ */
+export function usePatronRecordLoss(patronId: number): UseLoanLossResult {
+  const queryClient = useQueryClient();
+  return useLoanLoss(() => {
+    void queryClient.invalidateQueries({
+      queryKey: getGetPatronRecordQueryKey(patronId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: getGetPatronFeesQueryKey(patronId),
+    });
+  });
 }
 
 /** The staff notes' writes: a member adds, an admin also edits and deletes. */

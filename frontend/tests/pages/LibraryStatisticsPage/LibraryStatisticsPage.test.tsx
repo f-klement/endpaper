@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  Locale,
   StatisticsMetric,
   StatisticsTab,
   type StatisticsOverviewOut,
@@ -12,6 +13,7 @@ import {
   type StatisticsWalkOut,
   type StatisticsTileOut,
 } from "../../../src/api/generated/model";
+import { createQueryClient } from "../../../src/api/query-client";
 import LibraryStatisticsPage from "../../../src/pages/LibraryStatisticsPage";
 import { mockApi, renderWithProviders, type MockApi } from "../../utils";
 
@@ -742,5 +744,293 @@ describe("LibraryStatisticsPage, the money tab", () => {
       "href",
       "/statistics/cash-up",
     );
+  });
+
+  describe("the hours tab", () => {
+    beforeEach(() => {
+      api.on(OVERVIEW, {
+        body: overview(
+          [tile(StatisticsMetric.visits, 47)],
+          [StatisticsTab.hours],
+        ),
+      });
+      api.on("/api/statistics/tabs/hours", {
+        body: overview([tile(StatisticsMetric.scheduled_hours, 900)]),
+      });
+      api.on("/api/statistics/busy-times", {
+        body: {
+          period: { start: "2026-11-01", last: "2026-11-30" },
+          complete: true,
+          cells: [],
+          week: [],
+        },
+      });
+      api.on("/api/statistics/visits", {
+        body: { year: 2026, months: [], days: [] },
+      });
+    });
+
+    it("writes the hours scheduled in hours, beside the busy times", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<LibraryStatisticsPage />);
+      await user.click(
+        await screen.findByRole("tab", { name: "Hours and visits" }),
+      );
+      expect(await screen.findByText("15 hours")).toBeInTheDocument();
+      expect(
+        await screen.findByText("Busy times at the desk", { selector: "h2" }),
+      ).toBeInTheDocument();
+    });
+
+    it("draws the visits entry for an admin", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<LibraryStatisticsPage isAdmin />);
+      await user.click(
+        await screen.findByRole("tab", { name: "Hours and visits" }),
+      );
+      expect(await screen.findByText("Visits entered")).toBeInTheDocument();
+    });
+
+    it("draws no visits entry for a member", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<LibraryStatisticsPage />);
+      await user.click(
+        await screen.findByRole("tab", { name: "Hours and visits" }),
+      );
+      await screen.findByText("Busy times at the desk", { selector: "h2" });
+      expect(screen.queryByText("Visits entered")).toBeNull();
+      expect(api.lastCall("/api/statistics/visits")).toBeUndefined();
+    });
+
+    it("offers an admin the door counter, without asking for it until opened", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<LibraryStatisticsPage isAdmin />);
+      await user.click(
+        await screen.findByRole("tab", { name: "Hours and visits" }),
+      );
+      expect(
+        await screen.findByRole("button", { name: "Set up a door counter" }),
+      ).toBeInTheDocument();
+      expect(api.lastCall("/api/statistics/visits/counter")).toBeUndefined();
+    });
+
+    it("offers a member no door counter", async () => {
+      const user = userEvent.setup();
+      renderWithProviders(<LibraryStatisticsPage />);
+      await user.click(
+        await screen.findByRole("tab", { name: "Hours and visits" }),
+      );
+      await screen.findByText("Busy times at the desk", { selector: "h2" });
+      expect(screen.queryByText("Door counter")).toBeNull();
+    });
+
+    it("names the tab in German", async () => {
+      renderWithProviders(<LibraryStatisticsPage />, { locale: Locale.de });
+      expect(
+        await screen.findByRole("tab", { name: "Öffnungszeiten und Besuche" }),
+      ).toBeInTheDocument();
+    });
+  });
+});
+
+describe("LibraryStatisticsPage, the tab strip by keyboard", () => {
+  beforeEach(() => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.catalogue, StatisticsTab.stocktake],
+      ),
+    });
+    api.on(CATALOGUE, {
+      body: overview([tile(StatisticsMetric.missing_fields, 7)]),
+    });
+    api.on(STOCKTAKE, {
+      body: overview([tile(StatisticsMetric.stocktakes, 1)]),
+    });
+    api.on(WALKS, { body: walks() });
+  });
+
+  it("puts only the selected tab in the tab order", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    const catalogue = await screen.findByRole("tab", { name: "Catalogue" });
+    expect(catalogue).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute(
+      "tabindex",
+      "0",
+    );
+  });
+
+  it("selects and focuses the next tab on the right arrow", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByRole("tab", { name: "Catalogue" });
+    screen.getByRole("tab", { name: "Overview" }).focus();
+    await user.keyboard("{ArrowRight}");
+    const catalogue = screen.getByRole("tab", { name: "Catalogue" });
+    expect(catalogue).toHaveAttribute("aria-selected", "true");
+    expect(catalogue).toHaveFocus();
+  });
+
+  it("wraps from the first tab to the last on the left arrow", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByRole("tab", { name: "Catalogue" });
+    screen.getByRole("tab", { name: "Overview" }).focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("tab", { name: "Stocktake" })).toHaveFocus();
+  });
+
+  it("selects the last tab on End and the first on Home", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByRole("tab", { name: "Catalogue" });
+    screen.getByRole("tab", { name: "Overview" }).focus();
+    await user.keyboard("{End}");
+    expect(screen.getByRole("tab", { name: "Stocktake" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await user.keyboard("{Home}");
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveFocus();
+  });
+
+  it("names the panel after the tab that controls it", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    const catalogue = await screen.findByRole("tab", { name: "Catalogue" });
+    await user.click(catalogue);
+    const panel = screen.getByRole("tabpanel", { name: "Catalogue" });
+    expect(catalogue).toHaveAttribute("aria-controls", panel.id);
+    expect(
+      await within(panel).findByText("Titles missing a field"),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("LibraryStatisticsPage, the catalogue figures of A7", () => {
+  it("names the authors no identifier names beside the headings", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.authority_work, 2, {
+          reading: {
+            value: 2,
+            complete: true,
+            hidden: false,
+            parts: [part("authors", 9), part("unidentified_authors", 4)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText("Authors without an identifier"),
+    ).toBeInTheDocument();
+  });
+
+  it("says the duplicates figure counts groups", async () => {
+    api.on(OVERVIEW, {
+      body: overview([tile(StatisticsMetric.duplicates, 3)]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText("Groups of possible duplicates"),
+    ).toBeInTheDocument();
+  });
+
+  it("names each catalogue records were kept from", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.catalogue_records, 5, {
+          reading: {
+            value: 5,
+            complete: true,
+            hidden: false,
+            parts: [part("dnb", 5)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText("Records kept from a catalogue"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("German National Library")).toBeInTheDocument();
+  });
+});
+
+/** Render the page and open its system tab. */
+async function openSystem(locale?: "de") {
+  const user = userEvent.setup();
+  renderWithProviders(<LibraryStatisticsPage />, { locale: locale ?? "en" });
+  await user.click(await screen.findByRole("tab", { name: "System" }));
+}
+
+describe("LibraryStatisticsPage, the system tab", () => {
+  const SYSTEM = "/api/statistics/system";
+
+  beforeEach(() => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.system],
+      ),
+    });
+    api.on("/api/statistics/tabs/system", {
+      body: overview([tile(StatisticsMetric.storage, 10)]),
+    });
+    api.on(SYSTEM, {
+      body: {
+        schema_head: "e920a3c5d7f1",
+        archived_at: "2026-11-20T03:00:00Z",
+        archive_bytes: 1_500_000,
+        restored_at: null,
+      },
+    });
+  });
+
+  it("shows the schema head and the last backup's size", async () => {
+    await openSystem();
+    expect(await screen.findByText("e920a3c5d7f1")).toBeInTheDocument();
+    expect(screen.getByText("1.5 MB")).toBeInTheDocument();
+  });
+
+  it("says a library never restored was never restored", async () => {
+    await openSystem();
+    const restored = await screen.findByText("Last restore");
+    expect(restored.nextElementSibling).toHaveTextContent("Never");
+  });
+
+  it("asks for the system facts only once the tab opens", async () => {
+    renderWithProviders(<LibraryStatisticsPage />);
+    await screen.findByRole("tab", { name: "System" });
+    expect(api.lastCall(SYSTEM)).toBeUndefined();
+  });
+
+  it("asks for the system facts again each time the tab opens", async () => {
+    const user = userEvent.setup();
+    // The app's own client: the test client is never stale, so it could not
+    // tell this from the app's half minute default.
+    renderWithProviders(<LibraryStatisticsPage />, {
+      queryClient: createQueryClient(),
+    });
+    await user.click(await screen.findByRole("tab", { name: "System" }));
+    await screen.findByText("e920a3c5d7f1");
+    await user.click(screen.getByRole("tab", { name: "Overview" }));
+    api.on(SYSTEM, {
+      body: {
+        schema_head: "e920a3c5d7f1",
+        archived_at: "2026-11-21T03:00:00Z",
+        archive_bytes: 2_500_000,
+        restored_at: null,
+      },
+    });
+    await user.click(screen.getByRole("tab", { name: "System" }));
+    expect(await screen.findByText("2.5 MB")).toBeInTheDocument();
+  });
+
+  it("writes the system facts in German", async () => {
+    await openSystem("de");
+    const restored = await screen.findByText("Letzte Wiederherstellung");
+    expect(restored.nextElementSibling).toHaveTextContent("Nie");
   });
 });

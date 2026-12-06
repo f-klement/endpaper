@@ -116,6 +116,7 @@ def _settings(db: Session) -> FeeSettingsOut:
         in_force=fees.in_force(db),
         lost_replacement_minor=fees.lost_replacement_default(db),
         lost_processing_minor=fees.lost_processing(db),
+        lost_after_days=circulation.lost_after_days(db),
     )
 
 
@@ -132,6 +133,13 @@ def _lost_amounts(db: Session, payload: FeeSettingsIn) -> dict[SettingKey, int |
         key: getattr(payload, field) if field in payload.model_fields_set else read(db)
         for field, (key, read) in _LOST_AMOUNTS.items()
     }
+
+
+def _lost_after_days(db: Session, payload: FeeSettingsIn) -> int | None:
+    """The delay before an automatic declare as this write leaves it: the one sent, else the one stored."""
+    if "lost_after_days" in payload.model_fields_set:
+        return payload.lost_after_days
+    return circulation.lost_after_days(db)
 
 
 def _refuse_fees_without_a_zone(db: Session, payload: FeeSettingsIn) -> None:
@@ -168,11 +176,21 @@ def set_fee_settings(payload: FeeSettingsIn, db: DbSession) -> FeeSettingsOut:
     the stored amounts would be read in the new one. A limit cleared in the
     same request does not refuse it; a rule or a fee, once written, keeps the
     currency. The lost amounts count as the limit does, as this write leaves
-    them; a lost amount left out keeps what is stored.
+    them; a lost amount left out keeps what is stored, and so does the delay
+    before an automatic declare.
     """
     _refuse_fees_without_a_zone(db, payload)
-    stored = fees.currency(db)
     lost = _lost_amounts(db, payload)
+    _refuse_a_currency_change_in_use(db, payload, lost)
+    _store_fee_settings(db, payload, lost)
+    return _settings(db)
+
+
+def _refuse_a_currency_change_in_use(
+    db: Session, payload: FeeSettingsIn, lost: dict[SettingKey, int | None]
+) -> None:
+    """409 `currency_in_use` for a currency changed or cleared under stored amounts."""
+    stored = fees.currency(db)
     if (
         stored is not None
         and payload.currency != stored
@@ -187,13 +205,18 @@ def set_fee_settings(payload: FeeSettingsIn, db: DbSession) -> FeeSettingsOut:
                 "code": CURRENCY_IN_USE,
             },
         )
+
+
+def _store_fee_settings(db: Session, payload: FeeSettingsIn, lost: dict[SettingKey, int | None]) -> None:
+    """Write every fee setting, an unset one as the empty string."""
     settings_store.set_value(db, SettingKey.FEES_ENABLED, "true" if payload.enabled else "false")
     settings_store.set_value(db, SettingKey.FEE_CURRENCY, payload.currency or "")
     block = payload.block_at_minor
     settings_store.set_value(db, SettingKey.FEE_BLOCK_AT_MINOR, "" if block is None else str(block))
     for key, amount in lost.items():
         settings_store.set_value(db, key, "" if amount is None else str(amount))
-    return _settings(db)
+    days = _lost_after_days(db, payload)
+    settings_store.set_value(db, SettingKey.LOST_AFTER_DAYS, "" if days is None else str(days))
 
 
 def _categories_out(db: Session, rows: list[PatronCategory]) -> list[PatronCategoryOut]:

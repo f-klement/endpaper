@@ -113,6 +113,7 @@ from enums import (
     StationKind,
     TagCategory,
     Transport,
+    VisitSource,
     WithdrawalReason,
     member_or,
 )
@@ -924,8 +925,15 @@ class Tag(Base):
 #: every revision here gives.
 USERNAME_MAX = 50
 
-#: SHA-256 written in hex, which is what `users.kosync_key_digest` holds.
+#: SHA-256 written in hex, which is what `users.kosync_key_digest` holds,
+#: and `users.lcp_passphrase_digest` too.
 KOSYNC_KEY_DIGEST_HEX = 64
+
+#: A UUID in its text form: what `users.lcp_member_id` holds.
+LCP_MEMBER_ID_LENGTH = 36
+
+#: The longest hint an LCP passphrase may carry. A reader shows it in a prompt.
+LCP_HINT_MAX = 200
 
 
 class User(Base):
@@ -1089,6 +1097,24 @@ class User(Base):
     # served inside every book payload.
     kosync_key_digest: Mapped[str | None] = mapped_column(String(KOSYNC_KEY_DIGEST_HEX), nullable=True)
     kosync_key_set_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # ── Readium LCP (experimental) ────────────────────────────────────────
+    #
+    # The passphrase a member's LCP licences open with, as the hex SHA 256 the
+    # basic profile takes as its user key, and the hint a reader shows beside
+    # its prompt (owner, Q166). **The digest opens every licence issued under
+    # it**, so it is as secret as the passphrase: never served, never logged,
+    # though the admin backup carries it, as it carries every `users` column.
+    # `lcp_member_id` is the opaque id a licence names the member by: random,
+    # drawn when the first passphrase is set, so the library's License Server
+    # never learns an account id. `lcp_licences.py` writes all three, the
+    # digest and the hint together. Columns, and **not on `UserOut`**, for the
+    # sync password's reasons above.
+    lcp_member_id: Mapped[str | None] = mapped_column(
+        String(LCP_MEMBER_ID_LENGTH), nullable=True, unique=True, index=True
+    )
+    lcp_passphrase_digest: Mapped[str | None] = mapped_column(String(KOSYNC_KEY_DIGEST_HEX), nullable=True)
+    lcp_passphrase_hint: Mapped[str | None] = mapped_column(String(LCP_HINT_MAX), nullable=True)
 
     books_added: Mapped[list[Book]] = relationship("Book", back_populates="added_by")
     user_books: Mapped[list[UserBook]] = relationship("UserBook", back_populates="user")
@@ -2857,7 +2883,8 @@ class Loan(Base):
     # the column every open reader already reads, and this is what tells a
     # lost close from a return wherever the loan is shown.
     lost_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # Who declared it lost, or null where `lost_at` is. Never served beyond the
+    # Who declared it lost, or null where `lost_at` is or the ticker declared
+    # it (`circulation.declare_overdue_lost`). Never served beyond the
     # admin who may read the loan's history; users are never deleted, so the
     # key needs no `ondelete`.
     lost_by_user_id: Mapped[int | None] = mapped_column(
@@ -3861,6 +3888,72 @@ class BalanceMonth(Base):
     band: Mapped[str] = mapped_column(String(20), primary_key=True)
     owed_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     fees: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+#: The most visits one day may hold: well past any one building's door, so a
+#: count this large is a typing slip rather than a busy day.
+VISITS_A_DAY_MAX: Final = 100_000
+#: The most one month typed in whole may hold.
+VISITS_A_MONTH_MAX: Final = 31 * VISITS_A_DAY_MAX
+
+
+class VisitDay(Base):
+    """The visits one day counted at the door (HRS5, owner Q221 B).
+
+    Written by `visits` alone, by hand or from a counter's file. A library wide
+    count naming nobody (Q214 B). No row is a day nobody counted, never a day
+    nobody came. A month counted whole is a `VisitMonth` with a total and holds
+    no day row: `visits` refuses the second way of counting one month, under
+    the month's row, so a month is never summed twice.
+    """
+
+    __tablename__ = "visit_days"
+    __table_args__ = (
+        CheckConstraint("visits >= 0", name="ck_visit_days_visits"),
+        CheckConstraint(_enum_check("source", VisitSource), name="ck_visit_days_source"),
+    )
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    visits: Mapped[int] = mapped_column(Integer, nullable=False)
+    source: Mapped[VisitSource] = mapped_column(String(20), nullable=False)
+    entered_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    #: The admin who typed it or imported the file; null for a door counter's
+    #: post, which acts as nobody, and once the account is gone.
+    entered_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_visit_days_entered_by_user_id"),
+        nullable=True,
+    )
+
+
+class VisitMonth(Base):
+    """The visits one month counted at the door, typed in as one total (HRS5, owner Q221 B).
+
+    Written by `visits` alone. A month counted whole has no `VisitDay` row.
+    **A row with no total is the month's hold, not a count**: every write of
+    a month, by day or whole, takes this row first, so two writers of one
+    month wait on each other rather than each reading the other's table empty
+    (`visits._hold`). Every reader of a total reads `visits IS NOT NULL`.
+    """
+
+    __tablename__ = "visit_months"
+    __table_args__ = (
+        CheckConstraint("month >= 1 AND month <= 12", name="ck_visit_months_month"),
+        CheckConstraint("visits >= 0", name="ck_visit_months_visits"),
+        # A total and when it was typed are set and cleared together.
+        CheckConstraint("(visits IS NULL) = (entered_at IS NULL)", name="ck_visit_months_entered"),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    month: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    visits: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    entered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: The admin who typed it; null once their account is gone.
+    entered_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_visit_months_entered_by_user_id"),
+        nullable=True,
+    )
 
 
 #: A request is undecided, or carries all three halves of its decision.
@@ -5042,6 +5135,10 @@ class DigitalCopy(Base):
 #: share a mark and nobody guesses another's.
 DIGITAL_LOAN_MARK_LENGTH: Final = 16
 
+#: The longest LCP licence id a loan stores. Both servers assign a UUID, 36
+#: characters; the bound is the content id's, which a library may choose.
+LCP_LICENCE_ID_MAX: Final = 128
+
 
 class DigitalLoan(Base):
     """A member's loan of a Book's lendable file: from when, until when, and
@@ -5097,6 +5194,14 @@ class DigitalLoan(Base):
         String(DIGITAL_LOAN_MARK_LENGTH), nullable=False, default=lambda: secrets.token_hex(8)
     )
     downloads: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # The Readium LCP licence issued for this loan (experimental), its id and
+    # the document as the License Server signed it, UTF 8 JSON: one per loan, kept
+    # so a second fetch serves the same licence rather than issuing another.
+    # Written together by one conditional UPDATE (`lcp_licences.licence`).
+    lcp_licence_id: Mapped[str | None] = mapped_column(
+        String(LCP_LICENCE_ID_MAX), nullable=True, unique=True, index=True
+    )
+    lcp_licence: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     book: Mapped[Book] = relationship("Book", back_populates="digital_loans")
     borrower: Mapped[User] = relationship("User")

@@ -1623,7 +1623,8 @@ export const getSetFeeSettingsUrl = () => {
  * the stored amounts would be read in the new one. A limit cleared in the
  * same request does not refuse it; a rule or a fee, once written, keeps the
  * currency. The lost amounts count as the limit does, as this write leaves
- * them; a lost amount left out keeps what is stored.
+ * them; a lost amount left out keeps what is stored, and so does the delay
+ * before an automatic declare.
  * @summary Set Fee Settings
  */
 export const setFeeSettings = async (
@@ -1700,7 +1701,8 @@ export type SetFeeSettingsMutationVariables = { data: FeeSettingsIn };
  * the stored amounts would be read in the new one. A limit cleared in the
  * same request does not refuse it; a rule or a fee, once written, keeps the
  * currency. The lost amounts count as the limit does, as this write leaves
- * them; a lost amount left out keeps what is stored.
+ * them; a lost amount left out keeps what is stored, and so does the delay
+ * before an automatic declare.
  * @summary Set Fee Settings
  */
 export const useSetFeeSettings = <

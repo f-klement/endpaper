@@ -259,13 +259,14 @@ listed.
 | Request support | [`dependencies.py`](../backend/dependencies.py) | Reusable request dependencies: book access control, pagination, the library mode gate, and the NUL refusal every published route takes. |
 | Request support | [`serialisation.py`](../backend/serialisation.py) | Turning ORM rows into the payloads the API returns. |
 | Identity | [`accounts.py`](../backend/accounts.py) | The account lifecycle: proving an address, and getting back in. |
-| Identity | [`auth.py`](../backend/auth.py) | Passwords and tokens: hashing, the session, cover, station and patron tokens, and the dependencies that resolve the signed in member. |
+| Identity | [`auth.py`](../backend/auth.py) | Passwords and tokens: hashing, the session, cover, station, patron and door counter tokens, and the dependencies that resolve the signed in member. |
 | Identity | [`auth_backends.py`](../backend/auth_backends.py) | Where "who is this?" gets answered. |
 | Identity | [`patron_access.py`](../backend/patron_access.py) | Patron accounts: the invite, redeeming it, signing in, a forgotten password, the validation door, SIP2. |
 | Identity | [`stations.py`](../backend/stations.py) | Joined devices, scanning stations and Lecterns: showing a code, redeeming it, revoking one. |
 | Protocols and notifications | [`harvester.py`](../backend/harvester.py) | The OAI-PMH harvester: another repository's records, read in as a bulk import. |
 | Protocols and notifications | [`kosync.py`](../backend/kosync.py) | KOReader's progress sync, served from this library. |
 | Protocols and notifications | [`lcp.py`](../backend/lcp.py) | The client for a library's own Readium LCP servers, behind a seam, and its settings. |
+| Protocols and notifications | [`lcp_licences.py`](../backend/lcp_licences.py) | A Readium LCP licence per loan, and the passphrase a member's licences open with. |
 | Protocols and notifications | [`mail_text.py`](../backend/mail_text.py) | The words of every message the server writes to a person, in each language the app speaks. |
 | Protocols and notifications | [`mailer.py`](../backend/mailer.py) | Sending one mail, over SMTP, with the refusals that belong to that transport. |
 | Protocols and notifications | [`notifications.py`](../backend/notifications.py) | Chasing overdue loans, by sending one digest on every channel that is on, and paging the admins on the same channels. |
@@ -320,6 +321,7 @@ listed.
 | Domain | [`stocktaking.py`](../backend/stocktaking.py) | What a stocktake found: the shelf as catalogued against the shelf as walked. |
 | Domain | [`tags.py`](../backend/tags.py) | Deciding a tag from a name, how many one Book may carry, and who may be told one exists. |
 | Domain | [`tallies.py`](../backend/tallies.py) | The library statistics' event counts: the only writer of the tally tables. |
+| Domain | [`visits.py`](../backend/visits.py) | Visits counted at the door: the only writer of `visit_days` and `visit_months`. |
 | Domain | [`vocabulary_copy.py`](../backend/vocabulary_copy.py) | The local copy of each declared subject vocabulary: filled in the background, read by exact label. |
 | Settings | [`credentials.py`](../backend/credentials.py) | A login at somebody else's catalogue: sealed at rest, bound to one origin. |
 | Settings | [`settings_store.py`](../backend/settings_store.py) | Admin-editable settings that survive a restart. |
@@ -380,9 +382,9 @@ flowchart TB
   routers["Routers, 34 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
-  protocols["Protocols and notifications, 13 modules"]
+  protocols["Protocols and notifications, 14 modules"]
   files["Imports and files, 8 modules"]
-  domain["Domain, 37 modules"]
+  domain["Domain, 38 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 18 modules"]
   contracts["Contracts, 1 module"]

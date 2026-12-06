@@ -43,6 +43,7 @@ import type {
   LoanRequestApproval,
   LoanRequestOut,
   LoanRuleIn,
+  LostRunOut,
   MemberCategory,
   MyOverdueOut,
   OverdueNotifyResult,
@@ -3130,6 +3131,104 @@ export const useDeskReturn = <
 > => {
   return useMutation(getDeskReturnMutationOptions(options), queryClient);
 };
+export const getRunLostUrl = () => {
+  return `/api/loans/lost/run`;
+};
+
+/**
+ * Declare lost now the loans the ticker would, and say how many (ticket 844).
+ *
+ * Beside the digest's "send now", and for its reasons: a person can try the
+ * delay without waiting an hour, and a deployment that stops the ticker calls
+ * this from cron. `circulation.declare_overdue_lost` says which loans, what
+ * they are charged, and that each commits on its own. Nothing where no delay
+ * is set. Admin only, and refused to a station: it charges patrons nobody at
+ * the counter chose.
+ * @summary Run Lost
+ */
+export const runLost = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<LostRunOut> => {
+  return customFetch<LostRunOut>(getRunLostUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getRunLostMutationKey = () => ["runLost"] as const;
+
+export const getRunLostMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof runLost>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof runLost>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getRunLostMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof runLost>>,
+    void
+  > = () => {
+    return runLost(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RunLostMutationResult = NonNullable<
+  Awaited<ReturnType<typeof runLost>>
+>;
+
+export type RunLostMutationError = Refusal;
+
+/**
+ * Declare lost now the loans the ticker would, and say how many (ticket 844).
+ *
+ * Beside the digest's "send now", and for its reasons: a person can try the
+ * delay without waiting an hour, and a deployment that stops the ticker calls
+ * this from cron. `circulation.declare_overdue_lost` says which loans, what
+ * they are charged, and that each commits on its own. Nothing where no delay
+ * is set. Admin only, and refused to a station: it charges patrons nobody at
+ * the counter chose.
+ * @summary Run Lost
+ */
+export const useRunLost = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof runLost>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof runLost>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getRunLostMutationOptions(options), queryClient);
+};
 export const getListOverdueUrl = (params?: ListOverdueParams) => {
   const normalizedParams = new URLSearchParams();
 
@@ -4620,8 +4719,9 @@ export const getDeclareLostUrl = (loanId: number) => {
 /**
  * Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.
  *
- * **One transaction, under `lending.hold_open`**, so a return racing the
- * declare runs second and finds the loan closed, and the declare racing a
+ * **One transaction, through `circulation.declare_lost`**, the declare the
+ * ticker's automatic one shares, under `lending.hold_open`: a return racing
+ * the declare runs second and finds the loan closed, and the declare racing a
  * return answers 409 `not_out`. The overdue fee is frozen at the declare
  * first and kept (owner, Q185); nothing accrues after it, since the loan is
  * closed. The copy becomes `lost` until a desk return or the book page finds it.
@@ -4630,10 +4730,6 @@ export const getDeclareLostUrl = (loanId: number) => {
  * beside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,
  * or the one an admin typed or cleared in the body (`DeclareLostIn`). 409
  * `fees_not_in_force` for a typed amount that nobody can owe.
- * **Charged before the close**, as the overdue fee is frozen before it: the
- * close takes a patron who asked to be forgotten off the loan, and a charge
- * after it would find nobody to name.
- *
  * An admin's, and any joined station's whoever enrolled it (owner, Q187 and
  * Q233); in a household, also the member's who lent it (owner, Q191).
  * `_refuse_a_declare_by` says so.
@@ -4712,8 +4808,9 @@ export type DeclareLostMutationVariables = {
 /**
  * Declare an open loan lost: the loan closes as lost and its copy leaves the shelf.
  *
- * **One transaction, under `lending.hold_open`**, so a return racing the
- * declare runs second and finds the loan closed, and the declare racing a
+ * **One transaction, through `circulation.declare_lost`**, the declare the
+ * ticker's automatic one shares, under `lending.hold_open`: a return racing
+ * the declare runs second and finds the loan closed, and the declare racing a
  * return answers 409 `not_out`. The overdue fee is frozen at the declare
  * first and kept (owner, Q185); nothing accrues after it, since the loan is
  * closed. The copy becomes `lost` until a desk return or the book page finds it.
@@ -4722,10 +4819,6 @@ export type DeclareLostMutationVariables = {
  * beside it (`fees.charge_loss`, owner Q183 and Q184): the computed amount,
  * or the one an admin typed or cleared in the body (`DeclareLostIn`). 409
  * `fees_not_in_force` for a typed amount that nobody can owe.
- * **Charged before the close**, as the overdue fee is frozen before it: the
- * close takes a patron who asked to be forgotten off the loan, and a charge
- * after it would find nobody to name.
- *
  * An admin's, and any joined station's whoever enrolled it (owner, Q187 and
  * Q233); in a household, also the member's who lent it (owner, Q191).
  * `_refuse_a_declare_by` says so.

@@ -22,28 +22,69 @@ import type {
 } from "@tanstack/react-query";
 
 import type {
+  BodyImportVisits,
   HTTPValidationError,
+  ReadBusyTimesParams,
   ReadCashUpParams,
   ReadCollectionsParams,
   ReadMostLentParams,
   ReadOverviewParams,
   ReadStocktakesParams,
   ReadTabParams,
+  ReadVisitsParams,
   ReadWeedingParams,
   Refusal,
+  StatisticsBusyTimesOut,
   StatisticsCashUpOut,
   StatisticsCollectionsOut,
+  StatisticsCounterIssuedOut,
+  StatisticsCounterOut,
+  StatisticsMonthVisitsIn,
   StatisticsMostLentOut,
   StatisticsOverviewOut,
   StatisticsSnapshotsOut,
   StatisticsStocktakesOut,
+  StatisticsSystemOut,
   StatisticsTab,
+  StatisticsVisitsImportOut,
+  StatisticsVisitsIn,
+  StatisticsVisitsYearOut,
   StatisticsWeedingOut,
 } from "../../model";
 
 import { customFetch } from "../../../mutator.ts";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+const getHeaders = (
+  ...sources: (RequestInit["headers"] | Record<string, string | undefined>)[]
+) => {
+  const seen = new Set<string>();
+  const layers: [string, string | readonly string[]][][] = [];
+  for (const source of sources.reverse()) {
+    if (!source) continue;
+    const entries =
+      source instanceof Headers
+        ? source.entries()
+        : Symbol.iterator in source
+          ? Array.from(
+              source as Iterable<Iterable<string>>,
+              (entry) => Array.from(entry) as [string, string],
+            )
+          : Object.entries<string | readonly string[] | undefined>(source);
+    const layer: [string, string | readonly string[]][] = [];
+    for (const [name, value] of entries) {
+      if (value !== undefined && !seen.has(name.toLowerCase()))
+        layer.push([name, value]);
+    }
+    for (const [name] of layer) seen.add(name.toLowerCase());
+    layers.push(layer);
+  }
+  return Object.fromEntries(layers.reverse().flat()) as Extract<
+    RequestInit["headers"],
+    Record<string, unknown>
+  >;
+};
 
 const withQueryKey = <T extends object, K>(
   query: T,
@@ -62,6 +103,194 @@ const withQueryKey = <T extends object, K>(
   }
   return result;
 };
+
+export const getReadBusyTimesUrl = (params?: ReadBusyTimesParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/statistics/busy-times?${stringifiedParams}`
+    : `/api/statistics/busy-times`;
+};
+
+/**
+ * HRS3: the desk's loans, returns and renewals by weekday and hour over the
+ * whole months of the period, and the usual week's opening hours.
+ *
+ * Item free, so every member reads it; an admin's cells also count payments
+ * (`analytics.busy_times`). 400 for a period refused (`_chosen`).
+ * @summary Read Busy Times
+ */
+export const readBusyTimes = async (
+  params?: ReadBusyTimesParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsBusyTimesOut> => {
+  return customFetch<StatisticsBusyTimesOut>(getReadBusyTimesUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadBusyTimesQueryKey = (params?: ReadBusyTimesParams) => {
+  return [`/api/statistics/busy-times`, ...(params ? [params] : [])] as const;
+};
+
+export const getReadBusyTimesQueryOptions = <
+  TData = Awaited<ReturnType<typeof readBusyTimes>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadBusyTimesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readBusyTimes>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadBusyTimesQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof readBusyTimes>>> = ({
+    signal,
+  }) => readBusyTimes(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readBusyTimes>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadBusyTimesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readBusyTimes>>
+>;
+export type ReadBusyTimesQueryError = Refusal | HTTPValidationError;
+
+/**
+ * HRS3: the desk's loans, returns and renewals by weekday and hour over the
+ * whole months of the period, and the usual week's opening hours.
+ *
+ * Item free, so every member reads it; an admin's cells also count payments
+ * (`analytics.busy_times`). 400 for a period refused (`_chosen`).
+ * @summary Read Busy Times
+ */
+export function useReadBusyTimes<
+  TData = Awaited<ReturnType<typeof readBusyTimes>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: undefined | ReadBusyTimesParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readBusyTimes>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readBusyTimes>>,
+          TError,
+          Awaited<ReturnType<typeof readBusyTimes>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * HRS3: the desk's loans, returns and renewals by weekday and hour over the
+ * whole months of the period, and the usual week's opening hours.
+ *
+ * Item free, so every member reads it; an admin's cells also count payments
+ * (`analytics.busy_times`). 400 for a period refused (`_chosen`).
+ * @summary Read Busy Times
+ */
+export function useReadBusyTimes<
+  TData = Awaited<ReturnType<typeof readBusyTimes>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadBusyTimesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readBusyTimes>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readBusyTimes>>,
+          TError,
+          Awaited<ReturnType<typeof readBusyTimes>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * HRS3: the desk's loans, returns and renewals by weekday and hour over the
+ * whole months of the period, and the usual week's opening hours.
+ *
+ * Item free, so every member reads it; an admin's cells also count payments
+ * (`analytics.busy_times`). 400 for a period refused (`_chosen`).
+ * @summary Read Busy Times
+ */
+export function useReadBusyTimes<
+  TData = Awaited<ReturnType<typeof readBusyTimes>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadBusyTimesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readBusyTimes>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * HRS3: the desk's loans, returns and renewals by weekday and hour over the
+ * whole months of the period, and the usual week's opening hours.
+ *
+ * Item free, so every member reads it; an admin's cells also count payments
+ * (`analytics.busy_times`). 400 for a period refused (`_chosen`).
+ * @summary Read Busy Times
+ */
+export function useReadBusyTimes<
+  TData = Awaited<ReturnType<typeof readBusyTimes>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadBusyTimesParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readBusyTimes>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadBusyTimesQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
 
 export const getReadCashUpUrl = (params?: ReadCashUpParams) => {
   const normalizedParams = new URLSearchParams();
@@ -1270,6 +1499,164 @@ export function useReadStocktakes<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getReadSystemUrl = () => {
+  return `/api/statistics/system`;
+};
+
+/**
+ * The schema head, the last archive built and its size, and the last restore.
+ *
+ * Admin only, as every system figure is (owner, Q218).
+ * @summary Read System
+ */
+export const readSystem = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsSystemOut> => {
+  return customFetch<StatisticsSystemOut>(getReadSystemUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadSystemQueryKey = () => {
+  return [`/api/statistics/system`] as const;
+};
+
+export const getReadSystemQueryOptions = <
+  TData = Awaited<ReturnType<typeof readSystem>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof readSystem>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadSystemQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof readSystem>>> = ({
+    signal,
+  }) => readSystem({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readSystem>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadSystemQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readSystem>>
+>;
+export type ReadSystemQueryError = Refusal;
+
+/**
+ * The schema head, the last archive built and its size, and the last restore.
+ *
+ * Admin only, as every system figure is (owner, Q218).
+ * @summary Read System
+ */
+export function useReadSystem<
+  TData = Awaited<ReturnType<typeof readSystem>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readSystem>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readSystem>>,
+          TError,
+          Awaited<ReturnType<typeof readSystem>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The schema head, the last archive built and its size, and the last restore.
+ *
+ * Admin only, as every system figure is (owner, Q218).
+ * @summary Read System
+ */
+export function useReadSystem<
+  TData = Awaited<ReturnType<typeof readSystem>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readSystem>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readSystem>>,
+          TError,
+          Awaited<ReturnType<typeof readSystem>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The schema head, the last archive built and its size, and the last restore.
+ *
+ * Admin only, as every system figure is (owner, Q218).
+ * @summary Read System
+ */
+export function useReadSystem<
+  TData = Awaited<ReturnType<typeof readSystem>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readSystem>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The schema head, the last archive built and its size, and the last restore.
+ *
+ * Admin only, as every system figure is (owner, Q218).
+ * @summary Read System
+ */
+export function useReadSystem<
+  TData = Awaited<ReturnType<typeof readSystem>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readSystem>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadSystemQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getReadTabUrl = (tab: StatisticsTab, params?: ReadTabParams) => {
   const normalizedParams = new URLSearchParams();
 
@@ -1470,6 +1857,1021 @@ export function useReadTab<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getReadVisitsUrl = (params?: ReadVisitsParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/statistics/visits?${stringifiedParams}`
+    : `/api/statistics/visits`;
+};
+
+/**
+ * What was entered for one year's visits: every month, and each day counted.
+ * @summary Read Visits
+ */
+export const readVisits = async (
+  params?: ReadVisitsParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsVisitsYearOut> => {
+  return customFetch<StatisticsVisitsYearOut>(getReadVisitsUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadVisitsQueryKey = (params?: ReadVisitsParams) => {
+  return [`/api/statistics/visits`, ...(params ? [params] : [])] as const;
+};
+
+export const getReadVisitsQueryOptions = <
+  TData = Awaited<ReturnType<typeof readVisits>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadVisitsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readVisits>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadVisitsQueryKey(params);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof readVisits>>> = ({
+    signal,
+  }) => readVisits(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readVisits>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadVisitsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readVisits>>
+>;
+export type ReadVisitsQueryError = Refusal | HTTPValidationError;
+
+/**
+ * What was entered for one year's visits: every month, and each day counted.
+ * @summary Read Visits
+ */
+export function useReadVisits<
+  TData = Awaited<ReturnType<typeof readVisits>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: undefined | ReadVisitsParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readVisits>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readVisits>>,
+          TError,
+          Awaited<ReturnType<typeof readVisits>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What was entered for one year's visits: every month, and each day counted.
+ * @summary Read Visits
+ */
+export function useReadVisits<
+  TData = Awaited<ReturnType<typeof readVisits>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadVisitsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readVisits>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readVisits>>,
+          TError,
+          Awaited<ReturnType<typeof readVisits>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What was entered for one year's visits: every month, and each day counted.
+ * @summary Read Visits
+ */
+export function useReadVisits<
+  TData = Awaited<ReturnType<typeof readVisits>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadVisitsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readVisits>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * What was entered for one year's visits: every month, and each day counted.
+ * @summary Read Visits
+ */
+export function useReadVisits<
+  TData = Awaited<ReturnType<typeof readVisits>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadVisitsParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readVisits>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadVisitsQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getRevokeCounterUrl = () => {
+  return `/api/statistics/visits/counter`;
+};
+
+/**
+ * End the door counter's token at once. None in force is no change.
+ * @summary Revoke Counter
+ */
+export const revokeCounter = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsCounterOut> => {
+  return customFetch<StatisticsCounterOut>(getRevokeCounterUrl(), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getRevokeCounterMutationKey = () => ["revokeCounter"] as const;
+
+export const getRevokeCounterMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof revokeCounter>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof revokeCounter>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getRevokeCounterMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof revokeCounter>>,
+    void
+  > = () => {
+    return revokeCounter(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RevokeCounterMutationResult = NonNullable<
+  Awaited<ReturnType<typeof revokeCounter>>
+>;
+
+export type RevokeCounterMutationError = Refusal;
+
+/**
+ * End the door counter's token at once. None in force is no change.
+ * @summary Revoke Counter
+ */
+export const useRevokeCounter = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof revokeCounter>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof revokeCounter>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getRevokeCounterMutationOptions(options), queryClient);
+};
+export const getReadCounterUrl = () => {
+  return `/api/statistics/visits/counter`;
+};
+
+/**
+ * Whether a door counter's token is in force, and when it was issued and ends. Never the token.
+ * @summary Read Counter
+ */
+export const readCounter = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsCounterOut> => {
+  return customFetch<StatisticsCounterOut>(getReadCounterUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadCounterQueryKey = () => {
+  return [`/api/statistics/visits/counter`] as const;
+};
+
+export const getReadCounterQueryOptions = <
+  TData = Awaited<ReturnType<typeof readCounter>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof readCounter>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadCounterQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof readCounter>>> = ({
+    signal,
+  }) => readCounter({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readCounter>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadCounterQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readCounter>>
+>;
+export type ReadCounterQueryError = Refusal;
+
+/**
+ * Whether a door counter's token is in force, and when it was issued and ends. Never the token.
+ * @summary Read Counter
+ */
+export function useReadCounter<
+  TData = Awaited<ReturnType<typeof readCounter>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readCounter>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readCounter>>,
+          TError,
+          Awaited<ReturnType<typeof readCounter>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether a door counter's token is in force, and when it was issued and ends. Never the token.
+ * @summary Read Counter
+ */
+export function useReadCounter<
+  TData = Awaited<ReturnType<typeof readCounter>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readCounter>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readCounter>>,
+          TError,
+          Awaited<ReturnType<typeof readCounter>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether a door counter's token is in force, and when it was issued and ends. Never the token.
+ * @summary Read Counter
+ */
+export function useReadCounter<
+  TData = Awaited<ReturnType<typeof readCounter>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readCounter>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Whether a door counter's token is in force, and when it was issued and ends. Never the token.
+ * @summary Read Counter
+ */
+export function useReadCounter<
+  TData = Awaited<ReturnType<typeof readCounter>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readCounter>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadCounterQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getIssueCounterUrl = () => {
+  return `/api/statistics/visits/counter`;
+};
+
+/**
+ * Issue the door counter's token, ending any before it, and answer it **once**.
+ *
+ * The counter sends it as a bearer token to `POST /api/statistics/visits/import`,
+ * the one route it opens. Only its digest is kept, so a lost token is issued again.
+ * 409 `counter_under_proxy` under proxy auth, where the token is refused: the
+ * upstream owns identity, and a token minted here would walk round it.
+ * @summary Issue Counter
+ */
+export const issueCounter = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsCounterIssuedOut> => {
+  return customFetch<StatisticsCounterIssuedOut>(getIssueCounterUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getIssueCounterMutationKey = () => ["issueCounter"] as const;
+
+export const getIssueCounterMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof issueCounter>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof issueCounter>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getIssueCounterMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof issueCounter>>,
+    void
+  > = () => {
+    return issueCounter(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type IssueCounterMutationResult = NonNullable<
+  Awaited<ReturnType<typeof issueCounter>>
+>;
+
+export type IssueCounterMutationError = Refusal;
+
+/**
+ * Issue the door counter's token, ending any before it, and answer it **once**.
+ *
+ * The counter sends it as a bearer token to `POST /api/statistics/visits/import`,
+ * the one route it opens. Only its digest is kept, so a lost token is issued again.
+ * 409 `counter_under_proxy` under proxy auth, where the token is refused: the
+ * upstream owns identity, and a token minted here would walk round it.
+ * @summary Issue Counter
+ */
+export const useIssueCounter = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof issueCounter>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof issueCounter>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getIssueCounterMutationOptions(options), queryClient);
+};
+export const getRemoveDayVisitsUrl = (day: string) => {
+  return `/api/statistics/visits/days/${day}`;
+};
+
+/**
+ * Remove one day's count, typed in or imported, and answer its year. A day holding none is no change.
+ *
+ * 400 for a day not yet begun or outside `analytics.DAYS`, as entering one is.
+ * @summary Remove Day Visits
+ */
+export const removeDayVisits = async (
+  day: string,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsVisitsYearOut> => {
+  return customFetch<StatisticsVisitsYearOut>(getRemoveDayVisitsUrl(day), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getRemoveDayVisitsMutationKey = () => ["removeDayVisits"] as const;
+
+export const getRemoveDayVisitsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof removeDayVisits>>,
+    TError,
+    RemoveDayVisitsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof removeDayVisits>>,
+  TError,
+  RemoveDayVisitsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRemoveDayVisitsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof removeDayVisits>>,
+    RemoveDayVisitsMutationVariables
+  > = (props) => {
+    const { day } = props ?? {};
+
+    return removeDayVisits(day, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RemoveDayVisitsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof removeDayVisits>>
+>;
+
+export type RemoveDayVisitsMutationError = Refusal | HTTPValidationError;
+export type RemoveDayVisitsMutationVariables = { day: string };
+
+/**
+ * Remove one day's count, typed in or imported, and answer its year. A day holding none is no change.
+ *
+ * 400 for a day not yet begun or outside `analytics.DAYS`, as entering one is.
+ * @summary Remove Day Visits
+ */
+export const useRemoveDayVisits = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof removeDayVisits>>,
+      TError,
+      RemoveDayVisitsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof removeDayVisits>>,
+  TError,
+  RemoveDayVisitsMutationVariables,
+  TContext
+> => {
+  return useMutation(getRemoveDayVisitsMutationOptions(options), queryClient);
+};
+export const getEnterDayVisitsUrl = (day: string) => {
+  return `/api/statistics/visits/days/${day}`;
+};
+
+/**
+ * Set one day's visits, typed in, and answer its year.
+ *
+ * 400 for a day not yet begun or outside `analytics.DAYS`; 409
+ * `month_counted_whole` where its month was typed in as one total.
+ * @summary Enter Day Visits
+ */
+export const enterDayVisits = async (
+  day: string,
+  statisticsVisitsIn: StatisticsVisitsIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsVisitsYearOut> => {
+  return customFetch<StatisticsVisitsYearOut>(getEnterDayVisitsUrl(day), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(statisticsVisitsIn),
+  });
+};
+
+export const getEnterDayVisitsMutationKey = () => ["enterDayVisits"] as const;
+
+export const getEnterDayVisitsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof enterDayVisits>>,
+    TError,
+    EnterDayVisitsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof enterDayVisits>>,
+  TError,
+  EnterDayVisitsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getEnterDayVisitsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof enterDayVisits>>,
+    EnterDayVisitsMutationVariables
+  > = (props) => {
+    const { day, data } = props ?? {};
+
+    return enterDayVisits(day, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type EnterDayVisitsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof enterDayVisits>>
+>;
+export type EnterDayVisitsMutationBody = StatisticsVisitsIn;
+export type EnterDayVisitsMutationError = Refusal | HTTPValidationError;
+export type EnterDayVisitsMutationVariables = {
+  day: string;
+  data: StatisticsVisitsIn;
+};
+
+/**
+ * Set one day's visits, typed in, and answer its year.
+ *
+ * 400 for a day not yet begun or outside `analytics.DAYS`; 409
+ * `month_counted_whole` where its month was typed in as one total.
+ * @summary Enter Day Visits
+ */
+export const useEnterDayVisits = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof enterDayVisits>>,
+      TError,
+      EnterDayVisitsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof enterDayVisits>>,
+  TError,
+  EnterDayVisitsMutationVariables,
+  TContext
+> => {
+  return useMutation(getEnterDayVisitsMutationOptions(options), queryClient);
+};
+export const getImportVisitsUrl = () => {
+  return `/api/statistics/visits/import`;
+};
+
+/**
+ * Set each day's visits from a door counter's file: one `YYYY-MM-DD` and a
+ * count a line, split by a comma, a semicolon or a tab, an optional header.
+ * Posted by an admin, or by the door counter with its own token, which
+ * reaches this route alone.
+ *
+ * **All or nothing.** 413 for a file over `visits.IMPORT_BYTES_MAX`; 400,
+ * naming the line, for one `visits.parse` refuses; 409 `month_counted_whole`
+ * where a day falls in a month typed in as one total. Each day replaces
+ * what it held, so posting the same file twice changes nothing.
+ * @summary Import Visits
+ */
+export const importVisits = async (
+  bodyImportVisits: BodyImportVisits,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsVisitsImportOut> => {
+  const formData = new FormData();
+  formData.append(`file`, bodyImportVisits.file);
+
+  return customFetch<StatisticsVisitsImportOut>(getImportVisitsUrl(), {
+    ...options,
+    method: "POST",
+    body: formData,
+  });
+};
+
+export const getImportVisitsMutationKey = () => ["importVisits"] as const;
+
+export const getImportVisitsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof importVisits>>,
+    TError,
+    ImportVisitsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof importVisits>>,
+  TError,
+  ImportVisitsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getImportVisitsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof importVisits>>,
+    ImportVisitsMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return importVisits(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type ImportVisitsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof importVisits>>
+>;
+export type ImportVisitsMutationBody = BodyImportVisits;
+export type ImportVisitsMutationError = Refusal | HTTPValidationError;
+export type ImportVisitsMutationVariables = { data: BodyImportVisits };
+
+/**
+ * Set each day's visits from a door counter's file: one `YYYY-MM-DD` and a
+ * count a line, split by a comma, a semicolon or a tab, an optional header.
+ * Posted by an admin, or by the door counter with its own token, which
+ * reaches this route alone.
+ *
+ * **All or nothing.** 413 for a file over `visits.IMPORT_BYTES_MAX`; 400,
+ * naming the line, for one `visits.parse` refuses; 409 `month_counted_whole`
+ * where a day falls in a month typed in as one total. Each day replaces
+ * what it held, so posting the same file twice changes nothing.
+ * @summary Import Visits
+ */
+export const useImportVisits = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof importVisits>>,
+      TError,
+      ImportVisitsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof importVisits>>,
+  TError,
+  ImportVisitsMutationVariables,
+  TContext
+> => {
+  return useMutation(getImportVisitsMutationOptions(options), queryClient);
+};
+export const getRemoveMonthVisitsUrl = (year: number, month: number) => {
+  return `/api/statistics/visits/months/${year}/${month}`;
+};
+
+/**
+ * Remove one month's whole total, and answer its year. Its days, if any, stay.
+ * @summary Remove Month Visits
+ */
+export const removeMonthVisits = async (
+  year: number,
+  month: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsVisitsYearOut> => {
+  return customFetch<StatisticsVisitsYearOut>(
+    getRemoveMonthVisitsUrl(year, month),
+    {
+      ...options,
+      method: "DELETE",
+    },
+  );
+};
+
+export const getRemoveMonthVisitsMutationKey = () =>
+  ["removeMonthVisits"] as const;
+
+export const getRemoveMonthVisitsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof removeMonthVisits>>,
+    TError,
+    RemoveMonthVisitsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof removeMonthVisits>>,
+  TError,
+  RemoveMonthVisitsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRemoveMonthVisitsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof removeMonthVisits>>,
+    RemoveMonthVisitsMutationVariables
+  > = (props) => {
+    const { year, month } = props ?? {};
+
+    return removeMonthVisits(year, month, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RemoveMonthVisitsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof removeMonthVisits>>
+>;
+
+export type RemoveMonthVisitsMutationError = Refusal | HTTPValidationError;
+export type RemoveMonthVisitsMutationVariables = {
+  year: number;
+  month: number;
+};
+
+/**
+ * Remove one month's whole total, and answer its year. Its days, if any, stay.
+ * @summary Remove Month Visits
+ */
+export const useRemoveMonthVisits = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof removeMonthVisits>>,
+      TError,
+      RemoveMonthVisitsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof removeMonthVisits>>,
+  TError,
+  RemoveMonthVisitsMutationVariables,
+  TContext
+> => {
+  return useMutation(getRemoveMonthVisitsMutationOptions(options), queryClient);
+};
+export const getEnterMonthVisitsUrl = (year: number, month: number) => {
+  return `/api/statistics/visits/months/${year}/${month}`;
+};
+
+/**
+ * Set one month's visits as one total, and answer its year.
+ *
+ * 400 for a month not yet begun; 409 `month_counted_by_day` where a day of it holds a count.
+ * @summary Enter Month Visits
+ */
+export const enterMonthVisits = async (
+  year: number,
+  month: number,
+  statisticsMonthVisitsIn: StatisticsMonthVisitsIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsVisitsYearOut> => {
+  return customFetch<StatisticsVisitsYearOut>(
+    getEnterMonthVisitsUrl(year, month),
+    {
+      ...options,
+      method: "PUT",
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
+      body: JSON.stringify(statisticsMonthVisitsIn),
+    },
+  );
+};
+
+export const getEnterMonthVisitsMutationKey = () =>
+  ["enterMonthVisits"] as const;
+
+export const getEnterMonthVisitsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof enterMonthVisits>>,
+    TError,
+    EnterMonthVisitsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof enterMonthVisits>>,
+  TError,
+  EnterMonthVisitsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getEnterMonthVisitsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof enterMonthVisits>>,
+    EnterMonthVisitsMutationVariables
+  > = (props) => {
+    const { year, month, data } = props ?? {};
+
+    return enterMonthVisits(year, month, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type EnterMonthVisitsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof enterMonthVisits>>
+>;
+export type EnterMonthVisitsMutationBody = StatisticsMonthVisitsIn;
+export type EnterMonthVisitsMutationError = Refusal | HTTPValidationError;
+export type EnterMonthVisitsMutationVariables = {
+  year: number;
+  month: number;
+  data: StatisticsMonthVisitsIn;
+};
+
+/**
+ * Set one month's visits as one total, and answer its year.
+ *
+ * 400 for a month not yet begun; 409 `month_counted_by_day` where a day of it holds a count.
+ * @summary Enter Month Visits
+ */
+export const useEnterMonthVisits = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof enterMonthVisits>>,
+      TError,
+      EnterMonthVisitsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof enterMonthVisits>>,
+  TError,
+  EnterMonthVisitsMutationVariables,
+  TContext
+> => {
+  return useMutation(getEnterMonthVisitsMutationOptions(options), queryClient);
+};
 export const getReadWeedingUrl = (params?: ReadWeedingParams) => {
   const normalizedParams = new URLSearchParams();
 

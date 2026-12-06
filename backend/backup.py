@@ -153,6 +153,8 @@ from models import (
     User,
     UserBook,
     ValidationCaller,
+    VisitDay,
+    VisitMonth,
     VocabularyCopy,
     VocabularyLabel,
     WithdrawnCardNumber,
@@ -348,6 +350,11 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         ("register_months", RegisterMonth),
         ("hours_months", HoursMonth),
         ("balance_months", BalanceMonth),
+        # The visits counted at the door, after `users`, whom an entry names.
+        # Absent from `_REQUIRED_TABLES`: an archive taken before them
+        # restores with no visits, which reads as no month counted.
+        ("visit_days", VisitDay),
+        ("visit_months", VisitMonth),
         # After the loans it replaces for a digital copy. Both parents are
         # inserted by here. Absent from `_REQUIRED_TABLES` for the reason
         # `quotes` is: an older archive restores with no requests.
@@ -1121,6 +1128,8 @@ def build_archive(db: Session) -> bytes:
             len(archive),
             extra=logs.event("backup.built", size_bytes=len(archive)),
         )
+    # After the build, so the archive carries the record as it stood before it.
+    settings_store.record_archive(db, datetime.now(UTC).replace(tzinfo=None), len(archive))
     return archive
 
 
@@ -1985,6 +1994,7 @@ def _restore(db: Session, data: bytes, actor: roster_log.Actor) -> dict[str, int
     manifest = read_manifest(data)
     tables = manifest["tables"]
     archive = zipfile.ZipFile(BytesIO(data))
+    backups = settings_store.record_before_restore(db)
 
     _refuse_a_colliding_pair(tables)
     _refuse_terms_on_a_shelf_it_cannot_hold(tables)
@@ -2010,6 +2020,8 @@ def _restore(db: Session, data: bytes, actor: roster_log.Actor) -> dict[str, int
         restored["notes"] += _insert_kept_values(db, kept)
         _sweep_restored_instances(db)
         _raise_the_id_counters(db, marks)
+
+    settings_store.restore_record(db, backups, datetime.now(UTC).replace(tzinfo=None))
 
     # Both before the epoch, whose `set_value` commits: that commit is the
     # restore's only one, and the switch and the settle have to be inside it. A

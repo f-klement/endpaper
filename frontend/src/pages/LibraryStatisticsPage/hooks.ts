@@ -2,27 +2,47 @@
  * Data for the library statistics page: the whole of its contact with the API.
  */
 
-import { keepPreviousData } from "@tanstack/react-query";
+import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { saveText } from "../../api/mutator";
 import {
+  getReadCounterQueryKey,
+  getReadOverviewQueryKey,
   getReadTabQueryKey,
+  getReadVisitsQueryKey,
+  issueCounter,
+  useEnterDayVisits,
+  useEnterMonthVisits,
+  useImportVisits,
+  useReadBusyTimes,
   useReadCollections,
+  useReadCounter,
   useReadMostLent,
   useReadOverview,
   useReadStocktakes,
+  useReadSystem,
   useReadTab,
+  useReadVisits,
   useReadWeeding,
+  useRemoveDayVisits,
+  useRemoveMonthVisits,
+  useRevokeCounter,
 } from "../../api/generated/endpoints/statistics/statistics";
 import {
   StatisticsPeriod,
   StatisticsTab,
   type ReadOverviewParams,
   type ReadStocktakesParams,
+  type StatisticsBusyTimesOut,
   type StatisticsCollectionsOut,
+  type StatisticsCounterOut,
   type StatisticsMostLentOut,
   type StatisticsOverviewOut,
   type StatisticsStocktakesOut,
+  type StatisticsSystemOut,
+  type StatisticsVisitsImportOut,
+  type StatisticsVisitsYearOut,
   type StatisticsWeedingOut,
 } from "../../api/generated/model";
 import { OVERVIEW, type PeriodChoice, type StatisticsView } from "./types";
@@ -208,7 +228,206 @@ export function useWeeding(
   };
 }
 
+/**
+ * The system tab's facts that are no count: the schema head, the last archive
+ * and the last restore. Only that tab mounts a reader of it, and only an admin
+ * is offered that tab.
+ *
+ * **Never stale once opened** (`staleTime: 0`): a backup downloaded or restored
+ * from the settings invalidates nothing here, so the default half minute would
+ * show the record from before it.
+ */
+export function useSystemFacts(): UseTableResult<StatisticsSystemOut> {
+  const query = useReadSystem({ query: { staleTime: 0 } });
+  return {
+    table: query.data,
+    isAsked: true,
+    isLoading: query.isPending,
+    error: query.error,
+  };
+}
+
+/**
+ * The hours tab's busy times over the chosen period: the desk's work by
+ * weekday and hour, and the usual week's opening hours to draw it over. What
+ * the cells count for this reader is the server's decision.
+ */
+export function useBusyTimes(
+  choice: PeriodChoice,
+): UseTableResult<StatisticsBusyTimesOut> {
+  const isAsked = isComplete(choice);
+  const query = useReadBusyTimes(spanParams(choice), {
+    query: { enabled: isAsked, placeholderData: keepPreviousData },
+  });
+  return {
+    table: query.data,
+    isAsked,
+    isLoading: isAsked && query.isPending,
+    error: query.error,
+  };
+}
+
+export interface UseVisitsResult {
+  /** What was entered for the year: each month, and each day counted. */
+  year: StatisticsVisitsYearOut | undefined;
+  isLoading: boolean;
+  error: unknown;
+  enterDay: (day: string, visits: number) => void;
+  removeDay: (day: string) => void;
+  enterMonth: (month: number, visits: number) => void;
+  removeMonth: (month: number) => void;
+  importFile: (file: File) => void;
+  /** What the last file set, until another write. */
+  imported: StatisticsVisitsImportOut | undefined;
+  /** The last write's refusal, until another write. */
+  refused: unknown;
+  isSaving: boolean;
+}
+
+/**
+ * The visits an admin typed in or imported for one year, and the writes that
+ * change them. Each write answers its year, which replaces the one shown, and
+ * marks the tiles stale, since the visits figure reads what was written.
+ */
+export function useVisits(year: number): UseVisitsResult {
+  const queryClient = useQueryClient();
+  const query = useReadVisits({ year });
+  const answered = (data: StatisticsVisitsYearOut) => {
+    queryClient.setQueryData(getReadVisitsQueryKey({ year: data.year }), data);
+    void invalidateTiles();
+  };
+  const invalidateTiles = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: getReadOverviewQueryKey() }),
+      queryClient.invalidateQueries({
+        queryKey: [getReadTabQueryKey(StatisticsTab.hours)[0]],
+      }),
+    ]);
+  const onYear = { mutation: { onSuccess: answered } };
+  const enterDay = useEnterDayVisits(onYear);
+  const removeDay = useRemoveDayVisits(onYear);
+  const enterMonth = useEnterMonthVisits(onYear);
+  const removeMonth = useRemoveMonthVisits(onYear);
+  const importFile = useImportVisits({
+    mutation: {
+      onSuccess: () => {
+        void queryClient.invalidateQueries({
+          queryKey: getReadVisitsQueryKey({ year }),
+        });
+        void invalidateTiles();
+      },
+    },
+  });
+  const writes = [enterDay, removeDay, enterMonth, removeMonth, importFile];
+  const last = writes.find((write) => write.isError);
+  return {
+    year: query.data,
+    isLoading: query.isPending,
+    error: query.error,
+    enterDay: (day, visits) => {
+      reset(writes);
+      enterDay.mutate({ day, data: { visits } });
+    },
+    removeDay: (day) => {
+      reset(writes);
+      removeDay.mutate({ day });
+    },
+    enterMonth: (month, visits) => {
+      reset(writes);
+      enterMonth.mutate({ year, month, data: { visits } });
+    },
+    removeMonth: (month) => {
+      reset(writes);
+      removeMonth.mutate({ year, month });
+    },
+    importFile: (file) => {
+      reset(writes);
+      importFile.mutate({ data: { file } });
+    },
+    imported: importFile.data,
+    refused: last?.error ?? null,
+    isSaving: writes.some((write) => write.isPending),
+  };
+}
+
+/** Clears every write's last answer, so only the newest is shown. */
+function reset(writes: { reset: () => void }[]): void {
+  for (const write of writes) write.reset();
+}
+
 /** Hand a table written as CSV (`lib/csv.ts`) to the browser as a download. */
 export function saveCsv(text: string, filename: string): void {
   saveText(text, filename, "text/csv;charset=utf-8");
+}
+
+export interface UseDoorCounterResult {
+  /** Whether a token is in force, and when it was issued and ends. Never the token. */
+  counter: StatisticsCounterOut | undefined;
+  isLoading: boolean;
+  error: unknown;
+  /** The token just issued, held in this hook's state alone. */
+  token: string | null;
+  /** Where the counter posts its file, with the token as a bearer token. */
+  address: string;
+  issue: () => void;
+  revoke: () => void;
+  isSaving: boolean;
+  /** The last write's refusal, until another write. */
+  refused: unknown;
+}
+
+/**
+ * The door counter's token (owner Q289), an admin's to issue, reissue and end.
+ *
+ * **The token lives in this hook's React state and nowhere else**: the server
+ * keeps only its digest and never answers it again. So the issue is a plain
+ * call rather than a mutation hook, whose answer would sit in the mutation
+ * cache after the panel closed; it never reaches a query key or storage
+ * either. Unmounting the panel drops it for good. Only the token's dates go
+ * into the query cache, under the read's own key.
+ */
+export function useDoorCounter(): UseDoorCounterResult {
+  const queryClient = useQueryClient();
+  const query = useReadCounter();
+  const [token, setToken] = useState<string | null>(null);
+  const [issuing, setIssuing] = useState(false);
+  const [issueRefused, setIssueRefused] = useState<unknown>(null);
+  const answered = (counter: StatisticsCounterOut) =>
+    queryClient.setQueryData(getReadCounterQueryKey(), counter);
+  const revoke = useRevokeCounter({
+    mutation: {
+      onSuccess: (counter) => {
+        setToken(null);
+        answered(counter);
+      },
+    },
+  });
+  const issue = () => {
+    setIssueRefused(null);
+    revoke.reset();
+    setIssuing(true);
+    void issueCounter()
+      .then(
+        (issued) => {
+          setToken(issued.token);
+          answered(issued.counter);
+        },
+        (cause: unknown) => setIssueRefused(cause),
+      )
+      .finally(() => setIssuing(false));
+  };
+  return {
+    counter: query.data,
+    isLoading: query.isPending,
+    error: query.error,
+    token,
+    address: `${window.location.origin}/api/statistics/visits/import`,
+    issue,
+    revoke: () => {
+      setIssueRefused(null);
+      revoke.mutate();
+    },
+    isSaving: issuing || revoke.isPending,
+    refused: issueRefused ?? revoke.error,
+  };
 }

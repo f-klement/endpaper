@@ -49,7 +49,7 @@ const WORDS = [
 const ROUTES_SOURCE = sourceText("app/routes.tsx");
 
 describe("SETTINGS_ROUTES", () => {
-  it("is the ten the owner settled on, Devices beside Data and accounts", () => {
+  it("is the eleven the owner settled on, Messages after Devices", () => {
     // Settled 2026-08-27: definitely fewer and larger groupings, and About its
     // own. Asserted whole, so moving a group is a deliberate edit to this list.
     // "Your account" arrived with `users.email` (issue #80): the member's own
@@ -65,6 +65,7 @@ describe("SETTINGS_ROUTES", () => {
       "/settings/lending",
       "/settings/data",
       "/settings/devices",
+      "/settings/mail",
       "/settings/about",
     ]);
   });
@@ -88,10 +89,10 @@ describe("SETTINGS_ROUTES", () => {
     }
   });
 
-  it("marks exactly the six routes whose whole body is admin only", () => {
+  it("marks exactly the seven routes whose whole body is admin only", () => {
     // `CatalogueSettingsPage`, `PublicCatalogueSettingsPage`,
-    // `WelcomeSettingsPage`, `LendingSettingsPage`, `DataSettingsPage` and `DevicesSettingsPage` render everything they have
-    // inside `AdminSettings`, so a member who follows one of those links gets a
+    // `WelcomeSettingsPage`, `LendingSettingsPage`, `DataSettingsPage`, `DevicesSettingsPage` and `MailTextsSettingsPage` render everything they have
+    // inside `AdminSettings`, or draw its 403 sentence themselves, so a member who follows one of those links gets a
     // sentence and nothing else. The other four hold something for every member: Appearance has the per device
     // language, Your account is the member's own address, Your library is open
     // to any member by design, and About is the same screen for everybody.
@@ -110,6 +111,7 @@ describe("SETTINGS_ROUTES", () => {
       "/settings/lending",
       "/settings/data",
       "/settings/devices",
+      "/settings/mail",
     ]);
   });
 

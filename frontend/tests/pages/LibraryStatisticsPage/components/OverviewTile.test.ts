@@ -1,10 +1,11 @@
-/** Tests for src/pages/LibraryStatisticsPage/components/OverviewTile.tsx: the change against the comparison, the sizes, the minutes and the percent. */
+/** Tests for src/pages/LibraryStatisticsPage/components/OverviewTile.tsx: the change against the comparison, the sizes, the minutes, the hours and the percent. */
 
 import { describe, expect, it } from "vitest";
 
 import {
   bytes,
   change,
+  hours,
   hundredths,
   minutes,
   percent,
@@ -75,5 +76,15 @@ describe("minutes", () => {
 describe("percent", () => {
   it("writes a whole percent", () => {
     expect(percent(45, "en")).toBe("45%");
+  });
+});
+
+describe("hours", () => {
+  it("writes minutes as hours, to one decimal", () => {
+    expect(hours(750, "en")).toBe("12.5 hours");
+  });
+
+  it("writes them in German", () => {
+    expect(hours(750, "de")).toBe("12,5 Stunden");
   });
 });

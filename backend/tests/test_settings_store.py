@@ -174,6 +174,26 @@ class TestTheHeartbeat:
         assert settings_store.heartbeats(db) == {}
 
 
+class TestTheBackupRecord:
+    def test_an_archive_is_read_back_with_its_time_and_size(self, db):
+        at = datetime(2026, 12, 1, 3, 0)
+        settings_store.record_archive(db, at, 2048)
+        assert settings_store.backups(db) == settings_store.Backups(at, 2048, None)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            pytest.param({"archive": "yesterday", "restore": []}, id="not-an-object"),
+            pytest.param({"archive": {"at": "soon", "bytes": "big"}, "restore": {"at": "x"}}, id="no-parse"),
+            pytest.param({"archive": {"at": 3, "bytes": -1}, "restore": {"at": None}}, id="wrong-kinds"),
+            pytest.param({"archive": {"bytes": True}}, id="bytes-a-boolean"),
+        ],
+    )
+    def test_an_entry_a_hand_edit_broke_reads_as_none(self, db, entry):
+        settings_store.set_json(db, SettingKey.BACKUP_RECORD, entry)
+        assert settings_store.backups(db) == settings_store.Backups(None, None, None)
+
+
 class TestLibraryModeAndThePublicCatalogue:
     """The two nested switches, and the rule that publishing needs both.
 
@@ -2185,6 +2205,11 @@ class TestASettingsWriteIsLoggedByItsKey:
             settings_store.set_json(db, SettingKey.CATALOGUE_SOURCES, {"order": []})
         changed = [r["setting"] for r in records if r["event"] == "setting.changed"]
         assert changed == [SettingKey.CATALOGUE_SOURCES.value]
+
+    def test_the_backup_record_is_not_recorded(self, db):
+        with rendered_records() as records:
+            settings_store.record_archive(db, datetime(2026, 1, 1), 10)
+        assert not [r for r in records if r["event"] == "setting.changed"]
 
     def test_the_tickers_heartbeat_is_not_recorded(self, db):
         with rendered_records() as records:

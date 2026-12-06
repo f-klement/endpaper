@@ -234,36 +234,13 @@ class Authorship:
         needs a cap, because an author index is one row per author rather
         than one per Book.
 
-        **The shelf is asked for here and nowhere else in the feature.** Every
+        **The shelf is asked for here and nowhere else in the feature,
+        apart from `unidentified`, which is handed its shelf.** Every
         author, every count and every book id downstream is derived from these
         rows, so a Private Book cannot reach an author page, a count, a
         suggestion or a filter without passing this line first.
         """
-        # Narrowed with `cast` because `Shelf.select` takes `*columns` and so
-        # resolves to `Session.query`'s untyped fallback overload rather than
-        # to the two-column one. A `Row` unpacks and compares as a tuple at
-        # runtime, so the cast states the pair this statement selects and
-        # `build_index` takes; it is the only place that knows it, and getting
-        # it wrong is a mypy error at `build_index` rather than a silent
-        # widening.
-        rows = cast(
-            "list[tuple[int, str | None]]",
-            Shelf.seen_by(self._db, self._viewer_id)
-            .select(Book.id, Book.author)
-            .filter(Book.author.isnot(None))
-            .all(),
-        )
-        # Ordered oldest first, which is what makes "the most recent decision
-        # wins" mean something in `build_index` when two aliases name one
-        # person with different spellings.
-        #
-        # The alias table is Library wide and not filtered, which is the
-        # decision recorded in `docs/decisions.md` under "The alias mapping is
-        # library wide". A row says who a name means; it never says a Book
-        # exists.
-        aliases = self._db.query(AuthorAlias).order_by(AuthorAlias.id).all()
-        entries = build_index(rows, {row.alias_key: row.canonical_name for row in aliases})
-        return entries, aliases
+        return _indexed(self._db, Shelf.seen_by(self._db, self._viewer_id))
 
     @property
     def entries(self) -> list[AuthorEntry]:
@@ -1279,6 +1256,48 @@ def _batch_keep_name(
     if _would_repoint(index, requested, author_key(candidate)):
         return None
     return candidate
+
+
+def unidentified(db: Session, shelf: Shelf) -> tuple[int, int]:
+    """The authors credited on `shelf`'s Books, and how many of them no stored
+    authority identifier names (CAT4).
+
+    An author counts as identified where a row is filed under a spelling a Book
+    on `shelf` evidences (`_evidenced_keys`), the same reach a listing has, so
+    a row reachable only through a name no Book on it carries identifies
+    nobody here. The caller chooses the shelf: the library statistics hand in
+    the library's own copies, never a member's private ones.
+    """
+    entries, _aliases = _indexed(db, shelf)
+    # Through `query` rather than `scalars`, a name the guard on this module reads as a write.
+    filed = {key for (key,) in db.query(AuthorIdentifier.author_key).distinct()}
+    return len(entries), sum(1 for entry in entries if not _evidenced_keys(entry) & filed)
+
+
+def _indexed(db: Session, shelf: Shelf) -> tuple[list[AuthorEntry], list[AuthorAlias]]:
+    """Every author on `shelf`, and the alias rows behind them: two statements."""
+    # Narrowed with `cast` because `Shelf.select` takes `*columns` and so
+    # resolves to `Session.query`'s untyped fallback overload rather than
+    # to the two-column one. A `Row` unpacks and compares as a tuple at
+    # runtime, so the cast states the pair this statement selects and
+    # `build_index` takes; it is the only place that knows it, and getting
+    # it wrong is a mypy error at `build_index` rather than a silent
+    # widening.
+    rows = cast(
+        "list[tuple[int, str | None]]",
+        shelf.select(Book.id, Book.author).filter(Book.author.isnot(None)).all(),
+    )
+    # Ordered oldest first, which is what makes "the most recent decision
+    # wins" mean something in `build_index` when two aliases name one
+    # person with different spellings.
+    #
+    # The alias table is Library wide and not filtered, which is the
+    # decision recorded in `docs/decisions.md` under "The alias mapping is
+    # library wide". A row says who a name means; it never says a Book
+    # exists.
+    aliases = db.query(AuthorAlias).order_by(AuthorAlias.id).all()
+    entries = build_index(rows, {row.alias_key: row.canonical_name for row in aliases})
+    return entries, aliases
 
 
 def _evidenced_keys(entry: AuthorEntry) -> set[str]:

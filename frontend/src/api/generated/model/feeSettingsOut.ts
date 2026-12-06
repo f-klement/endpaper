@@ -19,6 +19,7 @@ export interface FeeSettingsOut {
   currency_exponent: number | null;
   enabled: boolean;
   in_force: boolean;
+  lost_after_days: number | null;
   lost_processing_minor: number | null;
   lost_replacement_minor: number | null;
 }

@@ -318,6 +318,10 @@ UNAUTHENTICATED: dict[str, str] = {
     "PUT /api/patron/forgetting": (
         "the signed in patron's own switch to forget their returned loans, 401 without a session"
     ),
+    "POST /api/statistics/visits/import": (
+        "a door counter posting its file with its own token, which opens this route alone (Q289); "
+        "401 without it or an admin's session, and it answers counts of days, no Book data"
+    ),
     "POST /api/patron-validation/check": (
         "a proxy asking whether a patron's card and password are valid, by its own secret; it "
         "answers +VALID, +INVALID or a 401 and no Book data"

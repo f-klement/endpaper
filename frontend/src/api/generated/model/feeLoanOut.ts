@@ -17,6 +17,7 @@ export interface FeeLoanOut {
   book_id?: number | null;
   due_at?: string | null;
   loaned_at?: string | null;
+  lost_at?: string | null;
   returned_at?: string | null;
   title?: string | null;
   withheld: boolean;

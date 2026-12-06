@@ -1,5 +1,5 @@
 /**
- * The ten settings routes, as data.
+ * The eleven settings routes, as data.
  *
  * Settings is an index, not a page: each entry is a heading, one sentence
  * saying what the route holds, and a link to it. The table is here rather than
@@ -11,11 +11,11 @@
  * single long page, so each sentence names what is actually behind the link
  * rather than restating its title.
  *
- * **Six routes hold nothing for a member who is not an admin**, and the index
+ * **Seven routes hold nothing for a member who is not an admin**, and the index
  * says so by leaving them out rather than by advertising a screen that answers
  * "only an admin can change these". The long page this replaced refused in
- * place, once, beside the cards it was refusing; ten links with no such mark
- * would turn one refusal into six, each of them a tap away and each announced
+ * place, once, beside the cards it was refusing; eleven links with no such mark
+ * would turn one refusal into seven, each of them a tap away and each announced
  * with a sentence promising content.
  *
  * The routes stay mounted regardless, so a deep link still lands and still
@@ -131,6 +131,16 @@ export const SETTINGS_ROUTES: SettingsRoute[] = [
     icon: "camera",
     title: "settings.devices.title",
     summary: "settings.devices.summary",
+    adminOnly: true,
+  },
+  {
+    // The words the server writes to people. Not library only: the staff
+    // digest and the address check go out in a household too, and the
+    // screen leaves out the patron messages there itself.
+    path: "/settings/mail",
+    icon: "mail",
+    title: "settings.mail.title",
+    summary: "settings.mail.summary",
     adminOnly: true,
   },
   {

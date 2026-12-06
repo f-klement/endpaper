@@ -22,6 +22,7 @@ import { whileStorageRefuses } from "../../storageRefusal";
 
 import {
   CollectionAccess,
+  OwnershipStatus,
   type StocktakeCandidateOut,
   type StocktakeOut,
   type StocktakeReportOut,
@@ -775,3 +776,162 @@ describe("a copy without a code", () => {
     );
   });
 });
+
+describe("marking a copy lost or found from a walk", () => {
+  const MISSING = "Missing: expected here and not seen";
+  const UNEXPECTED = "Seen here, though shelved elsewhere";
+
+  it("marks a missing copy lost and reads the walk again", async () => {
+    withReport({ missing: [{ book_id: 1, title: "Missing one" }] });
+    api.on("/api/books/1/lost", { body: { id: 1 } }, "POST");
+    renderAsAdmin();
+    const [line] = await list(MISSING);
+    const reads = () =>
+      api.calls.filter(
+        (call) =>
+          call.method === "GET" && call.url.endsWith("/api/stocktakes/3"),
+      ).length;
+    const before = reads();
+
+    await userEvent
+      .setup()
+      .click(within(line!).getByRole("button", { name: "Mark lost" }));
+
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(api.lastCall("/api/books/1/lost", "POST")).toBeDefined();
+  });
+
+  it("finds a lost copy seen on the shelf", async () => {
+    withReport({
+      unexpected: [
+        {
+          book_id: 5,
+          title: "Lost one",
+          location: "Attic",
+          ownership: OwnershipStatus.lost,
+        },
+      ],
+    });
+    api.on("/api/books/5/found", { body: { id: 5 } }, "POST");
+    renderAsAdmin();
+    const [line] = await list(UNEXPECTED);
+
+    await userEvent
+      .setup()
+      .click(within(line!).getByRole("button", { name: "Found" }));
+
+    await waitFor(() =>
+      expect(api.lastCall("/api/books/5/found", "POST")).toBeDefined(),
+    );
+  });
+
+  it("offers nothing on a misfiled copy that is not lost, nor on one out on loan", async () => {
+    withReport({
+      unexpected: [{ book_id: 5, title: "Misfiled one", location: "Attic" }],
+      on_loan: [{ book_id: 2, title: "Lent one" }],
+    });
+    renderAsAdmin();
+
+    await list(UNEXPECTED);
+    expect(
+      screen.queryByRole("button", { name: "Found" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Mark lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers a walker who is not an admin no mark", async () => {
+    withReport({ missing: [{ book_id: 1, title: "Missing one" }] });
+    renderWalk();
+
+    await list(MISSING);
+    expect(
+      screen.queryByRole("button", { name: "Mark lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says a copy on a closed walk's frozen list was marked lost, offering it no more", async () => {
+    withReport({ missing: [{ book_id: 1, title: "Missing one" }] }, true);
+    api.on("/api/books/1/lost", { body: { id: 1 } }, "POST");
+    renderAsAdmin();
+    const [line] = await list(MISSING);
+
+    await userEvent
+      .setup()
+      .click(within(line!).getByRole("button", { name: "Mark lost" }));
+
+    expect(await within(line!).findByText("Marked lost")).toBeInTheDocument();
+    expect(
+      within(line!).queryByRole("button", { name: "Mark lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says a found copy is back on the shelf", async () => {
+    withReport(
+      {
+        unexpected: [
+          {
+            book_id: 5,
+            title: "Lost one",
+            location: "Attic",
+            ownership: OwnershipStatus.lost,
+          },
+        ],
+      },
+      true,
+    );
+    api.on("/api/books/5/found", { body: { id: 5 } }, "POST");
+    renderAsAdmin();
+    const [line] = await list(UNEXPECTED);
+
+    await userEvent
+      .setup()
+      .click(within(line!).getByRole("button", { name: "Found" }));
+
+    expect(
+      await within(line!).findByText("Back on the shelf"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a mark refused in the walk", async () => {
+    withReport({ missing: [{ book_id: 1, title: "Missing one" }] });
+    api.on(
+      "/api/books/1/lost",
+      {
+        status: 409,
+        body: { detail: { message: "x", code: "not_on_the_shelf" } },
+      },
+      "POST",
+    );
+    renderAsAdmin();
+    const [line] = await list(MISSING);
+
+    await userEvent
+      .setup()
+      .click(within(line!).getByRole("button", { name: "Mark lost" }));
+
+    expect(
+      await screen.findByText("Only a copy on the shelf can be marked lost."),
+    ).toBeInTheDocument();
+  });
+});
+
+function withReport(overrides: Partial<StocktakeReportOut>, closed = false) {
+  api.on(
+    "/api/stocktakes/3",
+    {
+      body: walk({
+        closed_at: closed ? "2026-11-27T11:00:00Z" : null,
+        report: report({ sightings: 1, ...overrides }),
+      }),
+    },
+    "GET",
+  );
+}
+
+function renderAsAdmin() {
+  return renderWithProviders(<StocktakePage isAdmin />, {
+    route: "/stocktake?id=3",
+  });
+}

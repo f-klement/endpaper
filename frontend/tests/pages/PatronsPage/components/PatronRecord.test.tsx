@@ -1,6 +1,7 @@
 /** Tests for src/pages/PatronsPage/components/PatronRecord.tsx: the staff record of one patron. */
 
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -9,7 +10,7 @@ import {
   type PatronRecordOut,
   type RecordLoanOut,
 } from "../../../../src/api/generated/model";
-import { hourMinute } from "../../../../src/lib/date";
+import { hourMinute, numericDate } from "../../../../src/lib/date";
 import PatronRecord from "../../../../src/pages/PatronsPage/components/PatronRecord";
 import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
 
@@ -148,7 +149,7 @@ describe("PatronRecord", () => {
     expect(within(section("Books out")).queryByRole("link")).toBeNull();
   });
 
-  it("lists returned loans and says when more are kept than shown", async () => {
+  it("lists ended loans and says when more are kept than shown", async () => {
     openRecord(
       record({
         history: [loan({ returned_at: "2026-11-10T10:00:00Z" })],
@@ -157,10 +158,12 @@ describe("PatronRecord", () => {
     );
 
     await screen.findByText("Card ending 1001");
-    expect(within(section("Returned")).getByText("Dune")).toBeInTheDocument();
+    expect(
+      within(section("Ended loans")).getByText("Dune"),
+    ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Only the latest 1 returned loans are listed. More are kept.",
+        "Only the latest 1 ended loans are listed. More are kept.",
       ),
     ).toBeInTheDocument();
   });
@@ -356,4 +359,125 @@ describe("PatronRecord", () => {
 async function headingOf(name: string): Promise<string> {
   await screen.findByRole("heading", { name });
   return name;
+}
+
+describe("PatronRecord, a loan that went missing", () => {
+  const OUT = "2026-11-01T10:00:00Z";
+  const LOST = "2026-11-20T09:00:00Z";
+
+  it("lists a loan declared lost as lost, never as back", async () => {
+    openRecord(
+      record({ history: [loan({ returned_at: LOST, lost_at: LOST })] }),
+    );
+
+    await screen.findByText("Card ending 1001");
+    const history = section("Ended loans");
+    expect(
+      within(history).getByText(
+        `Out ${numericDate(OUT, Locale.en)}, lost ${numericDate(LOST, Locale.en)}`,
+      ),
+    ).toBeInTheDocument();
+    expect(within(history).getByText("Lost")).toBeInTheDocument();
+    expect(within(history).queryByText(/, back /)).not.toBeInTheDocument();
+  });
+
+  it("lists a lost loan under no heading that says returned", async () => {
+    openRecord(
+      record({
+        history: [loan({ returned_at: LOST, lost_at: LOST })],
+        history_more: true,
+      }),
+    );
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("heading", { name: /returned/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/returned loans/i)).not.toBeInTheDocument();
+  });
+
+  it("marks a book out that the borrower claims came back", async () => {
+    openRecord(record({ open_loans: [loan({ claimed_returned_at: LOST })] }));
+
+    expect(
+      await screen.findByText(
+        `Claimed returned ${numericDate(LOST, Locale.en)}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a member reading the record no loss verb", async () => {
+    openRecord(record({ open_loans: [loan()] }));
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("button", { name: "Declare lost" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reads the record again once an admin declares a loan lost", async () => {
+    api.on("/api/loans/1/lost", { body: { id: 1, book_id: 11 } });
+    openRecord(record({ open_loans: [loan()] }), { isAdmin: true });
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Declare lost" }),
+    );
+    const before = api.calls.filter((call) => RECORD.test(call.url)).length;
+    await user.click(
+      within(
+        screen.getByRole("dialog", { name: "Declare this loan lost?" }),
+      ).getByRole("button", { name: "Declare lost" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        api.calls.filter((call) => RECORD.test(call.url)).length,
+      ).toBeGreaterThan(before),
+    );
+  });
+
+  it("shows a declare refused in the record", async () => {
+    api.on("/api/loans/1/lost", {
+      status: 409,
+      body: { detail: { message: "x", code: "not_out" } },
+    });
+    openRecord(record({ open_loans: [loan()] }), { isAdmin: true });
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Declare lost" }),
+    );
+    await user.click(
+      within(
+        screen.getByRole("dialog", { name: "Declare this loan lost?" }),
+      ).getByRole("button", { name: "Declare lost" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "This loan is closed already, or its copy changed.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers an admin in a library the claim", async () => {
+    inALibrary();
+    openRecord(record({ open_loans: [loan()] }), { isAdmin: true });
+
+    expect(
+      await screen.findByRole("button", { name: "Claims returned" }),
+    ).toBeInTheDocument();
+  });
+});
+
+function inALibrary() {
+  api.on("/api/settings/features", {
+    body: {
+      google_books_ready: false,
+      goodreads_lookup_enabled: false,
+      default_locale: "en",
+      library_mode: true,
+    },
+  });
 }

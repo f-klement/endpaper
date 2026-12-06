@@ -10050,9 +10050,10 @@ _BYTE_DOORS: Final[dict[str, str]] = {
         "which this census does not resolve, under the same bound. A malformed "
         "or cut release is `ConversionFailed`, each a named case"
     ),
-    "settings_store.py::get_json": (
-        "second round: a stored row, which a restore can carry, degraded to an "
-        "empty object on `ValueError` and `RecursionError`, each a named case"
+    "settings_store.py::_object_in": (
+        "second round: a stored row, which a restore can carry, read for "
+        "`get_json` and `record_before_restore`, degraded to an empty object on "
+        "`ValueError`, `RecursionError` and a value not an object, each a named case"
     ),
     "routers/settings.py::_snapshot_out": (
         "second round: a history side, which a restore can carry, bounded at "
@@ -10672,7 +10673,7 @@ class TestEveryReturnAndRenewalFreezes:
             "freezes: a claimed copy seen at a stocktake comes back, its late days counted to "
             "the claim (owner, Q189 of ticket 844)"
         ),
-        "routers/loans.py: declare_lost": (
+        "circulation.py: declare_lost": (
             "freezes: the late days up to the declare are owed and kept (owner, Q185 of ticket 844), "
             "and the replacement is charged before the close, while the loan names its patron"
         ),
@@ -10724,7 +10725,7 @@ class TestEveryReturnAndRenewalFreezes:
         patron's loan; a charge after it finds nobody and the declare charges nothing."""
         callers = self._callers()
         charging = sorted(key for key, calls in callers.items() if "fees.charge_loss" in dict(calls))
-        assert charging == ["routers/loans.py: declare_lost"]
+        assert charging == ["circulation.py: declare_lost"]
         for key in charging:
             charged = max(line for name, line in callers[key] if name == "fees.charge_loss")
             ended = min(line for name, line in callers[key] if name in _AFTER_THE_FREEZE)
@@ -10898,7 +10899,7 @@ class TestLostMovesOnlyThroughItsVerbs:
 
     #: Every caller of the lending module's moves, by the move it makes.
     MOVERS: Final = {
-        "routers/loans.py: declare_lost: lose",
+        "circulation.py: declare_lost: lose",
         "routers/loans.py: _find: find",
         "routers/books.py: mark_lost: lose",
         "routers/books.py: mark_found: find",
@@ -10930,7 +10931,7 @@ class TestLostMovesOnlyThroughItsVerbs:
 
     #: Every mover and the fees verb it must call beside its move, or why it calls none.
     CHARGES: Final = {
-        "routers/loans.py: declare_lost": "charge_loss",
+        "circulation.py: declare_lost": "charge_loss",
         "routers/loans.py: _find": "found",
         "routers/books.py: mark_found": "found",
         "routers/books.py: mark_lost": None,  # a copy with no loan: no patron had it to charge

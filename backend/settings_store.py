@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, assert_never
 
+from sqlalchemy import delete, insert, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -169,8 +170,12 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     # An empty JSON object: no ticker has beaten yet. A measurement, like the
     # one above, written by `record_beat` alone.
     SettingKey.TICKER_HEARTBEAT: "{}",
+    # An empty JSON object: no archive built or restored yet. A measurement
+    # too, written by `record_archive` and `restore_record` alone.
+    SettingKey.BACKUP_RECORD: "{}",
     # An empty JSON object: no desk line has gone out yet.
     SettingKey.DESK_LINE_SENT: "{}",
+    SettingKey.VISIT_COUNTER: "{}",
     # The provider list. An empty object rather than every source spelled out,
     # because `sources.parse` already answers "absent means the defaults"
     # and writing them twice is two places for the default order to drift.
@@ -202,6 +207,8 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     # own price or nothing until an admin chooses (ticket 844).
     SettingKey.LOST_REPLACEMENT_MINOR: "",
     SettingKey.LOST_PROCESSING_MINOR: "",
+    # Never: nothing is declared lost unless an admin chooses a delay (owner, Q188).
+    SettingKey.LOST_AFTER_DAYS: "",
     # Empty until the revision that made the tallies writes the instant it ran.
     SettingKey.STATISTICS_EPOCH: "",
     # Off, so a household that reads no setting asks nobody to prove anything.
@@ -339,8 +346,13 @@ def get_json(db: Session, key: SettingKey) -> dict[str, Any]:
     string somewhere downstream, which is a `TypeError` at a distance from the
     row that caused it.
     """
+    return _object_in(get_raw(db, key))
+
+
+def _object_in(raw: str) -> dict[str, Any]:
+    """`raw` parsed as a JSON object, or `{}` (`get_json`'s rule)."""
     try:
-        parsed = json.loads(get_raw(db, key))
+        parsed = json.loads(raw)
     except ValueError, RecursionError:
         return {}
     return parsed if isinstance(parsed, dict) else {}
@@ -424,7 +436,12 @@ def set_value(db: Session, key: SettingKey, value: str | None) -> None:
 #: Rows the app writes for itself on every pass, not a setting anybody changed: the
 #: ticker's heartbeat is written on every tick, and would bury the changes in its own.
 _BOOKKEEPING: Final = frozenset(
-    {SettingKey.TICKER_HEARTBEAT, SettingKey.SENDER_HEALTH, SettingKey.DESK_LINE_SENT}
+    {
+        SettingKey.TICKER_HEARTBEAT,
+        SettingKey.SENDER_HEALTH,
+        SettingKey.DESK_LINE_SENT,
+        SettingKey.BACKUP_RECORD,
+    }
 )
 
 
@@ -1061,6 +1078,91 @@ def _beat_of(name: str, entry: object) -> tuple[Ticker | None, Beat | None]:
         return Ticker(name), Beat(datetime.fromisoformat(at), ok)
     except ValueError:
         return None, None
+
+
+@dataclass(frozen=True)
+class Backups:
+    """When an archive was last built, its size in bytes, and when one was last
+    restored, each None where none was or the stored entry does not parse."""
+
+    archived_at: datetime | None
+    archive_bytes: int | None
+    restored_at: datetime | None
+
+
+def record_archive(db: Session, at: datetime, size: int) -> None:
+    """Record that an archive of `size` bytes was built at `at`, and commit.
+
+    **A database error is logged and rolled back, never raised**: the caller
+    holds a built archive, and a raise here would answer the admin a 500 in
+    place of the download for want of a statistic.
+    """
+    try:
+        record = get_json(db, SettingKey.BACKUP_RECORD)
+        record["archive"] = {"at": at.isoformat(), "bytes": size}
+        set_json(db, SettingKey.BACKUP_RECORD, record)
+    except SQLAlchemyError as error:
+        db.rollback()
+        # The type alone, as `seal_plaintext_secrets` logs it.
+        logger.warning(
+            "The backup record was not written: %s",
+            type(error).__name__,
+            extra=logs.event("backup.record_unwritten", error=type(error).__name__),
+        )
+
+
+def record_before_restore(db: Session) -> dict[str, Any]:
+    """The backup record as it stands, for `restore_record` to keep over a restore.
+
+    Read through a statement rather than `get_json`, whose `db.get` leaves the
+    row in the session: the restore then deletes and inserts `settings` past
+    the session, and a row it held would be written back over the archive's.
+    """
+    raw = db.scalar(select(Setting.value).where(Setting.key == SettingKey.BACKUP_RECORD.value))
+    return _object_in(raw or DEFAULTS[SettingKey.BACKUP_RECORD])
+
+
+def restore_record(db: Session, kept: dict[str, Any], at: datetime) -> None:
+    """Write `kept`, the record as it stood before a restore, with the restore at `at`. Uncommitted.
+
+    **The record before the restore, not the archive's**: the archive carries
+    its settings as they stood when it was built, which never name that build
+    and name no later one. Through statements, past the session, as the
+    restore writes every table, and uncommitted, since it commits once
+    (`backup._restore`).
+    """
+    record = {**kept, "restore": {"at": at.isoformat()}}
+    key = SettingKey.BACKUP_RECORD.value
+    db.execute(delete(Setting).where(Setting.key == key))
+    db.execute(insert(Setting).values(key=key, value=json.dumps(record, sort_keys=True)))
+
+
+def backups(db: Session) -> Backups:
+    """The last archive and the last restore, by `get_json`'s degrade rule."""
+    record = get_json(db, SettingKey.BACKUP_RECORD)
+    archive = record.get("archive")
+    return Backups(
+        archived_at=_instant_in(archive),
+        archive_bytes=_size_in(archive),
+        restored_at=_instant_in(record.get("restore")),
+    )
+
+
+def _size_in(entry: object) -> int | None:
+    """An entry's `bytes`, or None where it is missing or no count of bytes."""
+    size = entry.get("bytes") if isinstance(entry, dict) else None
+    return size if type(size) is int and size >= 0 else None
+
+
+def _instant_in(entry: object) -> datetime | None:
+    """An entry's `at`, or None where it is missing or does not parse."""
+    at = entry.get("at") if isinstance(entry, dict) else None
+    if not isinstance(at, str):
+        return None
+    try:
+        return datetime.fromisoformat(at)
+    except ValueError:
+        return None
 
 
 def availability_is_shown(db: Session) -> bool:

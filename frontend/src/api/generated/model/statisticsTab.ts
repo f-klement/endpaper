@@ -20,5 +20,6 @@ export const StatisticsTab = {
   catalogue: "catalogue",
   stocktake: "stocktake",
   devices: "devices",
+  hours: "hours",
   system: "system",
 } as const;

@@ -7,10 +7,17 @@ nothing here touches the network.
 """
 
 import base64
+import hashlib
 import json
 from datetime import datetime
+from urllib.parse import urlsplit
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.serialization import Encoding
 from fastapi.testclient import TestClient
 
 import lcp
@@ -18,10 +25,12 @@ import routers.lcp as lcp_router
 import settings_store
 from enums import RightsBasis, SettingKey
 from main import app, iter_api_routes
-from models import DigitalCopy
+from models import DigitalCopy, DigitalLoan, User
 from ratelimit import LOGIN_LIMIT
-from tests.conftest import forget_any_encryption_key
+from tests.conftest import TEST_PASSWORD, forget_any_encryption_key
+from tests.helpers import rendered_records
 from tests.test_lcp import FIXTURES, Replay
+from tests.test_lcp_licences import ENDS, HINT, PASSPHRASE
 
 URL = "/api/lcp"
 V1 = {
@@ -72,6 +81,9 @@ class TestUnconfigured:
             ("put", f"{URL}/copies/1"),
             ("delete", f"{URL}/copies/1"),
             ("post", f"{URL}/copies/1/notify"),
+            ("get", f"{URL}/passphrase"),
+            ("put", f"{URL}/passphrase"),
+            ("get", f"{URL}/loans/1/licence"),
         ],
     )
     def test_a_household_is_answered_404(self, client, admin, method, path):
@@ -430,3 +442,215 @@ class TestTheNotification:
     def test_a_body_naming_no_content_is_a_422(self, client, ebook):
         res = client.post(f"{URL}/copies/{ebook()}/notify", content=b"{}", headers={"authorization": BASIC})
         assert res.status_code == 422
+
+
+# ── A member's passphrase and a loan's licence ────────────────────────────────
+
+#: The public test certificate the recorder's servers signed with, from
+#: https://github.com/readium/readium-lcp-server/blob/32570b69d029/test/cert/cert-edrlab-test.pem
+#: SHA 256 fingerprint
+#: 68:A2:B8:18:FC:C9:77:86:5D:09:DF:ED:52:3F:9A:E1:80:B3:A3:D9:CC:F3:B8:0C:E7:73:E7:9D:4B:DD:63:78.
+#: Held as DER, which is one certificate and nothing else, so the publish gate's
+#: refusal of `*.pem`, a shape that can carry a private key, needs no exception.
+TEST_CERTIFICATE = x509.load_der_x509_certificate((FIXTURES / "cert-edrlab-test.der").read_bytes())
+LICENCE_TYPE = "application/vnd.readium.lcp.license.v1.0+json"
+
+
+def _set_passphrase(client, user, passphrase=PASSPHRASE, hint=HINT):
+    return client.put(
+        f"{URL}/passphrase", json={"passphrase": passphrase, "hint": hint}, headers=user["headers"]
+    )
+
+
+class TestThePassphrase:
+    @pytest.fixture(autouse=True)
+    def _configured(self, client, admin, library_mode, encryption_key) -> None:
+        assert _put(client, admin).status_code == 200
+
+    def test_it_is_never_read_back(self, client, member):
+        assert _set_passphrase(client, member).status_code == 200
+        body = client.get(f"{URL}/passphrase", headers=member["headers"]).json()
+        assert body == {"has_passphrase": True, "hint": HINT}
+
+    @pytest.mark.parametrize(
+        ("passphrase", "hint"),
+        [("s3cr7", "a hint"), (PASSPHRASE, f"It is {PASSPHRASE.upper()}"), (PASSPHRASE, "  ")],
+        ids=["short", "hint-gives-it-away", "blank-hint"],
+    )
+    def test_a_weak_passphrase_or_a_telling_hint_is_refused(self, client, member, passphrase, hint):
+        res = _set_passphrase(client, member, passphrase, hint)
+        assert res.status_code == 422
+        assert passphrase not in res.text
+
+    @pytest.mark.parametrize("passphrase", [TEST_PASSWORD, "12345678"], ids=["account-password", "common"])
+    def test_a_guessable_passphrase_is_refused_and_not_echoed(self, client, member, passphrase):
+        res = _set_passphrase(client, member, passphrase)
+        assert (res.status_code, passphrase in res.text) == (422, False)
+        assert client.get(f"{URL}/passphrase", headers=member["headers"]).json()["has_passphrase"] is False
+
+
+@pytest.fixture
+def lcp_loan(db, admin, make_book, monkeypatch):
+    """A loan of a file linked to `content`, to `user`, ending at the recorded licences' end; its id.
+
+    The route's clock stands before that end, so the loan is active.
+    """
+    monkeypatch.setattr(lcp_router, "_now", lambda: datetime(2026, 12, 1, 12, 0))
+
+    def lend(user, content=CONTENT) -> int:
+        book = make_book(admin["headers"], title="Moby-Dick", format="ebook")["id"]
+        copy = DigitalCopy(
+            book_id=book,
+            store_path="a.epub",
+            rights_basis=RightsBasis.LICENSED,
+            copies_held=1,
+            attested_at=datetime(2026, 11, 30),
+            lcp_content_id=content,
+        )
+        loan = DigitalLoan(
+            book_id=book, borrower_user_id=user["user"]["id"], started_at=datetime(2026, 11, 30), ends_at=ENDS
+        )
+        db.add_all([copy, loan])
+        db.commit()
+        return loan.id
+
+    return lend
+
+
+class _Failing:
+    """A License Server answering every request with a 500."""
+
+    async def send(self, request: lcp.Request) -> lcp.Reply:
+        return lcp.Reply(500, b"")
+
+
+@pytest.fixture
+def failing_server():
+    def failing(servers: lcp_router.Configured) -> lcp.Client:
+        return lcp.Client(servers, _Failing())
+
+    app.dependency_overrides[lcp_router.lcp_client] = failing
+    yield
+    app.dependency_overrides.pop(lcp_router.lcp_client, None)
+
+
+def _licence(client, user, loan_id):
+    return client.get(f"{URL}/loans/{loan_id}/licence", headers=user["headers"])
+
+
+def _recorded_member(db, user) -> None:
+    """The recorder's opaque member id on this account, so a request matches the recording."""
+    db.get(User, user["user"]["id"]).lcp_member_id = "7d0b4c2e-member-opaque-id"
+    db.commit()
+
+
+@pytest.mark.parametrize("settings", [V1, V2], ids=["v1", "v2"])
+class TestTheLicence:
+    @pytest.fixture(autouse=True)
+    def _configured(self, client, admin, library_mode, encryption_key, settings) -> None:
+        assert client.put(f"{URL}/settings", json=settings, headers=admin["headers"]).status_code == 200
+
+    @pytest.fixture
+    def served(self, client, db, member, lcp_loan, replay):
+        """The licence the borrower is served for a loan ending at the recorded end."""
+        _recorded_member(db, member)
+        _set_passphrase(client, member)
+        replay("issue")
+        return _licence(client, member, lcp_loan(member))
+
+    def test_it_is_served_as_an_lcpl_file(self, served):
+        assert served.status_code == 200, served.text
+        assert served.headers["content-type"] == LICENCE_TYPE
+        assert served.headers["content-disposition"].endswith('.lcpl"')
+
+    def test_its_signature_verifies_against_the_test_certificate(self, served):
+        document = served.json()
+        signature = document.pop("signature")
+        assert base64.b64decode(signature["certificate"]) == TEST_CERTIFICATE.public_bytes(Encoding.DER)
+        canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        public_key = TEST_CERTIFICATE.public_key()
+        assert isinstance(public_key, rsa.RSAPublicKey)
+        public_key.verify(
+            base64.b64decode(signature["value"]), canonical, padding.PKCS1v15(), hashes.SHA256()
+        )
+
+    def test_it_opens_with_the_members_passphrase(self, served):
+        """The basic profile's `key_check` is the licence id, encrypted under the passphrase's SHA 256."""
+        document = served.json()
+        key = hashlib.sha256(PASSPHRASE.encode()).digest()
+        sealed = base64.b64decode(document["encryption"]["user_key"]["key_check"])
+        decryptor = Cipher(algorithms.AES(key), modes.CBC(sealed[:16])).decryptor()
+        plain = decryptor.update(sealed[16:]) + decryptor.finalize()
+        assert plain[: -plain[-1]].decode() == document["id"]
+
+    def test_it_ends_when_the_loan_does(self, served):
+        assert served.json()["rights"]["end"] == ENDS.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_another_members_loan_is_a_404_to_an_admin_as_well(
+        self, client, admin, member, other_user, lcp_loan, replay, settings
+    ):
+        held = replay("issue")
+        loan = lcp_loan(other_user)
+        assert [_licence(client, user, loan).status_code for user in (admin, member)] == [404, 404]
+        assert len(held["transport"].exchanges) == 1
+
+    def test_a_loan_whose_file_has_no_lcp_link_is_a_404(self, client, db, member, lcp_loan, settings):
+        loan = lcp_loan(member)
+        db.get(DigitalLoan, loan).book.digital_copy.lcp_content_id = None
+        db.commit()
+        assert _licence(client, member, loan).status_code == 404
+
+    def test_a_borrower_with_no_passphrase_is_a_409(self, client, member, lcp_loan, replay, settings):
+        held = replay("issue")
+        res = _licence(client, member, lcp_loan(member))
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "no_lcp_passphrase")
+        assert len(held["transport"].exchanges) == 1
+
+    def test_an_ended_loan_is_a_410(self, client, member, lcp_loan, monkeypatch, settings):
+        loan = lcp_loan(member)
+        _set_passphrase(client, member)
+        monkeypatch.setattr(lcp_router, "_now", lambda: ENDS)
+        res = _licence(client, member, loan)
+        assert (res.status_code, res.json()["detail"]["code"]) == (410, "loan_ended")
+
+    def test_content_the_server_no_longer_holds_is_a_409(
+        self, client, db, member, lcp_loan, replay, settings
+    ):
+        _recorded_member(db, member)
+        _set_passphrase(client, member)
+        replay("issue_unknown_content")
+        res = _licence(client, member, lcp_loan(member, UNKNOWN))
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "unknown_lcp_content")
+
+    def test_a_server_that_cannot_answer_is_a_502_and_stores_nothing(
+        self, client, db, member, lcp_loan, monkeypatch, settings
+    ):
+        async def unreachable(self, wanted):
+            raise lcp.Unreachable("from the test")
+
+        monkeypatch.setattr(lcp.Client, "issue", unreachable)
+        _set_passphrase(client, member)
+        loan = lcp_loan(member)
+        res = _licence(client, member, loan)
+        assert (res.status_code, res.json()["detail"]["code"]) == (502, "lcp_unreachable")
+        db.expire_all()
+        assert db.get(DigitalLoan, loan).lcp_licence_id is None
+
+    @pytest.mark.usefixtures("failing_server")
+    def test_a_502_names_no_part_of_the_servers_address(self, client, member, lcp_loan, settings):
+        _set_passphrase(client, member)
+        address = urlsplit(settings["license_server_url"])
+        res = _licence(client, member, lcp_loan(member))
+        assert res.status_code == 502
+        for part in (address.hostname, str(address.port), address.path.strip("/"), CONTENT, "contents"):
+            assert not part or part not in res.text, part
+
+    @pytest.mark.usefixtures("failing_server")
+    def test_a_502_is_logged_for_the_admin_with_the_loan_alone(self, client, member, lcp_loan, settings):
+        _set_passphrase(client, member)
+        loan = lcp_loan(member)
+        with rendered_records() as records:
+            assert _licence(client, member, loan).status_code == 502
+        logged = [r for r in records if r.get("event") == "lcp_licence.not_issued"]
+        assert [r["digital_loan_id"] for r in logged] == [loan]
+        assert "lcp.test" not in json.dumps(logged)

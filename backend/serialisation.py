@@ -182,6 +182,7 @@ def fee_loan(loan: Loan | None, titles: Mapping[int, str]) -> FeeLoanOut:
         loaned_at=loan.loaned_at,
         due_at=loan.due_at,
         returned_at=loan.returned_at,
+        lost_at=loan.lost_at,
     )
 
 
@@ -198,6 +199,8 @@ def record_loan(loan: Loan, titles: Mapping[int, str], now: datetime) -> RecordL
         loaned_at=loan.loaned_at,
         due_at=loan.due_at,
         returned_at=loan.returned_at,
+        lost_at=loan.lost_at,
+        claimed_returned_at=loan.claimed_returned_at,
         overdue=is_overdue(loan, now),
         # False on the hidden copy's row: true would say which shelf a copy
         # the viewer may not see stood on (Q132).

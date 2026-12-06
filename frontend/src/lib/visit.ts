@@ -35,6 +35,18 @@ export const VISIT_ENROL_PATH = `${VISIT_PATH}/enrol`;
 export const IDLE_RESET_MS = 120_000;
 
 /**
+ * A patron signed in at a Lectern (826 phase 5): untouched this long, the
+ * panel asks "Still there?"; unanswered `STILL_THERE_MS` more, it signs out.
+ * **The two together stay inside `IDLE_RESET_MS`**, so the patron is signed
+ * out before the Lectern clears itself for the next visitor.
+ */
+export const LECTERN_PATRON_IDLE_MS = 90_000;
+export const STILL_THERE_MS = 15_000;
+
+/** A session at a Lectern ends this long after the sign in, however used: the server's `LECTERN_CAP`. */
+export const LECTERN_PATRON_CAP_MS = 15 * 60_000;
+
+/**
  * How often a Lectern asks for the legal pages again after the read failed. The
  * read shares the public catalogue's ration with every phone in the building,
  * so one refusal is likely on a busy day, and a Lectern never remounts.

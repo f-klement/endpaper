@@ -16,10 +16,12 @@
  */
 export interface RecordLoanOut {
   book_id?: number | null;
+  claimed_returned_at?: string | null;
   due_at?: string | null;
   id: number;
   in_building?: boolean;
   loaned_at: string;
+  lost_at?: string | null;
   overdue?: boolean;
   returned_at?: string | null;
   title?: string | null;

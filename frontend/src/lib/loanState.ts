@@ -54,6 +54,13 @@ export interface LoanState {
    * null renders nothing.
    */
   readonly returnedOn: string | null;
+  /**
+   * When a closed loan was declared lost, or null for a loan that came back or
+   * is still out (ticket 844). A lost loan closes with a return stamp at the
+   * same instant, so a card reading `returnedOn` alone would say it came back.
+   * Null or a non empty string, as `returnedOn`.
+   */
+  readonly lostOn: string | null;
 }
 
 /**
@@ -74,7 +81,16 @@ export function loanState(
   loan: LoanOut | FeeLoanOut | PatronCardLoanOut | RecordLoanOut,
 ): LoanState {
   const returnedOn = loan.returned_at || null;
-  return { isOpen: returnedOn === null, returnedOn };
+  const lostOn = returnedOn === null ? null : lostStamp(loan);
+  return { isOpen: returnedOn === null, returnedOn, lostOn };
+}
+
+/**
+ * The lost stamp, where this kind of loan carries one: a patron's own card
+ * does not yet (ticket 844 phase 7), and reads as never lost.
+ */
+function lostStamp(loan: Parameters<typeof loanState>[0]): string | null {
+  return ("lost_at" in loan && loan.lost_at) || null;
 }
 
 /**

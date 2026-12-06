@@ -112,7 +112,7 @@ shown. `.env.example` in the repository root is a commented sample file to start
 | `ALLOW_REGISTRATION` | `true` | `false` refuses new signups. Read on every request, so it takes effect without a restart |
 | `SERVE_FRONTEND` | `true` | `false` runs the API without the web client, for a host nobody browses. Every path outside the API then answers a plain 404, because there are no client routes to serve the page for |
 | `CORS_ORIGINS` | empty | A comma separated list of browser origins allowed to make signed in calls. Needed only when the web client is served from a different origin than the API, which the image never does |
-| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, and the month end snapshots of the library's statistics: [Reminders](#reminders) |
+| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the automatic declare of long overdue loans as lost, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, and the month end snapshots of the library's statistics: [Reminders](#reminders) |
 | `ENABLE_READWISE_TICKER` | `true` | `false` stops the daily Readwise pull. Members can still pull from their account page. A pull needs outbound HTTPS to `readwise.io` |
 | `ALLOW_TYPED_CATALOGUES` | `false` | `true` lets an admin add a catalogue this build does not ship, in library mode, by typing its SRU address (a typed Z39.50 catalogue waits on a measured probe). Such a catalogue is asked only by ISBN, after every other catalogue missed, through a door that refuses a non public address, a redirect and most privileged ports: [security](security.md#typed-catalogues) |
 | `WEB_CONCURRENCY` | empty | Read by uvicorn: how many server processes to start, one when empty. Leave it unset or at 1. The tickers and an admin's open access run each live in one process's memory, so a second process runs its own and a poll may reach the wrong one. Above 1, the server logs a warning at startup: [Free online copies](#free-online-copies) |
@@ -310,6 +310,24 @@ The daily Readwise pull has the same one process assumption, so set
 with the ticker off nothing pulls on a schedule: each member pulls from their account
 page.
 
+### The words of a message
+
+An admin can put any sentence of any mail, Telegram message or admin page in the library's
+own words under Settings, Messages. A text is saved per language, and only the default
+language's goes out; one saved in another language waits until that language is in force.
+Wherever none is saved, the shipped text goes out.
+
+| Part | What it does |
+|---|---|
+| Placeholders | Each sentence shows what it may name as chips that insert at the cursor. A security mail, such as the address check or a password reset, must keep its code and link, or the mail could not be used |
+| Preview | The whole message, written by the server with sample values from the drafts as they are typed. A sentence the server cannot send is marked on its field, and nothing is saved while one is |
+| Save and reset | A message saves every changed sentence at once. Saving the shipped text as it is, or resetting, deletes the library's text |
+| *Shipped text changed* | A release reworded a sentence the library has its own text for. The library's text still goes out; *Keep mine* keeps it, *Use the new text* deletes it |
+| *Not in use* | A release changed what a sentence must name, so the library's text no longer fits and the shipped one goes out until it is fixed |
+
+The texts are part of a backup. The webhook digest carries data and no sentences, so nothing
+in it is edited here.
+
 ## Where a credential lives
 
 By default an admin pastes a credential into Settings and it is stored in the database.
@@ -480,6 +498,34 @@ a forward authentication portal, let `/api/lcp/copies/<book id>/notify` through 
 portal answers `lcpencrypt` instead of Endpaper.
 The password travels in the request, so give `-notify` an https address unless Endpaper is on
 the same host or a network you trust.
+
+### A member's passphrase and a loan's licence
+
+**Experimental, like the rest of LCP, and API only for now**: no page sets the passphrase or
+offers the licence yet.
+
+A member sets an LCP passphrase and a hint (`PUT /api/lcp/passphrase`). A reader asks for the
+passphrase once per licence and shows the hint beside its prompt. Endpaper stores the
+passphrase's SHA 256, which the basic profile takes as the key every licence of the member
+opens with, so **anyone holding one of the member's licence files can test guesses against
+it**. A common password, the user name, the account's own password and a hint containing the
+passphrase are refused. The digest is never served or logged, but it travels in an admin's
+backup with the rest of `users`.
+
+A loan of a linked file is served its licence (`GET /api/lcp/loans/{loan_id}/licence`) as an
+`.lcpl` file, to its borrower alone. The License Server issues it at the first fetch, ending
+when the loan ends, and Endpaper keeps it on the loan, so every later fetch serves the same
+licence and asks the server nothing. Two fetches racing leave one licence: the second is
+revoked. The licence names the member by a random id drawn at the first passphrase, never an
+account id or a card number. Changing the passphrase leaves the licences already issued as
+they are.
+
+The borrower also keeps the marked download of the clear file beside the licence.
+
+When the License Server cannot issue a licence, the borrower reads a fixed sentence and the
+log records `lcp_licence.not_issued` with the loan's id; *Test the servers* says what the
+server did. A surplus licence the server would not revoke is logged as
+`lcp_licence.surplus_kept` with its licence id, for an admin to revoke on the server.
 
 ## Behind a reverse proxy
 

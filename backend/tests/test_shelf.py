@@ -143,7 +143,7 @@ caught would prove nothing about the new one. What is *still* not caught:
   digest, and now this. **The count of those functions is not repeated here**,
   and this line said two against a `shelf.py` that names three: the list is
   what this sentence is for, the number has one home, and a copy of it reds on
-  nothing. Nine functions do it. `Loans.open_on` takes Book ids and no viewer
+  nothing. Ten functions do it. `Loans.open_on` takes Book ids and no viewer
   because every caller resolved its Books through the Shelf or through
   `dependencies.py` first; `unavailable_on` and `live_pickups_on` read, and
   `store_lapses` writes, pickups by ids for the same reason.
@@ -157,6 +157,8 @@ caught would prove nothing about the new one. What is *still* not caught:
   `circulation_months`, which the prune tells apart through
   `shelf.private_among`, and a public one's leave its id, and its title only
   once a purge has taken it.
+  `lending.to_declare_lost` hands the automatic declare lost its rows to write through
+  `_whole_table`, never to a reader (ticket 844).
   `lending.patron_loan_history` reads one patron's loans through `_whole_table` and returns
   rows with no Book: the staff record titles each through the viewer's Shelf
   and shows an untitled row for a copy that Shelf drops (Q132). `loans` sits
@@ -772,6 +774,9 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     "takes the month # just ended. The ledger travels with the rows it vouches for, or a # restored "
     'month would be taken twice. ("snapshot_months", SnapshotMonth), ("stock_months", StockMonth), '
     '("register_months", RegisterMonth), ("hours_months", HoursMonth), ("balance_months", BalanceMonth), '
+    "# The visits counted at the door, after `users`, whom an entry names. # Absent from "
+    "`_REQUIRED_TABLES`: an archive taken before them # restores with no visits, which reads as no "
+    'month counted. ("visit_days", VisitDay), ("visit_months", VisitMonth), '
     "# After the loans it replaces for a digital "
     "copy. Both parents are # inserted by here. Absent from `_REQUIRED_TABLES` for the reason # `quotes` "
     'is: an older archive restores with no requests. ("access_requests", AccessRequest), # '
@@ -1134,6 +1139,14 @@ BOOK_OWNED_READERS = {
             "starts at `_stock` and joins outward to the headings of the titles its copies hold, so a "
             "heading only a private Book's title carries is not reached. It returns two counts; no "
             "heading leaves it.",
+        ),
+        (
+            "rows = ( _library(ask) .select(Instance.record_origin) "
+            ".group_by(Book.instance_id, Instance.record_origin) "
+            ".having(and_(first >= start, first < end)) .all() )",
+            "starts at `_library`, the library's copies this reader may count, so a private Book is not "
+            "on it. The origins are a closed enum, one per title, kept for CAT9 only where they name a "
+            "catalogue and counted there; no value typed on a record leaves the figure.",
         ),
         (
             "return or_(Classification.kind.is_(None), Classification.kind != HeadingKind.CARRIER)",
@@ -2184,6 +2197,16 @@ RELATIONSHIP_READERS: Final = {
             "a query already chose, and choose no row themselves. `Loans` applies them to a query it "
             "has already scoped, and `routers/loans.py` to the viewer scoped overdue query; a query "
             "they are handed to chooses the rows.",
+        ),
+        (
+            "return ( _whole_table(db) .open() ._query.filter( Loan.claimed_returned_at.is_(None), "
+            "Loan.loaned_to_patron_id.is_not(None), Loan.in_building.is_(False), Loan.due_at < due_before, "
+            "Loan.book.has(Book.deleted_at.is_(None)), ) .order_by(Loan.due_at, Loan.id) .limit(limit) "
+            ".all() )",
+            "`to_declare_lost`, the automatic declare's selection (ticket 844): an EXISTS asking only "
+            "whether a loan's own copy is trashed, so a trashed copy is never declared lost. The rows go "
+            "to `circulation.declare_overdue_lost` to write and never to a reader, as `_whole_table` "
+            "says, and no column of a Book leaves.",
         ),
     ],
     "notifications.py": [

@@ -183,6 +183,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 # whole library's covers in one zip. Everything else is capped at the image
 # limit, which is comfortably above any JSON this API takes.
 _ARCHIVE_PATH_SUFFIX: Final = "/backup/restore"
+# A door counter's file, far under the image limit: refused at its own bound
+# before it is spooled, since its route reads the caller only after the form.
+_VISITS_IMPORT_PATH: Final = "/api/statistics/visits/import"
 # Multipart framing costs a boundary and a header block per part.
 _MULTIPART_SLACK: Final = 64 * 1024
 
@@ -191,10 +194,18 @@ _BODY_METHODS: Final = frozenset({"POST", "PUT", "PATCH"})
 
 def _limit_for(path: str) -> int:
     from routers.backup import MAX_ARCHIVE_BYTES
+    from visits import IMPORT_BYTES_MAX
 
     if path.endswith(_ARCHIVE_PATH_SUFFIX):
         return MAX_ARCHIVE_BYTES + _MULTIPART_SLACK
+    if path == _VISITS_IMPORT_PATH:
+        return IMPORT_BYTES_MAX + _MULTIPART_SLACK
     return MAX_UPLOAD_BYTES + _MULTIPART_SLACK
+
+
+def _size(limit: int) -> str:
+    """A bound in the unit a person reads it in: a counter file's is under a megabyte."""
+    return f"{limit // (1024 * 1024)} MB" if limit >= 1024 * 1024 else f"{limit // 1024} KB"
 
 
 class BodySizeLimitMiddleware:
@@ -280,7 +291,7 @@ class BodySizeLimitMiddleware:
                     receive,
                     send,
                     status.HTTP_413_CONTENT_TOO_LARGE,
-                    f"Request body must be {limit // (1024 * 1024)} MB or smaller",
+                    f"Request body must be {_size(limit)} or smaller",
                 )
                 return
         elif headers.get("content-type", "").startswith("multipart/form-data"):

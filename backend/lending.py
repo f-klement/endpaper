@@ -754,7 +754,7 @@ def _forget_returned_to(db: Session, patron_id: int, now: datetime) -> int:
     return cast(CursorResult[Any], db.execute(statement)).rowcount
 
 
-def close_as_lost(loan: Loan, now: datetime, by_user_id: int) -> None:
+def close_as_lost(loan: Loan, now: datetime, by_user_id: int | None) -> None:
     """Record that this loan's book is not coming back: closed, at one instant, as lost.
 
     **Closed by `close`**, so a lost loan is closed by the column every open
@@ -766,6 +766,7 @@ def close_as_lost(loan: Loan, now: datetime, by_user_id: int) -> None:
 
     Refuses a loan already closed, as `close` does. The caller freezes the
     overdue fee first and moves the copy to lost in the same transaction.
+    `by_user_id` is None for the ticker's automatic declare.
     """
     close(loan, now)
     loan.lost_at = now
@@ -1153,6 +1154,35 @@ def patron_loan_history(db: Session, patron_id: int) -> list[Loan]:
     )
 
 
+def to_declare_lost(db: Session, due_before: datetime, limit: int) -> list[Loan]:
+    """The open loans to a patron due before `due_before`, oldest due first, at
+    most `limit`: what the automatic declare closes (ticket 844, owner Q188).
+
+    **Rows to write, never to a reader**, so the whole table with no viewer, as
+    `prune_closed_before` reaches it: a patron's loan of a member's private copy
+    is declared as the desk would declare it, and no title leaves.
+
+    Never a loan claimed returned (the claim stops the chase, Q189), to a
+    member or a typed name, with no due date, of a trashed copy, or in the
+    reading room: a reading room copy still out is likelier a return the desk
+    missed (owner, Q197 of ticket 848), as `notifications.due_for_patrons` says.
+    """
+    return (
+        _whole_table(db)
+        .open()
+        ._query.filter(
+            Loan.claimed_returned_at.is_(None),
+            Loan.loaned_to_patron_id.is_not(None),
+            Loan.in_building.is_(False),
+            Loan.due_at < due_before,
+            Loan.book.has(Book.deleted_at.is_(None)),
+        )
+        .order_by(Loan.due_at, Loan.id)
+        .limit(limit)
+        .all()
+    )
+
+
 def _whole_table(db: Session) -> Loans:
     """Every loan in the library, with no viewer: the fourth audience.
 
@@ -1160,9 +1190,10 @@ def _whole_table(db: Session) -> Loans:
     `count_closed_before`, apply a rule about the table rather than about what
     a reader may see, and return no row; the third, `patron_loan_history`, returns
     one patron's loans with no Book, for the caller to title through a Shelf.
-    The deletes, `prune_closed_before` and `count_out`, are `_delete_counting`
-    statements with the same reach. A route wanting loans to show starts from
-    `seen_by`.
+    The fourth, `to_declare_lost`, hands the automatic declare its rows to
+    write and nothing to a reader. The deletes, `prune_closed_before` and
+    `count_out`, are `_delete_counting` statements with the same reach. A
+    route wanting loans to show starts from `seen_by`.
     """
     return Loans(db.query(Loan))
 

@@ -545,12 +545,22 @@ const ANSWER_TEXT: Record<DeskResultOutOutcome, MessageKey> = {
  * The answer's sentence. A held copy names its patron in the slip's form
  * alone, never a card digit, since the screen may face the counter (Q113),
  * with Ready beside it: the copy is in hand (`HeldFor`).
+ * A found copy whose replacement was paid says a refund is due, held for a
+ * patron or not, with no amount and no name (ticket 844): the patron's fees
+ * hold both.
  */
 function AnswerLine({ result }: { result: DeskResultOut }) {
   const { t } = useTranslation();
-  if (result.held)
-    return <HeldFor key={result.held.pickup_id} held={result.held} />;
-  return <p role="status">{t(ANSWER_TEXT[result.outcome])}</p>;
+  return (
+    <>
+      {result.held ? (
+        <HeldFor key={result.held.pickup_id} held={result.held} />
+      ) : (
+        <p role="status">{t(ANSWER_TEXT[result.outcome])}</p>
+      )}
+      {result.refund_due === true && <p>{t("desk.refundDue")}</p>}
+    </>
+  );
 }
 
 /**

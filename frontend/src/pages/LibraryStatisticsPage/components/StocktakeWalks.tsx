@@ -80,10 +80,12 @@ function Walks({ walks, t }: { walks: StatisticsWalkOut[]; t: Translate }) {
           </tr>
         </thead>
         <tbody>
-          {walks.map((walk) => {
+          {walks.map((walk, index) => {
             const shelf = shelfWalked(walk.location, walk.collection, t);
+            // By place in the list: two walks of one shelf can start and close
+            // in the same second, and the list is redrawn whole, never reordered.
             return (
-              <tr key={`${shelf} ${walk.started_at} ${walk.closed_at}`}>
+              <tr key={index}>
                 <td className="px-2">{shelf}</td>
                 <td className="px-2">{numericDate(walk.started_at, locale)}</td>
                 <td className="px-2">{numericDate(walk.closed_at, locale)}</td>

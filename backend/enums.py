@@ -1348,12 +1348,24 @@ class SettingKey(StrEnum):
     # `settings_store.record_beat`, read by `settings_store.heartbeats`.
     TICKER_HEARTBEAT = "ticker_heartbeat"
 
+    # When an archive was last built and how large it was, and when one was
+    # last restored (design SYS2), as one JSON object for TICKER_HEARTBEAT's
+    # reason. Written by `settings_store.record_archive` and
+    # `settings_store.restore_record`, read by `settings_store.backups`.
+    BACKUP_RECORD = "backup_record"
+
     # The desk counts the channels were last told, as one JSON object
     # (`{"to_fetch": n, "to_fill": n}`, or `{}` once both fall to zero), so the
     # hourly ticker sends the line alone only when they change (owner, Q287).
     # Written by `notifications` after a send that reached a channel; never a
     # preference, so no field in `SettingsUpdate`.
     DESK_LINE_SENT = "desk_line_sent"
+
+    # The door counter's token in force, as one JSON object: the SHA-256 of the
+    # token, never the token, when it was issued and ends, and the admin who
+    # issued it (`auth.issue_counter_token`, owner Q289). `{}` is none in force.
+    # Never a preference, so no field in `SettingsUpdate`.
+    VISIT_COUNTER = "visit_counter"
 
     # The provider list: which catalogues are asked, and in what order. One
     # JSON object rather than a row per source, for the reason SENDER_HEALTH is
@@ -1425,6 +1437,10 @@ class SettingKey(StrEnum):
     # `PUT /api/fees/settings`, so `fees.currency_in_use` counts them.
     LOST_REPLACEMENT_MINOR = "lost_replacement_minor"
     LOST_PROCESSING_MINOR = "lost_processing_minor"
+    # How many calendar days past due, in the library's zone, a patron's loan
+    # is declared lost by the ticker (ticket 844, owner Q188), or empty for
+    # never. Written through `PUT /api/fees/settings` beside the lost amounts.
+    LOST_AFTER_DAYS = "lost_after_days"
 
     # The first instant the library statistics counted events as they happened
     # (`tallies.epoch`). Written once, by the revision that made the tallies;
@@ -2517,14 +2533,18 @@ class StatisticsMetric(StrEnum):
     RECORD_ORIGIN = "record_origin"
     #: Titles whose record was changed here after it came in.
     EDITED_HERE = "edited_here"
-    #: Harvested headings nobody has confirmed yet.
+    #: Harvested headings nobody has confirmed yet, and authors no identifier names.
     AUTHORITY_WORK = "authority_work"
+    #: Groups of titles that look like one work under two records.
+    DUPLICATES = "duplicates"
     #: Physical copies without an accession number.
     COPY_IDENTITY = "copy_identity"
     #: Titles classified, by scheme.
     CLASSIFICATION_COVERAGE = "classification_coverage"
     #: Distinct shelf locations, and the ones that look like each other.
     LOCATION_HYGIENE = "location_hygiene"
+    #: Titles added in the period, by the catalogue their record came from.
+    CATALOGUE_RECORDS = "catalogue_records"
     #: Stocktakes closed in the period.
     STOCKTAKES = "stocktakes"
     #: Copies missing at the stocktakes closed in the period, of those expected.
@@ -2591,6 +2611,13 @@ class StatisticsMetric(StrEnum):
     #: Collected against charged this period: payments in the period, net of its voids, as a whole
     #: percent of the fees charged in it, whatever month each payment settles.
     FEE_COLLECTION_RATE = "fee_collection_rate"
+    #: The hours the library was scheduled to open in the period, in minutes,
+    #: beside its open and closed days.
+    SCHEDULED_HOURS = "scheduled_hours"
+    #: Visits counted at the door in the period, by a counter or by hand.
+    VISITS = "visits"
+    #: Issues and renewals over the hours scheduled open, in hundredths.
+    LOANS_PER_OPEN_HOUR = "loans_per_open_hour"
 
 
 class StatisticsTab(StrEnum):
@@ -2604,7 +2631,17 @@ class StatisticsTab(StrEnum):
     CATALOGUE = "catalogue"
     STOCKTAKE = "stocktake"
     DEVICES = "devices"
+    HOURS = "hours"
     SYSTEM = "system"
+
+
+class VisitSource(StrEnum):
+    """How a day's visits reached the statistics (owner, Q221 B)."""
+
+    #: Typed in by an admin.
+    HAND = "hand"
+    #: Imported from a door counter's file.
+    COUNTER = "counter"
 
 
 class Till(StrEnum):
@@ -2636,3 +2673,5 @@ class Ticker(StrEnum):
     PATRON_ACCESS = "patron_access"
     #: `snapshots.catch_up`, the month end snapshots.
     SNAPSHOTS = "snapshots"
+    #: `circulation.declare_overdue_lost`, the automatic declare (ticket 844).
+    LOST = "lost"
