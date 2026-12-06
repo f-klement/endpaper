@@ -1640,6 +1640,9 @@ export const en = {
   "settings.overdueUrlSave": "Save address",
   "settings.overdueSecretSave": "Save secret",
   "settings.overdueDaysSave": "Save interval",
+  "settings.overdueInboxLine": "Add the desk's counts to the reminder",
+  "settings.overdueInboxLineHint":
+    "While anything is to fetch or to fill, the reminder says how many of each, and the reminder's channels are sent the two numbers by themselves whenever they change: numbers only, never a title.",
   "settings.overdueSendNow": "Send now",
   "settings.overdueSending": "Sending...",
   "settings.overdueSent": "Sent, covering {count} loans.",
@@ -2279,6 +2282,11 @@ export const en = {
   // ── A patron's own loans ────────────────────────────────────────────────
   // What the card shows of a copy: its title and author, never where it stands.
   "patron.loans.title": "On loan",
+  // The patron's own limits, each figure alone and never the category behind it.
+  "patron.limits.both":
+    "You may borrow up to {loans} and request up to {requests}.",
+  "patron.limits.loans": "You may borrow up to {loans}.",
+  "patron.limits.requests": "You may request up to {requests}.",
   "patron.loans.none": "Nothing on loan.",
   "patron.loans.couldNotLoad": "Could not load the loans.",
   "patron.loans.removed": "A removed item",
@@ -3624,7 +3632,7 @@ export const en = {
   "public.request.refused.fee_blocked":
     "There are fees to settle on your card. Please see the desk.",
   "public.request.refused.request_limit":
-    "You have reached your limit. Please see the desk.",
+    "You have reached your limit of open requests. Please see the desk.",
   "public.request.refused.already_requested":
     "You have already asked for this title.",
   "public.request.refused.already_has_it": "You have this title out already.",
@@ -4235,6 +4243,8 @@ export const en = {
   "settings.loanTerms.edit": "Change its terms",
   "settings.loanTerms.save": "Save its terms",
   "settings.loanTerms.clear": "Return to the default",
+  "settings.loanTerms.categoryGone":
+    "That category no longer exists. Reload the page for the current list.",
   "settings.loanTerms.unreadable":
     "Each box takes a whole number, the renewals from 0 and the others from 1.",
   "settings.loanTerms.changedMeanwhile":
@@ -4330,6 +4340,9 @@ export const en = {
   "patronValidation.switch": "Answer EZproxy's checks",
   "patronValidation.switchHint":
     "Answers only over HTTPS and while patron accounts are offered. Off, the check address answers as if it did not exist.",
+  "patronValidation.sip2Switch": "Answer SIP2 vendors",
+  "patronValidation.sip2SwitchHint":
+    "Answers only on the SIP2 port, which whoever runs the server sets up, and only while patron accounts are offered. Off, every SIP2 login is refused. Vendors log in as the callers below.",
   "patronValidation.none":
     "No caller yet: until one is added, every check is refused.",
   "patronValidation.added": "added {date}",

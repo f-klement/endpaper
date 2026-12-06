@@ -126,12 +126,12 @@ def tls_context(endpoint: Endpoint) -> ssl.SSLContext:
     return context
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Serving:
-    """The listening socket and the task accepting on it."""
+    """The listening socket, and the timer that listens again after a failed accept."""
 
     socket: socket.socket
-    accepting: asyncio.Task[None]
+    retry: asyncio.TimerHandle | None = None
 
 
 @dataclass(eq=False)
@@ -147,7 +147,7 @@ class Listener:
     server's callback returns, so the client's hello lands in the plain
     stream's buffer before `start_tls` runs, the TLS layer never sees it, and
     every handshake times out. `connect_accepted_socket` puts TLS first on the
-    socket under either loop, and admitting at `sock_accept` keeps the slot
+    socket under either loop, and admitting at the accept keeps the slot
     taken before the handshake.
     """
 
@@ -170,9 +170,8 @@ class Listener:
         return self._serving
 
     async def start(self, host: str | None, port: int) -> None:
-        listening = _bound(host, port)
-        accepting = asyncio.get_running_loop().create_task(self._accept_forever(listening))
-        self._serving = _Serving(listening, accepting)
+        self._serving = _Serving(_bound(host, port))
+        self._listen()
 
     async def stop(self) -> None:
         """Stop listening, cancel every connection, and return once each task has ended.
@@ -183,18 +182,42 @@ class Listener:
         shutdown. A task cancelled in its handshake closes its transport.
         """
         serving = self._started()
-        tasks = [serving.accepting, *self._connections]
+        _stop_listening(serving)
+        tasks = list(self._connections)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         serving.socket.close()
 
-    async def _accept_forever(self, listening: socket.socket) -> None:
-        loop = asyncio.get_running_loop()
-        while True:
-            accepted = await _next_caller(loop, listening)
-            if accepted is not None:
-                self._accept(*accepted)
+    def _listen(self) -> None:
+        serving = self._started()
+        serving.retry = None
+        asyncio.get_running_loop().add_reader(serving.socket, self._take_next)
+
+    def _take_next(self) -> None:
+        """Accept one connection and hand it on, run each time the listening socket is readable.
+
+        **Accepted and handed on in one callback, never through
+        `loop.sock_accept`**: a connection accepted into that future in the
+        step `stop` cancels is never taken, and its socket is left to the
+        collector. A callback runs whole or not at all.
+
+        **A failed accept is logged and waited out, never raised**: the socket
+        stays readable, so listening on at once would spin. Running out of
+        descriptors is the usual one, so the wait gives connections time to end.
+        """
+        serving = self._started()
+        try:
+            connection, peer = serving.socket.accept()
+        except BlockingIOError, InterruptedError, ConnectionAbortedError:
+            return
+        except OSError as error:
+            logger.warning("A SIP2 accept failed with %s", type(error).__name__)
+            _stop_listening(serving)
+            serving.retry = asyncio.get_running_loop().call_later(ACCEPT_RETRY_SECONDS, self._listen)
+            return
+        connection.setblocking(False)
+        self._accept(connection, str(peer[0]))
 
     def _accept(self, connection: socket.socket, address: str) -> None:
         """Give the connection a slot and a task of its own, or close it at once when it may not have one.
@@ -327,23 +350,11 @@ def _bound(host: str | None, port: int) -> socket.socket:
     return listening
 
 
-async def _next_caller(
-    loop: asyncio.AbstractEventLoop, listening: socket.socket
-) -> tuple[socket.socket, str] | None:
-    """The next connection and its peer's address, or None after a failed accept.
-
-    **A failed accept is logged and waited out, never raised**: raised, it
-    would end the accepting task and the listener would stop answering while
-    the app runs on. Running out of descriptors is the usual one, so the wait
-    gives connections time to end.
-    """
-    try:
-        connection, peer = await loop.sock_accept(listening)
-    except OSError as error:
-        logger.warning("A SIP2 accept failed with %s", type(error).__name__)
-        await asyncio.sleep(ACCEPT_RETRY_SECONDS)
-        return None
-    return connection, str(peer[0])
+def _stop_listening(serving: _Serving) -> None:
+    """Accept nothing more: the reader off and a pending retry dropped."""
+    asyncio.get_running_loop().remove_reader(serving.socket)
+    if serving.retry is not None:
+        serving.retry.cancel()
 
 
 def _room_to_log_in(source: str) -> bool:
@@ -363,6 +374,11 @@ def _count_if_never_logged_in(session: sip2.Session, source: str) -> None:
     counting the wrong logins: `ratelimit.LOGIN_LIMIT` a minute, a member's
     own. A plain client, a failed handshake and an idle one count the same,
     since each spent a slot and named no caller.
+
+    **Counted at the end, so a burst passes the window by its share**: room is
+    asked at the accept and spent here, so connections open together each find
+    the room the first did. One source holds at most `MAX_PER_SOURCE` at once,
+    so a burst passes its limit by `MAX_PER_SOURCE` less one at most.
     """
     if session.caller is None:
         with contextlib.suppress(HTTPException):

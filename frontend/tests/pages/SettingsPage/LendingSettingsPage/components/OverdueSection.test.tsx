@@ -37,6 +37,7 @@ function renderSection(
   extra: {
     sendResult?: OverdueNotifyResult | null;
     health?: SenderHealth;
+    libraryMode?: boolean;
   } = {},
 ) {
   const onSave = vi.fn<(patch: SettingsUpdate) => void>();
@@ -53,6 +54,7 @@ function renderSection(
       // Undefined by default, which is what a channel that is switched off
       // reports and what draws no line at all.
       health={extra.health}
+      libraryMode={extra.libraryMode}
     />,
   );
   return { ...rendered, onSave, onSendNow };
@@ -79,6 +81,28 @@ describe("OverdueSection", () => {
     );
 
     expect(onSave).toHaveBeenCalledWith({ overdue_webhook_enabled: true });
+  });
+
+  it("asks for the desk's counts in the digest in library mode", async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderSection({}, { libraryMode: true });
+
+    await user.click(
+      screen.getByRole("checkbox", {
+        name: "Add the desk's counts to the reminder",
+      }),
+    );
+
+    expect(onSave).toHaveBeenCalledWith({ digest_inbox_line_enabled: true });
+  });
+
+  it("offers a household no desk counts", () => {
+    renderSection();
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "Add the desk's counts to the reminder",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows the stored webhook address in full", () => {

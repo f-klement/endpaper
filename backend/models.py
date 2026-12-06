@@ -6353,6 +6353,41 @@ class Setting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
+#: As wide as a `Locale` value and a `mail_text` key, with room for both to grow.
+MAIL_TEXT_LOCALE_MAX: Final = 8
+MAIL_TEXT_KEY_MAX: Final = 64
+
+
+class MailTextOverride(Base):
+    """The library's own wording for one `mail_text` key in one language (ticket 920).
+
+    Keyed per language and kept whichever language is in force, so a switch of
+    the default language leaves the other language's rows dormant rather than
+    lost (owner, Q283). No CHECK on either key column: a row for a key or a
+    language this build lacks is restored and listed, and `mail_text.voice`
+    never sends it. `text` meets `mail_text.refusal` at save and again at every
+    load, so a row a release or an archive made unusable is skipped, not sent.
+
+    `shipped` is the shipped text when the row was saved, so the screen can say
+    the release changed the sentence under the library's wording. `updated_at`
+    is naive UTC; who saved it is kept because a security mail's wording is
+    worth knowing the author of.
+    """
+
+    __tablename__ = "mail_text_overrides"
+
+    locale: Mapped[str] = mapped_column(String(MAIL_TEXT_LOCALE_MAX), primary_key=True)
+    key: Mapped[str] = mapped_column(String(MAIL_TEXT_KEY_MAX), primary_key=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    shipped: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    updated_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_mail_text_overrides_updated_by_user_id"),
+        nullable=True,
+    )
+
+
 class PasswordResetRequest(Base):
     """A member asking to be let back in, and what an admin did about it.
 

@@ -170,6 +170,16 @@ from schemas.loan import (
     PickupInboxEntryOut,
     PickupOut,
 )
+from schemas.mail_text import (
+    MailMessageOut,
+    MailPreviewIn,
+    MailPreviewOut,
+    MailTextKeyOut,
+    MailTextOrphanOut,
+    MailTextOut,
+    MailTextsIn,
+    MailTextsOut,
+)
 from schemas.note import NoteCreate, NoteOut
 from schemas.online_link import OnlineLinkOut
 from schemas.opds import (
@@ -481,6 +491,14 @@ __all__ = [
     "LocationOut",
     "LoginImageOut",
     "LoginRequest",
+    "MailMessageOut",
+    "MailPreviewIn",
+    "MailPreviewOut",
+    "MailTextKeyOut",
+    "MailTextOrphanOut",
+    "MailTextOut",
+    "MailTextsIn",
+    "MailTextsOut",
     "MarcPreviewOut",
     "MarcPreviewRow",
     "MemberCategory",

@@ -37,6 +37,7 @@ German; this handbook is English only.
 - [Library mode and the public catalogue](#library-mode-and-the-public-catalogue)
 - [A Lectern for visitors](#a-lectern-for-visitors)
 - [SRU and Z39.50 for other libraries](#sru-and-z3950-for-other-libraries)
+- [OpenURL and link resolvers](#openurl-and-link-resolvers)
 - [Seeing the library as a member](#seeing-the-library-as-a-member)
 - [Backup and restore in the app](#backup-and-restore-in-the-app)
 - [Folding author spellings and duplicates](#folding-author-spellings-and-duplicates)
@@ -545,6 +546,28 @@ Every aggregator is shown that address, so use a role address rather than a pers
 followed by `/oai`; `?verb=Identify` on it shows what the aggregator will see first. Records are
 offered as `oai_dc` and `marc21`, and a record that leaves the published catalogue is reported
 as deleted, so the aggregator drops it too. With any of the three off, `/oai` answers 404.
+
+### OpenURL and link resolvers
+
+**A link out** to your library: enter its resolver's base address under **Library link
+resolver** on the **Catalogue sources** screen, and every book page offers **Find it at my
+library**, an OpenURL carrying the book's title, ISBN and DOI. The member's browser follows it;
+nothing leaves the server. Empty means no such link.
+
+**A link in** from a resolver: a published catalogue answers OpenURL links at `/openurl` on the
+same address, behind the same two switches as the catalogue. Give the resolver or its knowledge
+base `https://` and your address followed by `/openurl` as the target's base URL. It reads three
+keys, tried in this order:
+
+| Key | Read from |
+|---|---|
+| DOI | `rft_id=info:doi/...`, or `id=doi:...` |
+| ISBN | `rft.isbn`, `isbn`, or `rft_id=urn:ISBN:...`, with or without hyphens; an ISBN-10 and an ISBN-13 each find the other |
+| Title | `rft.btitle`, `rft.title` or `title`, whole and case aside; `Title: Subtitle` also finds a book storing the two apart |
+
+The first key that names a published title decides. One title sends the reader to its record,
+several to the catalogue's search for them. No match answers 404, and so does a catalogue that
+is not published: a private book is never matched, and is never told apart from a missing one.
 
 ### Seeing the library as a member
 

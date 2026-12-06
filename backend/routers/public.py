@@ -52,15 +52,19 @@ write to, and every write path in this app resolves a member first.
 """
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Final
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from sqlalchemy import or_, select
 
+import isbn
+import openurl
 import settings_store
+from bibliographic import as_doi
 from dependencies import DbSession, Paging, RowId, TagIdList, row_ids
-from enums import BookFormat, CollectionAccess
+from enums import BookFormat, BookIdentifierScheme, BookSort, CollectionAccess
 from lending import unavailable_on
 from models import SERIES_NAME_MAX, Book, Collection
 from ratelimit import client_address, public_catalogue_limiter
@@ -92,6 +96,13 @@ PUBLIC_PREFIX = "/api/public"
 #: the `X-Robots-Tag` has to reach the HTML as well, and the HTML is served by a
 #: `StaticFiles` mount that no route dependency can touch.
 PUBLIC_PAGE_PREFIX = "/catalogue"
+
+#: Where a link resolver sends a reader to a record here: an OpenURL 1.0 link in.
+OPENURL_PATH: Final = "/openurl"
+
+#: The longest search the published listing takes, and so the longest a link in
+#: hands its search page.
+SEARCH_MAX: Final = 200
 
 
 @refuses(404)
@@ -148,7 +159,7 @@ router = APIRouter(tags=["public"])
 def list_public_books(
     db: DbSession,
     paging: Paging,
-    q: Annotated[str | None, Query(max_length=200)] = None,
+    q: Annotated[str | None, Query(max_length=SEARCH_MAX)] = None,
     tags: TagIdList = None,
     format: Annotated[BookFormat | None, Query()] = None,
     series: Annotated[str | None, Query(max_length=SERIES_NAME_MAX)] = None,
@@ -316,6 +327,60 @@ def _public_copies_of(db: DbSession, book_id: int) -> list[int]:
     return [copy.id for copy in held_copies_of(db, [row.instance_id])]
 
 
+#: The OpenURL link in, at the app root because a resolver's target list holds
+#: an address rather than an API path. Gated as `catalogue` is, on the router.
+resolver = APIRouter(tags=["public"], dependencies=[Depends(public_reader)])
+
+
+@resolver.get(OPENURL_PATH, include_in_schema=False, response_class=RedirectResponse)
+def resolve_openurl(request: Request, db: DbSession) -> RedirectResponse:
+    """Send a reader arriving from a link resolver to the published record.
+
+    The referent is read by `openurl.referent`, and its keys are tried most
+    specific first: the DOI, then the ISBN, then the title. The first key that
+    names a public title decides: one title is a 303 to its record, several a
+    303 to the catalogue's search page, and no key naming any is the gate's own
+    404, so a private book and a missing one are the same answer.
+
+    **No value reaches the `Location` header as the request sent it.** The record
+    is an id, and the search is the ISBN as `isbn.parse` rewrote it or the
+    first matching title as stored. Not in the OpenAPI schema: a resolver
+    fetches it, this application's client does not.
+    """
+    target = _openurl_target(db, openurl.referent(request.query_params.multi_items()))
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return RedirectResponse(target, status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _openurl_target(db: DbSession, referent: openurl.Referent) -> str | None:
+    """Where the first key naming a public title sends the reader, or None."""
+    for shelf, search in _openurl_keys(db, referent):
+        found = shelf.one_per_title().limited(2, *order_for(BookSort.TITLE_ASC))
+        if len(found) == 1:
+            return f"{PUBLIC_PAGE_PREFIX}/{found[0].id}"
+        if found:
+            return f"{PUBLIC_PAGE_PREFIX}?q={quote((search or found[0].title)[:SEARCH_MAX], safe='')}"
+    return None
+
+
+def _openurl_keys(db: DbSession, referent: openurl.Referent) -> list[tuple[Shelf, str | None]]:
+    """Each key the referent carries as the public shelf it narrows to, most
+    specific first, with the search a page of several runs: the canonical ISBN,
+    or None for the first match's own title."""
+    public = Shelf.seen_by_the_public(db)
+    keys: list[tuple[Shelf, str | None]] = []
+    doi = as_doi(referent.doi)
+    if doi is not None:
+        keys.append((public.carrying(BookIdentifierScheme.DOI, doi), None))
+    forms = isbn.equivalent_forms(referent.isbn)
+    if forms:
+        keys.append((public.where(Book.isbn.in_(forms)), forms[0]))
+    if referent.title is not None:
+        keys.append((public.titled(referent.title), None))
+    return keys
+
+
 @router.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
 def robots_txt(db: DbSession) -> PlainTextResponse:
     """What a crawler is told about this deployment.
@@ -352,3 +417,4 @@ def robots_txt(db: DbSession) -> PlainTextResponse:
 
 
 router.include_router(catalogue)
+router.include_router(resolver)

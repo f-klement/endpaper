@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from openurl import is_resolver_base, library_link
+from openurl import Referent, is_resolver_base, library_link, referent
 
 BASE = "https://resolver.library.invalid/openurl"
 
@@ -101,3 +101,65 @@ class TestTheLink:
 
     def test_the_link_adds_no_separator_after_a_base_ending_in_one(self):
         assert library_link(f"{BASE}?", title="Dune").startswith(f"{BASE}?url_ver=")
+
+
+class TestTheReferentOfALinkIn:
+    def test_the_isbn_doi_and_title_are_read(self):
+        pairs = [
+            ("rft.isbn", "978-1-78374-238-7"),
+            ("rft_id", "info:doi/10.11647/OBP.0095"),
+            ("rft.btitle", " Dune "),
+        ]
+        assert referent(pairs) == Referent(isbn="978-1-78374-238-7", doi="10.11647/OBP.0095", title="Dune")
+
+    def test_a_doi_is_found_among_several_identifiers(self):
+        pairs = [("rft_id", "info:oclcnum/12345"), ("rft_id", "INFO:DOI/10.1/x")]
+        assert referent(pairs).doi == "10.1/x"
+
+    def test_the_first_of_a_repeated_key_is_read(self):
+        assert referent([("rft.btitle", "First"), ("rft.btitle", "Second")]).title == "First"
+
+    @pytest.mark.parametrize(
+        ("pair", "read"),
+        [
+            (("isbn", "978-1-78374-238-7"), Referent(isbn="978-1-78374-238-7")),
+            (("rft_id", "urn:ISBN:9781783742387"), Referent(isbn="9781783742387")),
+            (("rft.title", "Dune"), Referent(title="Dune")),
+            (("title", "Dune"), Referent(title="Dune")),
+            (("id", "DOI:10.1/x"), Referent(doi="10.1/x")),
+        ],
+        ids=["0.1 isbn", "isbn urn", "rft.title", "0.1 title", "0.1 doi"],
+    )
+    def test_the_other_spellings_of_each_key_are_read(self, pair, read):
+        assert referent([pair]) == read
+
+    def test_the_first_spelling_naming_a_field_decides_it(self):
+        assert referent([("title", "First"), ("rft.btitle", "Second")]).title == "First"
+
+    @pytest.mark.parametrize(
+        "pair",
+        [
+            ("rft.isbn", "9" * 33),
+            ("isbn", "9" * 33),
+            ("rft_id", "urn:isbn:" + "9" * 33),
+            ("rft_id", "info:doi/10.1/" + "x" * 60),
+            ("id", "doi:10.1/" + "x" * 60),
+            ("rft.btitle", "x" * 1004),
+            ("title", "x" * 1004),
+        ],
+        ids=["isbn", "0.1 isbn", "isbn urn", "doi", "0.1 doi", "title", "0.1 title"],
+    )
+    def test_a_value_past_its_bound_is_not_read(self, pair):
+        assert referent([pair]) == Referent()
+
+    def test_a_title_and_subtitle_each_at_their_longest_are_read(self):
+        joined = f"{'x' * 500} : {'y' * 500}"
+        assert referent([("rft.btitle", joined)]).title == joined
+
+    @pytest.mark.parametrize(
+        "pair",
+        [("rft.atitle", "Dune"), ("id", "pmid:12345"), ("rft_id", "info:oclcnum/12345")],
+        ids=["article title", "0.1 pmid", "oclc number"],
+    )
+    def test_a_key_or_namespace_outside_those_read_is_not_read(self, pair):
+        assert referent([pair]) == Referent()

@@ -1506,6 +1506,10 @@ export const de: Messages = {
   "settings.overdueUrlSave": "Adresse speichern",
   "settings.overdueSecretSave": "Geheimnis speichern",
   "settings.overdueDaysSave": "Abstand speichern",
+  "settings.overdueInboxLine":
+    "Zahlen der Ausleihtheke in die Erinnerung aufnehmen",
+  "settings.overdueInboxLineHint":
+    "Solange etwas zu holen oder zu bedienen ist, nennt die Erinnerung die Anzahl von beidem, und ändern sich die beiden Zahlen, gehen sie auch für sich allein an die Kanäle der Erinnerung: nur Zahlen, nie ein Titel.",
   "settings.overdueSendNow": "Jetzt senden",
   "settings.overdueSending": "Wird gesendet...",
   "settings.overdueSent": "Gesendet, mit {count} Ausleihen.",
@@ -2105,6 +2109,10 @@ export const de: Messages = {
     "Die Gebühr wird bei der Rückgabe oder Verlängerung berechnet und kann bis dahin wachsen.",
 
   "patron.loans.title": "Ausgeliehen",
+  "patron.limits.both":
+    "Ausleihen: bis zu {loans}. Anfragen: bis zu {requests}.",
+  "patron.limits.loans": "Ausleihen: bis zu {loans}.",
+  "patron.limits.requests": "Anfragen: bis zu {requests}.",
   "patron.loans.none": "Nichts ausgeliehen.",
   "patron.loans.couldNotLoad": "Die Ausleihen konnten nicht geladen werden.",
   "patron.loans.removed": "Ein entferntes Medium",
@@ -3338,7 +3346,7 @@ export const de: Messages = {
   "public.request.refused.fee_blocked":
     "Auf dem Ausweis sind Gebühren offen. Bitte an der Theke fragen.",
   "public.request.refused.request_limit":
-    "Das Limit ist erreicht. Bitte an der Theke fragen.",
+    "Das Limit für offene Anfragen ist erreicht. Bitte an der Theke fragen.",
   "public.request.refused.already_requested":
     "Dieser Titel ist bereits angefragt.",
   "public.request.refused.already_has_it":
@@ -3966,6 +3974,8 @@ export const de: Messages = {
   "settings.loanTerms.edit": "Bedingungen ändern",
   "settings.loanTerms.save": "Bedingungen speichern",
   "settings.loanTerms.clear": "Auf Standardbedingungen zurücksetzen",
+  "settings.loanTerms.categoryGone":
+    "Diese Kategorie gibt es nicht mehr. Nach dem Neuladen der Seite erscheint die aktuelle Liste.",
   "settings.loanTerms.unreadable":
     "Jedes Feld nimmt eine ganze Zahl, die Verlängerungen ab 0 und die übrigen ab 1.",
   "settings.loanTerms.changedMeanwhile":
@@ -4061,6 +4071,9 @@ export const de: Messages = {
   "patronValidation.switch": "Prüfungen von EZproxy beantworten",
   "patronValidation.switchHint":
     "Antwortet nur über HTTPS und nur, solange Konten für Lesende angeboten werden. Ausgeschaltet antwortet die Prüfadresse, als gäbe es sie nicht.",
+  "patronValidation.sip2Switch": "Anfragen über SIP2 beantworten",
+  "patronValidation.sip2SwitchHint":
+    "Antwortet nur auf dem SIP2-Port, den der Betrieb des Servers einrichtet, und nur, solange Konten für Lesende angeboten werden. Ausgeschaltet wird jede Anmeldung über SIP2 abgelehnt. Anbieter melden sich als einer der Aufrufer unten an.",
   "patronValidation.none":
     "Noch kein Aufrufer: Bis einer hinzugefügt ist, wird jede Prüfung abgelehnt.",
   "patronValidation.added": "hinzugefügt am {date}",

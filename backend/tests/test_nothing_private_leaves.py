@@ -330,6 +330,7 @@ UNAUTHENTICATED: dict[str, str] = {
     "GET /robots.txt": "what a crawler is told, which must answer either way",
     "GET /sru": "the SRU base URL, gated by the same publish switch and its own",
     "GET /oai": "the OAI-PMH base URL, gated by the same publish switch and its own",
+    "GET /openurl": "an OpenURL link in, gated by the same publish switch; a redirect, no Book data",
     # KOReader's progress sync. A device cannot hold a session, so it signs in
     # on every call with a sync password; every route but these two answers 401
     # to a caller without one. See `routers/kosync.py`.

@@ -292,6 +292,12 @@ function objectOf(
   }
   const extra = node["additionalProperties"];
   const named = Object.keys(properties).length > 0;
+  const keys = keysOf(node, where);
+  // A key count would count named fields too, and keys bounded on a map of
+  // any value would be drawn unbounded below, so both are refused.
+  if (keys !== undefined && (named || typeof extra !== "object")) {
+    throw new Error(`${where}: bounded keys outside a map of one schema`);
+  }
   // `true` on an object naming no field says what the keyword's absence says,
   // any key with any JSON value; pydantic writes it for `dict[str, Any]`.
   // Beside named fields it stays refused below, as this reads no such answer.
@@ -319,12 +325,54 @@ function objectOf(
   if (typeof extra !== "object" || extra === null) {
     throw new Error(`${where}: additionalProperties that is not a schema`);
   }
+  const { names, minKeys, maxKeys } = keys ?? {
+    names: fc.string(),
+    minKeys: 0,
+    maxKeys: 3,
+  };
   const rest = fc.dictionary(
-    fc.string().filter((key) => !(key in properties)),
+    names.filter((key) => !(key in properties)),
     arbitraryOf(extra as SchemaNode, `${where}/additionalProperties`),
-    { maxKeys: 3 },
+    { minKeys, maxKeys },
   );
   return fc.tuple(rest, record).map(merged);
+}
+
+/**
+ * A map's keys as its `propertyNames`, `minProperties` and `maxProperties`
+ * bound them, or `undefined` where it states none of the three. A key is
+ * spelled out, as JSON carries it: nothing reading a drawn key spells an
+ * `AtBound`.
+ */
+function keysOf(
+  node: SchemaNode,
+  where: string,
+):
+  | { names: fc.Arbitrary<string>; minKeys: number; maxKeys: number }
+  | undefined {
+  const bound = node["propertyNames"] as SchemaNode | undefined;
+  const least = numberAt(node, "minProperties");
+  const most = numberAt(node, "maxProperties");
+  if (bound === undefined && least === undefined && most === undefined) {
+    return undefined;
+  }
+  // `propertyNames` may leave its `type` unsaid, a key being a string anyway.
+  const asString =
+    bound === undefined || "$ref" in bound
+      ? bound
+      : { type: "string", ...bound };
+  const names =
+    asString === undefined
+      ? fc.string()
+      : arbitraryOf(asString, `${where}/propertyNames`).map(
+          (key) => spelledOut(key) as string,
+        );
+  const minKeys = least ?? 0;
+  return {
+    names,
+    minKeys,
+    maxKeys: Math.max(minKeys, Math.min(most ?? 3, 3)),
+  };
 }
 
 function refOf(ref: unknown, where: string): fc.Arbitrary<unknown> {

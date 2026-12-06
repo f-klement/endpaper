@@ -552,8 +552,10 @@ caller's name as `CN` and its secret as `CO`, and sends the patron's card number
 answer is the door's: `BL` and `CQ` both `Y` or both `N`, and no name.
 
 The listener starts only when all three variables are set, and one or two of them stops the
-app at startup. It answers only while the SIP2 switch is on (`sip2_enabled` above), so an admin
-opens SIP2 and EZproxy apart. Publish the port as you publish 8000, for example `6001:6001`
+app at startup. It answers only while the SIP2 switch is on, which is off until an admin turns
+it on under **Settings**, **Your library**, **Patron validation for EZproxy**, or sets
+`sip2_enabled` above, so an admin opens SIP2 and EZproxy apart. Turned off, it refuses every
+login, and a connection already logged in is closed at its next message. Publish the port as you publish 8000, for example `6001:6001`
 under `ports` in `docker-compose.yml`, and mount the certificate and key read only.
 
 | Variable | Default | What it does |

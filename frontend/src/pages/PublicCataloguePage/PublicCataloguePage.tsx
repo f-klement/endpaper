@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { Button, EmptyState, ErrorState } from "../../components";
 import { useTranslation } from "../../i18n";
@@ -41,7 +42,10 @@ import { usePublicCatalogue, type UsePublicCatalogueResult } from "./hooks";
  */
 export default function PublicCataloguePage() {
   const { t } = useTranslation();
-  const [query, setQuery] = useState("");
+  // `q` on arrival is the search an OpenURL link in hands over when it names
+  // several titles (`routers/public.py`, `resolve_openurl`).
+  const [searchParams] = useSearchParams();
+  const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
   const [filters, setFilters] = useState(NO_CATALOGUE_FILTERS);
   const catalogue = usePublicCatalogue(query, filters);
 
@@ -75,6 +79,7 @@ export default function PublicCataloguePage() {
         <div className="mb-5">
           <SearchBar
             onSearch={setQuery}
+            initial={query}
             placeholder={t("public.search")}
             label={t("public.searchLabel")}
           />

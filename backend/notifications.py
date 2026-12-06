@@ -42,9 +42,10 @@ import re
 import smtplib
 import threading
 import traceback
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from types import MappingProxyType
 from typing import Any, Final, Literal, TypeIs, assert_never, get_args
 from urllib.parse import urlparse
 
@@ -63,9 +64,10 @@ import mailer
 import settings_store
 import tallies
 from database import SessionLocal
-from enums import OverdueNotifyReason, OverdueSender, SettingKey, Ticker
+from enums import InboxTab, OverdueNotifyReason, OverdueSender, SettingKey, Ticker
 from models import Book, Loan, Patron, Pickup, User, outside_restricted
 from schemas.settings import MAX_NOTICE_LEAD_DAYS, MAX_REMINDER_DAYS, MIN_NOTICE_LEAD_DAYS, MIN_REMINDER_DAYS
+from shelf import Shelf
 
 logger = logging.getLogger("endpaper.notifications")
 
@@ -516,12 +518,27 @@ def render_text(
     accept rather than a 400 nobody sees. Only Telegram passes one; mail has no
     such ceiling. See `TELEGRAM_MAX_UNITS` for why the unit is not characters.
     """
-    header = mail_text.stopped(_subject(voice, digest["count"]))
+    header = _header(voice, digest)
     lines = [_entry(voice, entry) for entry in digest["loans"]]
 
     if limit is None:
         return _assembled(voice, header, lines, 0)
     return _fitted(voice, header, lines, limit)
+
+
+def _header(voice: mail_text.Voice, digest: dict[str, Any]) -> mail_text.Said:
+    """The count of overdue books, then the desk's counts as a paragraph of their own where
+    the digest carries them (`_inbox`). Part of the header rather than an entry, so
+    Telegram's ceiling drops a loan before it drops the line."""
+    count = mail_text.stopped(_subject(voice, digest["count"]))
+    inbox = digest.get("inbox")
+    if inbox is None:
+        return count
+    return mail_text.lines([count, "", _desk_line(voice, inbox)])
+
+
+def _desk_line(voice: mail_text.Voice, counts: dict[str, int]) -> mail_text.Said:
+    return mail_text.say(voice, "overdue.inbox", to_fetch=counts["to_fetch"], to_fill=counts["to_fill"])
 
 
 def _entry(voice: mail_text.Voice, entry: dict[str, Any]) -> mail_text.Said:
@@ -719,9 +736,7 @@ async def page_admins(subject: mail_text.Said, text: mail_text.Said) -> None:
     no private title, as the digest's pushing channels carry none.
     """
     with logs.job("admin_page"), SessionLocal() as db:
-        for sender in _enabled(db):
-            if not pushes_outward(sender) or sender is OverdueSender.PATRON_MAIL:
-                continue
+        for sender in _staff_channels(db):
             try:
                 await _page(sender, db, subject, text)
             except Exception as error:  # noqa: BLE001  one channel's failure is not the others'
@@ -733,10 +748,28 @@ async def page_admins(subject: mail_text.Said, text: mail_text.Said) -> None:
                 )
 
 
-async def _page(sender: OverdueSender, db: Session, subject: mail_text.Said, text: mail_text.Said) -> None:
+def _staff_channels(db: Session) -> list[OverdueSender]:
+    """The digest's channels switched on: every sender that pushes, bar a patron's own address."""
+    return [
+        sender
+        for sender in _enabled(db)
+        if pushes_outward(sender) and sender is not OverdueSender.PATRON_MAIL
+    ]
+
+
+async def _page(
+    sender: OverdueSender,
+    db: Session,
+    subject: mail_text.Said,
+    text: mail_text.Said,
+    *,
+    event: str = PAGE_EVENT_NAME,
+    data: Mapping[str, Any] = MappingProxyType({}),
+) -> None:
+    """`subject` and `text` on one channel; a webhook gets `event` and `data` beside them."""
     if sender is OverdueSender.WEBHOOK:
         url = checked_url(settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_URL))
-        body = json.dumps({"event": PAGE_EVENT_NAME, "subject": subject, "text": text}).encode("utf-8")
+        body = json.dumps({"event": event, "subject": subject, "text": text, **data}).encode("utf-8")
         await post_digest(url, body, settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_SECRET))
     elif sender is OverdueSender.EMAIL:
         await send_mail(db, subject, text)
@@ -1024,7 +1057,6 @@ async def _deliver(
     sender: OverdueSender,
     db: Session,
     digest: dict[str, Any],
-    subject: mail_text.Said,
     to: str | None,
     *,
     voice: mail_text.Voice,
@@ -1039,17 +1071,17 @@ async def _deliver(
         secret = settings_store.in_force(db, SettingKey.OVERDUE_WEBHOOK_SECRET)
         await post_digest(url, body, secret)
     elif sender is OverdueSender.EMAIL:
-        await send_mail(db, subject, render_text(digest, voice=voice))
+        await send_mail(db, *digest_mail_text(voice, digest))
     elif sender is OverdueSender.TELEGRAM:
         await send_telegram(db, render_text(digest, voice=voice, limit=TELEGRAM_MAX_UNITS))
     elif sender is OverdueSender.PATRON_MAIL:
-        await _send_to_patron(db, subject, digest, to, voice)
+        await _send_to_patron(db, digest, to, voice)
     elif (
         sender is OverdueSender.PICKUP_READY
         or sender is OverdueSender.PICKUP_LAPSING
         or sender is OverdueSender.DUE_SOON
     ):
-        await _send_written(db, subject, digest, to)
+        await _send_written(db, digest, to)
     elif sender is OverdueSender.IN_APP:
         # There is nothing to hand off. The notice is the app: a member reads
         # it from `GET /api/loans/overdue/mine`, scoped to them, which is what
@@ -1071,7 +1103,7 @@ async def _deliver(
 
 
 async def _send_to_patron(
-    db: Session, subject: mail_text.Said, digest: dict[str, Any], to: str | None, voice: mail_text.Voice
+    db: Session, digest: dict[str, Any], to: str | None, voice: mail_text.Voice
 ) -> None:
     """The patron notice's send, refusing to fall back to the household mailbox.
 
@@ -1081,19 +1113,35 @@ async def _send_to_patron(
     """
     if to is None:
         raise AssertionError("The patron notice has no address. See notifications._mail_patrons.")
-    await send_mail(db, subject, _patron_text(digest, voice), to=to)
+    await send_mail(db, *patron_mail_text(voice, digest), to=to)
 
 
-async def _send_written(db: Session, subject: mail_text.Said, digest: dict[str, Any], to: str | None) -> None:
+async def _send_written(db: Session, digest: dict[str, Any], to: str | None) -> None:
     """A patron notice of ticket 845, written by `_mail_each_patron` before it is handed over.
 
-    Its "digest" is `{"text": ...}`: the rows are pickups or loans to come, which
-    `build_digest` does not describe. Refuses without an address for
-    `_send_to_patron`'s reason.
+    Its "digest" is `{"subject": ..., "text": ...}`: the rows are pickups or
+    loans to come, which `build_digest` does not describe. Refuses without an
+    address for `_send_to_patron`'s reason.
     """
     if to is None:
         raise AssertionError("The patron notice has no address. See notifications._mail_each_patron.")
-    await send_mail(db, subject, digest["text"], to=to)
+    await send_mail(db, digest["subject"], digest["text"], to=to)
+
+
+def digest_mail_text(voice: mail_text.Voice, digest: dict[str, Any]) -> tuple[mail_text.Said, mail_text.Said]:
+    """The staff digest mail's subject and body, by `_subject` and `render_text` as the send writes them."""
+    return _subject(voice, digest["count"]), render_text(digest, voice=voice)
+
+
+def desk_line_text(voice: mail_text.Voice, counts: dict[str, int]) -> tuple[mail_text.Said, mail_text.Said]:
+    """The desk line sent alone (`run_desk_line`): its subject and the line, from `_inbox`'s counts."""
+    subject = mail_text.say(voice, "desk.subject", to_fetch=counts["to_fetch"], to_fill=counts["to_fill"])
+    return subject, _desk_line(voice, counts)
+
+
+def patron_mail_text(voice: mail_text.Voice, digest: dict[str, Any]) -> tuple[mail_text.Said, mail_text.Said]:
+    """A patron overdue notice's subject and body, from `_patron_digest`'s shape, as the send writes them."""
+    return _subject(voice, len(digest["loans"])), _patron_text(digest, voice)
 
 
 def _patron_text(digest: dict[str, Any], voice: mail_text.Voice) -> mail_text.Said:
@@ -1160,7 +1208,6 @@ async def _run_sender(
     sender: OverdueSender,
     db: Session,
     digest: dict[str, Any],
-    subject: mail_text.Said,
     *,
     loans: int,
     skipped_private: int,
@@ -1193,7 +1240,7 @@ async def _run_sender(
     # Before the send, never inside a handler: see `_destination`.
     destination = _destination(sender, db)
     try:
-        await _deliver(sender, db, digest, subject, to, voice=voice)
+        await _deliver(sender, db, digest, to, voice=voice)
     except _REFUSALS as refusal:
         # `NO_URL` for the webhook keeps the reason the client already renders
         # for an empty destination. The other two have no URL to be missing.
@@ -1294,7 +1341,6 @@ async def _tried_send(
     sender: OverdueSender,
     db: Session,
     digest: dict[str, Any],
-    subject: mail_text.Said,
     tried: _Tried,
     *,
     loans: int,
@@ -1304,7 +1350,7 @@ async def _tried_send(
 ) -> tuple[dict[str, Any], Exception | None]:
     """`_run_sender`, noting the attempt in `tried` for `_count_notices`. Writes nothing."""
     entry, error = await _run_sender(
-        sender, db, digest, subject, loans=loans, skipped_private=skipped_private, voice=voice, to=to
+        sender, db, digest, loans=loans, skipped_private=skipped_private, voice=voice, to=to
     )
     tried.append((sender, bool(entry["sent"])))
     return entry, error
@@ -1772,18 +1818,23 @@ async def _push(
     """
     pushed: list[dict[str, Any]] = []
     digested: list[Loan] = []
+    # The desk counts a delivered digest carried, so the line alone does not repeat them.
+    told: dict[str, Any] = {}
     mailed: list[Loan] = []
     tried: _Tried = []
     # One read of the language for the whole run: a subject and its body are one voice.
     voice = mail_text.voice(db)
     if due.loans:
-        entries = await _send_digest(db, now, due, channels, tried, voice)
+        inbox = _inbox(db, now)
+        entries = await _send_digest(db, now, due, channels, tried, voice, inbox)
         pushed += entries
         digested = due.loans if any(entry["sent"] for entry in entries) else []
+        told = inbox if digested else {}
     if due.held:
         entry, mailed = await _mail_patrons(db, now, due.held, tried, voice)
         pushed.append(entry)
     _count_notices(db, now, tried)
+    _remember_line(db, told)
     outcomes = in_app + pushed
     covered = len({loan.id for loan in due.loans + due.held})
 
@@ -1838,17 +1889,16 @@ async def _send_digest(
     channels: list[OverdueSender],
     tried: _Tried,
     voice: mail_text.Voice,
+    inbox: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """One digest of the channels' loans on every channel, one entry each."""
-    digest = build_digest(due.loans, now)
-    subject = _subject(voice, len(due.loans))
+    """One digest of the channels' loans, and `inbox` (`_inbox`), on every channel, one entry each."""
+    digest = build_digest(due.loans, now) | inbox
     return [
         (
             await _tried_send(
                 sender,
                 db,
                 digest,
-                subject,
                 tried,
                 loans=len(due.loans),
                 skipped_private=due.skipped,
@@ -1857,6 +1907,85 @@ async def _send_digest(
         )[0]
         for sender in channels
     ]
+
+
+def _inbox(db: Session, now: datetime) -> dict[str, Any]:
+    """The digest's `inbox`: how many pickups are to fetch and how many holds are to fill.
+
+    **Only where an admin asked for it, in library mode, and either count is
+    above zero** (owner, Q247); otherwise nothing, so the digest reads as it
+    did. It rides a digest that goes out anyway; `run_desk_line` sends it
+    alone when the counts change (owner, Q287).
+    Numbers only, never a title or a name, since every channel it reaches is a
+    third party. Counted over the public shelf, the digest's own audience
+    (`lending.Loans.for_a_channel`), in a fixed number of statements however
+    long either list is.
+    """
+    if not settings_store.digest_inbox_line(db):
+        return {}
+    to_fetch = lending.inbox_counts(Shelf.seen_by_the_public(db), now)[InboxTab.TO_FETCH]
+    to_fill = lending.count_fillable(db, now, library_today=circulation.library_today(db, now))
+    if not (to_fetch or to_fill):
+        return {}
+    return {"inbox": {"to_fetch": to_fetch, "to_fill": to_fill}}
+
+
+#: The webhook event the desk line sent alone carries, beside the digest's and a page's.
+DESK_EVENT_NAME: Final = "desk_counts"
+
+
+async def run_desk_line(db: Session) -> None:
+    """Send the desk's counts alone on the digest's channels when they changed (owner, Q287).
+
+    **Only when they differ from the last counts a channel was told**, by a digest
+    (`_push`) or by this, so a pickup waiting three days is not named every hour.
+    Counts that fall to zero forget the record, so the next pickup is news even
+    where the counts come back to the last ones sent. **Recorded only once a
+    channel took it**: a failed send is retried on the next tick. Run after the
+    digest on the same tick, so a digest that carried the counts has already
+    recorded them and the line is not sent twice.
+
+    No health record and no tally, as a page to the admins keeps none: a
+    failure is logged by type alone, for `_run_sender`'s reason.
+    """
+    counts = _inbox(db, datetime.now(UTC).replace(tzinfo=None)).get("inbox")
+    if counts is None:
+        _forget_line(db)
+        return
+    if counts == settings_store.get_json(db, SettingKey.DESK_LINE_SENT):
+        return
+    subject, text = desk_line_text(mail_text.voice(db), counts)
+    sent = [await _sent_line(sender, db, subject, text, counts) for sender in _staff_channels(db)]
+    _remember_line(db, {"inbox": counts} if any(sent) else {})
+
+
+async def _sent_line(
+    sender: OverdueSender, db: Session, subject: mail_text.Said, text: mail_text.Said, counts: dict[str, int]
+) -> bool:
+    """Whether one channel took the desk line. Never raises, for `page_admins`'s reason."""
+    try:
+        await _page(sender, db, subject, text, event=DESK_EVENT_NAME, data={"inbox": counts})
+    except Exception as error:  # noqa: BLE001  one channel's failure is not the others'
+        logger.warning(
+            "The %s desk line failed: %s",
+            sender.value,
+            _shape(error),
+            extra=logs.event("desk_line.failed", sender=sender.value, error_type=_shape(error)),
+        )
+        return False
+    return True
+
+
+def _remember_line(db: Session, told: dict[str, Any]) -> None:
+    """Record the counts `told` carried (`_inbox`'s shape), where it carried any."""
+    if "inbox" in told:
+        settings_store.set_json(db, SettingKey.DESK_LINE_SENT, told["inbox"])
+
+
+def _forget_line(db: Session) -> None:
+    """Forget the last counts sent, writing only where there are any to forget."""
+    if settings_store.get_json(db, SettingKey.DESK_LINE_SENT):
+        settings_store.set_json(db, SettingKey.DESK_LINE_SENT, {})
 
 
 def _by_patron(held: list[Loan]) -> list[list[Loan]]:
@@ -1954,7 +2083,6 @@ async def _mail_patrons(
             OverdueSender.PATRON_MAIL,
             db,
             _patron_digest(db, loans, now),
-            _subject(voice, len(loans)),
             tried,
             loans=len(loans),
             skipped_private=0,
@@ -2136,7 +2264,7 @@ async def run_ready_notices(db: Session) -> int:
     ready = ready_for_patrons(db, now)
     if not ready:
         return _nothing_to_send(db, OverdueSender.PICKUP_READY)
-    delivered = await _mail_each_patron(db, now, OverdueSender.PICKUP_READY, ready, "ready", _pickup_entry)
+    delivered = await _mail_each_patron(db, now, OverdueSender.PICKUP_READY, ready, "ready", _pickup_book)
     within = lending.lapses_within(now, timedelta(days=lapsing_lead_days(db)))
     db.execute(
         update(Pickup)
@@ -2164,7 +2292,7 @@ async def run_lapsing_notices(db: Session) -> int:
     if not lapsing:
         return _nothing_to_send(db, OverdueSender.PICKUP_LAPSING)
     delivered = await _mail_each_patron(
-        db, now, OverdueSender.PICKUP_LAPSING, lapsing, "lapsing", _pickup_entry
+        db, now, OverdueSender.PICKUP_LAPSING, lapsing, "lapsing", _pickup_book
     )
     db.execute(
         update(Pickup)
@@ -2188,7 +2316,7 @@ async def run_due_soon_notices(db: Session) -> int:
     loans = due_soon_for_patrons(db, now, due_soon_days(db))
     if not loans:
         return _nothing_to_send(db, OverdueSender.DUE_SOON)
-    delivered = await _mail_each_patron(db, now, OverdueSender.DUE_SOON, loans, "dueSoon", _due_entry)
+    delivered = await _mail_each_patron(db, now, OverdueSender.DUE_SOON, loans, "dueSoon", _due_book)
     db.execute(
         update(Loan)
         .where(Loan.id.in_(delivered))
@@ -2223,7 +2351,7 @@ async def _mail_each_patron[Row: (Pickup, Loan)](
     sender: OverdueSender,
     rows: list[Row],
     keys: str,
-    entry: Callable[[mail_text.Voice, Row, tzinfo], mail_text.Said],
+    entry: Callable[[Row, tzinfo], NoticeBook],
 ) -> list[int]:
     """Send each patron their own group of `rows`, written from `keys`; the ids of the rows delivered.
 
@@ -2257,12 +2385,11 @@ async def _mail_each_patron[Row: (Pickup, Loan)](
         if patron is None or address is None:
             unaddressed += len(group)
             continue
-        lines = [entry(voice, row, zone) for row in group]
+        subject, text = notice_mail_text(voice, keys, patron.full_name, [entry(row, zone) for row in group])
         outcome, error = await _tried_send(
             sender,
             db,
-            {"text": _notice_text(voice, patron, keys, lines)},
-            mail_text.counted(voice, f"{keys}.subject", len(lines)),
+            {"subject": subject, "text": text},
             tried,
             loans=len(group),
             skipped_private=0,
@@ -2303,21 +2430,32 @@ def _patron_address(patron: Patron | None) -> str | None:
     return address if mailer.looks_like_address(address) else None
 
 
-def _notice_text(
-    voice: mail_text.Voice, patron: Patron, keys: str, lines: list[mail_text.Said]
-) -> mail_text.Said:
-    """A patron notice as plain text: greeting, the intro from `keys`, one line per row, the ask, a closing.
+#: One book a patron notice names: its title, None for an untitled one, and the
+#: day the notice is about, the last day to collect it or the day it falls due.
+NoticeBook = tuple[str | None, date]
 
-    No subject line carries a title, for `_subject`'s reason; the body goes to
-    the patron alone.
+#: A book's title as a notice line takes it: the record's, or the catalogue's word for none.
+_Title = mail_text.Datum | mail_text.Said
+
+
+def notice_mail_text(
+    voice: mail_text.Voice, keys: str, name: str | None, books: Sequence[NoticeBook]
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """A patron notice's subject and body.
+
+    The body is a greeting, the intro from `keys`, one line per book, the ask
+    and a closing. `keys` is the message, `ready`, `lapsing` or `dueSoon`. From plain values,
+    so the admin's preview writes it through the code the send runs. No subject
+    carries a title, for `_subject`'s reason; the body goes to the patron alone.
     """
-    name = patron.full_name
+    line = _NOTICE_LINES[keys]
+    lines = [line(voice, _title(voice, title), day) for title, day in books]
     greeting = (
         mail_text.say(voice, "patron.greeting", name=mail_text.datum(name))
         if name
         else mail_text.say(voice, "patron.greetingUnnamed")
     )
-    return mail_text.lines(
+    body = mail_text.lines(
         [
             greeting,
             "",
@@ -2329,31 +2467,42 @@ def _notice_text(
             *mail_text.closing(voice, keys),
         ]
     )
+    return mail_text.counted(voice, f"{keys}.subject", len(lines)), body
 
 
-def _pickup_entry(voice: mail_text.Voice, pickup: Pickup, zone: tzinfo) -> mail_text.Said:
+def _ready_line(voice: mail_text.Voice, title: _Title, until: date) -> mail_text.Said:
     """One copy put aside and the last day to collect it, for the ready and the lapsing notice."""
-    return mail_text.say(
-        voice,
-        "ready.entry",
-        title=_title(voice, pickup.book),
-        until=mail_text.long_date(voice, _last_day(pickup.expires_at, zone)),
-    )
+    return mail_text.say(voice, "ready.entry", title=title, until=mail_text.long_date(voice, until))
 
 
-def _due_entry(voice: mail_text.Voice, loan: Loan, zone: tzinfo) -> mail_text.Said:
-    """One loan and the day it falls due, where the library is, for the due soon notice.
+def _due_line(voice: mail_text.Voice, title: _Title, due: date) -> mail_text.Said:
+    """One loan and the day it falls due, for the due soon notice."""
+    return mail_text.say(voice, "dueSoon.entry", title=title, due=mail_text.long_date(voice, due))
+
+
+_NOTICE_LINES: Final[dict[str, Callable[[mail_text.Voice, _Title, date], mail_text.Said]]] = {
+    "ready": _ready_line,
+    "lapsing": _ready_line,
+    "dueSoon": _due_line,
+}
+
+
+def _pickup_book(pickup: Pickup, zone: tzinfo) -> NoticeBook:
+    """A copy put aside and the last day to collect it, where the library is."""
+    return (pickup.book.title if pickup.book else None), _last_day(pickup.expires_at, zone)
+
+
+def _due_book(loan: Loan, zone: tzinfo) -> NoticeBook:
+    """A loan and the day it falls due, where the library is.
 
     `due_at` is never None here: `due_soon_for_patrons` selects a date ahead.
     """
     due = (loan.due_at or datetime.now(UTC).replace(tzinfo=None)).replace(tzinfo=UTC).astimezone(zone)
-    return mail_text.say(
-        voice, "dueSoon.entry", title=_title(voice, loan.book), due=mail_text.long_date(voice, due.date())
-    )
+    return (loan.book.title if loan.book else None), due.date()
 
 
-def _title(voice: mail_text.Voice, book: Book | None) -> mail_text.Datum | mail_text.Said:
-    return mail_text.datum(book.title) if book and book.title else mail_text.say(voice, "overdue.untitled")
+def _title(voice: mail_text.Voice, title: str | None) -> _Title:
+    return mail_text.datum(title) if title else mail_text.say(voice, "overdue.untitled")
 
 
 def _last_day(expires_at: datetime | None, zone: tzinfo) -> date:
@@ -2424,7 +2573,8 @@ async def ticker(*purges: Purge) -> None:
 
 
 async def _digest_once() -> bool:
-    """One digest run on the ticker's beat, and whether it succeeded.
+    """One digest run and then the desk line alone (`run_desk_line`) on the ticker's beat, and
+    whether they succeeded.
 
     Swallowed and logged for the reason `ticker` gives. A cancellation is not
     an `Exception`, so stopping the task still stops it.
@@ -2432,6 +2582,7 @@ async def _digest_once() -> bool:
     try:
         with SessionLocal() as db:
             await run_digest(db)
+            await run_desk_line(db)
     except errors.DATABASE_ERRORS as error:
         # The type, the constraint and the frames, never the driver's
         # message, which on Postgres can quote the row: see

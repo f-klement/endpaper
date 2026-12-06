@@ -1089,6 +1089,9 @@ class TestMyCard:
 
     def test_no_card_response_carries_contact_card_number_category_or_place(self, client, admin, db, two):
         loan = _lend(db, admin["user"]["id"], two[0], "Out", location="Hall B")
+        # The category's own terms, so the card's limits are read through it.
+        circulation.set_rule(db, _limits(7, 2), category_id=_category_of(db, two[0]))
+        db.commit()
         headers = _session(client, "anna.k")
         bodies = [
             client.get(ME, headers=headers).text,
@@ -1100,6 +1103,38 @@ class TestMyCard:
         values = ("c1@example.org", "+43 664", "Lindengasse", "A-1070", "Wien", '"C1"', "Staff", "Hall B")
         assert [value for value in values if any(value in body for body in bodies)] == []
         assert _fields_served_under_a_session() & NEVER_ON_A_CARD == set()
+
+    def test_the_card_carries_the_limits_of_the_patrons_own_terms_not_the_defaults(self, client, db, two):
+        circulation.set_rule(db, _limits(10, 5))
+        circulation.set_rule(db, _limits(7, 2), category_id=_category_of(db, two[0]))
+        db.commit()
+
+        card = client.get(CARD, headers=_session(client, "anna.k")).json()
+
+        assert (card["loan_limit"], card["request_limit"]) == (7, 2)
+
+    def test_a_limit_the_patrons_own_terms_leave_unset_is_no_limit_rather_than_the_defaults(
+        self, client, db, two
+    ):
+        circulation.set_rule(db, _limits(10, 5))
+        circulation.set_rule(db, _limits(None, 3), category_id=_category_of(db, two[0]))
+        db.commit()
+
+        card = client.get(CARD, headers=_session(client, "anna.k")).json()
+
+        assert (card["loan_limit"], card["request_limit"]) == (None, 3)
+
+
+def _limits(loans: int | None, requests: int | None) -> circulation.Rule:
+    return dataclasses.replace(
+        circulation.DEFAULT_RULE, max_concurrent_loans=loans, max_open_requests=requests
+    )
+
+
+def _category_of(db, patron_id: int) -> int:
+    category_id = db.get(Patron, patron_id).category_id
+    assert category_id is not None
+    return category_id
 
 
 def _fields_served_under_a_session() -> set[str]:

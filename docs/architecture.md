@@ -237,6 +237,7 @@ listed.
 | Routers | [`routers/lcp.py`](../backend/routers/lcp.py) | The library's Readium LCP servers: their settings, a test of them, and the link from a lendable file to the content its encryption is held by. |
 | Routers | [`routers/library.py`](../backend/routers/library.py) | The library's name, its opening hours and its legal pages: the admin's editors, and the reads anybody may make while library mode is on. |
 | Routers | [`routers/loans.py`](../backend/routers/loans.py) | Lending: lending a book, returning it, and the overdue lists and reminders. |
+| Routers | [`routers/mail_texts.py`](../backend/routers/mail_texts.py) | The admin's routes over the texts the server sends (ticket 920). |
 | Routers | [`routers/oai.py`](../backend/routers/oai.py) | The OAI-PMH base URL: one route, and the two gates in front of it. |
 | Routers | [`routers/opds.py`](../backend/routers/opds.py) | The household's own OPDS servers: configuring them, and syncing what they hold. |
 | Routers | [`routers/open_access.py`](../backend/routers/open_access.py) | An admin's run of open access offers over the library, and the accepting of them. |
@@ -359,7 +360,7 @@ listed.
 | Foundations | [`logvalues.py`](../backend/logvalues.py) | How much of an untrusted value reaches a log line. |
 | Foundations | [`models.py`](../backend/models.py) | The ORM: every table as a SQLAlchemy model, with the constraints the database holds. |
 | Foundations | [`money.py`](../backend/money.py) | Money: which currencies a library may charge in, and how many decimals each carries. |
-| Foundations | [`openurl.py`](../backend/openurl.py) | OpenURL 1.0 links out to a library's link resolver, in the KEV form of Z39.88-2004. |
+| Foundations | [`openurl.py`](../backend/openurl.py) | OpenURL 1.0 in the KEV form of Z39.88-2004: links out to a library's link resolver, and the referent of a link in, read off its query. |
 | Foundations | [`ratelimit.py`](../backend/ratelimit.py) | Rate limiting for the credential endpoints, bulk import and metadata lookups. |
 | Foundations | [`refusals.py`](../backend/refusals.py) | The refusals a route declares in the schema, read off what the route runs. |
 | Foundations | [`schema.py`](../backend/schema.py) | Bringing the database up to date at startup. |
@@ -376,7 +377,7 @@ one. Generated from the import statements, function local imports included.
 ```mermaid
 flowchart TB
   app["App, 3 modules"]
-  routers["Routers, 33 modules"]
+  routers["Routers, 34 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 13 modules"]
@@ -402,7 +403,7 @@ flowchart TB
   domain -.->|"1"| files
   catalogue -.->|"2"| files
   catalogue -.->|"1"| domain
-  contracts -.->|"1"| protocols
+  contracts -.->|"2"| protocols
   contracts -.->|"2"| files
   contracts -.->|"2"| domain
   contracts -.->|"5"| catalogue
@@ -434,6 +435,7 @@ flowchart TB
 | `schemas/` | `decoders.py` |
 | `schemas/` | `import_readers.py` |
 | `schemas/` | `labels.py` |
+| `schemas/` | `mail_text.py` |
 | `schemas/` | `mailer.py` |
 | `schemas/` | `open_access.py` |
 | `schemas/` | `patrons.py` |
@@ -476,6 +478,10 @@ the delete commits (`_its_cover_goes_with_it`) rather than at each door that rem
 `link_mail` decides whether a mail can go, which needs the mailer's checked configuration, and
 writes it from the catalogue in the library's language, so the router that posts it after a
 borrow holds no rule about either.
+
+**`schemas/mail_text.py` imports `mail_text.py` for `TEXT_MAX` and `Channel`**, so the body
+an admin's save may carry is bounded by the figure `mail_text.refusal` holds a text to, and
+the listing names a message's channels by the enum the catalogue declares them with.
 
 **One import the diagram leaves out, since it reads no revision, is from the application into a
 migration**: `backup.py` restores a backup taken before copies shared one description through
@@ -1121,6 +1127,7 @@ is this table.
 | `/opds`, `/opds/*` | a FastAPI router | The reader apps' OPDS 2.0 feed of file loans, signed in with Basic, library mode only |
 | `/sru` | a FastAPI route | The SRU server, behind the public catalogue's gate and its own switch |
 | `/oai` | a FastAPI route | The OAI-PMH provider, behind the same gate and a switch of its own |
+| `/openurl` | a FastAPI route | An OpenURL link in, behind the same gate: a redirect to a published record |
 | everything else | `StaticFiles(html=True)` | The compiled React bundle |
 
 **`SERVE_FRONTEND=false` skips that mount**, leaving the API on its own. The shipped image

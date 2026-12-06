@@ -876,15 +876,25 @@ def page_if(db: Session, page: bool) -> None:
     library's default language.
     """
     if page:
-        voice = mail_text.voice(db)
-        text = mail_text.say(
-            voice,
-            "page.patronSignIn.text",
-            page_after=PAGE_AFTER,
-            rest_after=REST_AFTER,
-            hold_after=HOLD_AFTER,
-        )
-        notifications.page_admins_off_the_request(mail_text.say(voice, "page.patronSignIn.subject"), text)
+        notifications.page_admins_off_the_request(*sign_in_page_text(mail_text.voice(db)))
+
+
+def sign_in_page_text(voice: mail_text.Voice) -> tuple[mail_text.Said, mail_text.Said]:
+    """The page about failing patron sign ins: its subject and text in `voice`."""
+    text = mail_text.say(
+        voice,
+        "page.patronSignIn.text",
+        page_after=PAGE_AFTER,
+        rest_after=REST_AFTER,
+        hold_after=HOLD_AFTER,
+    )
+    return mail_text.say(voice, "page.patronSignIn.subject"), text
+
+
+def resets_page_text(voice: mail_text.Voice) -> tuple[mail_text.Said, mail_text.Said]:
+    """The page about forgotten password mails held at the ceiling: its subject and text in `voice`."""
+    text = mail_text.say(voice, "page.patronResets.text", ceiling=RESET_MAIL_CEILING)
+    return mail_text.say(voice, "page.patronResets.subject"), text
 
 
 def _count_in_window(db: Session, key: str, ceiling: int, now: datetime) -> tuple[int, bool]:

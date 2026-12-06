@@ -344,7 +344,10 @@ describe("PublicBookPage for a signed in patron", () => {
       "fee_blocked",
       "There are fees to settle on your card. Please see the desk.",
     ],
-    ["request_limit", "You have reached your limit. Please see the desk."],
+    [
+      "request_limit",
+      "You have reached your limit of open requests. Please see the desk.",
+    ],
     ["already_has_it", "You have this title out already."],
     ["not_holdable", "This title is not lent, so it cannot be asked for."],
     ["no_copy_in", "No copy of this title can be put aside just now."],
@@ -558,7 +561,7 @@ describe("PublicBookPage for a signed in patron", () => {
 
     expect(
       await screen.findByText(
-        "Das Limit ist erreicht. Bitte an der Theke fragen.",
+        "Das Limit für offene Anfragen ist erreicht. Bitte an der Theke fragen.",
       ),
     ).toBeInTheDocument();
   });

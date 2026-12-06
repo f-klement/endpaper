@@ -170,6 +170,21 @@ describe("LoanTermsSection", () => {
     expect(await within(row).findByText("Its own terms")).toBeInTheDocument();
   });
 
+  it("opens a category's own terms prefilled from them, not from the default", async () => {
+    renderWithProviders(<LendingSettingsPage />);
+    const user = userEvent.setup();
+    const row = await rowOf("Staff");
+
+    await user.click(
+      await within(row).findByRole("button", { name: "Change its terms" }),
+    );
+
+    expect(
+      within(row).getByLabelText("Loan period in days (blank for no due date)"),
+    ).toHaveValue(60);
+    expect(within(row).getByLabelText("Renewals allowed")).toHaveValue(5);
+  });
+
   it("returns a category to the default terms when its own are cleared", async () => {
     api.on("/api/loans/circulation/categories/2", { status: 204 }, "DELETE");
     renderWithProviders(<LendingSettingsPage />);
@@ -248,6 +263,54 @@ describe("the members' category picker", () => {
         api.lastCall("/api/loans/circulation/member-category", "PUT")?.body,
       ).toEqual({ category_id: 2 }),
     );
+  });
+
+  it("returns members to the default terms when the default is picked back", async () => {
+    api.on(
+      "/api/loans/circulation/member-category",
+      { body: { category_id: 2 } },
+      "GET",
+    );
+    api.on(
+      "/api/loans/circulation/member-category",
+      { body: { category_id: null } },
+      "PUT",
+    );
+    renderWithProviders(<LendingSettingsPage />);
+    const picker = await screen.findByRole("combobox", {
+      name: "Category members and admins borrow under",
+    });
+    await waitFor(() => expect(picker).toHaveValue("2"));
+
+    fireEvent.change(picker, { target: { value: "" } });
+
+    await waitFor(() =>
+      expect(
+        api.lastCall("/api/loans/circulation/member-category", "PUT")?.body,
+      ).toEqual({ category_id: null }),
+    );
+  });
+
+  it("says so in the reader's language when the category picked is gone", async () => {
+    api.on(
+      "/api/loans/circulation/member-category",
+      { status: 404, body: { detail: "Category not found." } },
+      "PUT",
+    );
+    renderWithProviders(<LendingSettingsPage />);
+
+    fireEvent.change(
+      await screen.findByRole("combobox", {
+        name: "Category members and admins borrow under",
+      }),
+      { target: { value: "1" } },
+    );
+
+    expect(
+      await screen.findByText(
+        "That category no longer exists. Reload the page for the current list.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("says so when the server refuses a retired category", async () => {

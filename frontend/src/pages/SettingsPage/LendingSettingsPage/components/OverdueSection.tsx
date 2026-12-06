@@ -52,6 +52,8 @@ interface OverdueSectionProps {
   sendError: unknown;
   /** The webhook's standing record, or undefined when it is switched off. */
   health: SenderHealth | undefined;
+  /** Library mode, which alone has a desk whose counts the digest may carry. */
+  libraryMode?: boolean;
 }
 
 /**
@@ -77,6 +79,7 @@ export default function OverdueSection({
   sendResult,
   sendError,
   health,
+  libraryMode = false,
 }: OverdueSectionProps) {
   const { t } = useTranslation();
 
@@ -128,6 +131,14 @@ export default function OverdueSection({
         onSave={(days) => onSave({ overdue_reminder_days: days })}
       />
 
+      {libraryMode && (
+        <InboxLineToggle
+          settings={settings}
+          isSaving={isSaving}
+          onSave={onSave}
+        />
+      )}
+
       <div className="space-y-1.5 pt-1">
         <button
           type="button"
@@ -148,6 +159,28 @@ export default function OverdueSection({
         )}
       </div>
     </SettingsSection>
+  );
+}
+
+/** Whether the digest names the desk's two counts (owner, Q247). */
+function InboxLineToggle({
+  settings,
+  isSaving,
+  onSave,
+}: {
+  settings: SettingsOut;
+  isSaving: boolean;
+  onSave: (patch: SettingsUpdate) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <ToggleField
+      label={t("settings.overdueInboxLine")}
+      hint={t("settings.overdueInboxLineHint")}
+      checked={settings.digest_inbox_line_enabled ?? false}
+      disabled={isSaving}
+      onChange={(checked) => onSave({ digest_inbox_line_enabled: checked })}
+    />
   );
 }
 

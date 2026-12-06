@@ -10596,3 +10596,22 @@ class TestAStocktakeMayWalkACollection:
         with engine.connect() as connection:
             kept = connection.execute(text("SELECT collection_id FROM stocktakes")).scalars().all()
         assert kept == [1]
+
+
+class TestTheLibraryWordsItsOwnMail:
+    """`e920a3c5d7f1`: `mail_text_overrides`, a new table, so there is nothing to
+    backfill. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "f841c5a2d9e7"
+    REVISION: Final = "e920a3c5d7f1"
+
+    def test_the_upgrade_adds_the_table_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert "mail_text_overrides" in table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "mail_text_overrides" not in table_names()

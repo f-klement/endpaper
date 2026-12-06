@@ -26,7 +26,7 @@ repeat the argument.
 <!-- index: begin -->
 | Section | Entry | Words |
 |---|---|---|
-|  | [Backend](decisions.md#backend) | 36,187 |
+|  | [Backend](decisions.md#backend) | 36,442 |
 | Backend | [`bcrypt` directly, not `passlib`](decisions.md#bcrypt-directly-not-passlib) | 98 |
 | Backend | [Settings are functions, not module constants](decisions.md#settings-are-functions-not-module-constants) | 59 |
 | Backend | [`DATA_DIR` exists at all](decisions.md#data_dir-exists-at-all) | 22 |
@@ -90,7 +90,7 @@ repeat the argument.
 | Backend | [A status change never deletes progress rows](decisions.md#a-status-change-never-deletes-progress-rows) | 80 |
 | Backend | [The progress endpoints sit beside `/{book_id}/status`, not before `/{book_id}`](decisions.md#the-progress-endpoints-sit-beside-book_idstatus-not-before-book_id) | 92 |
 | Backend | [`pages_by_month` is computed in Python, and covers page-tracked books only](decisions.md#pages_by_month-is-computed-in-python-and-covers-page-tracked-books-only) | 236 |
-| Backend | [Overdue reminders go out on three channels: a webhook, email, and Telegram](decisions.md#overdue-reminders-go-out-on-three-channels-a-webhook-email-and-telegram) | 949 |
+| Backend | [Overdue reminders go out on three channels: a webhook, email, and Telegram](decisions.md#overdue-reminders-go-out-on-three-channels-a-webhook-email-and-telegram) | 1,204 |
 | Backend | [The overdue digest excludes private books, on every channel](decisions.md#the-overdue-digest-excludes-private-books-on-every-channel) | 396 |
 | Backend | [`notified_at` is a timestamp on the loan, stamped when at least one channel that pushes delivered](decisions.md#notified_at-is-a-timestamp-on-the-loan-stamped-when-at-least-one-channel-that-pushes-delivered) | 333 |
 | Backend | [The digest result carries a `reason`, and it is null exactly when it sent](decisions.md#the-digest-result-carries-a-reason-and-it-is-null-exactly-when-it-sent) | 258 |
@@ -660,10 +660,11 @@ repeat the argument.
 |  | [Two store reader fields nothing read, and why the one word they shared could not be given a sentence](decisions.md#two-store-reader-fields-nothing-read-and-why-the-one-word-they-shared-could-not-be-given-a-sentence) | 427 |
 |  | [A store's own identifier is read and not kept, and the ASIN is where that first bit](decisions.md#a-stores-own-identifier-is-read-and-not-kept-and-the-asin-is-where-that-first-bit) | 262 |
 |  | [A store's identifier is a table of its own, not a second guess at `isbn`](decisions.md#a-stores-identifier-is-a-table-of-its-own-not-a-second-guess-at-isbn) | 978 |
-|  | [A DOI is stored only where Crossref names one book for the ISBN (2026-12-01)](decisions.md#a-doi-is-stored-only-where-crossref-names-one-book-for-the-isbn-2026-12-01) | 767 |
+|  | [A DOI is stored only where Crossref names one book for the ISBN (2026-12-01)](decisions.md#a-doi-is-stored-only-where-crossref-names-one-book-for-the-isbn-2026-12-01) | 923 |
 | A DOI is stored only where Crossref names one book for the ISBN (2026-12-01) | [A member is offered a free online copy and accepts it (2026-12-03)](decisions.md#a-member-is-offered-a-free-online-copy-and-accepts-it-2026-12-03) | 141 |
 | A DOI is stored only where Crossref names one book for the ISBN (2026-12-01) | [An admin runs open access offers over the library (2026-12-04)](decisions.md#an-admin-runs-open-access-offers-over-the-library-2026-12-04) | 332 |
 | A DOI is stored only where Crossref names one book for the ISBN (2026-12-01) | [A book page links out to the library's resolver (2026-12-04)](decisions.md#a-book-page-links-out-to-the-librarys-resolver-2026-12-04) | 170 |
+| A DOI is stored only where Crossref names one book for the ISBN (2026-12-01) | [A link resolver sends a reader to the published record (2026-12-05)](decisions.md#a-link-resolver-sends-a-reader-to-the-published-record-2026-12-05) | 144 |
 |  | [A store that cannot say who owns a book says so, and the default meant it never could](decisions.md#a-store-that-cannot-say-who-owns-a-book-says-so-and-the-default-meant-it-never-could) | 500 |
 |  | [Prevalence is a rate, and a lifetime count is a measure of age](decisions.md#prevalence-is-a-rate-and-a-lifetime-count-is-a-measure-of-age) | 170 |
 |  | [A Calibre type string is a name and a marketplace, and the value is what decides](decisions.md#a-calibre-type-string-is-a-name-and-a-marketplace-and-the-value-is-what-decides) | 765 |
@@ -1245,7 +1246,7 @@ repeat the argument.
 | The catalogue in the building (2026-11-27) | [One rule for "is it in": every public copy the library owns, in any format](decisions.md#one-rule-for-is-it-in-every-public-copy-the-library-owns-in-any-format) | 166 |
 | The catalogue in the building (2026-11-27) | [The visit queries stay outside the invalidation catalogue group](decisions.md#the-visit-queries-stay-outside-the-invalidation-catalogue-group) | 22 |
 |  | [The Lectern (2026-11-28)](decisions.md#the-lectern-2026-11-28) | 223 |
-|  | [Patron accounts and invites at the desk (2026-11-27)](decisions.md#patron-accounts-and-invites-at-the-desk-2026-11-27) | 2,011 |
+|  | [Patron accounts and invites at the desk (2026-11-27)](decisions.md#patron-accounts-and-invites-at-the-desk-2026-11-27) | 2,072 |
 | Patron accounts and invites at the desk (2026-11-27) | [Whether patron accounts are offered is a public feature flag](decisions.md#whether-patron-accounts-are-offered-is-a-public-feature-flag) | 53 |
 | Patron accounts and invites at the desk (2026-11-27) | [Patron usernames are a namespace apart from members'](decisions.md#patron-usernames-are-a-namespace-apart-from-members) | 32 |
 | Patron accounts and invites at the desk (2026-11-27) | [A patron's invite code is stored as a keyed digest](decisions.md#a-patrons-invite-code-is-stored-as-a-keyed-digest) | 85 |
@@ -1259,8 +1260,8 @@ repeat the argument.
 | Patron accounts and invites at the desk (2026-11-27) | [A patron's forgotten password (2026-11-30)](decisions.md#a-patrons-forgotten-password-2026-11-30) | 274 |
 | Patron accounts and invites at the desk (2026-11-27) | [The patron validation door (2026-12-01)](decisions.md#the-patron-validation-door-2026-12-01) | 388 |
 | Patron accounts and invites at the desk (2026-11-27) | [SIP2 card validation (2026-12-01)](decisions.md#sip2-card-validation-2026-12-01) | 186 |
-| Patron accounts and invites at the desk (2026-11-27) | [The SIP2 listener over TLS (2026-12-04)](decisions.md#the-sip2-listener-over-tls-2026-12-04) | 271 |
-|  | [The circulation desk: loan rule, renewals and retention (2026-11-23)](decisions.md#the-circulation-desk-loan-rule-renewals-and-retention-2026-11-23) | 4,416 |
+| Patron accounts and invites at the desk (2026-11-27) | [The SIP2 listener over TLS (2026-12-04)](decisions.md#the-sip2-listener-over-tls-2026-12-04) | 332 |
+|  | [The circulation desk: loan rule, renewals and retention (2026-11-23)](decisions.md#the-circulation-desk-loan-rule-renewals-and-retention-2026-11-23) | 4,622 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [Loan terms per patron category (2026-11-30)](decisions.md#loan-terms-per-patron-category-2026-11-30) | 154 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [Loan terms per collection (2026-12-01)](decisions.md#loan-terms-per-collection-2026-12-01) | 219 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A reading room shelf (2026-12-02)](decisions.md#a-reading-room-shelf-2026-12-02) | 572 |
@@ -1268,6 +1269,7 @@ repeat the argument.
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [Members borrow under a named category (2026-11-30)](decisions.md#members-borrow-under-a-named-category-2026-11-30) | 207 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [An admin lends past a loan limit (2026-11-30)](decisions.md#an-admin-lends-past-a-loan-limit-2026-11-30) | 108 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [The request limit (2026-12-04)](decisions.md#the-request-limit-2026-12-04) | 203 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [What a patron sees of their own loan terms (2026-12-05)](decisions.md#what-a-patron-sees-of-their-own-loan-terms-2026-12-05) | 76 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A due date skips the days the library is closed (2026-11-30)](decisions.md#a-due-date-skips-the-days-the-library-is-closed-2026-11-30) | 268 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A copy put aside for one borrower (2026-11-30)](decisions.md#a-copy-put-aside-for-one-borrower-2026-11-30) | 257 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A signed in patron asks for a title (2026-12-01)](decisions.md#a-signed-in-patron-asks-for-a-title-2026-12-01) | 272 |
@@ -1275,9 +1277,10 @@ repeat the argument.
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A copy coming back meets the holds queue (2026-12-02)](decisions.md#a-copy-coming-back-meets-the-holds-queue-2026-12-02) | 201 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [The holds desk screens (2026-12-02)](decisions.md#the-holds-desk-screens-2026-12-02) | 128 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [The fetch inbox (2026-12-02)](decisions.md#the-fetch-inbox-2026-12-02) | 372 |
-| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The fetch inbox meets the holds queue (2026-12-02)](decisions.md#the-fetch-inbox-meets-the-holds-queue-2026-12-02) | 224 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The fetch inbox meets the holds queue (2026-12-02)](decisions.md#the-fetch-inbox-meets-the-holds-queue-2026-12-02) | 208 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron waits for a title from the patron door (2026-12-03)](decisions.md#a-patron-waits-for-a-title-from-the-patron-door-2026-12-03) | 234 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron pauses a hold and sets when it stops being wanted (2026-12-04)](decisions.md#a-patron-pauses-a-hold-and-sets-when-it-stops-being-wanted-2026-12-04) | 290 |
+| The circulation desk: loan rule, renewals and retention (2026-11-23) | [The desk counts reach the reminder channels (2026-12-05)](decisions.md#the-desk-counts-reach-the-reminder-channels-2026-12-05) | 126 |
 |  | [Loan statistics outlive the loans they count (2026-11-23)](decisions.md#loan-statistics-outlive-the-loans-they-count-2026-11-23) | 2,236 |
 | Loan statistics outlive the loans they count (2026-11-23) | [The library's statistics (2026-12-01)](decisions.md#the-librarys-statistics-2026-12-01) | 124 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Library events are counted as they happen (2026-12-01)](decisions.md#library-events-are-counted-as-they-happen-2026-12-01) | 576 |

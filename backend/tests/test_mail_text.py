@@ -15,6 +15,7 @@ import patron_access
 import settings_store
 from enums import Locale, SettingKey
 from mail_text import Refusal, Voice
+from models import MailTextOverride
 
 #: Second person, informal and formal, as `frontend/tests/i18n/de.test.ts` reads
 #: them. A capital `Sie` opening a sentence is a pronoun for a thing and passes.
@@ -124,6 +125,9 @@ class TestARefusal:
 
         assert mail_text.refusal("reset.body", body) is Refusal.MISSING_PLACEHOLDER
 
+    def test_a_field_named_twice(self):
+        assert mail_text.refusal("code.endsOn", "on {date}, {date}") is Refusal.REPEATED_PLACEHOLDER
+
     def test_an_attribute_of_a_field(self):
         assert mail_text.refusal("patron.greeting", "Hello {name.__class__},") is Refusal.FIELD_ACCESS
 
@@ -212,6 +216,85 @@ class TestAClosing:
         voice = Voice(Locale.EN, {"ready.closing": "Your {library}"}, library="{code} {0}")
 
         assert mail_text.closing(voice, "ready") == ["", "Your {code} {0}"]
+
+
+def _saved(db: Session, locale: str, key: str, text: str) -> None:
+    db.add(
+        MailTextOverride(
+            locale=locale,
+            key=key,
+            text=text,
+            shipped=mail_text.ENGLISH.get(key, ""),
+            updated_at=datetime(2026, 12, 5),
+        )
+    )
+    db.commit()
+
+
+class TestTheVoiceReadsTheLibrarysTexts:
+    """`voice(db)` loads the saved texts of the language in force and checks each again."""
+
+    def test_a_text_saved_in_the_language_in_force_is_said(self, db):
+        _saved(db, "en", "verify.subject", "Is this your address?")
+
+        assert mail_text.say(mail_text.voice(db), "verify.subject") == "Is this your address?"
+
+    def test_a_text_saved_in_another_language_is_dormant_until_that_language_is_in_force(self, db):
+        _saved(db, "de", "verify.subject", "Ist das Ihre Adresse?")
+        dormant = mail_text.say(mail_text.voice(db), "verify.subject")
+
+        settings_store.set_value(db, SettingKey.DEFAULT_LOCALE, "de")
+
+        assert (dormant, mail_text.say(mail_text.voice(db), "verify.subject")) == (
+            "Confirm your address",
+            "Ist das Ihre Adresse?",
+        )
+
+    def test_a_text_missing_a_required_placeholder_is_skipped_for_the_shipped_one(self, db):
+        _saved(db, "en", "verify.body", "Ask the desk for a code.")
+
+        assert "verify.body" not in mail_text.voice(db).overrides
+
+    def test_a_text_naming_a_field_twice_is_skipped_for_the_shipped_one(self, db):
+        _saved(db, "en", "code.endsOn", "on {date}, {date}")
+
+        assert "code.endsOn" not in mail_text.voice(db).overrides
+
+    def test_a_skipped_text_is_logged_by_its_key_never_its_words(self, db, caplog):
+        _saved(db, "en", "verify.body", "Ask the desk for a secret word.")
+
+        mail_text.voice(db)
+
+        [record] = [r for r in caplog.records if r.name == "endpaper.mail_text"]
+        assert (record.fields["key"], record.fields["refusal"], "secret word" in record.getMessage()) == (
+            "verify.body",
+            Refusal.MISSING_PLACEHOLDER,
+            False,
+        )
+
+    def test_a_text_for_a_key_this_release_lacks_is_never_loaded(self, db):
+        _saved(db, "en", "retired.subject", "Gone")
+
+        assert "retired.subject" not in mail_text.voice(db).overrides
+
+
+class TestTheShippedText:
+    def test_a_key_german_lacks_ships_in_english(self, monkeypatch):
+        monkeypatch.setitem(
+            mail_text.CATALOGUES,
+            Locale.DE,
+            {k: v for k, v in mail_text.GERMAN.items() if k != "verify.subject"},
+        )
+
+        assert mail_text.shipped(Locale.DE, "verify.subject") == "Confirm your address"
+
+
+class TestTheFieldsOfAKey:
+    def test_a_sentence_requires_every_placeholder_it_ships_with(self):
+        assert mail_text.fields("reset.whereLink") == (frozenset({"link"}), frozenset({"link"}))
+
+    def test_a_closing_may_name_the_library_and_requires_nothing(self):
+        assert mail_text.fields("patron.closing") == (frozenset({"library"}), frozenset())
 
 
 class TestALink:

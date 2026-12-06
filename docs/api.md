@@ -1614,6 +1614,15 @@ warrants.
 }
 ```
 
+**The desk's counts ride the digest where an admin asks for them** (`digest_inbox_line_enabled`,
+off by default, library mode only): while any pickup is to fetch or any held title is to fill,
+the payload carries `"inbox": {"to_fetch": 2, "to_fill": 1}` and the mail and chat message a
+line under the count, `overdue.inbox` among the library's texts. Numbers only, over the books
+the public may see, as the loans are chosen. When no digest goes out, the hourly run sends the
+counts alone whenever they changed since the last ones sent, to the same channels: a mail and a
+chat message of their own, and a webhook payload
+`{"event": "desk_counts", "subject": "...", "text": "...", "inbox": {"to_fetch": 2, "to_fill": 1}}`.
+
 Three properties of the request are load bearing. **Private books are excluded, on every
 channel that pushes to a channel**, in the query rather than afterwards: none of the three
 has a member identity behind it, and each lands where the whole household reads. The patron

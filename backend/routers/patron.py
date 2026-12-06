@@ -220,10 +220,7 @@ def _reset_off_the_request(name: str, at: datetime) -> None:
         )
         return
     if asked.page:
-        notifications.page_admins_off_the_request(
-            mail_text.say(voice, "page.patronResets.subject"),
-            mail_text.say(voice, "page.patronResets.text", ceiling=patron_access.RESET_MAIL_CEILING),
-        )
+        notifications.page_admins_off_the_request(*patron_access.resets_page_text(voice))
     for config, subject, body in asked.mails:
         try:
             mailer.send(config, subject, body)
@@ -388,6 +385,8 @@ def patron_loans(signed_in: SignedInAs, db: DbSession) -> PatronCardOut:
     lent to them shows its title and never where it stands; a copy removed
     since shows no title. History reaches back as far as the retention period
     and no further, and is empty for a patron who asks to be forgotten.
+    Beside them, the loan and request limits of their own terms, never the
+    category that sets them.
     """
     return _card(db, signed_in[1], now())
 
@@ -412,6 +411,9 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
         history_total=total,
         history_days=kept,
         forgets_returned_loans=patron.forgets_returned_loans,
+        # The borrower half, which no shelf sets (Q194), so the key with no collection.
+        loan_limit=terms(None).max_concurrent_loans,
+        request_limit=circulation.request_limit(db, patron.id).figure,
     )
 
 
@@ -646,13 +648,15 @@ def patron_set_forgetting(payload: PatronForgetting, signed_in: SignedInAs, db: 
 
 
 #: What each refused request says, with its `code` for the page. The limit's
-#: words are the owner's (Q144 of ticket 841): the effect, never the patron's
-#: category nor the number. The card's two send the patron to the desk as the
-#: limit does (Q145), since only the desk can renew a card or take a fee.
+#: refusal states the effect, never the patron's category (Q144 of ticket 841);
+#: phase 6 of ticket 841 has it name which limit, and no figure, which My card
+#: shows beside it.
+#: The card's two send the patron to the desk as the limit does (Q145), since
+#: only the desk can renew a card or take a fee.
 _REQUEST_REFUSALS: dict[str, str] = {
     "card_expired": "Your library card has expired. Please see the desk.",
     "fee_blocked": "There are fees to settle on your card. Please see the desk.",
-    "request_limit": "You have reached your limit. Please see the desk.",
+    "request_limit": "You have reached your limit of open requests. Please see the desk.",
     "already_requested": "You have already asked for this title.",
     "already_has_it": "You have this title out already.",
     "not_holdable": "This title is not lent, so it cannot be asked for.",

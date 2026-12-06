@@ -25,6 +25,7 @@ import * as labelsApi from "../../src/api/generated/endpoints/labels/labels";
 import * as lcp from "../../src/api/generated/endpoints/lcp/lcp";
 import * as library from "../../src/api/generated/endpoints/library/library";
 import * as loans from "../../src/api/generated/endpoints/loans/loans";
+import * as mailTexts from "../../src/api/generated/endpoints/mail-texts/mail-texts";
 import * as openAccess from "../../src/api/generated/endpoints/open-access/open-access";
 import * as opds from "../../src/api/generated/endpoints/opds/opds";
 import * as patron from "../../src/api/generated/endpoints/patron/patron";
@@ -200,6 +201,8 @@ const KEYS: Record<string, readonly unknown[]> = {
   getLoginImage: settings.getGetLoginImageQueryKey(),
   getSenderHealth: settings.getGetSenderHealthQueryKey(),
   getCredentialKey: settings.getGetCredentialKeyQueryKey(),
+  // The library's own wording of its mail (ticket 920), admin only.
+  listMailTexts: mailTexts.getListMailTextsQueryKey(),
   // The patron validation door's switch and its callers, admin only.
   // Configuration under `/api/patron-validation`, so a catalogue write leaves
   // it. Its own writes move it, and so does a proxy's check, which stamps the
@@ -704,6 +707,9 @@ describe("the catalogue is everything derived from the books table", () => {
       // from the books table, and admin only: no write to the library can make
       // it stale, and a member's copy of it does not exist.
       "getSenderHealth",
+      // The library's own wording of its mail: configuration, admin only,
+      // and nothing about the books table.
+      "listMailTexts",
       // Which proxies may ask whether a patron is valid: configuration, admin
       // only, and nothing about the books table.
       "getPatronValidation",

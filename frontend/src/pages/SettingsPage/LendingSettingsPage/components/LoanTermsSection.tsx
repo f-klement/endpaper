@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import type { LoanRuleIn } from "../../../../api/generated/model";
+import { ApiError } from "../../../../api/mutator";
 import { Button, ErrorState } from "../../../../components";
 import { useTranslation, type Translate } from "../../../../i18n";
 import { SettingsSection } from "../../../components";
@@ -104,9 +105,21 @@ function MemberCategoryPicker({ terms }: { terms: UseLoanTermsResult }) {
           ))}
         </select>
       </label>
-      {refusal != null && <ErrorState error={termsRefusal(refusal, t)} />}
+      {refusal != null && <ErrorState error={pickerRefusal(refusal, t)} />}
     </div>
   );
+}
+
+/**
+ * The picker's refusal in the reader's language. A category gone since the
+ * list loaded answers 404 with no code, which `termsRefusal` would pass on in
+ * the server's English.
+ */
+function pickerRefusal(error: unknown, t: Translate): unknown {
+  if (error instanceof ApiError && error.status === 404) {
+    return new Error(t("settings.loanTerms.categoryGone"));
+  }
+  return termsRefusal(error, t);
 }
 
 /** One category: which terms apply, and the boxes that give or change its own. */

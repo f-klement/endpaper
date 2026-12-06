@@ -3896,6 +3896,16 @@
         "title": "CategoryTermsOut",
         "type": "object"
       },
+      "Channel": {
+        "description": "How a message travels. Each one carries plain text only.",
+        "enum": [
+          "mail",
+          "telegram",
+          "webhook"
+        ],
+        "title": "Channel",
+        "type": "string"
+      },
       "CirculationItemOut": {
         "description": "One item's counts for the year.\n\n`title` is null for a copy the public cannot see now and that kept no\ntitle: one made private since it was counted, or one in the bin.",
         "properties": {
@@ -10575,6 +10585,310 @@
         "title": "LoginRequest",
         "type": "object"
       },
+      "MailMessageOut": {
+        "description": "One message the server sends: its own keys, and the shared keys it also reads.",
+        "properties": {
+          "channels": {
+            "items": {
+              "$ref": "#/components/schemas/Channel"
+            },
+            "title": "Channels",
+            "type": "array"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/MailTextKeyOut"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "security": {
+            "title": "Security",
+            "type": "boolean"
+          },
+          "shared": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Shared",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "channels",
+          "security",
+          "keys",
+          "shared"
+        ],
+        "title": "MailMessageOut",
+        "type": "object"
+      },
+      "MailPreviewIn": {
+        "description": "One message to write in `locale`, with `drafts`, the admin's unsaved texts, over the saved ones.\n\nA draft may be any key the message reads, its own or a shared one, and meets\nthe rule a save meets.",
+        "properties": {
+          "drafts": {
+            "additionalProperties": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "propertyNames": {
+              "maxLength": 64
+            },
+            "title": "Drafts",
+            "type": "object"
+          },
+          "locale": {
+            "$ref": "#/components/schemas/Locale"
+          },
+          "message": {
+            "maxLength": 64,
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locale",
+          "message"
+        ],
+        "title": "MailPreviewIn",
+        "type": "object"
+      },
+      "MailPreviewOut": {
+        "description": "The message as it would go out, written with sample values: plain text, never HTML.",
+        "properties": {
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject",
+          "body"
+        ],
+        "title": "MailPreviewOut",
+        "type": "object"
+      },
+      "MailTextKeyOut": {
+        "description": "One key, the placeholders it may and must take, and each language's texts.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "placeholders": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Placeholders",
+            "type": "array"
+          },
+          "required": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required",
+            "type": "array"
+          },
+          "texts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MailTextOut"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/Locale"
+            },
+            "title": "Texts",
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "placeholders",
+          "required",
+          "texts"
+        ],
+        "title": "MailTextKeyOut",
+        "type": "object"
+      },
+      "MailTextOrphanOut": {
+        "description": "A saved text for a key or a language this release does not send. Never used.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "locale": {
+            "title": "Locale",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locale",
+          "key",
+          "text",
+          "updated_at"
+        ],
+        "title": "MailTextOrphanOut",
+        "type": "object"
+      },
+      "MailTextOut": {
+        "description": "One key in one language: what ships, and the library's text if it saved one.\n\n`changed` says the shipped text moved since the library saved its own,\n`shipped_then` being the one it saw. `in_use` says a saved text goes out\nwhen that language is in force. It is false for one today's rule refuses,\n`refusal` naming why; the shipped text goes out instead.",
+        "properties": {
+          "changed": {
+            "default": false,
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "in_use": {
+            "default": true,
+            "title": "In Use",
+            "type": "boolean"
+          },
+          "override": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override"
+          },
+          "refusal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refusal"
+          },
+          "shipped": {
+            "title": "Shipped",
+            "type": "string"
+          },
+          "shipped_then": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shipped Then"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By"
+          }
+        },
+        "required": [
+          "shipped"
+        ],
+        "title": "MailTextOut",
+        "type": "object"
+      },
+      "MailTextsIn": {
+        "description": "The library's texts for some keys of one card, saved together or not at all.\n\nA text equal to the shipped one deletes the saved row rather than storing a copy.",
+        "properties": {
+          "texts": {
+            "additionalProperties": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "maxProperties": 64,
+            "minProperties": 1,
+            "propertyNames": {
+              "maxLength": 64
+            },
+            "title": "Texts",
+            "type": "object"
+          }
+        },
+        "required": [
+          "texts"
+        ],
+        "title": "MailTextsIn",
+        "type": "object"
+      },
+      "MailTextsOut": {
+        "description": "Every message, the shared words card, the orphans, and the language in force.",
+        "properties": {
+          "locale": {
+            "$ref": "#/components/schemas/Locale"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/MailMessageOut"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "orphans": {
+            "items": {
+              "$ref": "#/components/schemas/MailTextOrphanOut"
+            },
+            "title": "Orphans",
+            "type": "array"
+          },
+          "shared": {
+            "items": {
+              "$ref": "#/components/schemas/MailTextKeyOut"
+            },
+            "title": "Shared",
+            "type": "array"
+          }
+        },
+        "required": [
+          "locale",
+          "messages",
+          "shared",
+          "orphans"
+        ],
+        "title": "MailTextsOut",
+        "type": "object"
+      },
       "MarcPreviewOut": {
         "description": "What a MARC upload turned out to hold, before anything is written.\n\n**A different model from `ImportPreviewOut` rather than a superset**, and\nthe difference is what the reader is being asked. A CSV preview exists to\nlet somebody correct a **column guess**, so it carries the headers, the\nmapping and the delimiter. MARC has no columns to guess: `245 $a` is the\ntitle because the standard says so. What a cataloguer checks instead is\nwhether the records came through, which of them this app could not read,\nand how many are already held.\n\n`already_held` is why the model exists at all. Importing the same file\ntwice is the ordinary accident here, and the answer to \"will this double my\ncatalogue\" has to be visible before the write rather than in the result\nafterwards.\n\n**Every count reads only Books this member can see.** A record whose ISBN\nonly Books they cannot see hold is created as their own Book, as the add\ndoor does (owner, Q222), so the preview counts it with the records nothing\nholds and no number here says such a Book exists.\n\n**`in_trash` and `ambiguous` are the import's two ways to write nothing\nbesides a match**, so `readable` less the three counts is the most the\nimport creates.",
         "properties": {
@@ -12354,7 +12668,7 @@
         "type": "object"
       },
       "PatronCardOut": {
-        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.",
+        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).",
         "properties": {
           "forgets_returned_loans": {
             "title": "Forgets Returned Loans",
@@ -12382,12 +12696,34 @@
             "title": "History Total",
             "type": "integer"
           },
+          "loan_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loan Limit"
+          },
           "open": {
             "items": {
               "$ref": "#/components/schemas/PatronCardLoanOut"
             },
             "title": "Open",
             "type": "array"
+          },
+          "request_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Limit"
           }
         },
         "required": [
@@ -12395,7 +12731,9 @@
           "history",
           "history_total",
           "history_days",
-          "forgets_returned_loans"
+          "forgets_returned_loans",
+          "loan_limit",
+          "request_limit"
         ],
         "title": "PatronCardOut",
         "type": "object"
@@ -17279,6 +17617,11 @@
           "default_locale": {
             "$ref": "#/components/schemas/Locale"
           },
+          "digest_inbox_line_enabled": {
+            "default": false,
+            "title": "Digest Inbox Line Enabled",
+            "type": "boolean"
+          },
           "due_soon_days": {
             "default": 3,
             "maximum": 30.0,
@@ -17607,6 +17950,17 @@
                 "type": "null"
               }
             ]
+          },
+          "digest_inbox_line_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest Inbox Line Enabled"
           },
           "due_soon_days": {
             "anyOf": [
@@ -37684,6 +38038,382 @@
         ]
       }
     },
+    "/api/mail-texts": {
+      "get": {
+        "description": "Every message with its keys, each language's shipped and saved texts, and the orphans.",
+        "operationId": "list_mail_texts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailTextsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Mail Texts",
+        "tags": [
+          "mail-texts"
+        ]
+      }
+    },
+    "/api/mail-texts/orphans": {
+      "delete": {
+        "description": "Delete every saved text for a key or a language this release does not send.\n\nDeclared before the parameterised routes, though their two segments cannot\nmatch one.",
+        "operationId": "delete_orphans",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailTextsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Delete Orphans",
+        "tags": [
+          "mail-texts"
+        ]
+      }
+    },
+    "/api/mail-texts/preview": {
+      "post": {
+        "description": "One message as it would go out in `locale`, the drafts over the library's saved texts.\n\nWritten with sample values through the text function the send calls, and\nsent to nobody; nothing is saved. 404 for an unknown message or a draft for\na key the message does not read. 400 naming each refused draft's code, as a\nsave answers, and no text.",
+        "operationId": "preview_mail_text",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailPreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailPreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Preview Mail Text",
+        "tags": [
+          "mail-texts"
+        ]
+      }
+    },
+    "/api/mail-texts/{locale}/{card}": {
+      "delete": {
+        "description": "Delete the library's texts for one card in one language, or for its one `key`.\n\nThe shipped text goes out again. 404 for a language, a card or a key outside it.",
+        "operationId": "reset_mail_texts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "locale",
+            "required": true,
+            "schema": {
+              "maxLength": 8,
+              "pattern": "^[a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?$",
+              "title": "Locale",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "card",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Card",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailTextsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Reset Mail Texts",
+        "tags": [
+          "mail-texts"
+        ]
+      },
+      "put": {
+        "description": "Save the library's texts for some keys of one card in one language.\n\n404 for a language, a card or a key outside the card. 400 naming each\nrefused key's code, and nothing saved, when any is refused. A text equal to\nthe shipped one deletes the saved row. Re-saving a text writes today's\nshipped text beside it, which is how the library keeps its wording after a\nrelease changed the sentence.",
+        "operationId": "save_mail_texts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "locale",
+            "required": true,
+            "schema": {
+              "maxLength": 8,
+              "pattern": "^[a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?$",
+              "title": "Locale",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "card",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "title": "Card",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailTextsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailTextsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Save Mail Texts",
+        "tags": [
+          "mail-texts"
+        ]
+      }
+    },
     "/api/opds/servers": {
       "get": {
         "description": "Every OPDS server this library is configured to read.",
@@ -39667,7 +40397,7 @@
     },
     "/api/patron/loans": {
       "get": {
-        "description": "The signed in patron's loans: those out, and those back that the library still keeps.\n\n**Their own and nobody else's** (`Loans.lent_to_patron`): a private copy\nlent to them shows its title and never where it stands; a copy removed\nsince shows no title. History reaches back as far as the retention period\nand no further, and is empty for a patron who asks to be forgotten.",
+        "description": "The signed in patron's loans: those out, and those back that the library still keeps.\n\n**Their own and nobody else's** (`Loans.lent_to_patron`): a private copy\nlent to them shows its title and never where it stands; a copy removed\nsince shows no title. History reaches back as far as the retention period\nand no further, and is empty for a patron who asks to be forgotten.\nBeside them, the loan and request limits of their own terms, never the\ncategory that sets them.",
         "operationId": "patron_loans",
         "responses": {
           "200": {

@@ -1,9 +1,9 @@
 /**
  * Tests for src/pages/SettingsPage/LibrarySettingsPage/components/PatronValidation/PatronValidationSection.tsx.
  *
- * The section lists the callers, shows a new caller's secret with its
- * `user.txt` line once, withdraws a caller by its id, and words a refused add
- * in the reader's language.
+ * The section switches SIP2 apart from the door, lists the callers, shows a
+ * new caller's secret with its `user.txt` line once, withdraws a caller by its
+ * id, and words a refused add in the reader's language.
  */
 
 import { screen, waitFor, within } from "@testing-library/react";
@@ -47,6 +47,17 @@ async function addCaller(name: string) {
   await userEvent.type(await screen.findByLabelText("New caller's name"), name);
   await userEvent.click(screen.getByRole("button", { name: "Add caller" }));
 }
+
+it("turns SIP2 on by sending its own switch alone", async () => {
+  api.on(DOOR, { body: { ...door(), sip2_enabled: true } }, "PUT");
+  renderWithProviders(<PatronValidationSection />);
+
+  await userEvent.click(await screen.findByLabelText("Answer SIP2 vendors"));
+
+  await waitFor(() =>
+    expect(api.lastCall(DOOR, "PUT")?.body).toEqual({ sip2_enabled: true }),
+  );
+});
 
 it("says a caller that never asked has never asked", async () => {
   renderWithProviders(<PatronValidationSection />);

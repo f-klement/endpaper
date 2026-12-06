@@ -1238,6 +1238,10 @@ class SettingKey(StrEnum):
     # owner, Q270): a paused hold keeps its place, so an uncapped pause parks
     # everyone behind it.
     HOLD_PAUSE_MAX_DAYS = "hold_pause_max_days"
+    # Whether the overdue digest carries the fetch inbox's and the holds
+    # queue's counts, and the hourly tick sends them alone when they change
+    # (`notifications._inbox`, `run_desk_line`; owner, Q247, Q287). Off by default.
+    DIGEST_INBOX_LINE_ENABLED = "digest_inbox_line_enabled"
     # Whether switching library mode on has already turned on the patron
     # notice and the service digest. Not a preference: written once, by the
     # settings router, so a later switch on finds it set and changes nothing.
@@ -1343,6 +1347,13 @@ class SettingKey(StrEnum):
     # reason: one record per chore rather than a history. Written by
     # `settings_store.record_beat`, read by `settings_store.heartbeats`.
     TICKER_HEARTBEAT = "ticker_heartbeat"
+
+    # The desk counts the channels were last told, as one JSON object
+    # (`{"to_fetch": n, "to_fill": n}`, or `{}` once both fall to zero), so the
+    # hourly ticker sends the line alone only when they change (owner, Q287).
+    # Written by `notifications` after a send that reached a channel; never a
+    # preference, so no field in `SettingsUpdate`.
+    DESK_LINE_SENT = "desk_line_sent"
 
     # The provider list: which catalogues are asked, and in what order. One
     # JSON object rather than a row per source, for the reason SENDER_HEALTH is

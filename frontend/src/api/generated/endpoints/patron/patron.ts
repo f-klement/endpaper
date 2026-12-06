@@ -906,6 +906,8 @@ export const getPatronLoansUrl = () => {
  * lent to them shows its title and never where it stands; a copy removed
  * since shows no title. History reaches back as far as the retention period
  * and no further, and is empty for a patron who asks to be forgotten.
+ * Beside them, the loan and request limits of their own terms, never the
+ * category that sets them.
  * @summary Patron Loans
  */
 export const patronLoans = async (
@@ -957,6 +959,8 @@ export type PatronLoansQueryError = Refusal;
  * lent to them shows its title and never where it stands; a copy removed
  * since shows no title. History reaches back as far as the retention period
  * and no further, and is empty for a patron who asks to be forgotten.
+ * Beside them, the loan and request limits of their own terms, never the
+ * category that sets them.
  * @summary Patron Loans
  */
 export function usePatronLoans<
@@ -988,6 +992,8 @@ export function usePatronLoans<
  * lent to them shows its title and never where it stands; a copy removed
  * since shows no title. History reaches back as far as the retention period
  * and no further, and is empty for a patron who asks to be forgotten.
+ * Beside them, the loan and request limits of their own terms, never the
+ * category that sets them.
  * @summary Patron Loans
  */
 export function usePatronLoans<
@@ -1019,6 +1025,8 @@ export function usePatronLoans<
  * lent to them shows its title and never where it stands; a copy removed
  * since shows no title. History reaches back as far as the retention period
  * and no further, and is empty for a patron who asks to be forgotten.
+ * Beside them, the loan and request limits of their own terms, never the
+ * category that sets them.
  * @summary Patron Loans
  */
 export function usePatronLoans<
@@ -1042,6 +1050,8 @@ export function usePatronLoans<
  * lent to them shows its title and never where it stands; a copy removed
  * since shows no title. History reaches back as far as the retention period
  * and no further, and is empty for a patron who asks to be forgotten.
+ * Beside them, the loan and request limits of their own terms, never the
+ * category that sets them.
  * @summary Patron Loans
  */
 export function usePatronLoans<

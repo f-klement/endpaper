@@ -1379,6 +1379,14 @@ deployment through an environment variable, and where one is, it wins and the ap
 to store a different value beside it. `settings_store.in_force` is the reader that applies
 that rule, and every consumer goes through it rather than through `get_raw`.
 
+**`mail_text_overrides`.** The library's own wording of a sentence the server sends, one row
+per `(locale, key)`, the key being one of `backend/mail_text.py`. Beside the `text`, the
+`shipped` text when it was saved, so the admin screen can say a release changed the sentence
+underneath, and `updated_at` and `updated_by_user_id`. A row for a language not in force is
+kept and not sent. Every row is checked against today's rule each time a message is written,
+so a row missing a placeholder the release requires sends the shipped text instead. Admin
+only, and it rides the backup archive.
+
 **`custom_fields` and `custom_field_values`.** A fact this library keeps about a book that
 the schema does not know about. The definition is library wide (a `name`, unique
 case-insensitively, and a `kind` of `text` or `url`); the value is per book, one row per

@@ -129,6 +129,10 @@ _STORED_BOOL: Final[dict[str, SettingKey]] = {
     "headings_from_vocabulary": SettingKey.HEADINGS_FROM_VOCABULARY,
     # Whether a library card prints the registration end date (`routers.patrons`).
     "card_shows_valid_until": SettingKey.CARD_SHOWS_VALID_UNTIL,
+    # The overdue digest's inbox line (owner, Q247). Here rather than among the
+    # senders: it changes what the digest says, not how a channel is reached,
+    # so no sender's health record is dropped by it.
+    "digest_inbox_line_enabled": SettingKey.DIGEST_INBOX_LINE_ENABLED,
 }
 
 #: Counts of days: how many days ahead the patron notices warn, and how long a
@@ -359,6 +363,7 @@ def _read_settings(db: DbSession) -> SettingsOut:
         due_soon_patron_mail_enabled=settings_store.get_bool(db, SettingKey.DUE_SOON_PATRON_MAIL_ENABLED),
         due_soon_days=notifications.due_soon_days(db),
         hold_pause_max_days=lending.hold_pause_max_days(db),
+        digest_inbox_line_enabled=settings_store.get_bool(db, SettingKey.DIGEST_INBOX_LINE_ENABLED),
         unreadable_secrets=settings_store.unreadable_secrets(db, encryption_key),
         # The two switches as stored, so the form shows what an admin typed,
         # plus the conjunction that decides whether anything is actually

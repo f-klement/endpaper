@@ -20,6 +20,7 @@ export interface SettingsUpdate {
   card_shows_valid_until?: boolean | null;
   catalogue_sources?: CatalogueSourcePreference[] | null;
   default_locale?: Locale | null;
+  digest_inbox_line_enabled?: boolean | null;
   due_soon_days?: number | null;
   due_soon_patron_mail_enabled?: boolean | null;
   goodreads_lookup_enabled?: boolean | null;

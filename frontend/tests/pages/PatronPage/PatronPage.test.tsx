@@ -47,6 +47,8 @@ const NOTHING_OUT = {
   history_total: 0,
   history_days: 90,
   forgets_returned_loans: false,
+  loan_limit: null,
+  request_limit: null,
 };
 
 const ANNA = {
@@ -391,6 +393,8 @@ const ANNAS_CARD = {
   history_total: 1,
   history_days: 90,
   forgets_returned_loans: false,
+  loan_limit: null,
+  request_limit: null,
 };
 
 const RENEW_MOMO = "/api/patron/loans/7/renew";
@@ -713,6 +717,61 @@ describe("PatronPage, the patron's own loans", () => {
     await openCard();
 
     expect(screen.getByText("The latest 1 of 140.")).toBeInTheDocument();
+  });
+});
+
+/** Anna's card, answering with these limits. */
+function limits(loanLimit: number | null, requestLimit: number | null) {
+  api.on(
+    LOANS,
+    {
+      body: {
+        ...ANNAS_CARD,
+        loan_limit: loanLimit,
+        request_limit: requestLimit,
+      },
+    },
+    "GET",
+  );
+}
+
+describe("PatronPage, the limits of the patron's own terms", () => {
+  it("says how many the patron may borrow and request", async () => {
+    limits(10, 5);
+    await openCard();
+
+    expect(
+      screen.getByText("You may borrow up to 10 and request up to 5."),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    [null, 5, "You may request up to 5."],
+    [10, null, "You may borrow up to 10."],
+  ])(
+    "leaves out a limit the terms do not set (%s loans, %s requests)",
+    async (loanLimit, requestLimit, line) => {
+      limits(loanLimit, requestLimit);
+      await openCard();
+
+      expect(screen.getByText(line)).toBeInTheDocument();
+    },
+  );
+
+  it("draws no limits line where the terms set neither limit", async () => {
+    limits(null, null);
+    await openCard();
+
+    expect(screen.queryByText(/^You may/)).not.toBeInTheDocument();
+  });
+
+  it("says the limits in German", async () => {
+    limits(10, 5);
+    await openCard(Locale.de);
+
+    expect(
+      screen.getByText("Ausleihen: bis zu 10. Anfragen: bis zu 5."),
+    ).toBeInTheDocument();
   });
 });
 

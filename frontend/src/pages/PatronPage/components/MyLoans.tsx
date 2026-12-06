@@ -3,6 +3,7 @@ import { useState } from "react";
 import type {
   Locale,
   PatronCardLoanOut,
+  PatronCardOut,
   PatronHoldOut,
 } from "../../../api/generated/model";
 import { ErrorState, Spinner } from "../../../components";
@@ -36,8 +37,9 @@ const HEADING =
 const QUIET = "text-sm text-paper-600 dark:text-paper-400";
 
 /**
- * The signed in patron's own loans: what is out, with its due date and the
- * renewals left, what came back, and the switch that forgets it. **Title and
+ * The signed in patron's own loans: the limits of their terms, what is out,
+ * with its due date and the renewals left, what came back, and the switch
+ * that forgets it. **Title and
  * author only**, which is all the server sends of a copy: never its shelf, so
  * a private copy lent to the patron does not say where it stands.
  */
@@ -57,12 +59,42 @@ export default function MyLoans({ signedIn }: { signedIn: boolean }) {
   }
   return (
     <div className="space-y-5">
+      <Limits card={card.card} />
       <OnLoan card={card} loans={card.card.open} />
       <Waiting signedIn={signedIn} />
       <Returned card={card.card} />
       <Forgetting card={card} loans={card.card} />
     </div>
   );
+}
+
+/**
+ * How many loans and open requests the patron's own terms allow, each left out
+ * where the terms set no limit, and the line itself where they set neither.
+ * The figures alone: the server never says which category set them (Q144).
+ */
+function Limits({ card }: { card: PatronCardOut }) {
+  const { t } = useTranslation();
+  const key = limitsText(card.loan_limit, card.request_limit);
+  if (key === null) return null;
+  return (
+    <p className={QUIET}>
+      {t(key, {
+        loans: card.loan_limit ?? "",
+        requests: card.request_limit ?? "",
+      })}
+    </p>
+  );
+}
+
+function limitsText(
+  loans: number | null,
+  requests: number | null,
+): MessageKey | null {
+  if (loans === null) {
+    return requests === null ? null : "patron.limits.requests";
+  }
+  return requests === null ? "patron.limits.loans" : "patron.limits.both";
 }
 
 function OnLoan({

@@ -170,6 +170,34 @@ describe("the schema deriver", () => {
     },
   );
 
+  it(
+    "draws a map's keys from its propertyNames, as many as its key counts allow",
+    PROPERTY,
+    async () => {
+      const maps = arbitraryOf(
+        {
+          type: "object",
+          additionalProperties: { type: "integer" },
+          propertyNames: { enum: ["en", "de"] },
+          minProperties: 1,
+          maxProperties: 1,
+        },
+        "Here",
+      );
+      await witness(maps, {
+        "keyed en": (value) => "en" in (value as object),
+        "keyed de": (value) => "de" in (value as object),
+      });
+      expect(
+        await holds(maps, async (value) => {
+          const keys = Object.keys(value as object);
+          expect(keys).toHaveLength(1);
+          expect(["en", "de"]).toContain(keys[0]);
+        }),
+      ).toBe(PROFILE.runs);
+    },
+  );
+
   it("refuses additionalProperties true beside a named field", () => {
     expect(() =>
       arbitraryOf(

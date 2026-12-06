@@ -118,6 +118,8 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     SettingKey.DUE_SOON_DAYS: "3",
     # Ninety days, the owner's default (Q270).
     SettingKey.HOLD_PAUSE_MAX_DAYS: "90",
+    # Off, so a digest says nothing new until an admin asks for the line (owner, Q247).
+    SettingKey.DIGEST_INBOX_LINE_ENABLED: "false",
     SettingKey.LIBRARY_MODE_NOTICES_DEFAULTED: "false",
     # Library mode and the public catalogue, both off. The second is the only
     # setting in this table that makes catalogue rows readable **without a
@@ -167,6 +169,8 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     # An empty JSON object: no ticker has beaten yet. A measurement, like the
     # one above, written by `record_beat` alone.
     SettingKey.TICKER_HEARTBEAT: "{}",
+    # An empty JSON object: no desk line has gone out yet.
+    SettingKey.DESK_LINE_SENT: "{}",
     # The provider list. An empty object rather than every source spelled out,
     # because `sources.parse` already answers "absent means the defaults"
     # and writing them twice is two places for the default order to drift.
@@ -419,7 +423,9 @@ def set_value(db: Session, key: SettingKey, value: str | None) -> None:
 
 #: Rows the app writes for itself on every pass, not a setting anybody changed: the
 #: ticker's heartbeat is written on every tick, and would bury the changes in its own.
-_BOOKKEEPING: Final = frozenset({SettingKey.TICKER_HEARTBEAT, SettingKey.SENDER_HEALTH})
+_BOOKKEEPING: Final = frozenset(
+    {SettingKey.TICKER_HEARTBEAT, SettingKey.SENDER_HEALTH, SettingKey.DESK_LINE_SENT}
+)
 
 
 def _log_the_change(key: SettingKey) -> None:
@@ -1126,3 +1132,10 @@ def headings_from_vocabulary(db: Session) -> bool:
     `docs/decisions.md` records for #135; `routers.books.add_heading` says why.
     """
     return library_mode(db) and get_bool(db, SettingKey.HEADINGS_FROM_VOCABULARY)
+
+
+def digest_inbox_line(db: Session) -> bool:
+    """Whether the overdue digest names the desk's counts: asked for, and in library mode,
+    which alone has a desk (owner, Q247). Here rather than in `notifications`, whose one
+    reader of the mode is `sees_every_loan`."""
+    return library_mode(db) and get_bool(db, SettingKey.DIGEST_INBOX_LINE_ENABLED)

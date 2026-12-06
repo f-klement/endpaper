@@ -198,6 +198,19 @@ describe("PublicCataloguePage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("searches on arrival for the q an OpenURL link in hands over", async () => {
+    renderWithProviders(<PublicCataloguePage />, {
+      route: "/catalogue?q=Dune%20Messiah",
+    });
+
+    expect(await screen.findByRole("searchbox")).toHaveValue("Dune Messiah");
+    await waitFor(() =>
+      expect(api.lastCall(/\/api\/public\/books/)?.url).toContain(
+        "q=Dune+Messiah",
+      ),
+    );
+  });
+
   it("narrows the listing by the format chosen", async () => {
     renderWithProviders(<PublicCataloguePage />);
     await screen.findByText("Dune");

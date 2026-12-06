@@ -1505,9 +1505,12 @@ English; a placeholder left unfilled raises rather than sends.
 **The library's texts meet one rule: the send's, not the house's** (ticket 920, owner Q281,
 Q282). `mail_text.refusal` refuses only what would break a send or reach past a format
 field: an unknown key, an unbalanced brace, a placeholder the shipped text lacks or one it
-takes left out, an attribute, index, conversion or spec, a blank text, a control character,
-a line or paragraph separator in a subject, and over 200 characters for a subject or 2,000
-otherwise. No dash rule, no German addressing rule and no link check: the words are the
+takes left out, a placeholder named twice, an attribute, index, conversion or spec, a blank
+text, a control character, a line or paragraph separator in a subject, and over 200
+characters for a subject or 2,000 otherwise. A repeat is refused because a field's value can
+itself be a filled text, so a repeat multiplies at each level of a composed message: four
+drafts reached tens of gigabytes. Named once each, a composed message is bounded by its
+texts, and no shipped text repeats one. No dash rule, no German addressing rule and no link check: the words are the
 library's. The shipped catalogue keeps both house rules by test, and passes `refusal` by
 test. Every shipped placeholder is required, which is what keeps `{code}` and `{link}` in a
 security mail. `MESSAGES` and `SHARED` partition the catalogue's keys, refused at import, so
@@ -1524,6 +1527,22 @@ mode an unused ignore is an error. **Residue**: a value typed `Any`, such as a d
 reaches a send unchecked. Each patron message, the file loan mail included, ends with an
 optional closing paragraph, shipped blank and sent only when written, which may name
 `{library}` and is left out where the library has no name (owner Q280).
+
+**The library's texts are rows, checked again at every load** (ticket 920, owner Q283).
+`mail_text_overrides` keeps one row per language and key, with the shipped text at save
+time and who saved it. `mail_text.voice` loads the language in force and passes each row
+through `refusal` again, so a row a release or a hand edited archive made unusable sends
+the shipped text and is listed *Not in use*; a row in another language stays dormant until
+that language is in force. A row for a key or language the release lacks is an orphan,
+listed and deletable, never sent. The backup carries the table without requiring it. A save
+is logged on its commit as `mail_text.saved`, by language, card and keys, never the words.
+
+**The preview writes through the send's own text function** (ticket 920 phase 4). Each
+message in `mail_text.MESSAGES` has a pure text function over a `Voice` and plain values,
+which its sender calls and `POST /api/mail-texts/preview` calls with fixed sample values, so
+what an admin previews is what goes out; the overdue digest and the patron notice send
+`digest_mail_text` and `patron_mail_text`. The sample code `1O1O-1O1O-1O1O` is drawn outside
+the code alphabet. A message without a preview is refused at import.
 
 ### The overdue digest excludes private books, on every channel
 
@@ -15618,6 +15637,22 @@ Ticket 895 phase 4.
 - **A settings write does not drop a cached link**, so an old one shows until it goes stale; and
   every book page asks once more even with no resolver set. Both accepted.
 
+### A link resolver sends a reader to the published record (2026-12-05)
+
+Ticket 895 phase 5.
+
+- **The OpenURL link in redirects rather than serving a record** (`GET /openurl`): one public
+  title is a 303 to `/catalogue/<id>`, several a 303 to the catalogue search, none the gate's
+  404, so a private and a missing book are one answer.
+- **The search it hands over is the canonical ISBN or the stored title**, never the request's
+  value, so nothing reaches the `Location` header as sent.
+- **It answers by DOI though `PublicBookOut` withholds identifiers**: a DOI names a
+  registration agency, not a store, and is asked for by value, never listed.
+- **A title is matched whole, alone or joined to its subtitle, after the engine's LIKE case
+  folding** (`Shelf.titled`), so on
+  SQLite `Über` and `über` differ; Postgres folds both. The listing's search has the same
+  limit, and an ISBN or DOI in the link decides first.
+
 ## A store that cannot say who owns a book says so, and the default meant it never could
 
 `BookCreate` had no `ownership` field, so every store import wrote the column default, `owned`.
@@ -29636,7 +29671,7 @@ Ticket 894 phases 1 and 2.
 
 ### The SIP2 listener over TLS (2026-12-04)
 
-Ticket 894 phase 3.
+Ticket 894 phases 3 and 4.
 
 - **The listener runs in the app's process, started by its lifespan, and is off unless a port,
   a certificate and a key are all set**: the caller's minute and a source's login window are that
@@ -29660,6 +29695,11 @@ Ticket 894 phase 3.
   `docs/configuration.md` says.
 - **A caller deleted between the door's reload and the check's first write rolls back and
   closes.**
+- **The listener accepts in a reader callback, not through `loop.sock_accept`**: a connection
+  accepted into that future in the step `stop` cancels is never taken and is left to the
+  collector; a callback runs whole, as asyncio's own server accepts. A failed accept takes the
+  reader off for `ACCEPT_RETRY_SECONDS`, since the socket stays readable and listening on would
+  spin.
 
 ## The circulation desk: loan rule, renewals and retention (2026-11-23)
 
@@ -29846,6 +29886,16 @@ Ticket 841 phase 5; owner Q141 and Q145.
   (`backup._convert_a_pre_request_limit_archive`), keyed on the manifest's
   `null_request_limit_is_none`, since no row tells an old null from a new one.
 
+### What a patron sees of their own loan terms (2026-12-05)
+
+Ticket 841 phase 6; owner Q144.
+
+- **My card shows the borrower's own loan and request limits as figures, never the category**;
+  a null limit is left out of the line.
+- **A patron's request limit refusal reads "You have reached your limit of open requests.
+  Please see the desk."**: it refines Q144's "You have reached your limit" by naming which
+  limit, still the effect alone, no category and no figure; My card carries the figure.
+
 ### A due date skips the days the library is closed (2026-11-30)
 
 - **A computed due date moves to the next open day** by `OpeningHours.closed_on`, the rule
@@ -30007,8 +30057,8 @@ Ticket 843 phase 3; owner Q247.
   room.
 - **The holds queue reads only a card's last four at a station**, keyed on `joined_station` by
   `routers/loans._reads_whole_cards`, as the inbox does.
-- **The channel line is not built** (Q247): one line in the hourly overdue digest while either
-  count is above zero, behind a library setting off by default, is its own later phase.
+- **The channel line is its own section** (Q247): *The desk counts reach the reminder
+  channels*, below.
 
 ### A patron waits for a title from the patron door (2026-12-03)
 
@@ -30054,6 +30104,20 @@ Ticket 843 phase 6; owner Q202, Q204 and Q270.
 - **The public ask reads "Join the queue"** only where the copy's availability shows it on
   loan; elsewhere it is the plain ask, which still queues. The availability answer names no
   queue to a reader with no session.
+
+### The desk counts reach the reminder channels (2026-12-05)
+
+Ticket 843; owner Q247 and Q287.
+
+- **The desk line goes out alone when the counts change** (`notifications._inbox`,
+  `run_desk_line`): behind `digest_inbox_line_enabled`, off by default, library mode only,
+  while either count is above zero. It rides an overdue digest that sends anyway; otherwise the
+  hourly tick sends it by itself on the digest's channels when the counts differ from the last a
+  channel took (`desk_line_sent`, bookkeeping). Zero forgets the record, so the next pickup is
+  news. A failed send records nothing and is retried next tick.
+- **It counts over the public shelf, the digest's audience**, so it can be below the desk's own
+  counts by a pickup whose copy turned private or restricted after filing.
+- **Its words are `deskCounts` and `overdue.inbox`**, an admin's to adapt.
 
 ## Loan statistics outlive the loans they count (2026-11-23)
 

@@ -48,7 +48,8 @@ export default function LendingSettingsPage() {
   const health = useSenderHealth();
   const circulation = useCirculation();
   const statistics = useCirculationStatistics();
-  const lcp = useLcpSettings(useLibraryMode());
+  const libraryMode = useLibraryMode();
+  const lcp = useLcpSettings(libraryMode);
 
   return (
     <SettingsSubPage icon="handshake" title={t("settings.lending.title")}>
@@ -64,6 +65,7 @@ export default function LendingSettingsPage() {
               sendResult={overdue.result}
               sendError={overdue.error}
               health={health.webhook}
+              libraryMode={libraryMode}
             />
 
             <ReminderSendersSection

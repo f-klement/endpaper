@@ -68,6 +68,7 @@ ones by `EXISTS` over items, and a query over the table alone is what the fourth
 pass reports.
 """
 
+import re
 import sys
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
@@ -85,6 +86,7 @@ import classification_schemes
 import filing
 from enums import (
     BookFormat,
+    BookIdentifierScheme,
     BookOrigin,
     BookSort,
     ClassificationScheme,
@@ -96,6 +98,7 @@ from enums import (
 from models import (
     LABEL_PRINTED_AT,
     Book,
+    BookIdentifier,
     Classification,
     Fee,
     Hold,
@@ -223,6 +226,29 @@ _SERIES_ORDER: tuple[UnaryExpression[Any], ...] = (
     nullslast(Book.series_name.asc()),
     nullslast(Book.series_index.asc()),
 )
+
+
+def _like_escaped(text: str) -> str:
+    """`text` with LIKE's wildcards and its escape character escaped by `\\`.
+
+    A caller passes `escape="\\"` beside the pattern: SQLite has no default
+    escape, and without it `\\%` is a literal backslash and a wildcard.
+    """
+    for special in ("\\", "%", "_"):
+        text = text.replace(special, "\\" + special)
+    return text
+
+
+#: A colon with any white space around it, which a link in may write between a
+#: title and its subtitle as `:`, `: ` or ` : `.
+_SPACED_COLON = re.compile(r"\s*:\s*")
+
+
+def _title_and_subtitle(title: str) -> ColumnElement[bool]:
+    """True where the stored title and subtitle, joined as `Title: Subtitle`,
+    are `title` case aside, whatever spacing `title` puts around its colons."""
+    joined = _like_escaped(_SPACED_COLON.sub(": ", title))
+    return (Book.title + ": " + Book.subtitle).ilike(joined, escape="\\")
 
 
 def _looks_like_a_notation(number: Any) -> ColumnElement[bool]:
@@ -1086,10 +1112,7 @@ class Shelf:
         # and noticed this door had never had it. It is a wrong answer
         # rather than a denial of service: measured on SQLite, a pattern of
         # 400 alternating masks over 200 rows costs the same as five.
-        escaped = text
-        for special in ("\\", "%", "_"):
-            escaped = escaped.replace(special, "\\" + special)
-        like = f"%{escaped}%"
+        like = f"%{_like_escaped(text)}%"
         return self.where(
             or_(
                 Book.title.ilike(like, escape="\\"),
@@ -1285,6 +1308,30 @@ class Shelf:
         `accession.typed_code` before asking.
         """
         return self.where(or_(Book.accession.in_(codes), Book.existing_number.in_(codes)))
+
+    def titled(self, title: str) -> Shelf:
+        """This shelf, narrowed to the Books whose title is `title`, case aside,
+        or whose title and subtitle are, joined by a colon: a resolver often
+        sends `Title: Subtitle` where the book stores the two apart.
+
+        LIKE with every wildcard escaped, so `100%` is the four characters. Case
+        is folded as the engine folds it in LIKE: SQLite folds ASCII alone, so
+        `Über` and `über` differ there while `Dune` and `DUNE` do not. A Book with
+        no subtitle joins to NULL, so only its title alone can match.
+        """
+        whole = Book.title.ilike(_like_escaped(title), escape="\\")
+        return self.where(or_(whole, _title_and_subtitle(title)))
+
+    def carrying(self, scheme: BookIdentifierScheme, value: str) -> Shelf:
+        """This shelf, narrowed to the Books whose edition carries the identifier.
+
+        `value` as stored: a DOI lowercased (`bibliographic.as_doi`). A subquery
+        rather than a join, so the shelf's FROM stays `books` (`where`).
+        """
+        editions = select(BookIdentifier.instance_id).where(
+            BookIdentifier.scheme == scheme, BookIdentifier.value == value
+        )
+        return self.where(Book.instance_id.in_(editions))
 
     def count(self) -> int:
         """How many Books are on this shelf.

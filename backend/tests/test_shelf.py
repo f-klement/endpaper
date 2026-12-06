@@ -932,6 +932,10 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     "position is free. Absent from `_REQUIRED_TABLES`, like every table # added after "
     '`FORMAT_VERSION` 1. ("vocabulary_copies", '
     'VocabularyCopy), ("vocabulary_labels", VocabularyLabel), '
+    "# The library's wording of its mail, after `users`, whom a row names. # Absent from "
+    "`_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. A restored row a "
+    "build cannot send is listed and # skipped by `mail_text.voice`, which checks every row it "
+    'loads. ("mail_text_overrides", MailTextOverride), '
     '("settings", Setting), ) )'
 )
 

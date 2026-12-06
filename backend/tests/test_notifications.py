@@ -18,7 +18,7 @@ import smtplib
 import threading
 import time
 import traceback
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -36,7 +36,7 @@ import settings_store
 from database import SessionLocal, engine
 from enums import FeePer, Locale, OverdueNotifyReason, OverdueSender, PickupState, SettingKey, Ticker
 from mail_text import Said
-from models import Book, Loan, Patron, Pickup, TallyMonth, User
+from models import Book, Loan, MailTextOverride, Patron, Pickup, TallyMonth, User
 from schemas.fees import FeeTermsIn
 from tests.conftest import forget_any_encryption_key
 from tests.helpers import a_minute_ago, a_pickup, rendered_records
@@ -1541,9 +1541,7 @@ class TestTheInAppChannel:
         as a delivery, which stamps `notified_at` on loans nothing chased.
         """
         with pytest.raises(AssertionError, match="does not push"):
-            await notifications._deliver(
-                OverdueSender.IN_APP, db, {}, Said("subject"), None, voice=mail_text.voice(db)
-            )
+            await notifications._deliver(OverdueSender.IN_APP, db, {}, None, voice=mail_text.voice(db))
 
     def test_a_log_line_about_it_names_the_app_rather_than_raising(self, db):
         """`_destination` runs on the failure path, before a send. A raise there
@@ -2165,6 +2163,10 @@ class TestEverySenderSettingIsOwned:
             # channel works.
             SettingKey.PICKUP_LAPSING_LEAD_DAYS,
             SettingKey.DUE_SOON_DAYS,
+            # What the digest says, not whether a channel works (owner, Q247).
+            SettingKey.DIGEST_INBOX_LINE_ENABLED,
+            # The last desk counts sent, a record like the one above (owner, Q287).
+            SettingKey.DESK_LINE_SENT,
         }
         owned = {key for keys in notifications._CONFIGURED_BY.values() for key in keys}
         read = set()
@@ -2447,7 +2449,6 @@ class TestThePatronsOwnNotice:
                 OverdueSender.PATRON_MAIL,
                 patron_mail_on,
                 notifications.build_digest([], now()),
-                Said("subject"),
                 None,
                 voice=mail_text.voice(patron_mail_on),
             )
@@ -2826,6 +2827,27 @@ class TestTheLibrarysLanguage:
         assert (lines[0], lines[-1]) == (greeting, ask)
 
     @pytest.mark.asyncio
+    async def test_the_patron_notice_opens_with_the_librarys_own_greeting(
+        self, patron_mail_on, lend_to_patron, sent_mail
+    ):
+        patron_mail_on.add(
+            MailTextOverride(
+                locale="en",
+                key="patron.greeting",
+                text="Dear {name},",
+                shipped=mail_text.ENGLISH["patron.greeting"],
+                updated_at=datetime(2026, 12, 5),
+            )
+        )
+        patron_mail_on.commit()
+        lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+
+        await notifications.run_digest(patron_mail_on)
+
+        [(_config, _subject, body, _thread)] = sent_mail
+        assert body.splitlines()[0] == "Dear Ada,"
+
+    @pytest.mark.asyncio
     async def test_a_german_patron_notice_writes_the_due_date_out_in_german(
         self, patron_mail_on, lend_to_patron, sent_mail
     ):
@@ -2869,9 +2891,9 @@ class TestTheLibrarysLanguage:
     def test_the_librarys_closing_ends_a_pickup_notice(self):
         voice = mail_text.Voice(Locale.EN, {"ready.closing": "Your {library}"}, library="Town library")
 
-        text = notifications._notice_text(
-            voice, Patron(surname="Lovelace"), "ready", [Said("Dune: collect by 1 May")]
-        )
+        books = [("Dune", date(2026, 5, 1))]
+
+        _subject, text = notifications.notice_mail_text(voice, "ready", "Lovelace", books)
 
         assert text.splitlines()[-2:] == ["", "Your Town library"]
 
@@ -3544,3 +3566,274 @@ class TestThePatronNoticesInGerman:
             f"Dune: fällig am {due}",
             "Bitte das Buch bis dahin zurückbringen oder die Bibliothek um eine Verlängerung bitten.",
         )
+
+
+class TestTheSendWritesWhatThePreviewShows:
+    """The overdue mails send the text of the functions the admin's preview calls."""
+
+    @pytest.fixture
+    def late_subject(self, db):
+        db.add(
+            MailTextOverride(
+                locale="en",
+                key="overdue.subject.one",
+                text="{count} book is late",
+                shipped=mail_text.ENGLISH["overdue.subject.one"],
+                updated_at=datetime(2026, 12, 5),
+            )
+        )
+        db.commit()
+
+    @pytest.mark.asyncio
+    async def test_the_staff_digest_mail_is_the_previews_text(self, mail_on, lend, late_subject, sent_mail):
+        loan = lend()
+        at = now()
+
+        await notifications._run_digest(mail_on, at)
+
+        [(_config, subject, body, _thread)] = sent_mail
+        digest = notifications.build_digest([loan], at)
+        assert (subject, body) == notifications.digest_mail_text(mail_text.voice(mail_on), digest)
+
+    @pytest.mark.asyncio
+    async def test_the_patron_notice_is_the_previews_text(
+        self, patron_mail_on, lend_to_patron, late_subject, sent_mail
+    ):
+        loan = lend_to_patron(name="Ada", email="ada@example.org", title="Dune")
+        at = now()
+
+        await notifications._run_digest(patron_mail_on, at)
+
+        [(_config, subject, body, _thread)] = sent_mail
+        digest = notifications._patron_digest(patron_mail_on, [loan], at)
+        assert (subject, body) == notifications.patron_mail_text(mail_text.voice(patron_mail_on), digest)
+
+
+@pytest.fixture
+def inbox_line_on(db):
+    """Library mode, with the digest's inbox line asked for (owner, Q247)."""
+    settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+    settings_store.set_value(db, SettingKey.DIGEST_INBOX_LINE_ENABLED, "true")
+    return db
+
+
+@pytest.fixture
+def at_the_desk(db, admin):
+    """`to_fetch` pickups to fetch and `to_fill` titles with a new copy in for a waiting hold."""
+    from enums import HoldSource
+    from models import Hold
+
+    owner = admin["user"]["id"]
+
+    def _at_the_desk(*, to_fetch=0, to_fill=0, private=False):
+        for _ in range(to_fetch):
+            book = Book(title="Asked for", is_private=private, added_by_user_id=owner)
+            db.add(book)
+            db.commit()
+            a_pickup(db, book.id)
+        for _ in range(to_fill):
+            out = Book(title="Waited for", added_by_user_id=owner)
+            db.add(out)
+            db.flush()
+            db.add(Loan(book_id=out.id, loaned_to_name="Ann", loaned_by_user_id=owner))
+            patron = Patron(card_number=f"Q{db.query(Patron).count()}", surname="Lee")
+            db.add(patron)
+            db.flush()
+            db.add(
+                Hold(
+                    instance_id=out.instance_id, patron_id=patron.id, source=HoldSource.DESK, placed_at=now()
+                )
+            )
+            db.add(Book(instance_id=out.instance_id, added_by_user_id=owner))
+            db.commit()
+
+    return _at_the_desk
+
+
+class TestTheInboxLine:
+    """One line in the overdue digest naming the desk's two counts (owner, Q247)."""
+
+    async def test_the_digest_mail_says_how_many_are_to_fetch_and_to_fill(
+        self, inbox_line_on, mail_on, lend, at_the_desk, sent_mail
+    ):
+        lend()
+        at_the_desk(to_fetch=2, to_fill=1)
+        await notifications.run_digest(inbox_line_on)
+        [(_config, _subject, body, _thread)] = sent_mail
+        assert body.splitlines()[:3] == ["1 overdue book.", "", "At the desk: 2 to fetch, 1 to fill."]
+
+    async def test_the_webhook_carries_the_two_counts(self, inbox_line_on, configured, lend, at_the_desk):
+        lend()
+        at_the_desk(to_fill=1)
+        with respx.mock as mock:
+            route = mock.post(HOOK).mock(return_value=httpx.Response(200))
+            await notifications.run_digest(configured)
+        assert json.loads(route.calls[0].request.content)["inbox"] == {"to_fetch": 0, "to_fill": 1}
+
+    async def test_the_line_is_left_out_while_the_setting_is_off(
+        self, db, mail_on, lend, at_the_desk, sent_mail
+    ):
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        lend()
+        at_the_desk(to_fetch=1, to_fill=1)
+        await notifications.run_digest(db)
+        assert "At the desk" not in sent_mail[0][2]
+
+    async def test_the_line_is_left_out_in_a_household(
+        self, inbox_line_on, mail_on, lend, at_the_desk, sent_mail
+    ):
+        settings_store.set_value(inbox_line_on, SettingKey.LIBRARY_MODE, "false")
+        lend()
+        at_the_desk(to_fetch=1)
+        await notifications.run_digest(inbox_line_on)
+        assert "At the desk" not in sent_mail[0][2]
+
+    async def test_the_line_is_left_out_while_both_counts_are_zero(
+        self, inbox_line_on, mail_on, lend, sent_mail
+    ):
+        lend()
+        await notifications.run_digest(inbox_line_on)
+        assert "At the desk" not in sent_mail[0][2]
+
+    async def test_a_pickup_of_a_private_book_is_not_counted(
+        self, inbox_line_on, mail_on, lend, at_the_desk, sent_mail
+    ):
+        """The digest goes to a channel, so it counts over the public shelf as its loans are chosen."""
+        lend()
+        at_the_desk(to_fetch=1, private=True)
+        await notifications.run_digest(inbox_line_on)
+        assert "At the desk" not in sent_mail[0][2]
+
+    async def test_the_line_alone_sends_no_digest(self, inbox_line_on, mail_on, at_the_desk, sent_mail):
+        at_the_desk(to_fetch=1)
+        await notifications.run_digest(inbox_line_on)
+        assert sent_mail == []
+
+
+class TestTheInboxLineIsCheap:
+    def test_the_counts_take_as_many_statements_for_many_as_for_one(self, inbox_line_on, at_the_desk):
+        from sqlalchemy import event
+
+        def statements() -> int:
+            seen: list[str] = []
+
+            def record(_conn, _cursor, statement, *_rest):
+                seen.append(statement)
+
+            event.listen(engine, "before_cursor_execute", record)
+            try:
+                notifications._inbox(inbox_line_on, now())
+            finally:
+                event.remove(engine, "before_cursor_execute", record)
+            return len(seen)
+
+        at_the_desk(to_fetch=1, to_fill=1)
+        one = statements()
+        at_the_desk(to_fetch=3, to_fill=3)
+        assert statements() == one
+
+
+class TestTheInboxLineIsWritten:
+    @pytest.mark.parametrize(
+        ("locale", "line"),
+        [
+            (Locale.EN, "At the desk: 3 to fetch, 0 to fill."),
+            (Locale.DE, "An der Ausleihtheke: 3 zu holen, 0 zu bedienen."),
+        ],
+    )
+    def test_in_the_librarys_language(self, locale, line):
+        digest = {"count": 0, "loans": [], "inbox": {"to_fetch": 3, "to_fill": 0}}
+        assert line in notifications.render_text(digest, voice=mail_text.Voice(locale))
+
+    def test_telegrams_ceiling_drops_a_loan_before_the_line(self):
+        entry = {"title": "T" * 200, "borrower": "Kim", "days_overdue": 2, "in_building": False}
+        digest = {"count": 3, "loans": [entry] * 3, "inbox": {"to_fetch": 1, "to_fill": 2}}
+        text = _in_english(digest, limit=300)
+        assert "At the desk: 1 to fetch, 2 to fill." in text
+        assert "more." in text
+
+
+class TestTheDeskLineAlone:
+    """The desk's counts sent by themselves on the hourly tick when they change (owner, Q287)."""
+
+    async def test_the_hourly_tick_sends_the_line_while_nothing_is_overdue(
+        self, inbox_line_on, mail_on, at_the_desk, sent_mail
+    ):
+        at_the_desk(to_fetch=2, to_fill=1)
+        assert await notifications._digest_once()
+        [(_config, subject, body, _thread)] = sent_mail
+        assert (subject, body) == ("2 to fetch, 1 to fill", "At the desk: 2 to fetch, 1 to fill.")
+
+    async def test_nothing_is_sent_while_the_setting_is_off(self, db, mail_on, at_the_desk, sent_mail):
+        settings_store.set_value(db, SettingKey.LIBRARY_MODE, "true")
+        at_the_desk(to_fetch=1)
+        await notifications.run_desk_line(db)
+        assert sent_mail == []
+
+    async def test_nothing_is_sent_while_both_counts_are_zero(self, inbox_line_on, mail_on, sent_mail):
+        await notifications.run_desk_line(inbox_line_on)
+        assert sent_mail == []
+
+    async def test_unchanged_counts_are_not_sent_again(self, inbox_line_on, mail_on, at_the_desk, sent_mail):
+        at_the_desk(to_fetch=1)
+        await notifications.run_desk_line(inbox_line_on)
+        await notifications.run_desk_line(inbox_line_on)
+        assert len(sent_mail) == 1
+
+    async def test_changed_counts_are_sent_again(self, inbox_line_on, mail_on, at_the_desk, sent_mail):
+        at_the_desk(to_fetch=1)
+        await notifications.run_desk_line(inbox_line_on)
+        at_the_desk(to_fill=1)
+        await notifications.run_desk_line(inbox_line_on)
+        assert [body for _config, _subject, body, _thread in sent_mail] == [
+            "At the desk: 1 to fetch, 0 to fill.",
+            "At the desk: 1 to fetch, 1 to fill.",
+        ]
+
+    async def test_counts_back_from_zero_are_news_though_they_match_the_last_sent(
+        self, inbox_line_on, mail_on, at_the_desk, sent_mail
+    ):
+        at_the_desk(to_fetch=1)
+        await notifications.run_desk_line(inbox_line_on)
+        inbox_line_on.query(Pickup).delete()
+        inbox_line_on.commit()
+        await notifications.run_desk_line(inbox_line_on)
+        at_the_desk(to_fetch=1)
+        await notifications.run_desk_line(inbox_line_on)
+        assert len(sent_mail) == 2
+
+    async def test_a_tick_whose_digest_carries_the_line_sends_it_once(
+        self, inbox_line_on, mail_on, lend, at_the_desk, sent_mail
+    ):
+        lend()
+        at_the_desk(to_fetch=1)
+        assert await notifications._digest_once()
+        assert [subject for _config, subject, _body, _thread in sent_mail] == ["1 overdue book"]
+        assert "At the desk: 1 to fetch, 0 to fill." in sent_mail[0][2]
+
+    async def test_a_failed_send_is_retried_on_the_next_tick(
+        self, inbox_line_on, mail_on, at_the_desk, monkeypatch
+    ):
+        bodies: list[str] = []
+
+        def refuse_once(config, subject, body):
+            bodies.append(body)
+            if len(bodies) == 1:
+                raise smtplib.SMTPServerDisconnected("gone")
+
+        monkeypatch.setattr(mailer, "send", refuse_once)
+        at_the_desk(to_fetch=1)
+        await notifications.run_desk_line(inbox_line_on)
+        await notifications.run_desk_line(inbox_line_on)
+        await notifications.run_desk_line(inbox_line_on)
+        assert len(bodies) == 2
+
+    async def test_the_webhook_is_told_the_counts_under_their_own_event(
+        self, inbox_line_on, configured, at_the_desk
+    ):
+        at_the_desk(to_fill=1)
+        with respx.mock as mock:
+            route = mock.post(HOOK).mock(return_value=httpx.Response(200))
+            await notifications.run_desk_line(configured)
+        payload = json.loads(route.calls[0].request.content)
+        assert (payload["event"], payload["inbox"]) == ("desk_counts", {"to_fetch": 0, "to_fill": 1})

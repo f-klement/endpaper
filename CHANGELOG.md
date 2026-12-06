@@ -226,6 +226,10 @@
 - The server logs one JSON object per line by default, with a request id returned in X-Request-ID and one record per request; LOG_FORMAT and LOG_LEVEL choose the rendering and the level.
 - Log lines now carry an `event` name and its fields, and name members, accounts and patrons by id: sign in, account, station, patron door and device sign in lines no longer carry a username, an admin's name, a station label, an LDAP DN or a referral URL, a settings change names the setting and never its value, and a loan, hold or fee is logged only once it is saved.
 - The licence texts linked from the Appearance page now include qrcode-generator's MIT licence, which draws the device join codes.
+- An admin turns SIP2 on and off in Settings, Your library.
+- A patron's own card says how many loans and open requests they may hold, and a refused request says it was the limit of open requests. Under Settings, Lending, the members' borrowing category picker says in the reader's language when the chosen category has since been deleted.
+- A library's link resolver can send a reader to a record in the published catalogue by OpenURL, from its DOI, ISBN or title.
+- In library mode, the overdue reminder channels can be told how many pickups wait to be fetched and how many held titles wait to be filled, in the overdue reminder and on their own whenever those numbers change, behind a library setting, off by default.
 
 ## v0.22.0
 

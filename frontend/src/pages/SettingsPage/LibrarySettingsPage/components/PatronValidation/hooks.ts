@@ -14,11 +14,12 @@ import type {
 } from "../../../../../api/generated/model";
 
 export interface UsePatronValidationResult {
-  /** The switch and the callers; undefined while loading. */
+  /** The two switches and the callers; undefined while loading. */
   validation: PatronValidationOut | undefined;
   /** The caller just added, with its secret, until it is put away. */
   added: ValidationCallerAddedOut | undefined;
   setEnabled: (enabled: boolean) => void;
+  setSip2Enabled: (enabled: boolean) => void;
   addCaller: (name: string, onDone: () => void) => void;
   removeCaller: (callerId: number) => void;
   /** Put the secret away: out of this hook's state and the mutation cache. */
@@ -31,8 +32,8 @@ export interface UsePatronValidationResult {
 }
 
 /**
- * The patron validation door's switch and its callers, for an admin in
- * library mode, which is where the section is drawn.
+ * The patron validation door's switch, SIP2's, and the callers both serve,
+ * for an admin in library mode, which is where the section is drawn.
  *
  * **The secret is held in two places while it is shown, and in neither after.**
  * The server keeps only its digest and answers it on the add alone. It sits
@@ -42,9 +43,9 @@ export interface UsePatronValidationResult {
  * the secret, rather than writing the added row into the query cache, where
  * it would outlive the section for as long as the tab stays open.
  *
- * **The switch sends the door's alone.** The write leaves a switch it is not
- * sent as stored, so SIP2's, which another admin may have changed since this
- * screen read it, is never written back from a stale read.
+ * **Each switch sends its own alone.** The write leaves a switch it is not
+ * sent as stored, so the other, which another admin may have changed since
+ * this screen read it, is never written back from a stale read.
  */
 export function usePatronValidation(): UsePatronValidationResult {
   const queryClient = useQueryClient();
@@ -87,6 +88,8 @@ export function usePatronValidation(): UsePatronValidationResult {
     validation: query.data,
     added,
     setEnabled: (enabled) => set.mutate({ data: { enabled } }),
+    setSip2Enabled: (enabled) =>
+      set.mutate({ data: { sip2_enabled: enabled } }),
     addCaller: (name, onDone) =>
       add.mutate({ data: { name } }, { onSuccess: () => onDone() }),
     removeCaller: (callerId) => remove.mutate({ callerId }),

@@ -17,6 +17,7 @@ export interface SettingsOut {
   catalogue_sources?: CatalogueSourceOut[];
   catalogue_sources_measured?: boolean;
   default_locale: Locale;
+  digest_inbox_line_enabled?: boolean;
   /**
    * @minimum 1
    * @maximum 30

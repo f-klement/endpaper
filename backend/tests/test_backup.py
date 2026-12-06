@@ -3488,6 +3488,59 @@ class TestAReadingRoomSurvives:
         assert self._kept(db)[1] == [False]
 
 
+class TestTheLibrarysMailTextsSurvive:
+    """Ticket 920: the library's wording of its mail comes back with who saved it,
+    and an archive taken before the table existed restores with none."""
+
+    @staticmethod
+    def _worded(db, admin) -> None:
+        from models import MailTextOverride
+
+        db.add(
+            MailTextOverride(
+                locale="de",
+                key="verify.subject",
+                text="Ist das Ihre Adresse?",
+                shipped="Adresse bestätigen",
+                updated_at=datetime(2026, 12, 5),
+                updated_by_user_id=admin["user"]["id"],
+            )
+        )
+        db.commit()
+
+    @staticmethod
+    def _kept(db) -> list[tuple[str, str, str, int | None]]:
+        from models import MailTextOverride
+
+        db.expire_all()
+        return [(r.locale, r.key, r.text, r.updated_by_user_id) for r in db.query(MailTextOverride)]
+
+    def test_a_round_trip_returns_the_text_and_who_saved_it(self, client, admin, db):
+        self._worded(db, admin)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        from models import MailTextOverride
+
+        # Gone before the restore, so only the archive can bring it back.
+        db.query(MailTextOverride).delete()
+        db.commit()
+
+        res = _restore(client, admin, data)
+
+        assert res.status_code == 200, res.text
+        assert self._kept(db) == [("de", "verify.subject", "Ist das Ihre Adresse?", admin["user"]["id"])]
+
+    def test_an_archive_without_the_table_restores_the_shipped_texts(self, client, admin, db):
+        self._worded(db, admin)
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        manifest = read_manifest(data)
+        del manifest["tables"]["mail_text_overrides"]
+
+        res = _restore(client, admin, rewrite(data, manifest))
+
+        assert res.status_code == 200, res.text
+        assert self._kept(db) == []
+
+
 class TestRestoringTheShelfKey:
     """`classifications.sort_key` is derived, and a restore does not derive it.
 

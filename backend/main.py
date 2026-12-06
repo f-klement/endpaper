@@ -79,6 +79,7 @@ from routers import (
     lcp,
     library,
     loans,
+    mail_texts,
     oai,
     opds,
     patron,
@@ -561,6 +562,7 @@ app.include_router(library.router)
 app.include_router(loans.router)
 app.include_router(loans.holds)
 app.include_router(loans.pickups)
+app.include_router(mail_texts.router)
 app.include_router(opds.router)
 app.include_router(open_access_runs.router)
 app.include_router(patron.router)

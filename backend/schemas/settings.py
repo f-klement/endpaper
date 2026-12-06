@@ -525,6 +525,11 @@ class SettingsOut(BaseModel):
     #: The most days after today a hold's pause may end; a longer pause is
     #: refused with 422 at the patron's door and the admin's (owner, Q270).
     hold_pause_max_days: int = Field(default=90, ge=MIN_HOLD_PAUSE_DAYS, le=MAX_HOLD_PAUSE_DAYS)
+    #: In library mode, a line in the overdue digest saying how many pickups
+    #: are to fetch and how many holds are to fill, whenever either is above
+    #: zero, and the same line sent alone on the hourly tick when the counts
+    #: change: counts only, never a title. Off by default (owner, Q247, Q287).
+    digest_inbox_line_enabled: bool = False
 
     #: The secrets sealed under a key this deployment cannot open, by setting
     #: name: `google_books_api_key`, `overdue_webhook_secret`, `mail_password`
@@ -789,6 +794,8 @@ class SettingsUpdate(BaseModel):
     due_soon_days: int | None = Field(default=None, ge=MIN_NOTICE_LEAD_DAYS, le=MAX_NOTICE_LEAD_DAYS)
     #: The cap on a hold's pause. See `SettingsOut`.
     hold_pause_max_days: int | None = Field(default=None, ge=MIN_HOLD_PAUSE_DAYS, le=MAX_HOLD_PAUSE_DAYS)
+    #: The digest's inbox line. See `SettingsOut`.
+    digest_inbox_line_enabled: bool | None = None
 
     #: Library mode, the publish switch and whether a crawler is invited.
     #:

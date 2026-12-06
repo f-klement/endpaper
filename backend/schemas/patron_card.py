@@ -43,6 +43,11 @@ class PatronCardOut(BaseModel):
     `history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of
     `history_total`, as far back as `history_days` (null: as far as any loan
     is kept). Empty while the patron asks to be forgotten.
+
+    `loan_limit` and `request_limit` are the patron's own terms as they stand
+    now: how many loans and how many open requests the card may hold at once,
+    null for no limit. The figures alone, never which category set them
+    (owner, Q144 of ticket 841).
     """
 
     open: list[PatronCardLoanOut]
@@ -50,6 +55,8 @@ class PatronCardOut(BaseModel):
     history_total: int
     history_days: int | None
     forgets_returned_loans: bool
+    loan_limit: int | None
+    request_limit: int | None
 
 
 class PatronHoldOut(BaseModel):

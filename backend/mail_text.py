@@ -24,6 +24,7 @@ of the admin's screen, refused at import otherwise.
 """
 
 import dataclasses
+import logging
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Mapping, Set
@@ -33,11 +34,16 @@ from string import Formatter
 from types import MappingProxyType
 from typing import Final, Literal, NewType
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import logs
 import settings_store
 from enums import Locale, SettingKey
+from models import MailTextOverride
 from money import exponent
+
+logger = logging.getLogger("endpaper.mail_text")
 
 ENGLISH: Final[Mapping[str, str]] = {
     "date.long": "{day} {month} {year}",
@@ -63,6 +69,8 @@ ENGLISH: Final[Mapping[str, str]] = {
     "overdue.entry": "{title}: {borrower}, {days} overdue",
     "overdue.entryReadingRoom": "{title}: {borrower}, {days} overdue, Reading room",
     "overdue.more": "and {count} more.",
+    "overdue.inbox": "At the desk: {to_fetch} to fetch, {to_fill} to fill.",
+    "desk.subject": "{to_fetch} to fetch, {to_fill} to fill",
     "patron.greeting": "Hello {name},",
     "patron.greetingUnnamed": "Hello,",
     "patron.intro.one": "The library's records show this book you borrowed as overdue:",
@@ -183,6 +191,8 @@ GERMAN: Final[Mapping[str, str]] = {
     "overdue.entry": "{title}: {borrower}, {days} überfällig",
     "overdue.entryReadingRoom": "{title}: {borrower}, {days} überfällig, Lesesaal",
     "overdue.more": "und {count} weitere.",
+    "overdue.inbox": "An der Ausleihtheke: {to_fetch} zu holen, {to_fill} zu bedienen.",
+    "desk.subject": "{to_fetch} zu holen, {to_fill} zu bedienen",
     "patron.greeting": "Guten Tag {name},",
     "patron.greetingUnnamed": "Guten Tag,",
     "patron.intro.one": "Laut den Unterlagen der Bibliothek ist dieses ausgeliehene Buch überfällig:",
@@ -348,7 +358,7 @@ _ENDS: Final = frozenset({"code.endsInAnHour", "code.endsOn"})
 
 #: The keys more than one message reads.
 SHARED: Final[frozenset[str]] = frozenset(
-    {*_GREETING, *_DATE, *_ENDS, "overdue.untitled", *_pair("overdue.days"), "ready.entry"}
+    {*_GREETING, *_DATE, *_ENDS, "overdue.untitled", *_pair("overdue.days"), "ready.entry", "overdue.inbox"}
 )
 
 
@@ -383,8 +393,12 @@ MESSAGES: Final[Mapping[str, Message]] = {
                 "overdue.more",
             }
         ),
-        shared=frozenset({"overdue.untitled", *_pair("overdue.days")}),
+        shared=frozenset({"overdue.untitled", *_pair("overdue.days"), "overdue.inbox"}),
         channels=frozenset({Channel.MAIL, Channel.TELEGRAM}),
+    ),
+    # The desk line alone, when no overdue digest carries it (owner, Q287).
+    "deskCounts": Message(
+        keys=frozenset({"desk.subject"}), shared=frozenset({"overdue.inbox"}), channels=_PAGED
     ),
     "patronOverdue": Message(
         keys=frozenset(
@@ -460,6 +474,7 @@ class Refusal(StrEnum):
     BRACE = "brace"
     UNKNOWN_PLACEHOLDER = "unknown_placeholder"
     MISSING_PLACEHOLDER = "missing_placeholder"
+    REPEATED_PLACEHOLDER = "repeated_placeholder"
     FIELD_ACCESS = "field_access"
     FORMAT_SPEC = "format_spec"
     EMPTY = "empty"
@@ -490,8 +505,17 @@ def refusal(key: str, text: str) -> Refusal | None:
         return Refusal.UNKNOWN_KEY
     if _is_closing(key):
         return _closing_refusal(key, text)
-    shipped = placeholders(ENGLISH[key])
-    return _shape_refusal(key, text) or _field_refusal(text, shipped, shipped)
+    allowed, required = fields(key)
+    return _shape_refusal(key, text) or _field_refusal(text, allowed, required)
+
+
+def fields(key: str) -> tuple[frozenset[str], frozenset[str]]:
+    """The placeholders a text for `key` may take, and those it must: every one
+    the shipped English takes, or `{library}` and none required for a closing."""
+    if _is_closing(key):
+        return CLOSING_FIELDS, frozenset()
+    shipped_fields = frozenset(placeholders(ENGLISH[key]))
+    return shipped_fields, shipped_fields
 
 
 def _is_closing(key: str) -> bool:
@@ -502,7 +526,8 @@ def _closing_refusal(key: str, text: str) -> Refusal | None:
     # Blank is the shipped closing and means none is sent, so `empty` does not apply.
     if not text.strip():
         return None
-    return _shape_refusal(key, text) or _field_refusal(text, CLOSING_FIELDS, set())
+    allowed, required = fields(key)
+    return _shape_refusal(key, text) or _field_refusal(text, allowed, required)
 
 
 def _is_subject(key: str) -> bool:
@@ -538,7 +563,18 @@ def _field_refusal(text: str, allowed: Set[str], required: Set[str]) -> Refusal 
     for field, spec, conversion in fields:
         if found := _one_field_refusal(field, spec, conversion, allowed):
             return found
-    if required - {field for field, _, _ in fields}:
+    return _count_refusal([field for field, _, _ in fields], required)
+
+
+def _count_refusal(named: list[str], required: Set[str]) -> Refusal | None:
+    # A field's value can itself be a filled text (`{date}` holds `{month}`, `{ends}`
+    # holds `{date}`), so a field named n times at each of four levels repeats the
+    # innermost n**4 times: four 2,000 character drafts reach tens of gigabytes in
+    # one `str.format`. Named once each, a composed value grows linearly in the texts
+    # it is built from. No shipped text names a field twice; the catalogue test holds it.
+    if len(named) != len(set(named)):
+        return Refusal.REPEATED_PLACEHOLDER
+    if required - set(named):
         return Refusal.MISSING_PLACEHOLDER
     return None
 
@@ -624,11 +660,56 @@ class Voice:
 
 
 def voice(db: Session) -> Voice:
-    """The instance's default language: one household digest has many readers, and a patron has no setting."""
+    """The instance's default language and the library's texts in it.
+
+    The default language because one household digest has many readers and a
+    patron has no setting. A text saved for another language stays dormant
+    until that language is in force (owner, Q283).
+    """
+    return voice_in(db, settings_store.get_locale(db, SettingKey.DEFAULT_LOCALE))
+
+
+def voice_in(db: Session, locale: Locale, drafts: Mapping[str, str] = MappingProxyType({})) -> Voice:
+    """The voice a send would have were `locale` in force, `drafts` over the library's saved texts.
+
+    The admin's preview passes a language and unsaved drafts, each already
+    passed by `refusal`; a send passes neither, through `voice`. One
+    construction, so the preview cannot read the library's texts another way.
+    """
     return Voice(
-        settings_store.get_locale(db, SettingKey.DEFAULT_LOCALE),
+        locale,
+        overrides=MappingProxyType({**_in_use(db, locale), **drafts}),
         library=settings_store.get_raw(db, SettingKey.LIBRARY_NAME).strip(),
     )
+
+
+def _in_use(db: Session, locale: Locale) -> dict[str, str]:
+    """The library's texts in `locale` that `refusal` passes today.
+
+    Checked again at every load, not only at save: a release that adds a
+    placeholder to a key, or a hand edited archive, would otherwise make `say`
+    raise on every send of that message or drop the fact the release added. A
+    row refused here sends the shipped text instead. The record names the key
+    and the refusal, never the text, which is the library's prose.
+    """
+    rows = db.scalars(select(MailTextOverride).where(MailTextOverride.locale == locale.value))
+    kept: dict[str, str] = {}
+    for row in rows:
+        if found := refusal(row.key, row.text):
+            logger.warning(
+                "The library's text for %s is not sent: %s",
+                row.key,
+                found,
+                extra=logs.event("mail_text_override.skipped", key=row.key, locale=locale, refusal=found),
+            )
+            continue
+        kept[row.key] = row.text
+    return kept
+
+
+def shipped(locale: Locale, key: str) -> str:
+    """The text this release sends for `key` in `locale`: that language's, else English."""
+    return CATALOGUES[locale].get(key, ENGLISH[key])
 
 
 def say(voice: Voice, key: str, /, **fields: FieldValue) -> Said:
@@ -643,7 +724,7 @@ def say(voice: Voice, key: str, /, **fields: FieldValue) -> Said:
 
 
 def _template(voice: Voice, key: str) -> str:
-    return voice.overrides.get(key, CATALOGUES[voice.locale].get(key, ENGLISH[key]))
+    return voice.overrides.get(key, shipped(voice.locale, key))
 
 
 def counted(voice: Voice, key: str, count: int, /, **fields: FieldValue) -> Said:

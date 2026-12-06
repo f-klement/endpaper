@@ -6,6 +6,7 @@ tested is the carrying of lines and the bounds, not the verdict.
 
 import asyncio
 import ipaddress
+import socket
 import ssl
 from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
@@ -347,23 +348,50 @@ async def test_the_listener_serves_on_after_a_door_raised(pem, client_tls):
 async def test_a_failed_accept_is_logged_and_the_next_caller_is_answered(
     pem, client_tls, monkeypatch, caplog
 ):
-    loop = asyncio.get_running_loop()
-    accept = loop.sock_accept
+    accept = socket.socket.accept
     failures = [OSError(24, "Too many open files")]
 
-    async def failing_once(sock):
+    def failing_once(sock):
         if failures:
             raise failures.pop()
-        return await accept(sock)
+        return accept(sock)
 
-    monkeypatch.setattr(loop, "sock_accept", failing_once)
+    monkeypatch.setattr(socket.socket, "accept", failing_once)
     monkeypatch.setattr(sip2_listener, "ACCEPT_RETRY_SECONDS", 0)
     listener = await _listening(pem)
-    reader, writer = await _connect(listener, client_tls)
+    reader, writer = await asyncio.wait_for(_connect(listener, client_tls), 5)
 
     assert await _ask(reader, writer, LOGIN + b"\r") == b"941\r"
     assert "A SIP2 accept failed with OSError" in caplog.text
     writer.close()
+    await listener.stop()
+
+
+async def test_a_failed_accept_is_not_tried_again_before_its_retry(pem, monkeypatch):
+    """The waiting caller keeps the socket readable, so a listener still listening would spin.
+
+    The retry is set past the test's end, and `stop` cancels it; the loop
+    turns are counted, never timed.
+    """
+    attempts: list[None] = []
+
+    def failing(sock):
+        attempts.append(None)
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(socket.socket, "accept", failing)
+    monkeypatch.setattr(sip2_listener, "ACCEPT_RETRY_SECONDS", 3600)
+    listener = await _listening(pem)
+    client = socket.create_connection(("127.0.0.1", listener.port))
+    for _ in range(100):
+        if attempts:
+            break
+        await asyncio.sleep(0)
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+    assert len(attempts) == 1
+    client.close()
     await listener.stop()
 
 
@@ -429,6 +457,46 @@ def test_stopping_closes_a_live_connection(pem, client_tls, on_each_loop):
         return login, closed
 
     assert on_each_loop(body()) == (b"941\r", True)
+
+
+def _ended(client: socket.socket) -> bool:
+    """Whether the server has closed the client's connection, read without waiting."""
+    try:
+        return client.recv(1, socket.MSG_DONTWAIT) == b""
+    except ConnectionResetError:
+        return True
+    except BlockingIOError:
+        return False
+
+
+async def test_stopping_closes_a_connection_accepted_in_the_turn_before(pem, monkeypatch):
+    """Its task is cancelled before a first step unless that step ran as it was made.
+
+    Run lazily, the task never reaches the handshake, no transport owns the
+    socket, and only the collector closes it. The test holds the socket, as a
+    reference cycle would, so a socket left to the collector stays open. On
+    asyncio's loop alone: where the stop lands is one loop turn's order.
+    """
+    accept = socket.socket.accept
+    accepted: list[socket.socket] = []
+
+    def recording(sock):
+        pair = accept(sock)
+        accepted.append(pair[0])
+        return pair
+
+    monkeypatch.setattr(socket.socket, "accept", recording)
+    listener = await _listening(pem)
+    client = socket.create_connection(("127.0.0.1", listener.port))
+    for _ in range(100):
+        if accepted:
+            break
+        await asyncio.sleep(0)
+
+    await listener.stop()
+
+    assert _ended(client)
+    client.close()
 
 
 async def test_a_closed_connection_s_tls_shutdown_is_bounded_as_its_handshake_is(

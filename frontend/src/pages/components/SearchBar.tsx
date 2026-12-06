@@ -40,6 +40,11 @@ interface SearchBarProps {
    * reader gets naming the wrong catalogue.
    */
   label?: string;
+  /**
+   * What the box holds on arrival, already searched by the caller: typing it
+   * again would request what the page has loaded.
+   */
+  initial?: string;
 }
 
 /**
@@ -54,9 +59,10 @@ export default function SearchBar({
   onSearch,
   placeholder,
   label,
+  initial = "",
 }: SearchBarProps) {
   const { t } = useTranslation();
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(initial);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // The effect below runs once on mount, when nobody has typed anything. Firing
   // then re-requests the unfiltered list the page has already loaded.

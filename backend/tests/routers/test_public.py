@@ -755,6 +755,7 @@ class TestEveryPublicRouteIsGated:
             (f"{PUBLIC_PREFIX}/books", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}/availability", ["GET"]),
+            ("/openurl", ["GET"]),
             ("/robots.txt", ["GET"]),
         ]
 

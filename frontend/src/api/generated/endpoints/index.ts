@@ -13,6 +13,7 @@ export * from "./labels/labels.ts";
 export * from "./lcp/lcp.ts";
 export * from "./library/library.ts";
 export * from "./loans/loans.ts";
+export * from "./mail-texts/mail-texts.ts";
 export * from "./opds/opds.ts";
 export * from "./open-access/open-access.ts";
 export * from "./patron/patron.ts";

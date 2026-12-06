@@ -788,6 +788,13 @@ class TestOverdueWebhookSettings:
         after = client.put("/api/settings", json={"hold_pause_max_days": 30}, headers=admin["headers"]).json()
         assert (before, after["hold_pause_max_days"]) == (90, 30)
 
+    def test_the_digests_inbox_line_is_off_until_an_admin_turns_it_on(self, client, admin):
+        before = client.get("/api/settings", headers=admin["headers"]).json()["digest_inbox_line_enabled"]
+        after = client.put(
+            "/api/settings", json={"digest_inbox_line_enabled": True}, headers=admin["headers"]
+        ).json()
+        assert (before, after["digest_inbox_line_enabled"]) == (False, True)
+
     def test_zero_days_is_refused(self, client, admin):
         """Zero would mean resending the same list on every tick."""
         res = client.put("/api/settings", json={"overdue_reminder_days": 0}, headers=admin["headers"])

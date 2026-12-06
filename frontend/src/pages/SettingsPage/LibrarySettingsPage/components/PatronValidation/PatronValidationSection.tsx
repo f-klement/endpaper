@@ -28,8 +28,8 @@ const REFUSALS: ReadonlyMap<string, MessageKey> = new Map([
 ]);
 
 /**
- * The patron validation door for EZproxy: its switch, the callers that may
- * ask, and a new caller's secret, shown once.
+ * The patron validation door for EZproxy and SIP2: a switch each, the
+ * callers that may ask either, and a new caller's secret, shown once.
  *
  * Drawn only once the server has answered with the switch and the list: the
  * page draws it only for an admin in library mode, and the routes refuse
@@ -68,6 +68,13 @@ export default function PatronValidationSection({
             checked={validation.enabled}
             disabled={state.isSaving}
             onChange={state.setEnabled}
+          />
+          <ToggleField
+            label={t("patronValidation.sip2Switch")}
+            hint={t("patronValidation.sip2SwitchHint")}
+            checked={validation.sip2_enabled}
+            disabled={state.isSaving}
+            onChange={state.setSip2Enabled}
           />
           {state.added !== undefined && (
             <SecretShownOnce
