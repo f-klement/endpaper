@@ -1,8 +1,13 @@
 import { useState } from "react";
 
-import type { PatronOut, PatronRegisteredOut } from "../../api/generated/model";
+import {
+  ContactNotice,
+  type PatronOut,
+  type PatronRegisteredOut,
+  type PatronUpdatedOut,
+} from "../../api/generated/model";
 import { Button, EmptyState, ErrorState, Spinner } from "../../components";
-import { useTranslation } from "../../i18n";
+import { useTranslation, type MessageKey } from "../../i18n";
 import { Page, PageHeader, PatronForm, SearchBar } from "../components";
 import { useLibraryMode } from "../../app/hooks";
 import {
@@ -125,6 +130,7 @@ function Register() {
   const [printing, setPrinting] = useState<readonly number[] | null>(null);
   const [issued, setIssued] = useState<Issued | null>(null);
   const [record, setRecord] = useState<PatronOut | null>(null);
+  const [saved, setSaved] = useState<PatronUpdatedOut | null>(null);
   const search = usePatronSearch(term);
   const writes = usePatronWrites();
   const account = usePatronAccount();
@@ -179,6 +185,8 @@ function Register() {
         onDismiss={() => setIssued(null)}
       />
 
+      <ContactNoticeLine saved={saved} onDismiss={() => setSaved(null)} />
+
       <SelectionBar
         count={selected.size}
         onPrint={() => setPrinting([...selected])}
@@ -201,6 +209,7 @@ function Register() {
         writes={writes}
         onClose={close}
         onRegistered={(patron) => setIssued({ kind: "registered", patron })}
+        onSaved={setSaved}
       />
 
       {record !== null && (
@@ -281,6 +290,42 @@ function IssuedOffer({
       )}
       <Button size="sm" variant="secondary" onClick={onDismiss}>
         {t(onPrint === null ? "common.close" : "cards.notNow")}
+      </Button>
+    </div>
+  );
+}
+
+/** What an edit to a contact detail told the patron, by `contact_notice` (Q134). */
+const CONTACT_NOTICES: Record<ContactNotice, MessageKey> = {
+  [ContactNotice.sent]: "patrons.contactNotice.sent",
+  [ContactNotice.no_mail]: "patrons.contactNotice.noMail",
+  [ContactNotice.no_address]: "patrons.contactNotice.noAddress",
+};
+
+/**
+ * Whether the last edit's contact notice went, so an admin knows when the
+ * patron was not told. Nothing for an edit that changed no contact detail.
+ */
+function ContactNoticeLine({
+  saved,
+  onDismiss,
+}: {
+  saved: PatronUpdatedOut | null;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  const notice = saved?.contact_notice;
+  if (saved == null || notice == null) return null;
+  return (
+    <div
+      role="status"
+      className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-paper-200 p-3 text-sm dark:border-paper-700"
+    >
+      <p className="grow">
+        {t(CONTACT_NOTICES[notice], { name: patronFullName(saved) })}
+      </p>
+      <Button size="sm" variant="secondary" onClick={onDismiss}>
+        {t("common.close")}
       </Button>
     </div>
   );
@@ -405,11 +450,13 @@ function OpenForm({
   writes,
   onClose,
   onRegistered,
+  onSaved,
 }: {
   editing: Editing;
   writes: UsePatronWritesResult;
   onClose: () => void;
   onRegistered: (patron: PatronRegisteredOut) => void;
+  onSaved: (saved: PatronUpdatedOut) => void;
 }) {
   const { t } = useTranslation();
   const libraryMode = useLibraryMode();
@@ -451,7 +498,12 @@ function OpenForm({
       isSaving={writes.isUpdating}
       error={writes.updateError}
       initialForgets={patron.forgets_returned_loans ?? false}
-      onSubmit={(body) => writes.update(patron, body, onClose)}
+      onSubmit={(body) =>
+        writes.update(patron, body, (saved) => {
+          onClose();
+          onSaved(saved);
+        })
+      }
       onClose={onClose}
       categories={categories}
     />

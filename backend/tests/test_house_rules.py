@@ -3811,6 +3811,22 @@ def _degrades_at_the_read(qualified: str) -> bool:
     return False
 
 
+@functools.cache
+def _script_head() -> str | None:
+    """The head the script directory reports, read once a process.
+
+    **Cached because reading it loads every revision file**, and the enum rules
+    ask once a column. The revision files do not change under a running suite,
+    so the cache cannot go stale; the database side of the comparison is still
+    read on every call.
+    """
+    from alembic.script import ScriptDirectory
+
+    import schema
+
+    return ScriptDirectory.from_config(schema._alembic_config()).get_current_head()
+
+
 def _require_a_migrated_database() -> None:
     """Refuse to answer off a database the migrations have not been run against.
 
@@ -3837,14 +3853,12 @@ def _require_a_migrated_database() -> None:
     builds_its_schema_only_by_migrating`.
     """
     from alembic.runtime.migration import MigrationContext
-    from alembic.script import ScriptDirectory
 
-    import schema
     from database import engine
 
     with engine.connect() as connection:
         stamped = MigrationContext.configure(connection).get_current_revision()
-    head = ScriptDirectory.from_config(schema._alembic_config()).get_current_head()
+    head = _script_head()
     assert stamped == head, (
         f"the ambient schema is stamped {stamped!r} against a head of {head!r}, so "
         "what these rules read is not the schema a deployment carries"
@@ -4599,6 +4613,7 @@ class TestAnAddressIsServedOnlyWhereItIsNamed:
         "PatronRegister": "the body a member registers a patron from at the desk (Q231), never read back",
         "PatronCreate": "the body that router registers a patron from",
         "PatronUpdate": "the body that router changes a patron with",
+        "PatronUpdatedOut": "a patron's record as that router answers the change, with its contact notice",
         "PatronExportOut": "the admin's export of one patron, for a right of access request (Q133)",
     }
 

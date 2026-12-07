@@ -54,6 +54,7 @@ import {
   type PatronOut,
   type PatronRecordOut,
   type PatronRegisteredOut,
+  type PatronUpdatedOut,
   type PaymentMethod,
   type ReceiptOut,
   type RefundOut,
@@ -82,7 +83,15 @@ export interface UsePatronWritesResult {
   isCreating: boolean;
   createError: unknown;
 
-  update: (patron: PatronOut, body: PatronCreate, onDone: () => void) => void;
+  /**
+   * Save an admin's edit; `onDone` receives the saved record, whose
+   * `contact_notice` says whether the patron was told of a contact change.
+   */
+  update: (
+    patron: PatronOut,
+    body: PatronCreate,
+    onDone: (saved: PatronUpdatedOut) => void,
+  ) => void;
   isUpdating: boolean;
   updateError: unknown;
 
@@ -160,9 +169,9 @@ export function usePatronWrites(): UsePatronWritesResult {
       update.mutate(
         { patronId: patron.id, data: body },
         {
-          onSuccess: () => {
+          onSuccess: (saved) => {
             forgetLoansOf(patron);
-            onDone();
+            onDone(saved);
           },
         },
       ),

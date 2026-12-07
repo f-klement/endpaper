@@ -18,6 +18,7 @@ cannot.
 """
 
 import ast
+import functools
 import io
 import json
 import tokenize
@@ -324,16 +325,23 @@ def _binds_tag_to_something_else(tree: ast.Module, own_modules: frozenset[str]) 
 
 def constructions_by_ast(sources: dict[str, str]) -> list[str]:
     """Every `Tag(...)` in the corpus, with the callee resolved."""
-    found: list[str] = []
-    for path, source in sorted(sources.items()):
-        tree = ast.parse(source)
-        names, modules = _bindings(tree)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if _means_tag(node.func, names, modules):
-                found.append(f"{path}:{node.lineno}")
-    return found
+    return [f"{path}:{line}" for path, source in sorted(sources.items()) for line in _tree_sites(source)]
+
+
+@functools.cache
+def _tree_sites(source: str) -> tuple[int, ...]:
+    """The lines of every `Tag(...)` in one module, held once a process for each text.
+
+    **Keyed on the source text**, so a planted or narrowed module is new text
+    and is read afresh, and nothing but the text decides the answer.
+    """
+    tree = ast.parse(source)
+    names, modules = _bindings(tree)
+    return tuple(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and _means_tag(node.func, names, modules)
+    )
 
 
 def constructions_by_token(sources: dict[str, str]) -> list[str]:
@@ -352,32 +360,45 @@ def constructions_by_token(sources: dict[str, str]) -> list[str]:
     being written anywhere.
     """
     own_modules = frozenset(Path(path).stem for path in sources)
-    found: list[str] = []
-    for path, source in sorted(sources.items()):
-        if _binds_tag_to_something_else(ast.parse(source), own_modules):
+    return [
+        f"{path}:{line}"
+        for path, source in sorted(sources.items())
+        for line in _token_sites(source, own_modules)
+    ]
+
+
+@functools.cache
+def _token_sites(source: str, own_modules: frozenset[str]) -> tuple[int, ...]:
+    """The lines of every `Tag (` pair in one module, held as `_tree_sites` is.
+
+    Keyed on the text and on the corpus's own module names, the two things the
+    answer reads, so a planted module or a changed corpus is read afresh.
+    """
+    if _binds_tag_to_something_else(ast.parse(source), own_modules):
+        return ()
+    tokens = [
+        token
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type
+        not in {
+            tokenize.COMMENT,
+            tokenize.NL,
+            tokenize.NEWLINE,
+            tokenize.INDENT,
+            tokenize.DEDENT,
+        }
+    ]
+    found: list[int] = []
+    for index, token in enumerate(tokens):
+        if token.type != tokenize.NAME or token.string != "Tag":
             continue
-        tokens = [
-            token
-            for token in tokenize.generate_tokens(io.StringIO(source).readline)
-            if token.type
-            not in {
-                tokenize.COMMENT,
-                tokenize.NL,
-                tokenize.NEWLINE,
-                tokenize.INDENT,
-                tokenize.DEDENT,
-            }
-        ]
-        for index, token in enumerate(tokens):
-            if token.type != tokenize.NAME or token.string != "Tag":
-                continue
-            after = tokens[index + 1] if index + 1 < len(tokens) else None
-            if after is None or after.type != tokenize.OP or after.string != "(":
-                continue
-            if index and tokens[index - 1].string in _DEFINES:
-                continue
-            found.append(f"{path}:{token.start[0]}")
-    return found
+        after = tokens[index + 1] if index + 1 < len(tokens) else None
+        if after is None or after.type != tokenize.OP or after.string != "(":
+            continue
+        if index and tokens[index - 1].string in _DEFINES:
+            continue
+        found.append(token.start[0])
+    return tuple(found)
 
 
 def _containing_statement(source: str, line: int) -> str:

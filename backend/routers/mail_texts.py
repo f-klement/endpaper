@@ -143,6 +143,9 @@ _PREVIEWS: Final[Mapping[str, Preview]] = {
         link=mail_text.link(f"{SAMPLE_ADDRESS}{digital_loans.BOOK_PATH}/1"),
         ends=SAMPLE_HOUR,
     ),
+    "contactChanged": lambda voice, _linked: patron_access.contact_notice_text(
+        voice, patron_access.CONTACT_NAMES, SAMPLE_HOUR
+    ),
     "patronSignIn": lambda voice, _linked: patron_access.sign_in_page_text(voice),
     "patronResets": lambda voice, _linked: patron_access.resets_page_text(voice),
 }

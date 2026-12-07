@@ -201,6 +201,7 @@ from schemas.patron import (
     PatronRegisteredOut,
     PatronSearch,
     PatronUpdate,
+    PatronUpdatedOut,
 )
 from schemas.patron_account import (
     PatronAccountOut,
@@ -558,6 +559,7 @@ __all__ = [
     "PatronSignIn",
     "PatronSignedInOut",
     "PatronUpdate",
+    "PatronUpdatedOut",
     "PatronValidationIn",
     "PatronValidationOut",
     "PerUserStat",

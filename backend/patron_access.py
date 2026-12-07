@@ -30,7 +30,7 @@ import hashlib
 import hmac
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -53,7 +53,7 @@ from accounts import RESET_CODE_TTL, generate_code, normalise_code, spend_a_comp
 from auth import hash_password, verify_password
 from config import auth_mode, secret_key
 from database import SessionLocal
-from enums import AuthMode, CodeDelivery, PasswordSetVia, PatronCodePurpose, SettingKey
+from enums import AuthMode, CodeDelivery, ContactNotice, PasswordSetVia, PatronCodePurpose, SettingKey
 from models import (
     Patron,
     PatronAccount,
@@ -549,19 +549,84 @@ def password_notice_text(
     return mail_text.say(voice, "passwordChanged.subject"), body
 
 
+#: Each contact column of `patrons` by the name the contact notice gives it. The
+#: four parts of an address are one name: the patron learns the address changed.
+CONTACT_COLUMNS: Final[Mapping[str, str]] = {
+    "email": "email",
+    "phone": "phone",
+    "street": "address",
+    "house_number": "address",
+    "postcode": "address",
+    "city": "address",
+}
+#: The order the notice names them in.
+CONTACT_NAMES: Final = ("email", "phone", "address")
+
+
+def contact_of(patron: Patron) -> dict[str, str | None]:
+    """The patron's contact columns as they stand, for `contact_notice` to compare after an edit."""
+    return {column: getattr(patron, column) for column in CONTACT_COLUMNS}
+
+
+def contact_notice(
+    db: Session, patron: Patron, before: Mapping[str, str | None], at: datetime
+) -> tuple[ContactNotice | None, list[MailParts]]:
+    """Tell the patron which contact details an admin changed, or None where none did (Q134).
+
+    **The names of the fields and the time, never a value**: the mail goes
+    to the address before and the address after, and either may be a mailbox
+    somebody else now reads. **One mail per address**, never both in one `To`,
+    which would hand the old mailbox the new address. A field sent back
+    unchanged is no change: the edit form sends every field.
+    """
+    names = [name for name in CONTACT_NAMES if name in _changed(before, patron)]
+    if not names:
+        return None, []
+    if not mail_ready(db):
+        return ContactNotice.NO_MAIL, []
+    subject, body = contact_notice_text(mail_text.voice(db), names, at)
+    addresses = dict.fromkeys(address for address in (before["email"], patron.email) if address)
+    mails = [(config, subject, body) for address in addresses if (config := _mail_at(db, patron.id, address))]
+    return (ContactNotice.SENT if mails else ContactNotice.NO_ADDRESS), mails
+
+
+def _changed(before: Mapping[str, str | None], patron: Patron) -> set[str]:
+    return {name for column, name in CONTACT_COLUMNS.items() if before[column] != getattr(patron, column)}
+
+
+def contact_notice_text(
+    voice: mail_text.Voice, names: Sequence[str], at: datetime
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """The contact notice's subject and body in `voice`: `names`, one a line, and when, in UTC."""
+    body = mail_text.say(
+        voice,
+        "contactChanged.body",
+        date=mail_text.long_date(voice, at.date()),
+        time=mail_text.short_time(voice, at),
+        fields=mail_text.lines(mail_text.say(voice, f"contactChanged.{name}") for name in names),
+    )
+    closed = mail_text.lines([body, *mail_text.closing(voice, "contactChanged")])
+    return mail_text.say(voice, "contactChanged.subject"), closed
+
+
 def _mail_to(db: Session, patron: Patron) -> mailer.MailConfig | None:
     """The transport for a mail to this patron's own address, or None for no address or no server."""
     address = patron.email
     if not address:
         return None
+    return _mail_at(db, patron.id, address)
+
+
+def _mail_at(db: Session, patron_id: int, address: str) -> mailer.MailConfig | None:
+    """The transport for a mail about this patron to `address`, or None where the server refuses it."""
     try:
         return mailer.checked_config(db, recipients=(address,))
     except mailer.MailRefused as refusal:
         logger.info(
             "No mail for patron id %d: %s",
-            patron.id,
+            patron_id,
             refusal,
-            extra=logs.event("patron_mail.withheld", patron_id=patron.id, refusal=str(refusal)),
+            extra=logs.event("patron_mail.withheld", patron_id=patron_id, refusal=str(refusal)),
         )
         return None
 

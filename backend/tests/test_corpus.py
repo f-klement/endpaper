@@ -391,10 +391,13 @@ class TestOnlyTheCorpusWalks:
     def test_only_the_stated_modules_walk_a_tree(self) -> None:
         tests = BACKEND / "tests"
         sources = {path.relative_to(tests).as_posix(): source_of(path) for path in suite_modules()}
+        counted = {
+            relative: (_walk_calls(source), _stated(source, relative)) for relative, source in sources.items()
+        }
         wrong = {
-            relative: f"{_walk_calls(source)} walks, {_stated(source, relative)} stated"
-            for relative, source in sources.items()
-            if _walk_calls(source) != _stated(source, relative)
+            relative: f"{walks} walks, {allowed} stated"
+            for relative, (walks, allowed) in counted.items()
+            if walks != allowed
         }
 
         assert wrong == {}, (

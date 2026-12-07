@@ -52,6 +52,28 @@ def _parsed(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"))
 
 
+@cache
+def _resolved(filename: str) -> Path:
+    """`filename` resolved, once a process: the walk asks it of every call it follows."""
+    return Path(filename).resolve()
+
+
+@cache
+def _defs_by_line(path: Path) -> dict[int, _Def]:
+    """Every `def` in the module at `path`, by its own line and each decorator's.
+
+    **The first in `ast.walk` order holds a line**, which is the `def` a scan
+    of the tree per call returned. Built off `_parsed`, which is already held
+    once a path, so it is no staler than the tree it indexes; callers only read it.
+    """
+    found: dict[int, _Def] = {}
+    for node in ast.walk(_parsed(path)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            for line in (node.lineno, *(decorator.lineno for decorator in node.decorator_list)):
+                found.setdefault(line, node)
+    return found
+
+
 def _function_of(target: Any) -> Any:
     """What runs when `target` is called, as far as a `def` can say.
 
@@ -78,20 +100,19 @@ def _definition(target: Any) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, An
     target = _function_of(target)
     target = inspect.unwrap(getattr(target, "__func__", target)) if target else None
     code = getattr(target, "__code__", None)
-    if code is None or Path(code.co_filename).resolve() not in _application_files():
+    if code is None or (path := _resolved(code.co_filename)) not in _application_files():
         return None
     # `co_firstlineno` is the first decorator's line when there is one.
-    for node in ast.walk(_parsed(Path(code.co_filename).resolve())):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and code.co_firstlineno in {
-            node.lineno,
-            *(decorator.lineno for decorator in node.decorator_list),
-        }:
-            return node, sys.modules[target.__module__]
-    return None
+    node = _defs_by_line(path).get(code.co_firstlineno)
+    return None if node is None else (node, sys.modules[target.__module__])
 
 
+@cache
 def _bound(function: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, list[ast.expr]]:
-    """What each plain local name in `function` is assigned, every time it is."""
+    """What each plain local name in `function` is assigned, every time it is.
+
+    Held once a node, as `_parsed` holds the tree it is in; callers only read it.
+    """
     found: dict[str, list[ast.expr]] = {}
     for node in ast.walk(function):
         if isinstance(node, ast.Assign):
@@ -105,6 +126,12 @@ def _bound(function: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, list[a
         ):
             found.setdefault(node.target.id, []).append(node.value)
     return found
+
+
+@cache
+def _calls(function: _Def) -> tuple[ast.Call, ...]:
+    """Every call in `function`, in `ast.walk` order, held once a node as `_bound` is."""
+    return tuple(node for node in ast.walk(function) if isinstance(node, ast.Call))
 
 
 @dataclass(frozen=True)
@@ -228,20 +255,19 @@ def _constructed(target: Any, seen: dict[_Def, str]) -> set[int]:
     if found is None or found[0] in seen:
         return set()
     node, module = found
-    seen[node] = Path(module.__file__).resolve().relative_to(BACKEND).as_posix()
+    path = _resolved(module.__file__)
+    seen[node] = path.relative_to(BACKEND).as_posix()
     context = _Module(
         module=module,
         functions={
             each.name: each
-            for each in _parsed(Path(module.__file__).resolve()).body
+            for each in _parsed(path).body
             if isinstance(each, ast.FunctionDef | ast.AsyncFunctionDef)
         },
     )
     scope = _Scope(module=module, local=_bound(node), receivers=_receivers(target, node))
     statuses: set[int] = set()
-    for call in ast.walk(node):
-        if not isinstance(call, ast.Call):
-            continue
+    for call in _calls(node):
         for callee in _callees(call, scope):
             # Starlette's class, so FastAPI's subclass and Starlette's own both count.
             if isinstance(callee, type) and issubclass(callee, HTTPException):

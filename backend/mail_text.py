@@ -153,6 +153,17 @@ ENGLISH: Final[Mapping[str, str]] = {
         "If that was you, there is nothing to do. If it was not, ask at the library's desk "
         "for a reset straight away."
     ),
+    "contactChanged.subject": "Your contact details at the library were changed",
+    "contactChanged.body": (
+        "The library changed these contact details on your record on {date} at {time}:\n"
+        "{fields}\n\n"
+        "This mail names what changed and never the new details. If you did not ask for the "
+        "change, tell the library's desk."
+    ),
+    "contactChanged.email": "email address",
+    "contactChanged.phone": "phone number",
+    "contactChanged.address": "postal address",
+    "contactChanged.closing": "",
     "page.patronSignIn.subject": "Patron sign in: many failures",
     "page.patronSignIn.text": (
         "At least {page_after} patron sign ins, codes and proxy checks failed within an hour. "
@@ -295,6 +306,17 @@ GERMAN: Final[Mapping[str, str]] = {
         "War das eine eigene Änderung, ist nichts weiter zu tun. Andernfalls bitte sofort "
         "an der Ausleihtheke ein neues Passwort erfragen."
     ),
+    "contactChanged.subject": "Die Kontaktdaten bei der Bibliothek wurden geändert",
+    "contactChanged.body": (
+        "Die Bibliothek hat am {date} um {time} diese Kontaktdaten im Datensatz geändert:\n"
+        "{fields}\n\n"
+        "Diese Mail nennt, was sich geändert hat, nie die neuen Angaben. War die Änderung "
+        "nicht gewünscht, bitte an der Ausleihtheke Bescheid geben."
+    ),
+    "contactChanged.email": "E-Mail-Adresse",
+    "contactChanged.phone": "Telefonnummer",
+    "contactChanged.address": "Postanschrift",
+    "contactChanged.closing": "",
     "page.patronSignIn.subject": "Anmeldung von Benutzer:innen: viele Fehlversuche",
     "page.patronSignIn.text": (
         "Mindestens {page_after} Anmeldungen von Benutzer:innen, Codes und Proxyprüfungen sind "
@@ -358,7 +380,16 @@ _ENDS: Final = frozenset({"code.endsInAnHour", "code.endsOn"})
 
 #: The keys more than one message reads.
 SHARED: Final[frozenset[str]] = frozenset(
-    {*_GREETING, *_DATE, *_ENDS, "overdue.untitled", *_pair("overdue.days"), "ready.entry", "overdue.inbox"}
+    {
+        *_GREETING,
+        *_DATE,
+        *_ENDS,
+        "time.short",
+        "overdue.untitled",
+        *_pair("overdue.days"),
+        "ready.entry",
+        "overdue.inbox",
+    }
 )
 
 
@@ -422,12 +453,25 @@ MESSAGES: Final[Mapping[str, Message]] = {
         security=True,
     ),
     "fileLoan": Message(
-        keys=frozenset(
-            {"fileLoan.subject", "fileLoan.body", "fileLoan.ends", "fileLoan.closing", "time.short"}
-        ),
-        shared=_DATE,
+        keys=frozenset({"fileLoan.subject", "fileLoan.body", "fileLoan.ends", "fileLoan.closing"}),
+        shared=_DATE | {"time.short"},
         channels=_MAIL,
         security=True,
+    ),
+    # Names the fields an admin changed, never their values (owner, Q134).
+    "contactChanged": Message(
+        keys=frozenset(
+            {
+                "contactChanged.subject",
+                "contactChanged.body",
+                "contactChanged.email",
+                "contactChanged.phone",
+                "contactChanged.address",
+                "contactChanged.closing",
+            }
+        ),
+        shared=_DATE | {"time.short"},
+        channels=_MAIL,
     ),
     "patronSignIn": _page("patronSignIn"),
     "patronResets": _page("patronResets"),
@@ -646,6 +690,7 @@ class Fields(TypedDict, total=False):
     downloads: int
     due: Said
     ends: Said
+    fields: Said
     hold_after: int
     hour: Datum
     hours: int

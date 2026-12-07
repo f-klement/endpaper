@@ -237,6 +237,8 @@
 - Admins can put every message the server sends in the library's own words, per language, with a live preview (Settings, Messages).
 - The library statistics have an hours tab with the scheduled hours, visits, loans per open hour and the busy times over the opening hours. An admin can type visits in per day or month or import a door counter's file, and issue a door counter's token, shown once, that opens the visit import alone.
 - Staff can declare a loan lost, record that a borrower claims it came back, and withdraw the claim, from the loans list and a patron's record; a copy with no loan can be marked lost and found again from the book page and a stocktake's lists; the desk says when a refund is due on a found copy whose replacement was paid.
+- When an admin changes a patron's email, phone or address, the patron is mailed which details changed and when, never the new values, at the old and the new address.
+- An inbox list longer than the page shows says it holds the first of how many.
 
 ## v0.22.0
 

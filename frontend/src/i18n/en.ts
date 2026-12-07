@@ -2081,6 +2081,12 @@ export const en = {
   "patrons.searchHint":
     "Search by name, email or card number to find a patron.",
   "patrons.noMatch": "No patron matches that search.",
+  "patrons.contactNotice.sent":
+    "{name} was mailed which contact details changed, never the new details.",
+  "patrons.contactNotice.noMail":
+    "Saved. No notice went to {name}: mail is not set up.",
+  "patrons.contactNotice.noAddress":
+    "Saved. No notice went to {name}: the record has no email address.",
   "patrons.capped":
     "Showing the first {count}. A narrower search finds the rest.",
   "patrons.couldNotLoad": "Could not search the patrons.",
@@ -4206,6 +4212,7 @@ export const en = {
   "pickups.fillLoadFailed": "Could not load the titles to fill.",
   "pickups.inLineSince": "In line since {date}",
   "pickups.loadFailed": "Could not load the pickups.",
+  "pickups.firstOf": "Showing the first {shown} of {total}.",
   "pickups.actionFailed": "That did not go through. Try again.",
   "pickups.beingFetched": "Being fetched",
   "pickups.noShelf": "No shelf recorded",

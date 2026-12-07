@@ -3122,6 +3122,18 @@ def _book_owned_offences(source: str, entities: frozenset[str] = BOOK_OWNED) -> 
 
     What it lets through is in the module docstring's list of blind spots.
     """
+    return list(_offences_in(source, entities))
+
+
+@functools.cache
+def _offences_in(source: str, entities: frozenset[str]) -> tuple[int, ...]:
+    """`_book_owned_offences`, held once a process for each source and entity set.
+
+    **Keyed on the source text, never on a path**, so a planted module is new
+    text and is read afresh. Everything else it reads is fixed once the
+    backend is imported: the mappers, module level names, and
+    `_backend_module_names`, which is already held once a process.
+    """
     tree = ast.parse(source)
     tables = _tables_of(entities)
     aliases = _entity_aliases(tree, entities) | _table_name_aliases(tables)
@@ -3142,7 +3154,7 @@ def _book_owned_offences(source: str, entities: frozenset[str] = BOOK_OWNED) -> 
         if reads(node):
             statement = owner.get(id(node))
             offences.add(statement.lineno if statement is not None else getattr(node, "lineno", 0))
-    return sorted(offences)
+    return tuple(sorted(offences))
 
 
 def _module_level_names(tree: ast.Module) -> set[str]:

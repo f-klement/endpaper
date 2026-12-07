@@ -22,6 +22,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import bcrypt
 import pytest
 import respx
 from hypothesis import settings as hypothesis_settings
@@ -1517,15 +1518,50 @@ def proxy_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 
 TEST_PASSWORD = "password123"
 
+#: bcrypt's own `gensalt`, which `auth.hash_password` calls in production.
+#: `test_bcrypt_cost_is_not_below_the_library_default` puts it back and reads
+#: the default off it, so the production work factor stays pinned.
+PRODUCTION_GENSALT = bcrypt.gensalt
+
+#: bcrypt's floor. The hash and the check are the same code at any cost; only
+#: the time differs, 2 to the power of the cost.
+_SUITE_BCRYPT_COST = 4
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cheap_bcrypt() -> Iterator[None]:
+    """Hash at bcrypt's lowest cost for the whole run.
+
+    **Measured 2026-12-06 in a suite pod: bcrypt was 207 s of a 387 s run** of
+    the account heavy files, 667 hashes and checks at about 0.31 s each, and at
+    cost 4 each is about a millisecond. Session scoped, so `password_hash` below
+    and any hash a module builds on first use are cheap too; one built at
+    import is built at collection, before this runs, at the real cost. Each
+    xdist worker patches its own process. A hash stored at another cost still verifies, because the cost
+    is read from the hash, which is how `LEGACY_HASH` keeps passing.
+
+    **What it gives up is only the work factor, and that has its own guard**,
+    which restores `PRODUCTION_GENSALT` and so goes red if production hashes
+    any cheaper. A test about cost or timing restores it the same way.
+    """
+
+    def suite_gensalt(rounds: int = _SUITE_BCRYPT_COST, prefix: bytes = b"2b") -> bytes:
+        return PRODUCTION_GENSALT(rounds, prefix)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(bcrypt, "gensalt", suite_gensalt)
+        yield
+
 
 @pytest.fixture(scope="session")
-def password_hash() -> str:
+def password_hash(cheap_bcrypt: None) -> str:
     """Hash the shared fixture password once for the whole session.
 
     bcrypt is deliberately slow, and the account fixtures below are used by
-    most tests. Hashing per test costs more than the rest of the suite
-    combined. The real registration and hashing paths are still exercised
-    end-to-end in tests/routers/test_auth.py and tests/test_auth.py.
+    most tests. At the production cost of 12, hashing per test cost more than
+    the rest of the suite combined; `cheap_bcrypt` above hashes at 4. The
+    real registration and hashing paths are still exercised end-to-end in
+    tests/routers/test_auth.py and tests/test_auth.py.
     """
     from auth import hash_password
 

@@ -163,17 +163,20 @@ function PickupList({
       ) : inbox.rows.length === 0 ? (
         <EmptyState icon="handshake" title={t(current.empty)} />
       ) : (
-        <ul className="space-y-2">
-          {inbox.rows.map((row) => (
-            <PickupRow
-              key={row.id}
-              row={row}
-              tab={tab}
-              busy={action.pendingId === row.id}
-              onAct={action.act}
-            />
-          ))}
-        </ul>
+        <>
+          <ul className="space-y-2">
+            {inbox.rows.map((row) => (
+              <PickupRow
+                key={row.id}
+                row={row}
+                tab={tab}
+                busy={action.pendingId === row.id}
+                onAct={action.act}
+              />
+            ))}
+          </ul>
+          <FirstOf shown={inbox.rows.length} total={inbox.counts?.[tab]} />
+        </>
       )}
     </>
   );
@@ -221,6 +224,28 @@ function ToFill() {
         </ul>
       )}
     </>
+  );
+}
+
+/**
+ * Where a list holds fewer rows than its tab counts: the server lists at most
+ * `lending.INBOX_MAX`, and a backlog's tail would otherwise go unsaid. The
+ * list and the counts poll together and every verb drops both, so the two
+ * disagree only for a moment.
+ */
+function FirstOf({
+  shown,
+  total,
+}: {
+  shown: number;
+  total: number | undefined;
+}) {
+  const { t } = useTranslation();
+  if (total === undefined || total <= shown) return null;
+  return (
+    <p className="text-xs text-paper-600 dark:text-paper-400">
+      {t("pickups.firstOf", { shown, total })}
+    </p>
   );
 }
 

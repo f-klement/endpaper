@@ -135,6 +135,23 @@ describe("PickupsPage", () => {
     expect(screen.getByRole("tab", { name: "To fill (1)" })).toBeVisible();
   });
 
+  it("says the list shows its first rows where its tab counts more", async () => {
+    renderWithProviders(<PickupsPage />);
+
+    expect(await screen.findByText("Showing the first 1 of 2.")).toBeVisible();
+  });
+
+  it("says nothing of a cut where the list holds every row its tab counts", async () => {
+    api.on("/api/pickups/counts", {
+      body: { to_fetch: 1, on_the_counter: 1, to_put_back: 0, to_fill: 1 },
+    });
+    renderWithProviders(<PickupsPage />);
+
+    await screen.findByRole("tab", { name: "To fetch (1)" });
+    await screen.findByText("Piranesi");
+    expect(screen.queryByText(/Showing the first/)).not.toBeInTheDocument();
+  });
+
   it("opens on the copies to fetch in shelf order", async () => {
     renderWithProviders(<PickupsPage />);
 

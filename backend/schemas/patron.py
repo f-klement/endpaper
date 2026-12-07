@@ -18,6 +18,7 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_
 
 import patrons
 from accession import TYPED_CODE_PATTERN
+from enums import ContactNotice
 from models import (
     PATRON_CARD_NUMBER_MAX,
     PATRON_CITY_MAX,
@@ -335,3 +336,12 @@ class PatronOut(BaseModel):
     #: server configured. False offers the printed slip alone.
     invite_by_mail: bool = False
     model_config = {"from_attributes": True}
+
+
+class PatronUpdatedOut(PatronOut):
+    """A patron's record after an admin's edit, with whether the patron was told of it."""
+
+    #: Whether the patron was mailed the names of the contact details the edit
+    #: changed (`patron_access.contact_notice`, Q134); null where it changed
+    #: none. The edit has saved whatever this says.
+    contact_notice: ContactNotice | None = None

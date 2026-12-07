@@ -168,9 +168,15 @@ would start tripping the limiter partway through the suite, with the failure dep
 ordering.
 
 Account fixtures insert rows **directly** and mint a token rather than calling
-`/auth/register`. bcrypt is intentionally slow and most tests need an account; hashing per
-test cost more than the rest of the suite combined. The registration and hashing paths are
-still covered end to end in `tests/test_auth.py` and `tests/routers/test_auth.py`.
+`/auth/register`. bcrypt is intentionally slow and most tests need an account; at the
+production cost of 12, hashing per test cost more than the rest of the suite combined. The
+registration and hashing paths are still covered end to end in `tests/test_auth.py` and
+`tests/routers/test_auth.py`.
+
+The suite hashes at bcrypt's floor, cost 4, through the session fixture `cheap_bcrypt`: the
+hash and the check are the same code at any cost, and only the time differs. The production
+cost is pinned separately by `test_bcrypt_cost_is_not_below_the_library_default`, which puts
+the library's own `gensalt` back before it hashes.
 
 The same reasoning applies to the rate-limit tests, which run against a deliberately
 tightened limit (`RateLimit(max_attempts=2)`) rather than making ten real login attempts.

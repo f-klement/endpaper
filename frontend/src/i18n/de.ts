@@ -1935,6 +1935,12 @@ export const de: Messages = {
   "patrons.searchHint":
     "Benutzer:innen lassen sich über Name, E-Mail oder Ausweisnummer finden.",
   "patrons.noMatch": "Kein Benutzerkonto passt zu dieser Suche.",
+  "patrons.contactNotice.sent":
+    "{name} hat per Mail erfahren, welche Kontaktdaten sich geändert haben, nie die neuen Angaben.",
+  "patrons.contactNotice.noMail":
+    "Gespeichert. Keine Benachrichtigung an {name}: Mail ist nicht eingerichtet.",
+  "patrons.contactNotice.noAddress":
+    "Gespeichert. Keine Benachrichtigung an {name}: Im Datensatz steht keine E-Mail-Adresse.",
   "patrons.capped":
     "Die ersten {count} Treffer. Eine genauere Suche findet den Rest.",
   "patrons.couldNotLoad": "Die Suche nach Benutzer:innen ist fehlgeschlagen.",
@@ -3926,6 +3932,7 @@ export const de: Messages = {
     "Die zu bedienenden Titel konnten nicht geladen werden.",
   "pickups.inLineSince": "In der Warteschlange seit {date}",
   "pickups.loadFailed": "Die Abholungen konnten nicht geladen werden.",
+  "pickups.firstOf": "Die ersten {shown} von {total} werden angezeigt.",
   "pickups.actionFailed": "Das hat nicht geklappt. Bitte erneut versuchen.",
   "pickups.beingFetched": "Wird geholt",
   "pickups.noShelf": "Kein Regal erfasst",

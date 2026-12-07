@@ -4504,6 +4504,16 @@
         "title": "Conformance",
         "type": "string"
       },
+      "ContactNotice": {
+        "description": "Whether the patron was told of an admin's edit to their contact details (Q134).\n\nThe edit saves in every case; this says whether the notice went, so the\nadmin's screen can say when it did not.",
+        "enum": [
+          "sent",
+          "no_mail",
+          "no_address"
+        ],
+        "title": "ContactNotice",
+        "type": "string"
+      },
       "CopyCreate": {
         "description": "Another copy of a book already in the catalogue.\n\nCarries only what differs between two copies of one title. Everything about\nthe *work* (title, author, ISBN, cover, series, description) is taken from\nthe book being copied rather than accepted here, because a payload that\ncould restate them is a payload that can disagree with them, and two rows\nclaiming to be copies of each other while naming different books is a state\nnothing else in this app knows how to render.\n\n`is_private` is absent for a sharper reason: it is inherited from the\nsource. A copy of somebody's private book that came back public would\ndisclose the book, and this is the one field where the caller getting their\nway is a privacy leak rather than a preference. The copy belongs to whoever\nadded it, so `PATCH /api/books/{id}/privacy` can change it afterwards.",
         "properties": {
@@ -15000,6 +15010,211 @@
           }
         },
         "title": "PatronUpdate",
+        "type": "object"
+      },
+      "PatronUpdatedOut": {
+        "description": "A patron's record after an admin's edit, with whether the patron was told of it.",
+        "properties": {
+          "account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PatronAccountOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card_fee_due": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Fee Due"
+          },
+          "card_number": {
+            "title": "Card Number",
+            "type": "string"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "city": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "claims": {
+            "default": 0,
+            "title": "Claims",
+            "type": "integer"
+          },
+          "contact_notice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContactNotice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "enrolled_at": {
+            "format": "date-time",
+            "title": "Enrolled At",
+            "type": "string"
+          },
+          "expires_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires On"
+          },
+          "fee_exempt": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fee Exempt"
+          },
+          "forgets_returned_loans": {
+            "default": false,
+            "title": "Forgets Returned Loans",
+            "type": "boolean"
+          },
+          "given_names": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Given Names"
+          },
+          "house_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "House Number"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "invite_by_mail": {
+            "default": false,
+            "title": "Invite By Mail",
+            "type": "boolean"
+          },
+          "live_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PatronCodeStateOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "open_loans": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PatronLoanOut"
+            },
+            "title": "Open Loans",
+            "type": "array"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "postcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postcode"
+          },
+          "street": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Street"
+          },
+          "surname": {
+            "title": "Surname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "card_number",
+          "surname",
+          "enrolled_at"
+        ],
+        "title": "PatronUpdatedOut",
         "type": "object"
       },
       "PatronValidationIn": {
@@ -42099,7 +42314,7 @@
         ]
       },
       "patch": {
-        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.",
+        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.\n\nA change to a contact detail mails the patron the names of those changed,\nnever the values (Q134); `contact_notice` in the answer says whether it\nwent. The edit saves either way.",
         "operationId": "update_patron",
         "parameters": [
           {
@@ -42129,7 +42344,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PatronOut"
+                  "$ref": "#/components/schemas/PatronUpdatedOut"
                 }
               }
             },

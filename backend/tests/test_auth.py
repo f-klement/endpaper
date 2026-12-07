@@ -19,6 +19,7 @@ from auth import (
 from config import secret_key
 from enums import SettingKey
 from models import User
+from tests.conftest import PRODUCTION_GENSALT
 from tests.helpers import PNG_BYTES
 
 # A cost-12 hash of "legacy-password", in the format passlib wrote before the
@@ -150,10 +151,17 @@ class TestRequireAdmin:
         assert res.status_code == 403
 
 
-def test_bcrypt_cost_is_not_below_the_library_default():
-    """Guards against a future 'speed up the tests' change weakening hashing."""
+def test_bcrypt_cost_is_not_below_the_library_default(monkeypatch):
+    """Guards against a future 'speed up the tests' change weakening hashing.
+
+    The suite hashes at bcrypt's floor (`conftest.cheap_bcrypt`), so this puts
+    the library's own `gensalt` back first, and reads the default off that
+    rather than off the patched name: without the restore this goes red rather
+    than comparing the floor with itself.
+    """
+    monkeypatch.setattr(bcrypt, "gensalt", PRODUCTION_GENSALT)
     cost = int(hash_password("x").split("$")[2])
-    default_cost = int(bcrypt.gensalt().decode().split("$")[2])
+    default_cost = int(PRODUCTION_GENSALT().decode().split("$")[2])
     assert cost >= default_cost
 
 

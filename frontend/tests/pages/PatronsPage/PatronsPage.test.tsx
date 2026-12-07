@@ -72,6 +72,33 @@ const SEARCH = "/api/patrons/search";
 const patronRequests = () =>
   api.calls.filter((call) => call.url.includes("/api/patrons"));
 
+/**
+ * Save an edit whose answer carries `notice`, the server's `contact_notice`,
+ * on a page in `locale`.
+ */
+async function saveAnEdit(notice: string | null, locale: Locale = Locale.en) {
+  api.on(SEARCH, { body: [makePatron()] }, "POST");
+  api.on(
+    "/api/patrons/7",
+    { body: { ...makePatron(), contact_notice: notice } },
+    "PATCH",
+  );
+  renderWithProviders(<PatronsPage isAdmin />, { locale });
+  const [edit, save, search] =
+    locale === Locale.de
+      ? ["Bearbeiten", "Speichern", "Benutzerkonto suchen"]
+      : ["Edit", "Save", "Search patrons"];
+  const user = userEvent.setup();
+  searchFor("ada", search);
+  await user.click(await screen.findByRole("button", { name: edit }));
+  await user.click(screen.getByRole("button", { name: save }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: save }),
+    ).not.toBeInTheDocument(),
+  );
+}
+
 describe("PatronsPage", () => {
   it("asks for no patron before a term is typed", () => {
     renderWithProviders(<PatronsPage isAdmin />);
@@ -265,6 +292,44 @@ describe("PatronsPage", () => {
       city: "Wien",
       expires_on: "2099-12-31",
     });
+  });
+
+  it("says the patron was mailed which contact details changed", async () => {
+    await saveAnEdit("sent");
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "was mailed which contact details changed, never the new details.",
+    );
+  });
+
+  it("says no notice went where mail is not set up, the edit saved", async () => {
+    await saveAnEdit("no_mail");
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^Saved\. No notice went to .*: mail is not set up\.Close$/,
+    );
+  });
+
+  it("says no notice went where the record has no email address", async () => {
+    await saveAnEdit("no_address");
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "the record has no email address.",
+    );
+  });
+
+  it("says in German that no notice went where the record has no email address", async () => {
+    await saveAnEdit("no_address", Locale.de);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Im Datensatz steht keine E-Mail-Adresse.",
+    );
+  });
+
+  it("says nothing of a notice after an edit that changed no contact detail", async () => {
+    await saveAnEdit(null);
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("deletes only after a confirmation saying what the erasure costs", async () => {

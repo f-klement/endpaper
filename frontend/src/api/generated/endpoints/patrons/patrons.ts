@@ -39,6 +39,7 @@ import type {
   PatronRegisteredOut,
   PatronSearch,
   PatronUpdate,
+  PatronUpdatedOut,
   Refusal,
 } from "../../model";
 
@@ -1942,14 +1943,18 @@ export const getUpdatePatronUrl = (patronId: number) => {
  * unchanged is asked nothing, so a form that sends every field edits a name.
  * Turning on "forgets returned loans" takes the patron off every loan already
  * back, at once, as it does from the patron's own card.
+ *
+ * A change to a contact detail mails the patron the names of those changed,
+ * never the values (Q134); `contact_notice` in the answer says whether it
+ * went. The edit saves either way.
  * @summary Update Patron
  */
 export const updatePatron = async (
   patronId: number,
   patronUpdate: PatronUpdate,
   options?: Parameters<typeof customFetch>[1],
-): Promise<PatronOut> => {
-  return customFetch<PatronOut>(getUpdatePatronUrl(patronId), {
+): Promise<PatronUpdatedOut> => {
+  return customFetch<PatronUpdatedOut>(getUpdatePatronUrl(patronId), {
     ...options,
     method: "PATCH",
     headers: getHeaders(
@@ -2018,6 +2023,10 @@ export type UpdatePatronMutationVariables = {
  * unchanged is asked nothing, so a form that sends every field edits a name.
  * Turning on "forgets returned loans" takes the patron off every loan already
  * back, at once, as it does from the patron's own card.
+ *
+ * A change to a contact detail mails the patron the names of those changed,
+ * never the values (Q134); `contact_notice` in the answer says whether it
+ * went. The edit saves either way.
  * @summary Update Patron
  */
 export const useUpdatePatron = <

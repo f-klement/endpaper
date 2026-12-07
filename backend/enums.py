@@ -2386,6 +2386,21 @@ class CodeDelivery(StrEnum):
     SLIP = "slip"
 
 
+class ContactNotice(StrEnum):
+    """Whether the patron was told of an admin's edit to their contact details (Q134).
+
+    The edit saves in every case; this says whether the notice went, so the
+    admin's screen can say when it did not.
+    """
+
+    #: Queued for the mail server, at each address on file before and after that it takes.
+    SENT = "sent"
+    #: No mail server is configured.
+    NO_MAIL = "no_mail"
+    #: No address on file before or after that the mail server takes.
+    NO_ADDRESS = "no_address"
+
+
 class PasswordSetVia(StrEnum):
     """How a patron's password was last set, shown to the patron.
 

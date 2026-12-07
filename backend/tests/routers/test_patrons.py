@@ -12,6 +12,7 @@ import pytest
 import accession
 import labels
 import mailer
+import patron_access
 import settings_store
 from database import Base
 from dependencies import NUL_REFUSED
@@ -32,6 +33,7 @@ from models import (
     WithdrawnCardNumber,
 )
 from ratelimit import LABEL_LIMIT, LABEL_PLAN_LIMIT, label_limiter, label_plan_limiter
+from schemas.patron import PatronUpdate
 from schemas.patron_record import LEFT_OUT, PatronExportOut
 from tests.helpers import proxy_headers
 
@@ -1802,3 +1804,131 @@ class TestEveryPatronTableIsAccountedFor:
         ]
 
         assert unaccounted == []
+
+
+class TestTheContactNotice:
+    """An admin's edit to a patron's contact details mails the patron which
+    fields changed and when, never the values (825 phase 11, Q134)."""
+
+    def _edit(self, client, admin, patron_id: int, **fields):
+        res = client.patch(f"{URL}/{patron_id}", json=fields, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    def test_a_phone_change_mails_the_field_by_name_and_never_its_value(self, client, admin, mail):
+        created = _register(client, admin)
+
+        answer = self._edit(client, admin, created["id"], phone="0316 555 0199")
+
+        [(config, _, body)] = mail
+        assert (answer["contact_notice"], config.recipients, "phone number" in body, "555" in body) == (
+            "sent",
+            (PAT["email"],),
+            True,
+            False,
+        )
+
+    def test_an_email_change_mails_the_old_and_the_new_address_one_mail_each(self, client, admin, mail):
+        created = _register(client, admin)
+
+        self._edit(client, admin, created["id"], email="lee@example.net")
+
+        assert sorted(config.recipients for config, _, _ in mail) == [("lee@example.net",), (PAT["email"],)]
+
+    def test_neither_mail_names_either_address_in_its_text(self, client, admin, mail):
+        created = _register(client, admin)
+
+        self._edit(client, admin, created["id"], email="lee@example.net")
+
+        assert [address in subject + body for _, subject, body in mail for address in ("lee@", "pat@")] == [
+            False
+        ] * 4
+
+    def test_the_four_parts_of_an_address_are_named_once_as_the_postal_address(self, client, admin, mail):
+        created = _register(client, admin)
+
+        self._edit(client, admin, created["id"], street="Main Street", house_number="4", city="Linz")
+
+        [(_, _, body)] = mail
+        assert (body.count("postal address"), "Linz" in body, "Main" in body) == (1, False, False)
+
+    def test_a_postcode_change_alone_is_named_as_the_postal_address(self, client, admin, mail):
+        created = _register(client, admin)
+
+        self._edit(client, admin, created["id"], postcode="8010")
+
+        [(_, _, body)] = mail
+        assert (body.count("postal address"), "8010" in body) == (1, False)
+
+    def test_every_field_the_edit_takes_is_a_contact_column_or_named_as_none(self):
+        # A contact field added to the form and not to CONTACT_COLUMNS would change silently.
+        not_contact = {
+            "card_number",
+            "surname",
+            "given_names",
+            "expires_on",
+            "category_id",
+            "fee_exempt",
+            "forgets_returned_loans",
+        }
+
+        assert set(PatronUpdate.model_fields) - not_contact == set(patron_access.CONTACT_COLUMNS)
+
+    def test_a_form_sending_every_field_back_unchanged_mails_nothing(self, client, admin, mail):
+        created = _register(client, admin)
+        # What `patronBody` sends on the frontend: every field, an empty one as null.
+        form = {
+            field: created[field]
+            for field in (
+                "card_number",
+                "surname",
+                "given_names",
+                "email",
+                "phone",
+                "street",
+                "house_number",
+                "postcode",
+                "city",
+                "expires_on",
+                "category_id",
+            )
+        } | {"fee_exempt": created["fee_exempt"] or False}
+
+        answer = self._edit(client, admin, created["id"], **form | {"surname": "Roe"})
+
+        assert (answer["contact_notice"], mail) == (None, [])
+
+    def test_without_a_mail_server_the_edit_saves_and_says_no_notice_went(self, client, admin):
+        created = _register(client, admin)
+
+        answer = self._edit(client, admin, created["id"], phone="0316 555 0199")
+
+        assert (answer["contact_notice"], answer["phone"]) == ("no_mail", "0316 555 0199")
+
+    def test_a_patron_with_no_address_before_or_after_is_told_nothing_and_the_screen_says_so(
+        self, client, admin, mail
+    ):
+        created = _register(client, admin, email=None)
+
+        answer = self._edit(client, admin, created["id"], phone="0316 555 0199")
+
+        assert (answer["contact_notice"], mail) == ("no_address", [])
+
+    def test_an_address_cleared_is_still_told_at_the_address_it_was(self, client, admin, mail):
+        created = _register(client, admin)
+
+        self._edit(client, admin, created["id"], email=None)
+
+        assert [config.recipients for config, _, _ in mail] == [(PAT["email"],)]
+
+    def test_the_notice_is_logged_by_the_patrons_id_and_never_an_address(self, client, admin, mail, caplog):
+        created = _register(client, admin)
+        caplog.set_level(logging.INFO, logger="endpaper.patrons")
+
+        self._edit(client, admin, created["id"], email="lee@example.net")
+
+        [record] = [r for r in caplog.records if r.name == "endpaper.patrons"]
+        assert (record.fields, "example" in record.getMessage()) == (
+            {"patron_id": created["id"], "notice": "sent"},
+            False,
+        )

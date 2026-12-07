@@ -33,6 +33,7 @@ exports the patron. Every title goes through the viewer's Shelf. Its own
 router for `desk`'s reason.
 """
 
+import logging
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Final
@@ -51,8 +52,9 @@ import serialisation
 import settings_store
 from accounts import now
 from auth import get_current_user, require_admin
+from database import log_on_commit
 from dependencies import DbSession, RowId, library_mode_only
-from enums import CodeDelivery, PasswordSetVia, PatronCodePurpose, SettingKey
+from enums import CodeDelivery, ContactNotice, PasswordSetVia, PatronCodePurpose, SettingKey
 from lending import Loans, set_forgetting
 from models import (
     Book,
@@ -91,6 +93,7 @@ from schemas import (
     PatronRegisteredOut,
     PatronSearch,
     PatronUpdate,
+    PatronUpdatedOut,
 )
 from schemas.labels import CardPlanOut, CardRefused, CardRequest, PlannedCard
 from schemas.patron_record import (
@@ -113,6 +116,8 @@ from schemas.patron_record import (
     RecordLoanOut,
 )
 from shelf import Shelf, titles_awaited_by, titles_lent_or_held_for
+
+logger = logging.getLogger("endpaper.patrons")
 
 router = APIRouter(prefix="/api/patrons", tags=["patrons"], dependencies=[Depends(require_admin)])
 #: The member's door (Q138), on a router of its own and gated there for the
@@ -452,8 +457,10 @@ def get_patron(patron: PatronById, db: DbSession, admin: Admin) -> PatronOut:
     return _records(db, admin, [patron])[0]
 
 
-@router.patch("/{patron_id}", response_model=PatronOut)
-def update_patron(patron: PatronById, payload: PatronUpdate, db: DbSession, admin: Admin) -> PatronOut:
+@router.patch("/{patron_id}", response_model=PatronUpdatedOut)
+def update_patron(
+    patron: PatronById, payload: PatronUpdate, db: DbSession, admin: Admin, background: BackgroundTasks
+) -> PatronUpdatedOut:
     """Change the fields sent; null clears an optional one.
 
     A new card number is refused as at registration, and **withdraws the old
@@ -461,6 +468,10 @@ def update_patron(patron: PatronById, payload: PatronUpdate, db: DbSession, admi
     unchanged is asked nothing, so a form that sends every field edits a name.
     Turning on "forgets returned loans" takes the patron off every loan already
     back, at once, as it does from the patron's own card.
+
+    A change to a contact detail mails the patron the names of those changed,
+    never the values (Q134); `contact_notice` in the answer says whether it
+    went. The edit saves either way.
     """
     changes = payload.model_dump(exclude_unset=True)
     _fee_terms(db, changes)
@@ -473,12 +484,35 @@ def update_patron(patron: PatronById, payload: PatronUpdate, db: DbSession, admi
         _refuse_a_card_number(db, number, other_than=patron.id)
         patrons.change_card(db, patron, number, at)
     expired_on = patron.expires_on
+    before = patron_access.contact_of(patron)
     for field, value in changes.items():
         setattr(patron, field, value)
     patrons.count_renewal(db, patron, expired_on, at)
+    notice = _tell_of_contact(db, patron, before, at, background)
     db.commit()
     db.refresh(patron)
-    return _records(db, admin, [patron])[0]
+    record = _records(db, admin, [patron])[0]
+    return PatronUpdatedOut(**record.model_dump(), contact_notice=notice)
+
+
+def _tell_of_contact(
+    db: Session, patron: Patron, before: dict[str, str | None], at: datetime, background: BackgroundTasks
+) -> ContactNotice | None:
+    """Queue the contact notice for after the response, and log it on the commit."""
+    notice, mails = patron_access.contact_notice(db, patron, before, at)
+    for parts in mails:
+        post_mail(background, parts)
+    if notice is not None:
+        # Ids and the outcome, never an address: the mail itself names no value either.
+        log_on_commit(
+            db,
+            logger,
+            "A contact edit and its notice",
+            "patron.contact_notice",
+            patron_id=patron.id,
+            notice=notice,
+        )
+    return notice
 
 
 @router.post("/{patron_id}/card", response_model=PatronOut)

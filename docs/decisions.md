@@ -31334,3 +31334,14 @@ watched the roster table. `targets.SEEDED` stays a `MappingProxyType` and `targe
 imports nothing that reaches the database, now for `shipped`: a shipped login goes only to the
 address the roster publishes. This supersedes the passages of *An envelope is bound to the origin
 it may be sent to* that describe that predicate, the read path re-seal and the walks.
+
+### An admin's edit to a patron's contact details tells the patron which, never the values (2026-12-06)
+
+**The patron is mailed the names of the contact details changed (email address, phone number,
+postal address) and when, never the values, once to each address on file before and after the
+edit.** One mail each, so neither mailbox reads the other address. The owner chose this
+(Q134). Without a mail server, or with no address on file, the edit saves and the register says
+no notice went, rather than failing the edit.
+
+**`time.short` is a shared word:** the file loan mail and the contact notice both read it, so a
+change to it moves both.

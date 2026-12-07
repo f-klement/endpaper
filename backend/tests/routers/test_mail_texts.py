@@ -313,6 +313,16 @@ class TestPreviewing:
 
         assert "Desk: 2 and 1." in res.json()["body"].splitlines()
 
+    def test_the_contact_notice_preview_names_each_field_on_a_line_and_the_time_in_german(
+        self, client, admin
+    ):
+        body = _preview(client, admin, "contactChanged", locale="de").json()["body"].splitlines()
+
+        assert (body[1:4], "am 28. März 2026 um 14:05 Uhr UTC" in body[0]) == (
+            ["E-Mail-Adresse", "Telefonnummer", "Postanschrift"],
+            True,
+        )
+
     def test_the_desk_line_preview_writes_the_counts_into_its_subject_and_line(self, client, admin):
         res = _preview(client, admin, "deskCounts", {})
 
