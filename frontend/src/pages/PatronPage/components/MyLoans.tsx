@@ -18,6 +18,7 @@ import {
   type UsePatronCardResult,
   type UsePatronWaitingResult,
 } from "../hooks";
+import { RefusedRequests } from "../../components";
 import HoldDates from "./HoldDates";
 
 const REFUSAL_TEXT: Record<RenewRefusal, MessageKey> = {
@@ -62,6 +63,7 @@ export default function MyLoans({ signedIn }: { signedIn: boolean }) {
       <Limits card={card.card} />
       <OnLoan card={card} loans={card.card.open} />
       <Waiting signedIn={signedIn} />
+      <Refused card={card.card} />
       <Returned card={card.card} />
       <Forgetting card={card} loans={card.card} />
     </div>
@@ -353,6 +355,22 @@ function LeaveButton({
 function leaveLabel(leaving: boolean, armed: boolean, t: Translate): string {
   if (leaving) return t("patron.waiting.leaving");
   return t(armed ? "patron.waiting.leaveAgain" : "patron.waiting.leave");
+}
+
+/**
+ * The requests made with this card at a Lectern that filed nothing (Q291).
+ * Nothing while there are none, which is nearly always.
+ */
+function Refused({ card }: { card: PatronCardOut }) {
+  const { t } = useTranslation();
+  if (card.refused_requests.length === 0) return null;
+  return (
+    <section className="space-y-2">
+      <h3 className={HEADING}>{t("patron.refused.title")}</h3>
+      <p className={QUIET}>{t("patron.refused.hint")}</p>
+      <RefusedRequests refused={card.refused_requests} />
+    </section>
+  );
 }
 
 function Returned({

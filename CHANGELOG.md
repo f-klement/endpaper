@@ -241,6 +241,9 @@
 - An inbox list longer than the page shows says it holds the first of how many.
 - Experimental Readium LCP: a file loan's licence is revoked on an early return and once the loan ends, and a licence returned, revoked or cancelled at the server ends its loan; an hourly check reads every open licence, stops at a server that does not answer, and configuration.md names the renewal setting to turn off.
 - A patron's own card says when a loan was lost and when they told the desk a loan came back, and asks them to see the desk while a refund is due; the history heading "Returned" is now "Past loans". A Lectern shows that note, and the fees, refunds and receipts it concerns, without any amount.
+- A visitor at a Lectern can ask for a title by typing a library card number; the holder hears by mail, a refused request is listed on their account and the staff record, and a Lectern stops taking typed numbers for an hour after ten unknown ones, and until midnight after twenty requests in a day, paging the admins.
+- Admins can change or clear a lost copy's replacement when declaring it lost, and see where the amount comes from and the processing fee beside it; Settings, Library, Fees sets the default replacement, the processing fee and after how many days a loan is declared lost; the desk, a station's included, can declare a scanned copy's loan lost, naming the copy as it asks.
+- The library statistics show pickups and holds: filed, outcomes, fetch and counter times, the put back backlog, holds and their wait, the longest queues, demand per copy, buy signals and requests refused at the limit, and the titles with a queue now.
 
 ## v0.22.0
 

@@ -29,6 +29,7 @@ import {
   classify,
   existingNumber,
   isAccession,
+  isMistypedCard,
   mint,
   typedCode,
 } from "../../src/lib/accession";
@@ -75,6 +76,8 @@ const OPERATIONS: Record<string, Operation> = {
   "typed-code": (input) => typedCode(requireString(input, "typed-code")),
   "existing-number": (input) =>
     existingNumber(requireString(input, "existing-number")),
+  "is-mistyped-card": (input) =>
+    isMistypedCard(requireString(input, "is-mistyped-card")),
 };
 
 /**
@@ -177,6 +180,7 @@ describe("the accession case file is worth running", () => {
       classify,
       typedCode,
       existingNumber,
+      isMistypedCard,
     ]);
     const exported = Object.entries(mirrored).filter(
       ([, value]) => typeof value === "function",

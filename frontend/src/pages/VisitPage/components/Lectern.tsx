@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { LegalPages } from "../../../api/generated/model";
+import type { LegalPages, VisitBookOut } from "../../../api/generated/model";
 import { Modal } from "../../../components";
 import { useTranslation } from "../../../i18n";
 import { numericDate } from "../../../lib/date";
@@ -10,6 +10,7 @@ import { LEGAL_TITLE, LegalLinks, LegalPageBody } from "../../components";
 import { usePublicLegalPages } from "../../hooks";
 import { Catalogue } from "../../StationPage";
 import { useLecternPass, useWakeOnInput, useWelcomeRead } from "../hooks";
+import AskByCard from "./AskByCard";
 import MyCard from "./MyCard";
 import WelcomeScreen from "./WelcomeScreen";
 
@@ -19,8 +20,9 @@ interface LecternProps {
 }
 
 /**
- * One visitor's Lectern: the catalogue in the building, and a small line for
- * the staff saying which Lectern this is and when its pass ends.
+ * One visitor's Lectern: the catalogue in the building, each title with a
+ * request by a typed card number (Q131), and a small line for the staff
+ * saying which Lectern this is and when its pass ends.
  *
  * **It starts on the welcome screen**, and the idle reset draws a new one by
  * its `key`, so the screen shows on start and at each reset, over a catalogue
@@ -54,7 +56,7 @@ export default function Lectern({ clear }: LecternProps) {
         <div className="flex justify-end px-4 pt-3">
           <MyCard clearLectern={clear} />
         </div>
-        <Catalogue />
+        <Catalogue rowAction={askByCard} />
         <LecternLegalLinks />
         {pass && (
           <footer className="px-4 py-2 text-right text-xs text-paper-600 dark:text-paper-400">
@@ -68,6 +70,11 @@ export default function Lectern({ clear }: LecternProps) {
       {asleep && <Welcome />}
     </>
   );
+}
+
+/** Under each title, its request by a typed card, keyed so no answer carries to another row. */
+function askByCard(book: VisitBookOut) {
+  return <AskByCard key={book.id} bookId={book.id} />;
 }
 
 /** The welcome screen with its reads, which run afresh at each show. */

@@ -1692,6 +1692,7 @@ class TestOneClockPerRequest:
         "desk_renew": 1,
         "desk_checkout": 1,
         "desk_card": 0,
+        "desk_lost": 1,
         "get_circulation": 1,
         "put_loan_rule": 1,
         "put_retention": 1,
@@ -1763,6 +1764,11 @@ class TestOneClockPerRequest:
         "desk_card": [
             lambda ctx: ctx.client.post(
                 "/api/loans/desk/card", json={"card_number": ctx.card_number}, headers=ctx.headers
+            )
+        ],
+        "desk_lost": [
+            lambda ctx: ctx.client.post(
+                "/api/loans/desk/lost", json={"book_id": ctx.loaned_book_id}, headers=ctx.headers
             )
         ],
         "get_circulation": [lambda ctx: ctx.client.get("/api/loans/circulation", headers=ctx.headers)],
@@ -4957,6 +4963,16 @@ class TestTheHoldLimitAtTheDesk:
             "/api/holds", json={"book_id": book_id, "patron_id": patron}, headers=member["headers"]
         )
         assert (res.status_code, res.json()["detail"]["code"]) == (409, lending.REQUEST_LIMIT)
+
+    def test_a_place_refused_at_the_limit_is_counted_at_the_desk_and_writes_no_hold(
+        self, client, db, admin, member, make_book, full
+    ):
+        patron, _ = full
+        book_id = self._second(client, admin, make_book)
+        client.post("/api/holds", json={"book_id": book_id, "patron_id": patron}, headers=member["headers"])
+        limit_hits = db.query(TallyMonth).filter_by(measure="request_limit_hit")
+        hits = [(row.detail, row.value) for row in limit_hits]
+        assert (hits, db.query(Hold).count()) == ([("desk", 1)], 1)
 
     def test_an_admins_override_places_it_and_stores_who(self, client, db, admin, make_book, full):
         from models import Hold

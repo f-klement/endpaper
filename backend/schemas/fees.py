@@ -49,8 +49,9 @@ class FeeSettingsIn(BaseModel):
     `lost_replacement_minor` is the replacement a lost copy with no price in
     the library's currency is charged, and `lost_processing_minor` the fee
     charged beside every replacement, null for none (ticket 844). **Left out,
-    each keeps what is stored**, so a form that does not offer them yet clears
-    neither; sent, null clears it.
+    each keeps what is stored** (owner, Q255); sent, null clears it.
+    The settings form sends all three lost settings, and clears both
+    amounts with the limit on a currency change.
 
     `lost_after_days` is how many calendar days past due a patron's loan is
     declared lost by the ticker, null for never (owner, Q188); left out, it

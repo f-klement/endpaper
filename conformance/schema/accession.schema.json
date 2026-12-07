@@ -30,7 +30,7 @@
   "$defs": {
     "operation": {
       "description": "The operation under test. Every implementation maps these names onto its own spelling in an explicit table, so neither language's naming wins.",
-      "enum": ["mint", "is-accession", "classify", "typed-code", "existing-number"]
+      "enum": ["mint", "is-accession", "classify", "typed-code", "existing-number", "is-mistyped-card"]
     },
     "case": {
       "type": "object",
@@ -114,6 +114,19 @@
             "properties": {
               "input": { "type": "string" },
               "expect": { "type": ["string", "null"] }
+            }
+          }
+        },
+        {
+          "description": "is-mistyped-card takes a string and answers whether it has an issued card's shape and an unsound check digit.",
+          "if": {
+            "properties": { "op": { "const": "is-mistyped-card" } },
+            "required": ["op"]
+          },
+          "then": {
+            "properties": {
+              "input": { "type": "string" },
+              "expect": { "type": "boolean" }
             }
           }
         }

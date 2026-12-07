@@ -20,6 +20,7 @@ import {
   useReadCounter,
   useReadMostLent,
   useReadOverview,
+  useReadQueues,
   useReadStocktakes,
   useReadSystem,
   useReadTab,
@@ -39,6 +40,7 @@ import {
   type StatisticsCounterOut,
   type StatisticsMostLentOut,
   type StatisticsOverviewOut,
+  type StatisticsQueuesOut,
   type StatisticsStocktakesOut,
   type StatisticsSystemOut,
   type StatisticsVisitsImportOut,
@@ -220,6 +222,20 @@ export function useWeeding(
     { months },
     { query: { placeholderData: keepPreviousData } },
   );
+  return {
+    table: query.data,
+    isAsked: true,
+    isLoading: query.isPending,
+    error: query.error,
+  };
+}
+
+/**
+ * The requests tab's queue table: the titles somebody waits for now, the
+ * longest queue first. It reads no period, so the period bar leaves it alone.
+ */
+export function useQueues(): UseTableResult<StatisticsQueuesOut> {
+  const query = useReadQueues();
   return {
     table: query.data,
     isAsked: true,

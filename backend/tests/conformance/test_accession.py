@@ -35,6 +35,7 @@ OPERATIONS: Final[dict[str, Callable[[Any], Any]]] = {
     "classify": accession.classify,
     "typed-code": accession.typed_code,
     "existing-number": accession.existing_number,
+    "is-mistyped-card": accession.is_mistyped_card,
 }
 
 #: A floor, not a count: `test_isbn.py::MINIMUM_CASES` says why.

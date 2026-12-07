@@ -66,7 +66,10 @@ import {
   useListPrinterProfiles,
   usePlanLabels,
 } from "../api/generated/endpoints/labels/labels";
-import { useListCategories } from "../api/generated/endpoints/fees/fees";
+import {
+  useGetFeeSettings,
+  useListCategories,
+} from "../api/generated/endpoints/fees/fees";
 import { useGetPublicLegalPages } from "../api/generated/endpoints/library/library";
 import {
   getApproveLoanRequestMutationOptions,
@@ -76,6 +79,7 @@ import {
   getDeclineLoanRequestMutationOptions,
   getReturnLoanMutationOptions,
   getWithdrawClaimMutationOptions,
+  useLostCharge,
 } from "../api/generated/endpoints/loans/loans";
 import {
   getCardPdfUrl,
@@ -105,6 +109,7 @@ import {
   type LegalPages,
   type BookOut,
   type LoanOut,
+  type ReplacementOut,
   type LoanRequestOut,
   type PlannedLabel,
   type PrinterProfileOut,
@@ -130,6 +135,7 @@ import { useTranslation, type MessageKey, type Translate } from "../i18n";
 import { referenceFor } from "../lib/digitalReference";
 import { partialMd5 } from "../lib/fileDigest";
 import { inChunks, reportEach } from "../lib/fileLanding";
+import { feeExponent } from "../lib/money";
 import { calendarToday } from "./types";
 
 const USER_KEY = "user";
@@ -566,7 +572,12 @@ export function useLoanReturn(): UseLoanReturnResult {
 export interface UseLoanLossResult {
   /** Every loan with a declare, a claim or a withdrawal on its way. */
   busyIds: ReadonlySet<number>;
-  declareLost: (loanId: number) => void;
+  /**
+   * `amount` left out charges the computed replacement; a number charges it
+   * as typed, and null charges none. Only an admin in their own session sends
+   * one (Q254).
+   */
+  declareLost: (loanId: number, amount?: number | null) => void;
   claimReturned: (loanId: number) => void;
   withdrawClaim: (loanId: number) => void;
   /** The last refusal, in the reader's words where the desk knows its code. */
@@ -578,14 +589,16 @@ const LOSS_REFUSALS: Record<string, MessageKey> = {
   not_out: "loans.refused.notOut",
   claimed: "loans.refused.claimed",
   not_claimed: "loans.refused.notClaimed",
+  fees_not_in_force: "loans.refused.feesNotInForce",
 };
 
 /**
  * Declaring a loan lost, and taking or withdrawing a borrower's claim that it
  * came back (ticket 844), from any list of loans.
  *
- * **The declare sends no body**, so the server charges the computed
- * replacement; typing an amount is the money screens' (phase 6). Each write
+ * **The declare sends a body only for an amount the admin chose**, so a
+ * declare left alone charges the computed replacement and records where it
+ * came from rather than calling it typed. Each write
  * makes its book stale as well as the loans, since a declare moves the copy
  * off the shelf. `onChanged` is the caller's own view of the loan, such as a
  * patron's record, which no general group names.
@@ -618,7 +631,12 @@ export function useLoanLoss(onChanged?: () => void): UseLoanLossResult {
       ...claiming.pendingRows,
       ...withdrawing.pendingRows,
     ]),
-    declareLost: (loanId) => declaring.mutate({ loanId }),
+    declareLost: (loanId, amount) =>
+      declaring.mutate(
+        amount === undefined
+          ? { loanId }
+          : { loanId, data: { amount_minor: amount } },
+      ),
     claimReturned: (loanId) => claiming.mutate({ loanId }),
     withdrawClaim: (loanId) => withdrawing.mutate({ loanId }),
     error: inOwnWords(
@@ -626,6 +644,39 @@ export function useLoanLoss(onChanged?: () => void): UseLoanLossResult {
       LOSS_REFUSALS,
       t,
     ),
+  };
+}
+
+export interface LostChargeQuote {
+  /** What declaring the loan lost charges with no amount typed, once read. */
+  quote: ReplacementOut | undefined;
+  /** The library's currency and its decimals, which the amount is typed in. */
+  currency: string | null;
+  exponent: number | null;
+  /** Whether a typed amount could be charged: fees in force, with a currency. */
+  chargeable: boolean;
+  error: unknown;
+}
+
+/**
+ * What a declare lost would charge, for the dialog that lets an admin change
+ * it (ticket 844): the replacement, where its figure comes from, and the
+ * processing fee beside it, with the currency to read and type them in.
+ *
+ * **An admin's in library mode only**, as the caller decides: the fee
+ * settings are admin only and 404 in a household, and only an admin in their
+ * own session may type an amount (Q254).
+ */
+export function useLostChargeQuote(loanId: number): LostChargeQuote {
+  const quote = useLostCharge(loanId);
+  const settings = useGetFeeSettings();
+  const exponent = feeExponent(settings.data?.currency_exponent ?? null);
+  return {
+    quote: quote.data,
+    currency: settings.data?.currency ?? null,
+    exponent,
+    chargeable: settings.data?.in_force === true && exponent !== null,
+    error: quote.error ?? settings.error,
   };
 }
 

@@ -68,6 +68,8 @@ STATION_ROUTES = {
     ("POST", "/api/loans/desk/renew"),
     ("POST", "/api/loans/desk/checkout"),
     ("POST", "/api/loans/desk/card"),
+    # The station's door to a declare (Q233, ticket 844): a station lists no loans.
+    ("POST", "/api/loans/desk/lost"),
     ("GET", "/api/patrons/{patron_id}/fees"),
     ("POST", "/api/patrons/{patron_id}/payments"),
     ("POST", "/api/patrons/{patron_id}/card-fee"),

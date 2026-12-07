@@ -20,7 +20,7 @@ function actions(overrides: Partial<LoanLossActions> = {}): LoanLossActions {
     mayDeclare: true,
     mayClaim: true,
     isBusy: false,
-    declareLost: vi.fn<(loanId: number) => void>(),
+    declareLost: vi.fn<(loanId: number, amount?: number | null) => void>(),
     claimReturned: vi.fn<(loanId: number) => void>(),
     withdrawClaim: vi.fn<(loanId: number) => void>(),
     ...overrides,
@@ -77,7 +77,7 @@ describe("LoanLossVerbs", () => {
       within(dialog).getByRole("button", { name: "Declare lost" }),
     );
 
-    expect(given.declareLost).toHaveBeenCalledExactlyOnceWith(LOAN);
+    expect(given.declareLost).toHaveBeenCalledExactlyOnceWith(LOAN, undefined);
   });
 
   it("sends nothing when the declare is cancelled", async () => {

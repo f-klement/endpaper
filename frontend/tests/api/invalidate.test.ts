@@ -466,6 +466,9 @@ const KEYS: Record<string, readonly unknown[]> = {
     period: StatisticsPeriod.month,
   }),
   readWeeding: statistics.getReadWeedingQueryKey({ months: 24 }),
+  // The requests tab's queue table, titles waited for now. Under
+  // `/api/statistics` beside the tab it sits on, left alone for its reason.
+  readQueues: statistics.getReadQueuesQueryKey(),
   // The cash up over one period, admin only, under `/api/statistics`. A
   // payment, a waiver or a void changes it, so the fee hooks drop it beside
   // the bill; a catalogue write leaves it.
@@ -812,6 +815,7 @@ describe("the catalogue is everything derived from the books table", () => {
       "readStocktakes",
       "readMostLent",
       "readCollections",
+      "readQueues",
       "readCashUp",
       // The hours tab and the visits typed in or imported: the door and the
       // desk, not the books table.

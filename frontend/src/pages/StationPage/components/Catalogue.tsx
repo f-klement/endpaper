@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import {
   ClassificationScheme,
@@ -30,9 +30,14 @@ const CALL_NUMBER_SCHEMES: ReadonlySet<string> = new Set([
  * **The public catalogue's rows, never the station's member's shelf**, which
  * is the server's rule (`routers/visit.py`) and not one this screen could keep:
  * it draws what `/api/visit` sends. More results arrive behind a button, as in
- * the published catalogue, for that page's reasons.
+ * the published catalogue, for that page's reasons. `rowAction` draws under
+ * each title what the screen offers for it: the Lectern's typed card request.
  */
-export default function Catalogue() {
+export default function Catalogue({
+  rowAction,
+}: {
+  rowAction?: (book: VisitBookOut) => ReactNode;
+} = {}) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState(NO_CATALOGUE_FILTERS);
@@ -98,6 +103,7 @@ export default function Catalogue() {
       </p>
       <Results
         catalogue={catalogue}
+        rowAction={rowAction}
         narrowed={query !== "" || copyIn || filters !== NO_CATALOGUE_FILTERS}
       />
     </Page>
@@ -108,9 +114,11 @@ export default function Catalogue() {
 function Results({
   catalogue,
   narrowed,
+  rowAction,
 }: {
   catalogue: UseVisitCatalogueResult;
   narrowed: boolean;
+  rowAction: ((book: VisitBookOut) => ReactNode) | undefined;
 }) {
   const { t } = useTranslation();
   if (catalogue.error) return <ErrorState error={catalogue.error} />;
@@ -129,7 +137,7 @@ function Results({
           drops list semantics from a `ul` with no list style. */}
       <ul role="list" className="grid gap-2 list-none p-0">
         {catalogue.books.map((book) => (
-          <Row key={book.id} book={book} />
+          <Row key={book.id} book={book} action={rowAction?.(book)} />
         ))}
       </ul>
       {catalogue.hasMore && <LoadMore catalogue={catalogue} />}
@@ -160,8 +168,8 @@ function LoadMore({ catalogue }: { catalogue: UseVisitCatalogueResult }) {
   );
 }
 
-/** One title: what it is, its call number, and its copies on the shelves. */
-function Row({ book }: { book: VisitBookOut }) {
+/** One title: what it is, its call number, its copies on the shelves, and the screen's action. */
+function Row({ book, action }: { book: VisitBookOut; action: ReactNode }) {
   const { t } = useTranslation();
   const credit = (book.authors ?? []).join(", ");
   const callNumber = (book.classifications ?? [])
@@ -190,6 +198,7 @@ function Row({ book }: { book: VisitBookOut }) {
         {places.length > 0 &&
           ` · ${t("visit.places", { places: places.join(", ") })}`}
       </p>
+      {action}
     </li>
   );
 }

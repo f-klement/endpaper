@@ -10401,6 +10401,45 @@ class TestTheHoursCarryTheirZone:
         assert self._zone() == []
 
 
+class TestAFetcherMayNotFindACopy:
+    """`c825e4a7b9d1`: `ck_pickups_state` widens to `not_found`, and the
+    downgrade stores `cancelled` on every such row, the closed word the
+    revision before has. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "b848e2d4c6f1"
+    REVISION: Final = "c825e4a7b9d1"
+
+    @staticmethod
+    def _missed() -> None:
+        with engine.begin() as connection:
+            instance = connection.execute(
+                text("INSERT INTO instances (title) VALUES ('Atlas') RETURNING id")
+            ).scalar_one()
+            book = connection.execute(
+                text("INSERT INTO books (instance_id, is_private) VALUES (:instance, FALSE) RETURNING id"),
+                {"instance": instance},
+            ).scalar_one()
+            connection.execute(
+                text(
+                    "INSERT INTO pickups (book_id, loaned_to_name, source, state, closed_at) "
+                    "VALUES (:book, 'Kim', 'desk', 'not_found', CURRENT_TIMESTAMP)"
+                ),
+                {"book": book},
+            )
+
+    def test_the_downgrade_closes_a_copy_not_found_as_cancelled(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        self._missed()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            states = connection.execute(text("SELECT state FROM pickups")).scalars().all()
+        assert states == ["cancelled"]
+
+
 class TestACopyWaitsOnTheCounterAsItsRuleSays:
     """`c825b7e2d4a6`: `loan_rules.pickup_hold_days`, seven on every row there (Q103)."""
 
@@ -10615,3 +10654,22 @@ class TestTheLibraryWordsItsOwnMail:
         command.downgrade(schema._alembic_config(), self.PREVIOUS)
 
         assert "mail_text_overrides" not in table_names()
+
+
+class TestARefusedTypedCardRequestIsKept:
+    """`b825d1f4a6c3`: `refused_requests`, a new table, so there is nothing to
+    backfill. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "c842d5e8a2b6"
+    REVISION: Final = "b825d1f4a6c3"
+
+    def test_the_upgrade_adds_the_table_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        assert "refused_requests" in table_names()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "refused_requests" not in table_names()

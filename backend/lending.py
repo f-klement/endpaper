@@ -141,7 +141,7 @@ from models import (
 )
 from models import Collection as ShelfCollection
 from schemas.settings import MAX_HOLD_PAUSE_DAYS, MIN_HOLD_PAUSE_DAYS
-from shelf import Shelf, held_copies_of, private_among
+from shelf import Loading, Shelf, held_copies_of, private_among
 
 logger = logging.getLogger("endpaper.lending")
 
@@ -528,7 +528,7 @@ def is_requested_not_lent(book: Book) -> bool:
     through `models.AccessRequest` instead.
 
     Reads `book.digital_references`, one statement on a Book that has not loaded
-    them; every caller holds one Book.
+    them; a caller reading many loads them with `Loading.PHYSICAL`.
     """
     if book.format == BookFormat.EBOOK:
         return True
@@ -1335,25 +1335,70 @@ def store_lapses(db: Session, book_ids: Collection[int], now: datetime) -> None:
     """
     if not book_ids:
         return
-    db.execute(
-        update(Pickup)
-        .where(
-            Pickup.book_id.in_(frozenset(book_ids)),
-            Pickup.state == PickupState.READY,
-            Pickup.expires_at <= now,
-        )
-        .values(state=PickupState.LAPSED, closed_at=Pickup.expires_at)
-        .execution_options(synchronize_session="fetch")
+    lapsed = (
+        Pickup.book_id.in_(frozenset(book_ids)),
+        Pickup.state == PickupState.READY,
+        Pickup.expires_at <= now,
     )
+    moved = db.scalars(
+        update(Pickup)
+        .where(*lapsed)
+        .values(state=PickupState.LAPSED, closed_at=Pickup.expires_at)
+        .returning(Pickup.id)
+        .execution_options(synchronize_session="fetch")
+    ).all()
+    _count_lapses(db, moved, now)
 
 
-def collect(pickup: Pickup, loan: Loan, now: datetime, by_user_id: int) -> None:
-    """Close a live pickup as collected by `loan`, the flushed loan its borrower was just issued."""
+def _count_lapses(db: Session, pickup_ids: Collection[int], now: datetime) -> None:
+    """Count each of these pickups lapsed, at `now`, the write that stores it, as `store_expiries` counts.
+
+    **Not at its `expires_at`**: a copy left on the counter past the 31st
+    and touched on the 4th would add a lapse to a month already closed (Q248).
+    **Only the ids the UPDATE returned**: read before it, a row another
+    writer stored meanwhile would count twice on Postgres. Their copies and
+    collections are loaded in one statement, not one per pickup.
+    """
+    if not pickup_ids:
+        return
+    loaded = joinedload(Pickup.book).joinedload(Book.collection)
+    for pickup in db.scalars(select(Pickup).where(Pickup.id.in_(pickup_ids)).options(loaded)):
+        tallies.count_copy(db, tallies.Measure.PICKUP_LAPSED, pickup.book, now)
+
+
+def collect(db: Session, pickup: Pickup, loan: Loan, now: datetime, by_user_id: int) -> None:
+    """Close a live pickup as collected by `loan`, the flushed loan just issued to its borrower; counted."""
+    _count_collected(db, pickup, now)
     pickup.state = PickupState.COLLECTED
     pickup.closed_at = now
     pickup.closed_by_user_id = by_user_id
     pickup.loan_id = loan.id
     _log_on_commit_of(pickup, "Collected a pickup", "pickup.collected", pickup_id=pickup.id, loan_id=loan.id)
+
+
+def _count_collected(db: Session, pickup: Pickup, now: datetime) -> None:
+    """Count a pickup collected, and where it reached the counter, the whole minutes it stood there."""
+    tallies.count_copy(db, tallies.Measure.PICKUP_COLLECTED, pickup.book, now)
+    if pickup.ready_at is None:
+        return
+    tallies.count_copy(db, tallies.Measure.COLLECTED_FROM_COUNTER, pickup.book, now)
+    minutes = _minutes(pickup.ready_at, now)
+    tallies.count_copy(db, tallies.Measure.COLLECT_MINUTES, pickup.book, now, by=minutes)
+
+
+def _minutes(start: datetime, end: datetime) -> int:
+    """The whole minutes from `start` to `end`, none where a clock ran back."""
+    return max(0, int((end - start).total_seconds()) // 60)
+
+
+def _filed(db: Session, pickup: Pickup | None, now: datetime) -> Pickup | None:
+    """Count `pickup` filed under its door, where one was put aside. Returns it.
+
+    For a new request only: `pass_on` moves one already counted to another copy.
+    """
+    if pickup is not None:
+        tallies.count_copy(db, tallies.Measure.PICKUP_FILED, pickup.book, now, detail=str(pickup.source))
+    return pickup
 
 
 def file_pickup(db: Session, request: LoanRequest, now: datetime, over_limit_by: int | None) -> Pickup | None:
@@ -1374,7 +1419,7 @@ def file_pickup(db: Session, request: LoanRequest, now: datetime, over_limit_by:
     before this commits still inserts its loan, leaving the copy both out
     and put aside.
     """
-    return _put_aside(
+    filed = _put_aside(
         db,
         Pickup(
             book_id=request.book_id,
@@ -1388,19 +1433,21 @@ def file_pickup(db: Session, request: LoanRequest, now: datetime, over_limit_by:
         ),
         now,
     )
+    return _filed(db, filed, now)
 
 
-def put_aside_for_patron(db: Session, book_id: int, patron_id: int, now: datetime) -> Pickup | None:
-    """Put `book_id` aside for a signed in patron who asked for it, or None where it is out. Flushed.
+def put_aside_for_patron(
+    db: Session, book_id: int, patron_id: int, now: datetime, source: PickupSource = PickupSource.PATRON
+) -> Pickup | None:
+    """Put `book_id` aside for a patron who asked for it, or None where it is out. Flushed.
 
     The copy is the caller's to choose and to have held
     (`database.hold_book_ceilings`), for `file_pickup`'s reason;
-    `circulation.may_file` says whether this patron may ask at all.
+    `circulation.may_file` says whether this patron may ask at all. `source`
+    is the door they asked through: signed in, or a card typed at a Lectern.
     """
-    pickup = Pickup(
-        book_id=book_id, loaned_to_patron_id=patron_id, source=PickupSource.PATRON, requested_at=now
-    )
-    return _put_aside(db, pickup, now)
+    pickup = Pickup(book_id=book_id, loaned_to_patron_id=patron_id, source=source, requested_at=now)
+    return _filed(db, _put_aside(db, pickup, now), now)
 
 
 def _put_aside(db: Session, pickup: Pickup, now: datetime) -> Pickup | None:
@@ -1495,6 +1542,7 @@ def cancel_for_patron(db: Session, patron_id: int, book_ids: Collection[int], no
     for pickup in rows:
         pickup.state = PickupState.CANCELLED
         pickup.closed_at = now
+        tallies.count_copy(db, tallies.Measure.PICKUP_CANCELLED, pickup.book, now)
     db.flush()
     return len(rows)
 
@@ -1596,6 +1644,10 @@ def make_ready(db: Session, pickup: Pickup, now: datetime, until: datetime) -> N
         {"state": PickupState.READY, "ready_at": now, "expires_at": until},
         PickupRefused(NOT_TO_FETCH, "This copy is no longer to fetch."),
     )
+    tallies.count_copy(db, tallies.Measure.PICKUP_READY, pickup.book, now)
+    tallies.count_copy(
+        db, tallies.Measure.FETCH_MINUTES, pickup.book, now, by=_minutes(pickup.requested_at, now)
+    )
     log_on_commit(db, logger, "Put a pickup on the counter", "pickup.ready", pickup_id=pickup.id)
 
 
@@ -1615,6 +1667,7 @@ def cancel_pickup(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -
         {"state": PickupState.CANCELLED, "closed_at": now, "closed_by_user_id": by_user_id},
         PickupRefused(NOT_LIVE, "This pickup is already closed."),
     )
+    tallies.count_copy(db, tallies.Measure.PICKUP_CANCELLED, pickup.book, now)
     log_on_commit(db, logger, "Cancelled a pickup", "pickup.cancelled", pickup_id=pickup.id)
 
 
@@ -1632,6 +1685,7 @@ def not_found(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -> No
         {"state": PickupState.NOT_FOUND, "closed_at": now, "closed_by_user_id": by_user_id},
         PickupRefused(NOT_TO_FETCH, "This copy is no longer to fetch."),
     )
+    tallies.count_copy(db, tallies.Measure.PICKUP_NOT_FOUND, pickup.book, now)
     log_on_commit(db, logger, "Closed a pickup as not found", "pickup.not_found", pickup_id=pickup.id)
 
 
@@ -1667,23 +1721,34 @@ def pass_on(db: Session, closed: Pickup, book_id: int, now: datetime) -> Pickup 
     return pickup
 
 
-def release_hold(db: Session, pickups: Collection[Pickup]) -> None:
-    """Return the holds these closed pickups filled to waiting, at their old place.
+def release_hold(db: Session, pickups: Collection[Pickup], now: datetime) -> None:
+    """Return the holds these closed pickups filled to waiting, at their old place; counted.
 
-    **For a pickup nobody can collect**: not found with no other copy in, or
-    its copy trashed. Left filled, the patron would wait on a pickup that is
+    **For a pickup nobody can collect**: not found with no other copy in
+    (`circulation.not_found`). A copy put aside cannot be trashed (Q229), so
+    the trash never reaches here. Left filled, the patron would wait on a pickup that is
     gone, and the queue would never offer them the next copy. The place is
     kept because position is read from `placed_at` (`positions`).
+    **Counted returned with the wait its fill counted**, so REQ6 reads one
+    fill and one wait once it fills again. One statement per pickup: its
+    `requested_at` is the moment it filled the hold (`_put_aside_for`).
     """
-    ids = [pickup.id for pickup in pickups]
-    if not ids:
-        return
-    db.execute(
-        update(Hold)
-        .where(Hold.pickup_id.in_(ids), Hold.state == HoldState.FILLED)
-        .values(state=HoldState.WAITING, closed_at=None, closed_by_user_id=None, pickup_id=None)
-        .execution_options(synchronize_session="fetch")
-    )
+    for pickup in pickups:
+        returned = db.scalars(
+            update(Hold)
+            .where(Hold.pickup_id == pickup.id, Hold.state == HoldState.FILLED)
+            .values(state=HoldState.WAITING, closed_at=None, closed_by_user_id=None, pickup_id=None)
+            .returning(Hold.placed_at)
+            .execution_options(synchronize_session="fetch")
+        ).all()
+        for placed_at in returned:
+            _count_returned(db, _days(placed_at, pickup.requested_at), now)
+
+
+def _count_returned(db: Session, waited: int, now: datetime) -> None:
+    """Count a hold returned to waiting, and the whole days its fill had counted."""
+    tallies.count(db, tallies.Measure.HOLD_RETURNED, now)
+    tallies.count(db, tallies.Measure.RETURNED_WAIT_DAYS, now, by=waited)
 
 
 def put_back(db: Session, pickup: Pickup, now: datetime) -> None:
@@ -2175,11 +2240,16 @@ def holdable_copies(db: Session, instance_id: int) -> list[Book]:
 
 
 def _holdable_copies_of(db: Session, instance_ids: Collection[int]) -> list[Book]:
-    """`holdable_copies` over several titles at once, in id order: two statements for any number."""
+    """`holdable_copies` over several titles at once, in id order.
+
+    Three statements for any number of copies, and one per distinct collection
+    `_bindable` reads. **`Loading.PHYSICAL` is what keeps it three**: without
+    it `is_requested_not_lent` reads each audiobook's references by itself.
+    """
     ids = [copy.id for copy in held_copies_of(db, instance_ids)]
     if not ids:
         return []
-    copies = Shelf.seen_by_the_public(db).where(Book.id.in_(ids)).all(Book.id.asc())
+    copies = Shelf.seen_by_the_public(db).where(Book.id.in_(ids)).all(Book.id.asc(), load=Loading.PHYSICAL)
     return [book for book in copies if _bindable(book)]
 
 
@@ -2211,16 +2281,40 @@ def store_expiries(db: Session, instance_ids: Collection[int], now: datetime) ->
     """
     if not instance_ids:
         return
-    db.execute(
-        update(Hold)
-        .where(
-            Hold.instance_id.in_(frozenset(instance_ids)),
-            Hold.state == HoldState.WAITING,
-            Hold.not_wanted_after < now.date(),
-        )
-        .values(state=HoldState.EXPIRED, closed_at=now)
-        .execution_options(synchronize_session="fetch")
+    expired = cast(
+        CursorResult[Any],
+        db.execute(
+            update(Hold)
+            .where(
+                Hold.instance_id.in_(frozenset(instance_ids)),
+                Hold.state == HoldState.WAITING,
+                Hold.not_wanted_after < now.date(),
+            )
+            .values(state=HoldState.EXPIRED, closed_at=now)
+            .execution_options(synchronize_session="fetch")
+        ),
     )
+    _count_holds(db, tallies.Measure.HOLD_EXPIRED, now, expired.rowcount)
+
+
+def _count_holds(db: Session, measure: tallies.Measure, now: datetime, closed: int) -> None:
+    """Count `closed` holds under `measure`, where there were any.
+
+    With no copy: a hold binds only public copies off the restricted shelves
+    (`holdable_copies`), so it counts on the open shelves.
+    """
+    if closed > 0:
+        tallies.count(db, measure, now, by=closed)
+
+
+def count_limit_hit(db: Session, door: HoldSource, now: datetime) -> None:
+    """Count a request refused at the patron's limit of open requests, by its door. Does not commit.
+
+    **The caller has rolled back first**, `count_refusal`'s reason: a refusal
+    writes nothing else, and the count must outlive the 409 the route raises.
+    No copy and no patron: a whole library count by door (design REQ8).
+    """
+    tallies.count(db, tallies.Measure.REQUEST_LIMIT_HIT, now, tallies.Dims(detail=door.value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2307,7 +2401,16 @@ def place_hold(db: Session, instance_id: int, placing: Placing, now: datetime) -
     db.add(row)
     db.flush()
     _log_placed(db, row, instance_id)
+    _count_placed(db, row, now)
     return row
+
+
+def _count_placed(db: Session, row: Hold | Pickup, now: datetime) -> None:
+    """Count a place: a copy put aside under its door, or a hold joining the queue under its own."""
+    if isinstance(row, Pickup):
+        _filed(db, row, now)
+        return
+    tallies.count(db, tallies.Measure.HOLD_PLACED, now, tallies.Dims(detail=str(row.source)))
 
 
 def _log_placed(db: Session, row: Hold | Pickup, instance_id: int) -> None:
@@ -2401,6 +2504,7 @@ def cancel_hold(db: Session, hold: Hold, now: datetime, by_user_id: int | None) 
     _change_while_waiting(
         db, hold, now, state=HoldState.CANCELLED, closed_at=now, closed_by_user_id=by_user_id
     )
+    _count_holds(db, tallies.Measure.HOLD_CANCELLED, now, 1)
     log_on_commit(
         db, logger, "Cancelled a hold", "hold.cancelled", hold_id=hold.id, by_staff=by_user_id is not None
     )
@@ -2493,12 +2597,29 @@ def lent_to_a_waiting_patron(
     """
     if patron_id is None or not _serves_the_queue(db, book):
         return
-    db.execute(
+    theirs = (Hold.instance_id == book.instance_id, Hold.patron_id == patron_id, _waiting(now))
+    # The rows the UPDATE moved, not a SELECT before it: a hold another
+    # writer filled in between would count twice on Postgres.
+    placed = db.scalars(
         update(Hold)
-        .where(Hold.instance_id == book.instance_id, Hold.patron_id == patron_id, _waiting(now))
+        .where(*theirs)
         .values(state=HoldState.FILLED, closed_at=now, closed_by_user_id=by_user_id)
+        .returning(Hold.placed_at)
         .execution_options(synchronize_session="fetch")
-    )
+    ).all()
+    for placed_at in placed:
+        _count_filled(db, placed_at, now)
+
+
+def _count_filled(db: Session, placed_at: datetime, now: datetime) -> None:
+    """Count a hold filled, and the whole days it waited from `placed_at`."""
+    tallies.count(db, tallies.Measure.HOLD_FILLED, now)
+    tallies.count(db, tallies.Measure.WAIT_DAYS, now, by=_days(placed_at, now))
+
+
+def _days(start: datetime, end: datetime) -> int:
+    """The whole days from `start` to `end`, none where a clock ran back; a fill and its return share it."""
+    return max(0, (end - start).days)
 
 
 def _takeable(now: datetime, library_today: date) -> ColumnElement[bool]:
@@ -2670,6 +2791,8 @@ def _put_aside_for(db: Session, hold: Hold, book_id: int, now: datetime) -> Pick
         .execution_options(synchronize_session=False)
     )
     db.refresh(hold)
+    _filed(db, pickup, now)
+    _count_filled(db, hold.placed_at, now)
     log_on_commit(
         db, logger, "Filled a hold", "hold.filled", hold_id=hold.id, pickup_id=pickup.id, book_id=book_id
     )
@@ -2765,6 +2888,43 @@ def fill(db: Session, hold: Hold, now: datetime, *, library_today: date) -> Pick
     return pickup
 
 
+@dataclass(frozen=True, slots=True)
+class Queue:
+    """One title somebody waits for now: its waiting holds, and the copies a hold could bind."""
+
+    instance_id: int
+    #: The title of its lowest holdable copy, which is public (`holdable_copies`).
+    title: str
+    waiting: int
+    copies: int
+
+
+def queues(db: Session, now: datetime) -> list[Queue]:
+    """Every title with a waiting hold now, the longest queue first, then by id.
+
+    Four statements for any number of copies, and one per distinct collection
+    they sit on (`_holdable_copies_of`). **No viewer and no patron**: a count per title, for the statistics. A
+    title no hold could bind any more (its copies trashed or made private
+    meanwhile) is left out, so a title is named only by a public copy. A
+    hold past its date is left out before anything stores it (`_waiting`).
+    """
+    waiting = dict(
+        db.execute(
+            select(Hold.instance_id, func.count(Hold.id)).where(_waiting(now)).group_by(Hold.instance_id)
+        )
+        .tuples()
+        .all()
+    )
+    copies: dict[int, list[Book]] = {}
+    for copy in _holdable_copies_of(db, list(waiting)):
+        copies.setdefault(copy.instance_id, []).append(copy)
+    found = [
+        Queue(instance_id, held[0].title, waiting[instance_id], len(held))
+        for instance_id, held in copies.items()
+    ]
+    return sorted(found, key=lambda row: (-row.waiting, row.instance_id))
+
+
 def queue(db: Session, instance_id: int, now: datetime) -> list[Hold]:
     """The holds waiting for this title, first in line first: its position is its index plus one.
 
@@ -2846,6 +3006,7 @@ def withdraw_hold(db: Session, patron_id: int, instance_id: int, now: datetime) 
             .execution_options(synchronize_session=False)
         ),
     )
+    _count_holds(db, tallies.Measure.HOLD_CANCELLED, now, closed.rowcount)
     log_on_commit(
         db, logger, "Withdrew a hold", "hold.withdrawn", instance_id=instance_id, closed=closed.rowcount
     )

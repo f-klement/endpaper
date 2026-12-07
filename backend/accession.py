@@ -203,6 +203,21 @@ def is_card(text: str) -> bool:
     return _CARD_SHAPE.fullmatch(text) is not None and _damm(text) == 0
 
 
+def is_mistyped_card(text: str) -> bool:
+    """Whether `text` has an issued card number's shape and an unsound check digit.
+
+    **The minted shape alone** (owner, Q290): a card typed at a Lectern is
+    refused before anything is filed only where it is eleven digits leading
+    `4` and fails Damm, nearly every mistype of a real minted card, which would
+    otherwise file a request in a stranger's name. Any other typed card,
+    legacy included, is no mistype here (Q159); a legacy number that happens
+    to have the minted shape and not its digit is the accepted corner, whose
+    holder signs in or asks at the desk.
+    """
+    stripped = without_wedge_noise(text)
+    return _CARD_SHAPE.fullmatch(stripped) is not None and _damm(stripped) != 0
+
+
 def without_wedge_noise(text: str) -> str:
     """`text` with `_WEDGE_NOISE` dropped from either end: the code `classify` read."""
     return text.strip(_WEDGE_NOISE)

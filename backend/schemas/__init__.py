@@ -190,6 +190,7 @@ from schemas.opds import (
     OpdsSyncOut,
 )
 from schemas.patron import (
+    LecternRequestIn,
     LoanPatronOut,
     PatronCreate,
     PatronFind,
@@ -238,6 +239,7 @@ from schemas.patron_card import (
     PatronReceiptLineOut,
     PatronReceiptOut,
     PatronRefundOut,
+    RefusedRequestOut,
 )
 from schemas.progress import ProgressCreate, ProgressOut
 from schemas.public import (
@@ -481,6 +483,7 @@ __all__ = [
     "KosyncDocumentOut",
     "KosyncPasswordOut",
     "LecternPassOut",
+    "LecternRequestIn",
     "LecternTokenOut",
     "LibraryBookOut",
     "LoanCreate",
@@ -590,6 +593,7 @@ __all__ = [
     "RecoveryPhraseIn",
     "RecoveryPhraseOut",
     "RefusedAssertionOut",
+    "RefusedRequestOut",
     "RegistrationOut",
     "RegistryEntryOut",
     "ResetCodeOut",

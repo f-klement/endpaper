@@ -26,6 +26,7 @@ from ratelimit import (
     sip2_login_key,
     sip2_login_limiter,
     source_of,
+    typed_card_key,
 )
 from tests.helpers import silence_catalogues
 
@@ -170,6 +171,109 @@ def tight_login_limit(monkeypatch):
 @pytest.fixture
 def tight_register_limit(monkeypatch):
     monkeypatch.setattr(register_limiter, "_limit", TIGHT)
+
+
+class TestAWindowThatCloses:
+    """`refund` and `close_if_full`, the Lectern's typed door (review of ticket 825 phase 28)."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[float]:
+        now = [1000.0]
+        monkeypatch.setattr("ratelimit.time.monotonic", lambda: now[0])
+        return now
+
+    def test_a_refunded_hit_leaves_room_for_another(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=1, window_seconds=60))
+        limiter.check("key")
+
+        limiter.refund("key")
+
+        limiter.check("key")
+
+    def test_a_refund_gives_back_the_oldest_hit_so_the_window_opens_no_sooner(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=2, window_seconds=60))
+        limiter.check("key")
+        clock[0] += 30
+        limiter.check("key")
+        limiter.refund("key")
+        limiter.check("key")
+
+        clock[0] += 31
+        with pytest.raises(HTTPException):
+            limiter.check("key")
+
+    def test_a_window_not_full_stays_open(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=2, window_seconds=60))
+        limiter.check("key")
+
+        assert limiter.close_if_full("key") is False
+        limiter.check("key")
+
+    def test_a_full_window_closes_once_for_one_whole_window_from_then(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=1, window_seconds=60))
+        limiter.check("key")
+        clock[0] += 50
+
+        assert (limiter.close_if_full("key"), limiter.close_if_full("key")) == (True, False)
+        clock[0] += 59
+        with pytest.raises(HTTPException) as refused:
+            limiter.check_without_counting("key")
+        clock[0] += 1
+        limiter.check("key")
+        assert refused.value.headers == {"Retry-After": "60"}
+
+    def test_a_full_window_closes_for_the_span_its_caller_names(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=1, window_seconds=60))
+        limiter.check("key")
+        limiter.close_if_full("key", for_seconds=10)
+
+        clock[0] += 9
+        with pytest.raises(HTTPException):
+            limiter.check_without_counting("key")
+        clock[0] += 1
+        limiter.check("key")
+
+    def test_a_closed_window_answers_one_retry_after_whenever_it_is_asked(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=1, window_seconds=60))
+        limiter.check("key")
+        limiter.close_if_full("key")
+        answers = []
+        for step in (1, 17, 29):
+            clock[0] += step
+            with pytest.raises(HTTPException) as refused:
+                limiter.check("key")
+            answers.append(refused.value.headers)
+
+        assert answers == [{"Retry-After": "60"}] * 3
+
+    def test_closing_one_key_leaves_another_open(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=1, window_seconds=60))
+        limiter.check("key")
+        limiter.close_if_full("key")
+
+        limiter.check("other")
+
+    def test_a_reset_reopens_a_closed_key(self, clock):
+        limiter = SlidingWindowLimiter(RateLimit(max_attempts=1, window_seconds=60))
+        limiter.check("key")
+        limiter.close_if_full("key")
+
+        limiter.reset()
+
+        limiter.check("key")
+
+
+class TestATypedCardKey:
+    def test_one_number_is_one_key_however_often_it_is_typed(self):
+        assert typed_card_key("A12") == typed_card_key("A12")
+
+    def test_two_numbers_are_two_keys(self):
+        assert typed_card_key("A12") != typed_card_key("A13")
+
+    def test_the_key_is_no_bare_hash_of_the_number(self):
+        import hashlib
+
+        assert hashlib.sha256(b"41234567890").hexdigest() not in typed_card_key("41234567890")
 
 
 class TestLoginRateLimit:

@@ -74,6 +74,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Final, Literal
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import accession
@@ -83,16 +84,25 @@ import isbn
 import lending
 import logs
 import settings_store
-from database import hold_book_ceilings
-from enums import LendingWillingness, OwnershipStatus, PickupSource, SettingKey
+from database import hold_book_ceilings, log_on_commit
+from enums import (
+    HoldSource,
+    LendingWillingness,
+    OwnershipStatus,
+    PickupSource,
+    RefusedRequestReason,
+    SettingKey,
+)
 from models import (
     PICKUP_HOLD_DEFAULT_DAYS,
     RETENTION_MAX_DAYS,
     Book,
+    Hold,
     Loan,
     LoanRule,
     Patron,
     Pickup,
+    RefusedRequest,
     User,
 )
 from schemas.fees import LOST_AFTER_DAYS_MAX
@@ -395,7 +405,7 @@ def request_limit(db: Session, patron_id: int) -> lending.RequestLimit:
 
     **Every request door reads the figure here** (ticket 841, phase 5), and
     `lending.Placing` takes nothing else: the patron's own at home or at a
-    Lectern through `may_file` and `routers/patron._join_the_queue`, the
+    Lectern and the card typed at one, through `may_file` and `file_request`, the
     desk's through `routers/loans._placing`, so no two doors can hold one
     patron to two figures. **A request names a title, not a copy**, so no
     shelf's terms apply to it.
@@ -416,6 +426,185 @@ def withdraw_request(db: Session, patron_id: int, instance_id: int, now: datetim
     copies = Shelf.seen_by_the_public(db).where(Book.instance_id == instance_id).select(Book.id).all()
     released = lending.cancel_for_patron(db, patron_id, [row.id for row in copies], now)
     return released + lending.withdraw_hold(db, patron_id, instance_id, now)
+
+
+#: Why a request was not filed: `may_file`'s refusals, `not_holdable` for a
+#: title no copy of which may be lent, and `no_copy_in` where a copy or a place
+#: was taken by another request at the same moment.
+FilingRefusal = RequestRefusal | Literal["not_holdable", "no_copy_in"]
+
+
+def _hold_refusal(code: str) -> FilingRefusal:
+    """A refusal of `lending.place_hold` a filing can meet, as `file_request` words it.
+
+    The limit is worded as `may_file` words it, which counted it first under
+    the same lock. Waiting already is the title asked for. **Indexed, never
+    read with a default**: a code missing here is an error a test sees, where
+    a default would word it as some other refusal. **Built at the call, not
+    at import**: `lending` imports this module through `notifications`, so
+    its names do not exist yet while this one loads.
+    """
+    worded: dict[str, FilingRefusal] = {
+        lending.NOT_HOLDABLE: "not_holdable",
+        lending.ALREADY_HAS_IT: "already_has_it",
+        lending.ALREADY_WAITING: "already_requested",
+        lending.REQUEST_LIMIT: "request_limit",
+    }
+    return worded[code]
+
+
+#: How many copies one request tries, in shelf order, before it joins the
+#: queue: the first may be taken by another request while this one waits on
+#: its hold, and the next in is then as good. Two, so a request never walks a shelf.
+_CHOICES: Final = 2
+
+
+@dataclass(frozen=True)
+class Door:
+    """The door a request came through, as its pickup and its place in a queue record it."""
+
+    pickup: PickupSource
+    hold: HoldSource
+
+
+#: A signed in patron, at home or at a Lectern (Q33, Q51).
+PATRON_DOOR: Final = Door(PickupSource.PATRON, HoldSource.PATRON)
+#: A card number typed at a Lectern (Q131).
+LECTERN_DOOR: Final = Door(PickupSource.LECTERN, HoldSource.LECTERN)
+
+
+def file_request(
+    db: Session, patron_id: int, instance_id: int, door: Door, now: datetime
+) -> Pickup | Hold | FilingRefusal:
+    """File a patron's request for a title: a copy put aside, else their place in its queue, else why not.
+
+    **One filing for every door a patron asks through**, so the signed in
+    request and the card typed at a Lectern meet one rule. The patron's row is
+    held first (`fees.hold_patron`), so two requests at once count each other
+    on Postgres, then `may_file` counts. The copy is the first in by shelf
+    (`copy_to_put_aside`), held after the patron's row, the order every lend
+    takes them in; **where every copy is out the patron joins the title's
+    queue** (ticket 843, Q179). A filing is flushed and the caller's to commit;
+    a refusal has rolled the session back, **leaving only the count of an ask
+    refused at the request limit** (`_count_a_limit_hit`), which the caller
+    commits with its answer.
+    """
+    fees.hold_patron(db, patron_id)
+    refusal = may_file(db, patron_id, instance_id, now)
+    filed = _filed(db, patron_id, instance_id, door, now) if refusal is None else refusal
+    if isinstance(filed, str):
+        db.rollback()
+        _count_a_limit_hit(db, filed, door, now)
+    return filed
+
+
+#: The one refusal REQ8 counts. Typed as a `RequestRefusal`, so a rename there
+#: fails mypy here; a bare string would silently stop the count.
+_AT_THE_LIMIT: Final[RequestRefusal] = "request_limit"
+
+
+def _count_a_limit_hit(db: Session, refusal: str, door: Door, now: datetime) -> None:
+    """Keep the count of an ask refused at the patron's request limit, by door. Does not commit.
+
+    The caller rolled back, and its route answers next, so the commit that
+    follows keeps this and nothing else the ask wrote (design REQ8).
+    """
+    if refusal == _AT_THE_LIMIT:
+        lending.count_limit_hit(db, door.hold, now)
+
+
+def _filed(
+    db: Session, patron_id: int, instance_id: int, door: Door, now: datetime
+) -> Pickup | Hold | FilingRefusal:
+    """A copy put aside, else a place in the queue, flushed; or the refusal the filing met.
+
+    **Every `IntegrityError` reads as a copy or a place taken at the same
+    moment**: `uq_pickups_one_live_per_book` refuses the second of two pickups
+    racing for one copy on SQLite, where the hold takes no lock. The failed
+    flush leaves the session nothing to try a second copy or a queue with.
+    """
+    try:
+        pickup = _first_copy_put_aside(db, patron_id, instance_id, door, now)
+        return pickup or lending.place_hold(db, instance_id, _placing(db, patron_id, door), now)
+    except IntegrityError:
+        return "no_copy_in"
+    except lending.HoldRefused as refused:
+        return _hold_refusal(refused.code)
+
+
+def _first_copy_put_aside(
+    db: Session, patron_id: int, instance_id: int, door: Door, now: datetime
+) -> Pickup | None:
+    """Up to `_CHOICES` copies in shelf order, each held then put aside, passing over one taken meanwhile.
+
+    On Postgres a second request for the same copy waits on the first's hold
+    (`database.hold_book_ceilings`), then rereads it out
+    (`lending.put_aside_for_patron`) and tries the next copy in rather than
+    refusing. A copy deleted while this waited holds nothing and is passed over too.
+    """
+    taken: list[int] = []
+    for _ in range(_CHOICES):
+        copy = copy_to_put_aside(db, instance_id, now, passing=taken)
+        if copy is None:
+            return None
+        held = hold_book_ceilings(db, copy.id)
+        pickup = lending.put_aside_for_patron(db, copy.id, patron_id, now, door.pickup) if held else None
+        if pickup is not None:
+            return pickup
+        taken.append(copy.id)
+    return None
+
+
+def _placing(db: Session, patron_id: int, door: Door) -> lending.Placing:
+    """The patron's place in a queue by this door, **under their figure** (`request_limit`).
+
+    `may_file` counted it already under the same row lock, so the count agrees
+    and refuses nothing new: `lending.Placing` takes no place without one.
+    """
+    return lending.Placing(
+        patron_id=patron_id,
+        source=door.hold,
+        pickup_source=door.pickup,
+        placed_by_user_id=None,
+        limit=request_limit(db, patron_id),
+    )
+
+
+def refuse_typed_request(
+    db: Session, patron_id: int, title: str, refusal: FilingRefusal, now: datetime
+) -> RefusedRequest:
+    """Keep a card typed at a Lectern that filed nothing, for its holder and the desk (Q291).
+
+    After `file_request`'s refusal, whose rollback this follows; flushed and
+    the caller's to commit. The signed in door keeps none: its patron reads
+    the refusal on the screen they asked from.
+    """
+    row = RefusedRequest(
+        patron_id=patron_id, title=title, reason=RefusedRequestReason(refusal), refused_at=now
+    )
+    db.add(row)
+    db.flush()
+    log_on_commit(
+        db,
+        logger,
+        "Refused a typed card request",
+        "request.refused",
+        refused_id=row.id,
+        patron_id=patron_id,
+        reason=refusal,
+    )
+    return row
+
+
+def refused_requests(db: Session, patron_id: int) -> list[RefusedRequest]:
+    """The patron's refused typed card requests, newest first, as the loan retention keeps them."""
+    return list(
+        db.scalars(
+            select(RefusedRequest)
+            .where(RefusedRequest.patron_id == patron_id)
+            .order_by(RefusedRequest.refused_at.desc(), RefusedRequest.id.desc())
+        )
+    )
 
 
 def _titles_of(db: Session, book_ids: list[int]) -> set[int]:
@@ -478,7 +667,7 @@ def not_found(db: Session, pickup: Pickup, now: datetime, by_user_id: int) -> Pi
     lending.not_found(db, pickup, now, by_user_id)
     passed = None if pickup.source == PickupSource.APPROVAL else _pass_on(db, pickup, now)
     if passed is None:
-        lending.release_hold(db, [pickup])
+        lending.release_hold(db, [pickup], now)
     return passed
 
 
@@ -895,6 +1084,12 @@ def prune(db: Session, now: datetime) -> int:
     # Closed holds go by the same period and count nowhere: the figure is the
     # loans the admin confirmed (`removable`).
     lending.prune_closed_holds_before(db, cutoff)
+    # A typed card request refused is a reading interest with a name on it too.
+    db.execute(
+        delete(RefusedRequest)
+        .where(RefusedRequest.refused_at < cutoff)
+        .execution_options(synchronize_session=False)
+    )
     return lending.prune_closed_before(db, cutoff) + digital_loans.prune_ended_before(db, cutoff)
 
 

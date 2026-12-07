@@ -8,6 +8,7 @@
 import type { PatronNoteOut } from "./patronNoteOut.ts";
 import type { RecordFeeOut } from "./recordFeeOut.ts";
 import type { RecordLoanOut } from "./recordLoanOut.ts";
+import type { RefusedRequestOut } from "./refusedRequestOut.ts";
 
 /**
  * One patron as staff at the desk read them: a member in library mode, or an admin.
@@ -28,5 +29,6 @@ export interface PatronRecordOut {
   open_fees: RecordFeeOut[];
   open_loans: RecordLoanOut[];
   owed_minor: number;
+  refused_requests: RefusedRequestOut[];
   surname: string;
 }

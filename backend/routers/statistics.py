@@ -42,6 +42,8 @@ from schemas.statistics import (
     StatisticsMostLentOut,
     StatisticsOverviewOut,
     StatisticsPartOut,
+    StatisticsQueueOut,
+    StatisticsQueuesOut,
     StatisticsReadingOut,
     StatisticsRefundLineOut,
     StatisticsSnapshotOut,
@@ -247,6 +249,31 @@ def read_weeding(
         months=found.months,
         total=found.total,
         copies=[StatisticsIdleOut.model_validate(copy, from_attributes=True) for copy in found.copies],
+    )
+
+
+@router.get("/queues", response_model=StatisticsQueuesOut)
+def read_queues(db: DbSession) -> StatisticsQueuesOut:
+    """The titles somebody waits for now, the longest queue first, at most `analytics.QUEUES_MAX`.
+
+    Item free, so every member reads it (owner, Q218): a count per title, as
+    the book page shows each queue to a member already, and only titles a
+    hold can bind, which are public and off the restricted shelves.
+    """
+    found = analytics.queues(db, _now())
+    return StatisticsQueuesOut(
+        total=found.total,
+        buy_ratio=analytics.BUY_RATIO,
+        titles=[
+            StatisticsQueueOut(
+                instance_id=row.instance_id,
+                title=row.title,
+                waiting=row.waiting,
+                copies=row.copies,
+                buy_signal=analytics.buy_signal(row),
+            )
+            for row in found.titles
+        ],
     )
 
 

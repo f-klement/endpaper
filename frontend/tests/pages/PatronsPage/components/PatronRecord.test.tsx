@@ -13,6 +13,7 @@ import {
 import { hourMinute, numericDate } from "../../../../src/lib/date";
 import PatronRecord from "../../../../src/pages/PatronsPage/components/PatronRecord";
 import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
+import { EUR_SETTINGS } from "../../SettingsPage/LibrarySettingsPage/feesHarness";
 
 /** The record alone: a string would match the export below it as well. */
 const RECORD = /\/api\/patron-records\/7$/;
@@ -61,6 +62,7 @@ function record(overrides: Partial<PatronRecordOut> = {}): PatronRecordOut {
     blocks_lending: false,
     open_fees: [],
     notes: [],
+    refused_requests: [],
     ...overrides,
   };
 }
@@ -85,6 +87,36 @@ const section = (heading: string) =>
   screen.getByRole("heading", { name: heading }).closest("section")!;
 
 describe("PatronRecord", () => {
+  it("lists a request typed at a Lectern that filed nothing, with why", async () => {
+    openRecord(
+      record({
+        refused_requests: [
+          {
+            title: "Momo",
+            refusal: "already_requested",
+            refused_at: "2026-11-10T10:00:00Z",
+          },
+        ],
+      }),
+    );
+
+    await screen.findByText("Card ending 1001");
+    const refused = section("Typed at a Lectern, not filed");
+    expect(within(refused).getByText("Momo")).toBeInTheDocument();
+    expect(
+      within(refused).getByText(/the title was asked for already/),
+    ).toBeInTheDocument();
+  });
+
+  it("draws no refused requests while there are none", async () => {
+    openRecord(record());
+
+    await screen.findByText("Card ending 1001");
+    expect(
+      screen.queryByRole("heading", { name: "Typed at a Lectern, not filed" }),
+    ).toBeNull();
+  });
+
   it("shows the card's last four, the category and the account in words", async () => {
     openRecord(record({ category: "Child", has_account: true }));
 
@@ -468,6 +500,38 @@ describe("PatronRecord, a loan that went missing", () => {
     expect(
       await screen.findByRole("button", { name: "Claims returned" }),
     ).toBeInTheDocument();
+  });
+
+  it("offers an admin in a library the replacement to change when declaring", async () => {
+    inALibrary();
+    api.on("/api/loans/1/replacement", {
+      body: { amount_minor: 900, processing_minor: null, source: "default" },
+    });
+    api.on("/api/fees/settings", { body: EUR_SETTINGS });
+    openRecord(record({ open_loans: [loan()] }), { isAdmin: true });
+
+    await screen.findByRole("button", { name: "Claims returned" });
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Declare lost" }));
+
+    expect(await screen.findByLabelText("Replacement in EUR")).toHaveValue(
+      "9.00",
+    );
+  });
+
+  it("offers an admin at home no replacement to change", async () => {
+    api.on("/api/loans/1/lost", { body: { id: 1, book_id: 11 } });
+    openRecord(record({ open_loans: [loan()] }), { isAdmin: true });
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Declare lost" }));
+
+    expect(
+      screen.getByRole("dialog", { name: "Declare this loan lost?" }),
+    ).toBeInTheDocument();
+    expect(api.lastCall("/api/loans/1/replacement")).toBeUndefined();
   });
 });
 

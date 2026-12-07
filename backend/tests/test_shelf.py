@@ -785,7 +785,9 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     "# After the loan requests and the loans a pickup names. Absent from # `_REQUIRED_TABLES` for the "
     'reason `quotes` is: an older archive # restores with no copy put aside. ("pickups", Pickup), '
     "# After the pickups one names, the instances and the patrons. Absent from # `_REQUIRED_TABLES` for "
-    'the reason `quotes` is: an older archive # restores with nobody waiting. ("holds", Hold), ("notes", '
+    'the reason `quotes` is: an older archive # restores with nobody waiting. ("holds", Hold), '
+    "# After the patrons a refusal names. Absent from `_REQUIRED_TABLES` for # the reason `quotes` is: "
+    'an older archive restores with no refusal kept. ("refused_requests", RefusedRequest), ("notes", '
     "Note), # After notes, which it is shaped after and has no relationship with. # Deliberately absent "
     "from `_REQUIRED_TABLES`: an archive taken before # quotes existed restores with none, which is the "
     'state it was written # in. ("quotes", Quote), # After the quotes it sits beside; both parents are '
@@ -2210,6 +2212,12 @@ RELATIONSHIP_READERS: Final = {
             "whether a loan's own copy is trashed, so a trashed copy is never declared lost. The rows go "
             "to `circulation.declare_overdue_lost` to write and never to a reader, as `_whole_table` "
             "says, and no column of a Book leaves.",
+        ),
+        (
+            "loaded = joinedload(Pickup.book).joinedload(Book.collection)",
+            "a loader option in `_count_lapses`, applied to the pickups the lapse UPDATE returned by id. "
+            "It chooses no row, and each Book it loads goes only to `tallies.count_copy`, which counts a "
+            "private copy nowhere and a restricted one apart, so no column of a Book leaves.",
         ),
     ],
     "notifications.py": [

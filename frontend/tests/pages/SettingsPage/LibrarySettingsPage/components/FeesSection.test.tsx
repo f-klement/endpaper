@@ -20,6 +20,11 @@ beforeEach(() => {
   api = mockApi();
 });
 
+/** The body of the last settings save, if any. */
+function saved(): unknown {
+  return api.lastCall("/api/fees/settings", "PUT")?.body;
+}
+
 const NO_CURRENCY = {
   ...EUR_SETTINGS,
   enabled: false,
@@ -155,7 +160,7 @@ describe("FeesSection", () => {
 
     expect(
       await screen.findByText(
-        "Save a currency first: the lending limit is an amount in it.",
+        "Save a currency first: the lending limit and the lost copy charges are amounts in it.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText(/^Lending limit/)).not.toBeInTheDocument();
@@ -172,7 +177,7 @@ describe("FeesSection", () => {
     expect(screen.queryByLabelText(/^Lending limit/)).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        "Save a currency first: the lending limit is an amount in it.",
+        "Save a currency first: the lending limit and the lost copy charges are amounts in it.",
       ),
     ).toBeInTheDocument();
   });
@@ -196,6 +201,9 @@ describe("FeesSection", () => {
         enabled: true,
         currency: "EUR",
         block_at_minor: 150,
+        lost_replacement_minor: null,
+        lost_processing_minor: null,
+        lost_after_days: null,
       }),
     );
   });
@@ -213,5 +221,210 @@ describe("FeesSection", () => {
       await screen.findByText(/This amount cannot be read/),
     ).toBeInTheDocument();
     expect(api.lastCall("/api/fees/settings", "PUT")).toBeUndefined();
+  });
+
+  describe("the lost copy settings", () => {
+    const STORED = {
+      ...EUR_SETTINGS,
+      block_at_minor: 2000,
+      lost_replacement_minor: 1500,
+      lost_processing_minor: 300,
+      lost_after_days: 30,
+    };
+
+    function saving(settings = STORED) {
+      stubFees(api, { settings });
+      api.on("/api/fees/settings", { body: settings }, "PUT");
+    }
+
+    it("shows the stored replacement, processing fee and delay", async () => {
+      saving();
+      renderWithProviders(<Fees />);
+
+      expect(
+        await screen.findByLabelText(/^Default replacement in EUR/),
+      ).toHaveValue("15.00");
+      expect(screen.getByLabelText(/^Processing fee in EUR/)).toHaveValue(
+        "3.00",
+      );
+      expect(
+        screen.getByLabelText(/^Declare lost after this many days overdue/),
+      ).toHaveValue("30");
+    });
+
+    it("saves the lost amounts in minor units and the delay in days", async () => {
+      saving();
+      renderWithProviders(<Fees />);
+
+      fireEvent.change(
+        await screen.findByLabelText(/^Default replacement in EUR/),
+        { target: { value: "12.50" } },
+      );
+      fireEvent.change(screen.getByLabelText(/^Processing fee in EUR/), {
+        target: { value: "" },
+      });
+      fireEvent.change(
+        screen.getByLabelText(/^Declare lost after this many days overdue/),
+        { target: { value: " 60 " } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(saved()).toEqual({
+          enabled: true,
+          currency: "EUR",
+          block_at_minor: 2000,
+          lost_replacement_minor: 1250,
+          lost_processing_minor: null,
+          lost_after_days: 60,
+        }),
+      );
+    });
+
+    it("saves an empty delay as never", async () => {
+      saving();
+      renderWithProviders(<Fees />);
+
+      fireEvent.change(
+        await screen.findByLabelText(
+          /^Declare lost after this many days overdue/,
+        ),
+        { target: { value: "" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(saved()).toMatchObject({ lost_after_days: null }),
+      );
+    });
+
+    it("clears every amount when the currency changes, keeping the delay", async () => {
+      saving();
+      renderWithProviders(<Fees />);
+
+      fireEvent.change(await screen.findByLabelText(/^Currency/), {
+        target: { value: "usd" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(
+        screen.queryByLabelText(/^Default replacement/),
+      ).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(saved()).toEqual({
+          enabled: true,
+          currency: "USD",
+          block_at_minor: null,
+          lost_replacement_minor: null,
+          lost_processing_minor: null,
+          lost_after_days: 30,
+        }),
+      );
+    });
+
+    it("offers the delay with no currency stored, and no lost amount", async () => {
+      stubFees(api, { settings: NO_CURRENCY });
+      renderWithProviders(<Fees />);
+
+      expect(
+        await screen.findByLabelText(
+          /^Declare lost after this many days overdue/,
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByLabelText(/^Processing fee/),
+      ).not.toBeInTheDocument();
+    });
+
+    it("refuses a processing fee it cannot read and sends nothing", async () => {
+      saving();
+      renderWithProviders(<Fees />);
+
+      fireEvent.change(await screen.findByLabelText(/^Processing fee in EUR/), {
+        target: { value: "3,00" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(
+        await screen.findByText(/This amount cannot be read/),
+      ).toBeInTheDocument();
+      expect(saved()).toBeUndefined();
+    });
+
+    it.each(["0", "3651", "1.5", "-3"])(
+      "refuses a delay of %s days and sends nothing",
+      async (days) => {
+        saving();
+        renderWithProviders(<Fees />);
+
+        fireEvent.change(
+          await screen.findByLabelText(
+            /^Declare lost after this many days overdue/,
+          ),
+          { target: { value: days } },
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        expect(
+          await screen.findByText(
+            "Type a whole number of days from 1 to 3,650, or leave it empty.",
+          ),
+        ).toBeInTheDocument();
+        expect(saved()).toBeUndefined();
+      },
+    );
+
+    it("takes the longest delay the server allows", async () => {
+      saving();
+      renderWithProviders(<Fees />);
+
+      fireEvent.change(
+        await screen.findByLabelText(
+          /^Declare lost after this many days overdue/,
+        ),
+        { target: { value: "3650" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(saved()).toMatchObject({ lost_after_days: 3650 }),
+      );
+    });
+
+    it("saves a German replacement and refuses a German delay it cannot read", async () => {
+      saving();
+      renderWithProviders(<Fees />, { locale: Locale.de });
+
+      fireEvent.change(await screen.findByLabelText(/^Standardersatz in EUR/), {
+        target: { value: "12,50" },
+      });
+      fireEvent.change(
+        screen.getByLabelText(
+          /^Als verloren erklären nach so vielen Tagen Überfälligkeit/,
+        ),
+        { target: { value: "x" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+
+      expect(
+        await screen.findByText(
+          "Erlaubt ist eine ganze Zahl von Tagen von 1 bis 3.650, oder ein leeres Feld.",
+        ),
+      ).toBeInTheDocument();
+      fireEvent.change(
+        screen.getByLabelText(
+          /^Als verloren erklären nach so vielen Tagen Überfälligkeit/,
+        ),
+        { target: { value: "" } },
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+
+      await waitFor(() =>
+        expect(saved()).toMatchObject({
+          lost_replacement_minor: 1250,
+          lost_after_days: null,
+        }),
+      );
+    });
   });
 });

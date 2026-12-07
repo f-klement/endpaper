@@ -32,6 +32,7 @@ from database import log_on_commit
 from dependencies import DbSession
 from enums import Locale, PatronCodePurpose, SettingKey
 from models import MAIL_TEXT_KEY_MAX, MAIL_TEXT_LOCALE_MAX, MailTextOverride, User
+from ratelimit import LECTERN_TYPED_FILING_LIMIT, LECTERN_UNKNOWN_CARD_LIMIT
 from refusals import refuses
 from schemas import (
     MailMessageOut,
@@ -148,6 +149,15 @@ _PREVIEWS: Final[Mapping[str, Preview]] = {
     ),
     "patronSignIn": lambda voice, _linked: patron_access.sign_in_page_text(voice),
     "patronResets": lambda voice, _linked: patron_access.resets_page_text(voice),
+    "lecternRequest": lambda voice, _linked: patron_access.lectern_request_text(
+        voice, SAMPLE_NAME, mail_text.datum(SAMPLE_TITLES[0]), "queued"
+    ),
+    "lecternUnknownCards": lambda voice, _linked: patron_access.unknown_cards_page_text(
+        voice, LECTERN_UNKNOWN_CARD_LIMIT.max_attempts
+    ),
+    "lecternFilings": lambda voice, _linked: patron_access.typed_filings_page_text(
+        voice, LECTERN_TYPED_FILING_LIMIT.max_attempts
+    ),
 }
 
 # Refused at import: a message the screen lists and cannot preview.

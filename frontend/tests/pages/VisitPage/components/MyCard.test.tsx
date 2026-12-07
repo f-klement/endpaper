@@ -77,6 +77,7 @@ beforeEach(() => {
           forgets_returned_loans: false,
           loan_limit: null,
           request_limit: null,
+          refused_requests: [],
         },
       },
       "GET",

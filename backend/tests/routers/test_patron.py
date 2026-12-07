@@ -1348,6 +1348,16 @@ class TestAPatronAsksForATitle:
 
         assert (res.status_code, res.json()["detail"]["code"]) == (409, "request_limit")
 
+    def test_a_request_refused_at_the_limit_is_counted_and_nothing_else_kept(self, client, db, joined, atlas):
+        _limit(db, 1)
+        assert _ask(client, atlas["near"]).status_code == 201
+
+        assert _ask(client, atlas["other"]).status_code == 409
+
+        limit_hits = db.query(TallyMonth).filter_by(measure="request_limit_hit")
+        hits = [(row.detail, row.value) for row in limit_hits]
+        assert (hits, len(_put_aside(db))) == ([("patron", 1)], 1)
+
     def test_a_lapsed_pickup_counts_no_more_against_the_limit(self, client, db, joined, atlas):
         _limit(db, 1)
         a_pickup(db, atlas["other"], PickupState.READY, expires_at=a_minute_ago(), patron_id=joined)
@@ -1477,7 +1487,20 @@ class TestAPatronAsksForATitle:
                 session.flush()
             return hold_book_ceilings(session, book_id)
 
-        monkeypatch.setattr(routers.patron, "hold_book_ceilings", taken_first)
+        monkeypatch.setattr(circulation, "hold_book_ceilings", taken_first)
+
+        assert _ask(client, atlas["near"]).status_code == 201
+        assert _put_aside(db)[-1] == (atlas["far"], joined, PickupSource.PATRON)
+
+    def test_a_copy_gone_while_waiting_on_its_hold_passes_to_the_next_copy_in(
+        self, client, db, joined, atlas, monkeypatch
+    ):
+        """A merge that deleted the copy releases the hold with no row: `hold_book_ceilings` answers False."""
+
+        def gone_first(session, book_id):
+            return book_id != atlas["near"] and hold_book_ceilings(session, book_id)
+
+        monkeypatch.setattr(circulation, "hold_book_ceilings", gone_first)
 
         assert _ask(client, atlas["near"]).status_code == 201
         assert _put_aside(db)[-1] == (atlas["far"], joined, PickupSource.PATRON)
@@ -2314,3 +2337,24 @@ class TestValidUntil:
         db.commit()
 
         assert client.get(ME, headers=_session(client, "anna.k")).json()["valid_until"] == "2027-06-30"
+
+
+class TestMyCardListsARefusedTypedCardRequest:
+    """A card typed at a Lectern that filed nothing reaches its holder's card (Q291)."""
+
+    def test_the_holders_card_lists_the_title_and_why(self, client, db, joined):
+        circulation.refuse_typed_request(db, joined, "Dune", "request_limit", now())
+        db.commit()
+
+        listed = client.get(CARD, headers=_session(client)).json()["refused_requests"]
+
+        assert [(row["title"], row["refusal"]) for row in listed] == [("Dune", "request_limit")]
+
+    def test_another_patrons_refusal_is_not_listed(self, client, db, joined):
+        other = Patron(card_number="C9", surname="Ben Roe")
+        db.add(other)
+        db.flush()
+        circulation.refuse_typed_request(db, other.id, "Dune", "request_limit", now())
+        db.commit()
+
+        assert client.get(CARD, headers=_session(client)).json()["refused_requests"] == []

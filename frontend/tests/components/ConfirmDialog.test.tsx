@@ -7,13 +7,14 @@ import { describe, expect, it, vi } from "vitest";
 import ConfirmDialog from "../../src/components/ConfirmDialog";
 import { renderLocalised } from "../utils";
 
-function ask() {
+function ask(confirmDisabled = false) {
   const onConfirm = vi.fn<() => void>();
   const onClose = vi.fn<() => void>();
   renderLocalised(
     <ConfirmDialog
       title="Declare this loan lost?"
       confirmLabel="Declare lost"
+      confirmDisabled={confirmDisabled}
       onConfirm={onConfirm}
       onClose={onClose}
     >
@@ -63,5 +64,15 @@ describe("ConfirmDialog", () => {
 
     expect(onConfirm).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("acts on nothing while the way forward is held shut", async () => {
+    const { onConfirm } = ask(true);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Declare lost" }));
+
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 });

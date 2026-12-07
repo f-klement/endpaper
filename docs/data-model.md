@@ -625,6 +625,16 @@ copy aside for a patron who has one.
 Erasing a patron deletes their holds; the retention prune deletes closed
 ones, and a waiting one past its `not_wanted_after` by the same period.
 
+**`refused_requests`.** A card typed at a Lectern asked for a title and nothing was filed
+(Q291): `patron_id`, `title` as it read then, `reason` (the code the signed in request's 409
+carries for the same refusal) and `refused_at`. **The day, the title and why, and nothing
+else**: never which Lectern, never what was typed beyond the title. **The title, not a key
+to a Book**, since a refusal is a fact about that day, so the table is a child of no
+catalogue table and a merge carries nothing. Only `circulation.refuse_typed_request`
+inserts one; a signed in request answers its refusal on the screen and stores none.
+Erasing a patron deletes theirs, and the loan retention prunes them as it prunes a closed
+hold.
+
 **`loans`.** One row per lending event. `returned_at IS NULL` identifies the single
 active loan; a returned loan is retained as history for as long as the retention period
 keeps it, which in a household is for ever (`circulation.retention`, below). Two separate foreign keys

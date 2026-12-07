@@ -1,5 +1,8 @@
 """Patron accounts: the invite, redeeming it, signing in, a forgotten password, the validation door, SIP2.
 
+Also the card typed at a Lectern, filed after the response
+(`file_typed_request`): a door into a patron's name without their password.
+
 The writer of `patron_accounts`, `patron_codes`, `patron_sessions`,
 `patron_sign_in_failures` and `validation_callers`; deleting a patron's rows
 is `patrons.forget_accounts`, which the erasure and the desk's close both
@@ -11,8 +14,10 @@ answers.
 **Nobody registers themselves** (Q28): an account exists only because an admin
 issued an invite on a patron record, so nobody opens an account in another
 person's name. The card number is a name the desk lends against and never a
-credential; nothing here reads it except to refuse it as a password and to
-find the account a proxy names at the validation door.
+credential; nothing here reads it except to refuse it as a password, to
+find the account a proxy names at the validation door, and to find whose
+card was typed at a Lectern (`file_typed_request`), which files in the
+holder's name and tells them by mail.
 
 **The plaintext of a code exists in `issue_code`'s return value and in the mail
 or slip it is drawn into, and nowhere else.** The row keeps a keyed digest
@@ -32,7 +37,7 @@ import logging
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal, cast
 
@@ -41,11 +46,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+import circulation
 import fees
 import logs
 import mail_text
 import mailer
 import notifications
+import patrons
+import ratelimit
 import settings_store
 import sip2
 import tallies
@@ -55,14 +63,17 @@ from config import auth_mode, secret_key
 from database import SessionLocal
 from enums import AuthMode, CodeDelivery, ContactNotice, PasswordSetVia, PatronCodePurpose, SettingKey
 from models import (
+    Book,
     Patron,
     PatronAccount,
     PatronCode,
     PatronSession,
     PatronSignInFailure,
+    Pickup,
     User,
     ValidationCaller,
 )
+from shelf import Shelf
 
 logger = logging.getLogger("endpaper.auth")
 
@@ -629,6 +640,178 @@ def _mail_at(db: Session, patron_id: int, address: str) -> mailer.MailConfig | N
             extra=logs.event("patron_mail.withheld", patron_id=patron_id, refusal=str(refusal)),
         )
         return None
+
+
+#: What became of a card typed at a Lectern, as its holder's mail says it:
+#: a copy put aside, a place in the title's queue, or nothing filed.
+LecternOutcome = Literal["filed", "queued", "refused"]
+
+
+def lectern_request_notice(
+    db: Session, patron: Patron, title: str, outcome: LecternOutcome
+) -> MailParts | None:
+    """Tell the holder a request was made with their card at a Lectern, or None if it cannot go (Q131, Q291).
+
+    **Every outcome, refused included**, at the holder's own address alone, as
+    `password_notice` goes: the Lectern answers every number alike, so this
+    mail is the only way a holder learns somebody else used their number.
+    """
+    config = _mail_to(db, patron)
+    if config is None:
+        return None
+    voice = mail_text.voice(db)
+    subject, body = lectern_request_text(voice, patron.full_name, mail_text.datum(title), outcome)
+    return config, subject, body
+
+
+def lectern_request_text(
+    voice: mail_text.Voice, name: str | None, title: mail_text.Datum, outcome: LecternOutcome
+) -> tuple[mail_text.Said, mail_text.Said]:
+    """The typed card request mail in `voice`, subject and body: a greeting, the outcome, whom to tell."""
+    greeting = (
+        mail_text.say(voice, "patron.greeting", name=mail_text.datum(name))
+        if name
+        else mail_text.say(voice, "patron.greetingUnnamed")
+    )
+    said = mail_text.say(voice, f"lecternRequest.{outcome}", title=title)
+    body = mail_text.lines([greeting, "", said, "", mail_text.say(voice, "lecternRequest.notYou")])
+    return mail_text.say(voice, "lecternRequest.subject"), body
+
+
+def unknown_cards_page_text(voice: mail_text.Voice, count: int) -> tuple[mail_text.Said, mail_text.Said]:
+    """The page about a Lectern closed to typed cards after `count` unknown numbers, in `voice`."""
+    text = mail_text.say(voice, "page.lecternUnknownCards.text", count=count)
+    return mail_text.say(voice, "page.lecternUnknownCards.subject"), text
+
+
+def typed_filings_page_text(voice: mail_text.Voice, count: int) -> tuple[mail_text.Said, mail_text.Said]:
+    """The page about a Lectern closed to typed cards after `count` filings in a day, in `voice` (Q292)."""
+    text = mail_text.say(voice, "page.lecternFilings.text", count=count)
+    return mail_text.say(voice, "page.lecternFilings.subject"), text
+
+
+@dataclass(frozen=True)
+class _Typed:
+    """What a typed card request leaves once its session has closed: the holder's mail, the admins' page."""
+
+    mail: MailParts | None = None
+    page: tuple[mail_text.Said, mail_text.Said] | None = None
+
+
+def file_typed_request(lectern_id: int, book_id: int, card_number: str, at: datetime) -> None:
+    """File a card typed at a Lectern or keep its refusal, mail the holder, page on a closing count.
+
+    **After the response, and never raises** (Q131): `POST /api/visit/requests`
+    answered 202 whatever happens here and counted the ask on both of the
+    Lectern's typed door counts first, so a number nobody carries and a
+    filing are told apart only here. **Its own session**, since the request's
+    has closed. **Anything raised is logged by type and goes no further**: the
+    answer has gone, and the message could carry what was typed.
+    """
+    try:
+        with SessionLocal() as db:
+            typed = _file_typed(db, lectern_id, book_id, card_number, at)
+    except Exception as error:  # noqa: BLE001  after the response, so it reaches nobody
+        logger.error(
+            "A typed card request failed: %s",
+            type(error).__name__,
+            extra=logs.event("typed_request.failed", lectern_id=lectern_id, error=type(error).__name__),
+        )
+        return
+    if typed.page is not None:
+        notifications.page_admins_off_the_request(*typed.page)
+    _send_typed(typed.mail)
+
+
+def _file_typed(db: Session, lectern_id: int, book_id: int, card_number: str, at: datetime) -> _Typed:
+    """Settle the ask on the count it belongs to, then file it or keep its refusal, for a holder alone.
+
+    A copy the public catalogue no longer shows files nothing and tells
+    nobody: the visitor saw it a moment before, and the card's holder asked
+    for nothing that exists.
+    """
+    holder = patrons.card_holder(db, card_number)
+    patron = db.get(Patron, holder) if holder is not None else None
+    page = _closing_page(db, lectern_id, at, found=patron is not None)
+    if patron is None:
+        logger.info(
+            "A Lectern was given a card number nobody carries",
+            extra=logs.event("typed_request.unknown_card", lectern_id=lectern_id),
+        )
+        return _Typed(page=page)
+    book = Shelf.seen_by_the_public(db).where(Book.id == book_id).first()
+    if book is None:
+        return _Typed(page=page)
+    outcome = _typed_outcome(db, patron.id, book, at)
+    db.commit()
+    return _Typed(mail=lectern_request_notice(db, patron, book.title, outcome), page=page)
+
+
+def _closing_page(
+    db: Session, lectern_id: int, at: datetime, *, found: bool
+) -> tuple[mail_text.Said, mail_text.Said] | None:
+    """Keep the ask on the count it belongs to and give it back on the other; the page if it closed the door.
+
+    A number a patron carries is a filing (`LECTERN_TYPED_FILING_LIMIT`),
+    one nobody carries an unknown number (`LECTERN_UNKNOWN_CARD_LIMIT`). The
+    count that fills closes the Lectern's typed door once, so this pages once:
+    the unknown numbers for their hour, the filings until the library's next
+    midnight (Q292), so the twentieth filing at 23:00 closes it for an hour.
+    """
+    key = ratelimit.lectern_key(lectern_id)
+    filings, unknown = ratelimit.lectern_typed_filing_limiter, ratelimit.lectern_unknown_card_limiter
+    counted, given_back = (filings, unknown) if found else (unknown, filings)
+    given_back.refund(key)
+    if not counted.close_if_full(key, _until_the_library_day_ends(db, at) if found else None):
+        return None
+    # The page names no Lectern, so this record is how an admin with several
+    # finds the one that closed. Ids alone: the typed number stays out.
+    logger.warning(
+        "A Lectern's typed door closed",
+        extra=logs.event(
+            "typed_request.door_closed", lectern_id=lectern_id, count="filings" if found else "unknown_cards"
+        ),
+    )
+    voice = mail_text.voice(db)
+    if found:
+        return typed_filings_page_text(voice, ratelimit.LECTERN_TYPED_FILING_LIMIT.max_attempts)
+    return unknown_cards_page_text(voice, ratelimit.LECTERN_UNKNOWN_CARD_LIMIT.max_attempts)
+
+
+def _until_the_library_day_ends(db: Session, at: datetime) -> float:
+    """Seconds from `at`, naive UTC, to the library's next midnight, UTC's where it names no zone.
+
+    **Midnight, never 24 hours on**: the owner closes the door "until the next
+    day" (Q292), the library's day, so a crossing late in the evening closes it
+    only until midnight, and a day the clocks change on is as long as it is.
+    """
+    zone = fees.zone(db) or UTC
+    moment = at.replace(tzinfo=UTC)
+    midnight = datetime.combine(moment.astimezone(zone).date() + timedelta(days=1), time(), tzinfo=zone)
+    return (midnight - moment).total_seconds()
+
+
+def _typed_outcome(db: Session, patron_id: int, book: Book, at: datetime) -> LecternOutcome:
+    """The shared filing (`circulation.file_request`) by the Lectern door, its refusal kept for the holder."""
+    filed = circulation.file_request(db, patron_id, book.instance_id, circulation.LECTERN_DOOR, at)
+    if isinstance(filed, str):
+        circulation.refuse_typed_request(db, patron_id, book.title, filed, at)
+        return "refused"
+    return "filed" if isinstance(filed, Pickup) else "queued"
+
+
+def _send_typed(mail: MailParts | None) -> None:
+    """Send the holder's mail, if there is one; a failure is logged by type, never raised."""
+    if mail is None:
+        return
+    try:
+        mailer.send(*mail)
+    except Exception as error:  # noqa: BLE001  after the response, so it reaches nobody
+        logger.error(
+            "Could not mail a card's holder about a typed request: %s",
+            type(error).__name__,
+            extra=logs.event("patron_mail.failed", error=type(error).__name__),
+        )
 
 
 #: A stand in recipient, so the transport can be judged once for a whole page of

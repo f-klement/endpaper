@@ -16,15 +16,17 @@ import type { ExportSessionOut } from "./exportSessionOut.ts";
 import type { PatronNoteOut } from "./patronNoteOut.ts";
 import type { PatronOut } from "./patronOut.ts";
 import type { RecordLoanOut } from "./recordLoanOut.ts";
+import type { RefusedRequestOut } from "./refusedRequestOut.ts";
 
 /**
  * What this application holds about one patron, for a right of access request (Q133).
  *
  * The register's record with its contact, account and waiting code; every
  * loan retention keeps; every fee with its settlements, every receipt and
- * refund, and every loan request, pickup and hold; the account's sessions and codes,
- * never a secret; the calendar years the patron borrowed in, which the
- * statistics keep after the loans are gone; and **every staff note**, which
+ * refund, every loan request, pickup and hold, and every typed card request
+ * refused; the account's sessions and codes, never a secret; the calendar
+ * years the patron borrowed in, which the statistics keep after the loans
+ * are gone; and **every staff note**, which
  * the patron never sees on a screen but may ask to read. A loan, a fee on
  * one, a loan request, a pickup and a hold are titled even where the copy is
  * another member's private book (Q234, Q238).
@@ -44,6 +46,7 @@ export interface PatronExportOut {
   receipts: ExportReceiptOut[];
   record: PatronOut;
   refunds: ExportRefundOut[];
+  refused_requests: RefusedRequestOut[];
   requests: ExportRequestOut[];
   sessions: ExportSessionOut[];
 }

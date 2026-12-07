@@ -15,7 +15,7 @@ users.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -26,7 +26,18 @@ import ddc
 import patrons
 from enums import ClassificationScheme
 from lending import Loans, is_open, is_overdue, unavailable_on
-from models import Book, Collection, Instance, Loan, LoanRequest, Patron, ReadingProgress, Tag, User
+from models import (
+    Book,
+    Collection,
+    Instance,
+    Loan,
+    LoanRequest,
+    Patron,
+    ReadingProgress,
+    RefusedRequest,
+    Tag,
+    User,
+)
 from reading import Reading, Records, discussers
 from schemas import (
     BookColumns,
@@ -39,6 +50,7 @@ from schemas import (
     LoanPatronOut,
     PatronCardLoanOut,
     PublicBookOut,
+    RefusedRequestOut,
     UserOut,
     ViewerFields,
     VisitBookOut,
@@ -271,6 +283,27 @@ def patron_card_loan(loan: Loan, now: datetime, renewals_left: int) -> PatronCar
         lost_at=loan.lost_at,
         claimed_returned_at=loan.claimed_returned_at,
     )
+
+
+def refused_requests_out(
+    rows: Iterable[RefusedRequest], seen: set[str] | None = None
+) -> list[RefusedRequestOut]:
+    """The patron's refused typed card requests as My card, the record and the export list them (Q291).
+
+    One builder for the three, field by field, so none of them can grow a
+    column the others lack. `seen` is the staff record's: the titles the
+    viewer's Shelf shows, and any other is listed with no title, as a loan
+    over a copy they cannot see is. The patron's own card and the export pass
+    none, and every title stands.
+    """
+    return [
+        RefusedRequestOut(
+            title=row.title if seen is None or row.title in seen else None,
+            refusal=row.reason,
+            refused_at=row.refused_at,
+        )
+        for row in rows
+    ]
 
 
 def desk_copies(books: list[Book], db: Session, now: datetime) -> list[DeskCopyOut]:

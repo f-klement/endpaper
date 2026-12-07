@@ -11,13 +11,17 @@ import {
 } from "../../api/mutator";
 import { useRedeemLectern } from "../../api/generated/endpoints/stations/stations";
 import { useGetPublicLibraryProfile } from "../../api/generated/endpoints/library/library";
-import { useGetVisitPass } from "../../api/generated/endpoints/visit/visit";
+import {
+  useAskWithATypedCard,
+  useGetVisitPass,
+} from "../../api/generated/endpoints/visit/visit";
 import { useGetWelcomeScreen } from "../../api/generated/endpoints/welcome/welcome";
 import type {
   LecternPassOut,
   LibraryProfile,
   WelcomeScreen,
 } from "../../api/generated/model";
+import { isMistypedCard } from "../../lib/accession";
 import { enrolmentSecret, stationPreference } from "../../lib/station";
 import {
   IDLE_RESET_MS,
@@ -307,4 +311,62 @@ function swallowTrailingClick(): void {
   document.addEventListener("click", click, { capture: true });
   for (const name of GESTURE_ENDS)
     document.addEventListener(name, done, { capture: true });
+}
+
+/**
+ * Where a card typed at the Lectern stands: not yet sent, refused before
+ * sending, on its way, sent, refused for asking too often, or failed.
+ */
+export type TypedCardAsk =
+  | "idle"
+  | "mistyped"
+  | "sending"
+  | "sent"
+  | "tooMany"
+  | "failed";
+
+/**
+ * Ask for the title of `bookId` in the name of a card typed at this Lectern
+ * (Q131).
+ *
+ * **A minted card with an unsound check digit is refused here, before the
+ * server** (Q290), so a mistype never spends a count. Every answer the server
+ * gives a sent number is the same 202, whoever carries it: what was filed
+ * reaches the holder by mail and on their card, never this screen. `ask`
+ * answers whether the number went off.
+ */
+export function useAskByCard(bookId: number): {
+  state: TypedCardAsk;
+  ask: (card: string) => boolean;
+} {
+  const sending = useAskWithATypedCard();
+  const [state, setState] = useState<TypedCardAsk>("idle");
+  const ask = (card: string) => {
+    if (isMistypedCard(card)) {
+      setState("mistyped");
+      return false;
+    }
+    setState("sending");
+    sending.mutate(
+      { data: { book_id: bookId, card_number: card } },
+      {
+        onSuccess: () => setState("sent"),
+        onError: (error) => setState(typedCardFailure(error)),
+      },
+    );
+    return true;
+  };
+  return { state, ask };
+}
+
+/**
+ * What a refused send says: 429 past a count, 422 for a number the server
+ * cannot read as a card, anything else failed.
+ */
+export function typedCardFailure(
+  error: unknown,
+): "tooMany" | "mistyped" | "failed" {
+  if (!(error instanceof ApiError)) return "failed";
+  if (error.status === 429) return "tooMany";
+  return error.status === 422 ? "mistyped" : "failed";
 }

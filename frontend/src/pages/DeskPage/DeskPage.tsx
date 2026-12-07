@@ -15,7 +15,7 @@ import type {
 } from "../../api/generated/model";
 import { useLibraryMode, useWaitingAtTheDesk } from "../../app/hooks";
 import { ApiError } from "../../api/mutator";
-import { Button, errorText } from "../../components";
+import { Button, ConfirmDialog, errorText } from "../../components";
 import { useTranslation, type MessageKey } from "../../i18n";
 import { routeScan } from "../../lib/scanRouting";
 import {
@@ -73,6 +73,7 @@ const BY_STATUS: Record<DeskMode, Record<number, MessageKey>> = {
   return: SHARED_BY_STATUS,
   renew: { ...SHARED_BY_STATUS, 403: "desk.refused.notYours" },
   checkout: SHARED_BY_STATUS,
+  lost: SHARED_BY_STATUS,
 };
 
 /** How long a repeat of one code counts as the same scan. */
@@ -84,10 +85,16 @@ const CARD_IDLE_MS = 2 * 60 * 1000;
 /** No card held. One object, so a clear of no card renders nothing again. */
 const NO_CARD = { card: "" };
 
-const MODES: { mode: DeskMode; label: MessageKey; lends?: boolean }[] = [
+const MODES: {
+  mode: DeskMode;
+  label: MessageKey;
+  lends?: boolean;
+  declares?: boolean;
+}[] = [
   { mode: "return", label: "desk.mode.return" },
   { mode: "renew", label: "desk.mode.renew" },
   { mode: "checkout", label: "desk.mode.checkout", lends: true },
+  { mode: "lost", label: "desk.mode.lost", declares: true },
 ];
 
 interface DeskPageProps {
@@ -113,6 +120,11 @@ interface DeskPageProps {
  * out, never sent as a copy. **The screen faces the queue**: nothing on it names
  * a borrower, and the server sends none to name. A held card owing fees shows
  * a mark with no amount, and the payment panel behind it shows the amount.
+ *
+ * **Declare lost is a mode here** for an admin and at any station (owner,
+ * Q233), since a station lists no loans: the copy is named by its code, asked
+ * about first, and charged the computed replacement. Typing an amount is an
+ * admin's, on the loan list or the patron's record (Q254).
  */
 export default function DeskPage({
   canCheckOut,
@@ -129,6 +141,7 @@ export default function DeskPage({
   const cardRead = useCardRead();
   const scan = useDeskScans(mode, held, desk, cardRead);
   const [camera, setCamera] = useState(false);
+  const canDeclare = isAdmin || atStation;
   const codeField = useRef<HTMLInputElement>(null);
 
   function changeMode(next: DeskMode) {
@@ -163,20 +176,25 @@ export default function DeskPage({
       <ScanModes current="circulate" modes={modes} />
       <h1 className="text-2xl font-semibold">{t("desk.title")}</h1>
       <PickupsLink atStation={atStation} />
-      <ModeTabs mode={mode} canCheckOut={canCheckOut} onChange={changeMode} />
+      <ModeTabs
+        mode={mode}
+        canCheckOut={canCheckOut}
+        canDeclare={canDeclare}
+        onChange={changeMode}
+      />
 
       <form onSubmit={submit} className="space-y-2">
         {mode === "checkout" && (
-          <CardField
-            draft={draft}
-            card={held.card}
-            onChange={typeCard}
-            onBlur={commitDraft}
-            onEnter={() => codeField.current?.focus()}
-          />
-        )}
-        {mode === "checkout" && (
-          <FeesMark card={held.card} cardRead={cardRead} />
+          <>
+            <CardField
+              draft={draft}
+              card={held.card}
+              onChange={typeCard}
+              onBlur={commitDraft}
+              onEnter={() => codeField.current?.focus()}
+            />
+            <FeesMark card={held.card} cardRead={cardRead} />
+          </>
         )}
         <TextField
           label={t("desk.code")}
@@ -210,6 +228,11 @@ export default function DeskPage({
         mayPassALimit={isAdmin && !atStation}
         onPick={(bookId) => scan.sendCopy({ book_id: bookId })}
       />
+      <DeclareQuestion
+        asking={scan.asking}
+        onDeclare={scan.declare}
+        onClose={scan.dropAsking}
+      />
     </div>
   );
 }
@@ -235,6 +258,45 @@ function PickupsLink({ atStation }: { atStation: boolean }) {
   );
 }
 
+/** A scanned copy the desk asks about before declaring its loan lost. */
+type AskedCopy = { scanned: string };
+
+/**
+ * The desk's question before a declare, naming the code it asks about, so the
+ * copy confirmed is the copy the desk read.
+ */
+function DeclareQuestion({
+  asking,
+  onDeclare,
+  onClose,
+}: {
+  asking: AskedCopy | null;
+  onDeclare: (target: AskedCopy) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  if (asking === null) return null;
+  return (
+    <ConfirmDialog
+      title={t("desk.lostTitle", { code: asking.scanned })}
+      confirmLabel={t("loans.declareLost")}
+      onConfirm={() => onDeclare(asking)}
+      onClose={onClose}
+    >
+      <p>{t("desk.lostExplain")}</p>
+    </ConfirmDialog>
+  );
+}
+
+/**
+ * Whether a copy sent in this mode is asked about first: a scan to declare
+ * lost is. A copy picked from the list that scan answered is not asked about
+ * again.
+ */
+function asksFirst(mode: DeskMode, target: DeskTarget): target is AskedCopy {
+  return mode === "lost" && "scanned" in target;
+}
+
 /**
  * What a read does at the desk, in the mode given: a card is held, a copy is
  * sent, and a refusal the desk makes before sending anything is `local`, shown
@@ -248,6 +310,8 @@ function useDeskScans(
 ) {
   const [local, setLocal] = useState<MessageKey | null>(null);
   const lastRead = useRef({ code: "", at: 0 });
+  // A scan to declare lost waits here for its confirmation.
+  const [asking, setAsking] = useState<AskedCopy | null>(null);
 
   // A card is checkout's alone: in return or renew it names no copy, and
   // sending it would be worded as a code nothing carries.
@@ -273,10 +337,19 @@ function useDeskScans(
     if (mode === "checkout" && held.card === "") {
       lastRead.current = { code: "", at: 0 };
       setLocal("desk.refused.cardFirst");
-    } else desk.act({ mode, target, cardNumber: held.card });
+    } else if (asksFirst(mode, target)) setAsking(target);
+    else desk.act({ mode, target, cardNumber: held.card });
   }
 
+  function declare(target: AskedCopy) {
+    desk.act({ mode: "lost", target, cardNumber: "" });
+  }
+
+  // A read under the declare question is dropped: a neighbouring label in
+  // the camera's view would otherwise replace the copy asked about, and
+  // Confirm would declare that one and charge its patron.
   function scanned(read: string) {
+    if (asking !== null) return;
     const now = Date.now();
     const repeat = isRepeat(lastRead.current, read, now);
     lastRead.current = { code: read, at: now };
@@ -294,6 +367,9 @@ function useDeskScans(
     holdCard,
     sendCopy,
     scanned,
+    asking,
+    declare,
+    dropAsking: () => setAsking(null),
   };
 }
 
@@ -400,14 +476,18 @@ function labelOf(mode: DeskMode): MessageKey {
 function ModeTabs({
   mode,
   canCheckOut,
+  canDeclare,
   onChange,
 }: {
   mode: DeskMode;
   canCheckOut: boolean;
+  canDeclare: boolean;
   onChange: (mode: DeskMode) => void;
 }) {
   const { t } = useTranslation();
-  const offered = MODES.filter((entry) => canCheckOut || !entry.lends);
+  const offered = MODES.filter(
+    (entry) => (canCheckOut || !entry.lends) && (canDeclare || !entry.declares),
+  );
   return (
     <div role="tablist" className="flex gap-2">
       {offered.map((entry) => (

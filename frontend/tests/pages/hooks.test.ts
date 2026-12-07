@@ -35,6 +35,7 @@ import {
   useCopyLoss,
   useLabelPrint,
   useLoanLoss,
+  useLostChargeQuote,
   useRegisterPatron,
   useRowWrite,
   useSession,
@@ -1363,6 +1364,67 @@ describe("useLoanLoss", () => {
     );
   });
 
+  it("declares a loan lost with the amount an admin typed", async () => {
+    api.on("/api/loans/5/lost", { body: makeLoan({ id: 5 }) }, "POST");
+    const changed = vi.fn<() => void>();
+    const { result } = renderHookWithProviders(() => useLoanLoss(changed));
+
+    act(() => result.current.declareLost(5, 1550));
+
+    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(api.lastCall("/api/loans/5/lost", "POST")?.body).toEqual({
+      amount_minor: 1550,
+    });
+  });
+
+  it("declares a loan lost with no replacement once the admin cleared it", async () => {
+    api.on("/api/loans/5/lost", { body: makeLoan({ id: 5 }) }, "POST");
+    const changed = vi.fn<() => void>();
+    const { result } = renderHookWithProviders(() => useLoanLoss(changed));
+
+    act(() => result.current.declareLost(5, null));
+
+    await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+    expect(api.lastCall("/api/loans/5/lost", "POST")?.body).toEqual({
+      amount_minor: null,
+    });
+  });
+
+  it("words an amount refused for a loan nobody can be charged for", async () => {
+    api.on("/api/loans/5/lost", {
+      status: 409,
+      body: { detail: { message: "x", code: "fees_not_in_force" } },
+    });
+    const { result } = renderHookWithProviders(() => useLoanLoss());
+
+    act(() => result.current.declareLost(5, 100));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message: "Only a patron's loan is charged, and only while fees are on.",
+      }),
+    );
+  });
+
+  it("words an amount refused for a loan nobody can be charged for in German", async () => {
+    api.on("/api/loans/5/lost", {
+      status: 409,
+      body: { detail: { message: "x", code: "fees_not_in_force" } },
+    });
+    const { result } = renderHookWithProviders(() => useLoanLoss(), {
+      locale: Locale.de,
+    });
+
+    act(() => result.current.declareLost(5, 100));
+
+    await waitFor(() =>
+      expect(result.current.error).toMatchObject({
+        message:
+          "Berechnet wird nur eine Ausleihe an Benutzer:innen, und nur solange Gebühren gelten.",
+      }),
+    );
+  });
+
   it("leaves a refusal it has no words for in the server's own", async () => {
     api.on("/api/loans/5/lost", {
       status: 403,
@@ -1377,6 +1439,71 @@ describe("useLoanLoss", () => {
         message: "Admin access required",
       }),
     );
+  });
+});
+
+describe("useLostChargeQuote", () => {
+  const QUOTE = { amount_minor: 1200, processing_minor: 250, source: "price" };
+  const SETTINGS = {
+    enabled: true,
+    in_force: true,
+    currency: "EUR",
+    currency_exponent: 2,
+    block_at_minor: null,
+    lost_replacement_minor: null,
+    lost_processing_minor: null,
+    lost_after_days: null,
+  };
+
+  it("reads the quote with the currency it is typed in", async () => {
+    api.on("/api/loans/5/replacement", { body: QUOTE });
+    api.on("/api/fees/settings", { body: SETTINGS });
+    const { result } = renderHookWithProviders(() => useLostChargeQuote(5));
+
+    await waitFor(() =>
+      expect(result.current).toMatchObject({
+        quote: QUOTE,
+        currency: "EUR",
+        exponent: 2,
+        chargeable: true,
+      }),
+    );
+  });
+
+  it("takes no amount while fees are not in force", async () => {
+    api.on("/api/loans/5/replacement", { body: QUOTE });
+    api.on("/api/fees/settings", { body: { ...SETTINGS, in_force: false } });
+    const { result } = renderHookWithProviders(() => useLostChargeQuote(5));
+
+    await waitFor(() => expect(result.current.currency).toBe("EUR"));
+    expect(result.current.chargeable).toBe(false);
+  });
+
+  it("takes no amount in a currency whose decimals are unknown", async () => {
+    api.on("/api/loans/5/replacement", { body: QUOTE });
+    api.on("/api/fees/settings", {
+      body: { ...SETTINGS, currency_exponent: null },
+    });
+    const { result } = renderHookWithProviders(() => useLostChargeQuote(5));
+
+    await waitFor(() => expect(result.current.currency).toBe("EUR"));
+    expect(result.current.chargeable).toBe(false);
+  });
+
+  it("reports a quote that could not be read", async () => {
+    api.on("/api/loans/5/replacement", { status: 500, body: {} });
+    api.on("/api/fees/settings", { body: SETTINGS });
+    const { result } = renderHookWithProviders(() => useLostChargeQuote(5));
+
+    await waitFor(() => expect(result.current.error).not.toBeNull());
+  });
+
+  it("reports fee settings that could not be read", async () => {
+    api.on("/api/loans/5/replacement", { body: QUOTE });
+    api.on("/api/fees/settings", { status: 500, body: {} });
+    const { result } = renderHookWithProviders(() => useLostChargeQuote(5));
+
+    await waitFor(() => expect(result.current.error).not.toBeNull());
   });
 });
 

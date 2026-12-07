@@ -11,6 +11,7 @@ import {
   type LoanLossActions,
   PageHeader,
 } from "../components";
+import LostCharge from "../components/LostCharge";
 import { useTranslation } from "../../i18n";
 import {
   useLoanRequestQueue,
@@ -207,6 +208,8 @@ function lossFor(
   return {
     mayDeclare: viewer.is_admin || lentItAtHome(loan, viewer, libraryMode),
     mayClaim: viewer.is_admin && libraryMode,
+    chargeBox:
+      viewer.is_admin && libraryMode && loan.to_patron ? LostCharge : undefined,
     isBusy: loss.busyIds.has(loan.id),
     declareLost: loss.declareLost,
     claimReturned: loss.claimReturned,

@@ -11,7 +11,7 @@ from datetime import date
 
 from pydantic import BaseModel
 
-from enums import FeeKind, FeePer, PaymentMethod
+from enums import FeeKind, FeePer, PaymentMethod, RefusedRequestReason
 from schemas.common import UtcDateTime
 
 
@@ -45,6 +45,22 @@ class PatronCardLoanOut(BaseModel):
     claimed_returned_at: UtcDateTime | None = None
 
 
+class RefusedRequestOut(BaseModel):
+    """A card typed at a Lectern that filed nothing, as its holder and the desk read it (Q291).
+
+    **The day, the title and why, and nothing else**: never which Lectern,
+    never what was typed beyond the title. `refusal` is the code the signed in
+    request's 409 carries for the same refusal; not `reason`, which a card
+    never carries (`NEVER_ON_A_CARD` in `tests/routers/test_patron.py`).
+    `title` is null on the staff record for a title the viewer's Shelf does
+    not show, and never on the patron's own card.
+    """
+
+    title: str | None
+    refusal: RefusedRequestReason
+    refused_at: UtcDateTime
+
+
 class PatronCardOut(BaseModel):
     """A patron's loans: those out, and those back that the library still keeps.
 
@@ -56,6 +72,9 @@ class PatronCardOut(BaseModel):
     now: how many loans and how many open requests the card may hold at once,
     null for no limit. The figures alone, never which category set them
     (owner, Q144 of ticket 841).
+
+    `refused_requests` is every request made with this card at a Lectern that
+    filed nothing, newest first, as the loan retention keeps them (Q291).
     """
 
     open: list[PatronCardLoanOut]
@@ -65,6 +84,7 @@ class PatronCardOut(BaseModel):
     forgets_returned_loans: bool
     loan_limit: int | None
     request_limit: int | None
+    refused_requests: list[RefusedRequestOut]
 
 
 class PatronHoldOut(BaseModel):

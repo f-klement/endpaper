@@ -1,5 +1,5 @@
 /**
- * Data for the circulation desk: the three scan actions, the read of a held
+ * Data for the circulation desk: the four scan actions, the read of a held
  * card, and the payment panel that read opens.
  *
  * The answer is held here rather than read from a query, because a desk action
@@ -20,6 +20,7 @@ import { getReadCashUpQueryKey } from "../../api/generated/endpoints/statistics/
 import {
   useDeskCard,
   useDeskCheckout,
+  useDeskLost,
   useDeskRenew,
   useDeskReturn,
 } from "../../api/generated/endpoints/loans/loans";
@@ -75,16 +76,20 @@ export function useDesk(): UseDeskResult {
   const returning = useDeskReturn(handlers);
   const renewing = useDeskRenew(handlers);
   const lending = useDeskCheckout(handlers);
-  const mutations = [returning, renewing, lending];
+  const declaring = useDeskLost(handlers);
+  const mutations = [returning, renewing, lending, declaring];
+  const send: Record<DeskMode, (request: DeskRequest) => void> = {
+    return: (request) => returning.mutate({ data: request.target }),
+    renew: (request) => renewing.mutate({ data: request.target }),
+    checkout: (request) => lending.mutate({ data: checkoutBody(request) }),
+    lost: (request) => declaring.mutate({ data: request.target }),
+  };
 
   function act(request: DeskRequest) {
     setLast(request);
     setResult(null);
     for (const mutation of mutations) mutation.reset();
-    if (request.mode === "return") returning.mutate({ data: request.target });
-    else if (request.mode === "renew")
-      renewing.mutate({ data: request.target });
-    else lending.mutate({ data: checkoutBody(request) });
+    send[request.mode](request);
   }
 
   return {

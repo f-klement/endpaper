@@ -658,7 +658,7 @@ def _collect(held: Pickup | None, loan: Loan, db: Session, current_user: User, n
     if held is None:
         return
     db.flush()
-    lending.collect(held, loan, now, current_user.id)
+    lending.collect(db, held, loan, now, current_user.id)
 
 
 def _door(db: Session, door: LoanDoor) -> LoanDoor:
@@ -1493,6 +1493,34 @@ def desk_card(
     """
     patron_id = _card_holder(payload.card_number, db)
     return DeskCardOut(patron_id=patron_id, fees_due=fees.owes(db, patron_id))
+
+
+@router.post("/desk/lost", response_model=DeskResultOut)
+@refuses(403, 404)
+@station_route
+def desk_lost(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -> DeskResultOut:
+    """Declare the scanned copy's open loan lost, at the desk (ticket 844).
+
+    **The station's door to a declare** (owner, Q233: any joined station may
+    declare): a station lists no loans and the desk names no borrower, so the
+    copy is named by a typed or scanned code, as a renewal's is, and the loan
+    is the copy's open one. Who may is `_refuse_a_declare_by`'s, as at
+    `POST /api/loans/{id}/lost`; **no amount is taken**, so the computed
+    replacement is charged (Q254: typing one is an admin's in their own
+    session, on the loan's own route). A scan naming several copies on loan
+    declares none and answers `choose`. A lost copy is not on the desk's shelf
+    and a station reads a private copy as absent, both as `_scanned` says.
+    """
+    _refuse_a_member_s_own_desk_declare(current_user, db)
+    now = _now()
+    books = _applicable(_scanned(payload, db, current_user), db, out=True)
+    if len(books) > 1:
+        return _choose(books, db, now)
+    loan = _open_loan_on(books[0], db)
+    _refuse_a_declare_by(loan, current_user, db)
+    _declare(db, loan, now, current_user, None)
+    db.commit()
+    return DeskResultOut(outcome="done", copies=serialisation.desk_copies(books, db, now))
 
 
 def _card_holder(card_number: str, db: Session) -> int:
@@ -2366,8 +2394,15 @@ def declare_lost(
     _refuse_a_declare_by(loan, current_user, db)
     typed = _typed_replacement(payload, current_user, db)
     now = _now()
+    _declare(db, loan, now, current_user, typed)
+    db.commit()
+    return _loan_with_relations(loan.id, db, current_user, now)
+
+
+def _declare(db: Session, loan: Loan, now: datetime, user: User, typed: circulation.Typed | None) -> None:
+    """`circulation.declare_lost`, its refusals as the 409s both declare doors answer."""
     try:
-        circulation.declare_lost(db, loan, now, current_user.id, typed)
+        circulation.declare_lost(db, loan, now, user.id, typed)
     except (lending.AlreadyClosed, lending.OwnershipMoved) as closed:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -2377,8 +2412,6 @@ def declare_lost(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
         ) from refused
-    db.commit()
-    return _loan_with_relations(loan.id, db, current_user, now)
 
 
 def _typed_replacement(payload: DeclareLostIn | None, user: User, db: Session) -> circulation.Typed | None:
@@ -2410,6 +2443,17 @@ def _refuse_a_declare_by(loan: Loan, user: User, db: Session) -> None:
 def _lent_it_in_a_household(loan: Loan, user: User, db: Session) -> bool:
     """Whether `user` lent this loan, in household mode (owner, Q191)."""
     return not settings_store.library_mode(db) and loan.loaned_by_user_id == user.id
+
+
+def _refuse_a_member_s_own_desk_declare(user: User, db: Session) -> None:
+    """403 before a desk declare reads the scan, for a member in their own
+    session in library mode, whom `_refuse_a_declare_by` refuses whatever the
+    copy. Read first, the scan would answer 404 or 409 by the copy's state and
+    hold its row before the refusal."""
+    if settings_store.library_mode(db) and not user.is_admin and joined_station(db) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Only an admin can declare a loan lost"
+        )
 
 
 #: The `detail.code` of a claim's 409s beside `NOT_OUT` (ticket 844).
@@ -2576,12 +2620,27 @@ def _placed(db: Session, instance_id: int, placing: lending.Placing, now: dateti
         return lending.place_hold(db, instance_id, placing, now)
     except lending.HoldRefused as refusal:
         db.rollback()
+        _count_a_limit_hit(db, refusal, placing, now)
         raise _refused(refusal) from refusal
     except IntegrityError as lost:
         db.rollback()
         raise _refused(
             lending.HoldRefused(lending.LOST_RACE, "Another request changed this title meanwhile. Ask again.")
         ) from lost
+
+
+def _count_a_limit_hit(
+    db: Session, refusal: lending.HoldRefused, placing: lending.Placing, now: datetime
+) -> None:
+    """Keep the count of a place refused at the patron's request limit, and nothing else it wrote. Commits.
+
+    The caller rolled back; the route raises next, and its session would
+    otherwise throw the count away (design REQ8).
+    """
+    if refusal.code != lending.REQUEST_LIMIT:
+        return
+    lending.count_limit_hit(db, placing.source, now)
+    db.commit()
 
 
 @holds.get("", response_model=list[HoldQueueEntryOut])

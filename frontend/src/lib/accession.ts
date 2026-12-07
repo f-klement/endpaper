@@ -35,7 +35,7 @@ const DAMM: readonly (readonly number[])[] = [
 
 /** `[0-9]`, never `\d`: the backend's `re.ASCII` and this agree only so. */
 const SHAPE = new RegExp(`^${LEAD}[0-9]{${SERIAL_DIGITS + 1}}$`);
-/** The card's shape, private: only `classify` reads a card here. */
+/** The card's shape, private: `classify` and `isMistypedCard` read a card here. */
 const CARD_SHAPE = new RegExp(`^${CARD_LEAD}[0-9]{${CARD_SERIAL_DIGITS + 1}}$`);
 
 /** What a scanned or typed string is, before any lookup. */
@@ -139,4 +139,14 @@ export function existingNumber(text: string): string | null {
     CARD_SHAPE.test(typed) ||
     ISBN_SHAPE.test(normalise(typed));
   return misread ? null : typed;
+}
+
+/**
+ * Whether `text` has an issued card's shape and an unsound check digit:
+ * `is_mistyped_card` in the backend. **The minted shape alone** (Q290), so a
+ * legacy number is never refused here (Q159).
+ */
+export function isMistypedCard(text: string): boolean {
+  const stripped = withoutWedgeNoise(text);
+  return CARD_SHAPE.test(stripped) && damm(stripped) !== 0;
 }

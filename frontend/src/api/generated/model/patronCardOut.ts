@@ -6,6 +6,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { PatronCardLoanOut } from "./patronCardLoanOut.ts";
+import type { RefusedRequestOut } from "./refusedRequestOut.ts";
 
 /**
  * A patron's loans: those out, and those back that the library still keeps.
@@ -18,6 +19,9 @@ import type { PatronCardLoanOut } from "./patronCardLoanOut.ts";
  * now: how many loans and how many open requests the card may hold at once,
  * null for no limit. The figures alone, never which category set them
  * (owner, Q144 of ticket 841).
+ *
+ * `refused_requests` is every request made with this card at a Lectern that
+ * filed nothing, newest first, as the loan retention keeps them (Q291).
  */
 export interface PatronCardOut {
   forgets_returned_loans: boolean;
@@ -26,5 +30,6 @@ export interface PatronCardOut {
   history_total: number;
   loan_limit: number | null;
   open: PatronCardLoanOut[];
+  refused_requests: RefusedRequestOut[];
   request_limit: number | null;
 }

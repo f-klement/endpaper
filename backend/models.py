@@ -106,6 +106,7 @@ from enums import (
     ReadwiseOutcome,
     RecordCharset,
     RecordOrigin,
+    RefusedRequestReason,
     ReplacementSource,
     RightsBasis,
     RosterAction,
@@ -4295,6 +4296,38 @@ class Hold(Base):
     pickup_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("pickups.id", ondelete="SET NULL"), nullable=True
     )
+
+
+class RefusedRequest(Base):
+    """A card typed at a Lectern asked for a title, and nothing was filed (Q291).
+
+    Kept so the card's holder reads it on My card and the desk on their record,
+    as the mail tells them: **the day, the title and why, and nothing else**,
+    never which Lectern and never what was typed beyond the title. Only
+    `circulation.refuse_typed_request` inserts one; the signed in request
+    answers its refusal on the screen and stores none.
+
+    **The title as it read, not a key to it**: a refusal is a fact about that
+    day, and a copy removed or merged since still names it, so the row is a
+    child of no catalogue table and a merge carries nothing. Deleted with its
+    patron (`patrons.erase`) and by the loan retention (`circulation.prune`),
+    as a closed hold is: a reading interest with a name on it.
+    """
+
+    __tablename__ = "refused_requests"
+
+    __table_args__ = (
+        CheckConstraint(_enum_check("reason", RefusedRequestReason), name="ck_refused_requests_reason"),
+        # Ids never reused, for `Pickup`'s reason.
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    patron_id: Mapped[int] = mapped_column(Integer, ForeignKey("patrons.id"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(TITLE_MAX), nullable=False)
+    reason: Mapped[RefusedRequestReason] = mapped_column(String(20), nullable=False)
+    # Naive UTC, as every timestamp here.
+    refused_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class Note(Base):

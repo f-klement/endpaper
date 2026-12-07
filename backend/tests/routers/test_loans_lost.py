@@ -364,3 +364,113 @@ class TestALostLoanReadsLost:
         assert _declare(client, admin["headers"], loan).status_code == 200
         owed = client.get(f"/api/patrons/{patron['id']}/fees", headers=admin["headers"]).json()
         assert {fee["loan"]["lost_at"] for fee in owed["fees"]} == {f"{FEE_NOW.isoformat()}Z"}
+
+
+class TestDeclaringAtTheDesk:
+    """`POST /api/loans/desk/lost`: the copy named by a scan, its open loan
+    declared, at a station as at an admin's desk (owner, Q233)."""
+
+    @staticmethod
+    def _scan(client, headers, scanned: str):
+        return client.post(f"{DESK}/lost", json={"scanned": scanned}, headers=headers)
+
+    def test_a_scanned_label_declares_the_copy_s_open_loan_lost(self, client, admin, book, db, clock):
+        code = _labelled(db, book["id"])
+        loan = _lend(client, admin["headers"], book, _register_patron(client, admin))
+        res = self._scan(client, admin["headers"], code)
+        assert (res.status_code, res.json()["outcome"]) == (200, "done"), res.text
+        db.expire_all()
+        row = db.get(Loan, loan["id"])
+        assert (row.lost_at, row.lost_by_user_id, row.book.ownership) == (
+            FEE_NOW,
+            admin["user"]["id"],
+            OwnershipStatus.LOST,
+        )
+
+    def test_it_charges_the_computed_replacement(self, client, admin, book, db, clock, charging):
+        settings_store.set_value(db, SettingKey.LOST_REPLACEMENT_MINOR, "2500")
+        db.commit()
+        code = _labelled(db, book["id"])
+        _lend(client, admin["headers"], book, _register_patron(client, admin))
+        assert self._scan(client, admin["headers"], code).status_code == 200
+        db.expire_all()
+        replacements = db.query(Fee).filter(Fee.replacement_source.is_not(None))
+        assert [fee.amount_minor for fee in replacements] == [2500]
+
+    def test_a_station_a_member_enrolled_may_declare(self, client, admin, member, book, db):
+        """Owner, Q233 of ticket 844: the desk is the station's door to it."""
+        code = _labelled(db, book["id"])
+        library_mode(db)
+        loan = _lend(client, admin["headers"], book, _a_patron(client, admin))
+        https = {"X-Forwarded-Proto": "https"}
+        shown = client.post(
+            "/api/stations",
+            json={"user_id": member["user"]["id"], "label": "Counter"},
+            headers=admin["headers"] | https,
+        )
+        redeemed = client.post("/api/stations/redeem", json={"secret": shown.json()["secret"]}, headers=https)
+        station = {"Authorization": f"Bearer {redeemed.json()['access_token']}"}
+        assert self._scan(client, station, code).status_code == 200
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).lost_at is not None
+
+    def test_a_member_in_library_mode_is_refused_and_nothing_changes(self, client, admin, member, book, db):
+        code = _labelled(db, book["id"])
+        library_mode(db)
+        loan = _lend(client, admin["headers"], book, _a_patron(client, admin))
+        assert self._scan(client, member["headers"], code).status_code == 403
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).lost_at is None
+
+    def test_a_copy_on_the_shelf_answers_409_not_out(self, client, admin, book, db):
+        code = _labelled(db, book["id"])
+        res = self._scan(client, admin["headers"], code)
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.NOT_OUT)
+
+    def test_a_scan_naming_two_copies_on_loan_answers_choose_and_declares_neither(
+        self, client, admin, make_book, db
+    ):
+        for _ in range(2):
+            copy = _a_copy_of(SCANNED_ISBN, make_book(admin["headers"])["id"], db)
+            lent = {"book_id": copy, "loaned_to_name": "Kim"}
+            assert client.post("/api/loans", json=lent, headers=admin["headers"]).status_code == 201
+        res = self._scan(client, admin["headers"], SCANNED_ISBN)
+        assert (res.status_code, res.json()["outcome"]) == (200, "choose"), res.text
+        assert db.query(Loan).filter(Loan.lost_at.is_not(None)).count() == 0
+
+    def test_a_scan_naming_only_lost_copies_finds_nothing_to_declare(self, client, admin, make_book, db):
+        for _ in range(2):
+            _lose(db, _a_copy_of(SCANNED_ISBN, make_book(admin["headers"])["id"], db))
+        res = self._scan(client, admin["headers"], SCANNED_ISBN)
+        assert res.status_code == 404, res.text
+
+    def test_a_station_reads_a_private_copy_out_as_absent(self, client, admin, make_book, db):
+        private = make_book(admin["headers"], is_private=True)
+        code = _labelled(db, private["id"])
+        lent = {"book_id": private["id"], "loaned_to_name": "Kim"}
+        assert client.post("/api/loans", json=lent, headers=admin["headers"]).status_code == 201
+        res = self._scan(client, _station_for(client, admin), code)
+        assert res.status_code == 404
+
+    def test_a_member_in_library_mode_is_refused_before_the_scan_is_read(self, client, member, db):
+        """Refused alike whatever the code names, so the answer says nothing of the copy."""
+        library_mode(db)
+        res = self._scan(client, member["headers"], SCANNED_ISBN)
+        assert res.status_code == 403, res.text
+
+    def test_in_a_household_the_member_who_lent_it_may_declare(self, client, member, book, db):
+        """Owner, Q191 of ticket 844, at the desk as on the loan's own route."""
+        code = _labelled(db, book["id"])
+        lent = {"book_id": book["id"], "loaned_to_name": "Kim"}
+        loan = client.post("/api/loans", json=lent, headers=member["headers"]).json()
+        assert self._scan(client, member["headers"], code).status_code == 200
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).lost_at is not None
+
+    def test_in_a_household_a_member_who_did_not_lend_it_is_refused(self, client, admin, member, book, db):
+        code = _labelled(db, book["id"])
+        lent = {"book_id": book["id"], "loaned_to_name": "Kim"}
+        loan = client.post("/api/loans", json=lent, headers=admin["headers"]).json()
+        assert self._scan(client, member["headers"], code).status_code == 403
+        db.expire_all()
+        assert db.get(Loan, loan["id"]).lost_at is None

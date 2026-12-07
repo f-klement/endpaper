@@ -23,6 +23,7 @@ import {
   type MockApi,
 } from "../../utils";
 import { answersOf } from "../../lib/schemaArbitrary";
+import { EUR_SETTINGS } from "../SettingsPage/LibrarySettingsPage/feesHarness";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
 import { forget, overSchema } from "../../schemaPage";
 
@@ -860,6 +861,49 @@ describe("a loan that went missing, on the loans page", () => {
     expect(
       screen.queryByRole("button", { name: "Declare lost" }),
     ).not.toBeInTheDocument();
+  });
+
+  /** An admin in a library opens the declare on the one loan, lent to a patron or not. */
+  async function declaringAsAdmin(toPatron: boolean) {
+    onLoans({
+      body: makeLoanPage([
+        makeLoan({
+          id: 5,
+          book_id: 7,
+          to_patron: toPatron,
+          book: makeBook({ id: 7, title: "Dune" }),
+        }),
+      ]),
+    });
+    inALibrary();
+    api.on("/api/loans/5/replacement", {
+      body: { amount_minor: 900, processing_minor: null, source: "default" },
+    });
+    api.on("/api/fees/settings", { body: EUR_SETTINGS });
+    renderWithProviders(<LoansPage currentUser={ADMIN} />);
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "Claims returned" }),
+      ).not.toBeNull(),
+    );
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Declare lost" }));
+  }
+
+  it("offers an admin in a library the replacement of a patron's loan to change", async () => {
+    await declaringAsAdmin(true);
+
+    expect(await screen.findByLabelText("Replacement in EUR")).toHaveValue(
+      "9.00",
+    );
+  });
+
+  it("offers no replacement to change on a member's loan", async () => {
+    await declaringAsAdmin(false);
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(api.lastCall("/api/loans/5/replacement")).toBeUndefined();
   });
 
   it("words a declare refused for a loan closed already", async () => {

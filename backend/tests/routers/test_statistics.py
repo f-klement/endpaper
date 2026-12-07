@@ -409,3 +409,32 @@ def test_a_counter_token_opens_every_other_route_as_it_opens_for_nobody(client, 
     assert admitted == []
     # A walk that found no routes would pass the line above vacuously.
     assert swept > 100
+
+
+def _waiting_for(db, book_id: int, holds: int) -> int:
+    """`holds` patrons waiting for this copy's title, placed a day ago; its instance."""
+    from datetime import timedelta
+
+    from enums import HoldSource
+    from models import Hold
+
+    instance_id = db.get(Book, book_id).instance_id
+    placed = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+    for _ in range(holds):
+        patron = Patron(card_number=f"Q{db.query(Patron).count()}", surname="Lee")
+        db.add(patron)
+        db.flush()
+        db.add(Hold(instance_id=instance_id, patron_id=patron.id, source=HoldSource.DESK, placed_at=placed))
+    db.commit()
+    return instance_id
+
+
+def test_a_member_reads_the_queues_longest_first_with_the_buy_signal(
+    client, db, admin, member, make_book, library_mode
+):
+    short = _waiting_for(db, make_book(admin["headers"], title="Short")["id"], 1)
+    long = _waiting_for(db, make_book(admin["headers"], title="Long")["id"], 3)
+    res = client.get("/api/statistics/queues", headers=member["headers"])
+    assert res.status_code == 200, res.text
+    rows = [(row["instance_id"], row["waiting"], row["buy_signal"]) for row in res.json()["titles"]]
+    assert (res.json()["total"], rows) == (2, [(long, 3, True), (short, 1, False)])

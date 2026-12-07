@@ -25,7 +25,6 @@ from typing import Annotated, Final, NoReturn
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import and_, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import circulation
@@ -47,9 +46,9 @@ from auth import (
     patron_claims,
     request_is_https,
 )
-from database import SessionLocal, hold_book_ceilings
+from database import SessionLocal
 from dependencies import DbSession, RowId
-from enums import HoldSource, PasswordSetVia, PickupSource, SettingKey
+from enums import PasswordSetVia, SettingKey
 from lending import Loans
 from models import Book, Fee, Hold, Loan, Patron, PatronAccount, PatronSession, Pickup, Refund
 from money import EXPONENTS
@@ -465,6 +464,7 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
         # The borrower half, which no shelf sets (Q194), so the key with no collection.
         loan_limit=terms(None).max_concurrent_loans,
         request_limit=circulation.request_limit(db, patron.id).figure,
+        refused_requests=serialisation.refused_requests_out(circulation.refused_requests(db, patron.id)),
     )
 
 
@@ -714,23 +714,6 @@ _REQUEST_REFUSALS: dict[str, str] = {
     "no_copy_in": "No copy of this title can be put aside just now.",
 }
 
-#: The patron's refusal for each refusal of `lending.place_hold` the door can
-#: meet. The limit is worded as `circulation.may_file` words it, which counted
-#: it first under the same lock. Waiting already is the title asked for.
-#: Indexed, never read with a default: a code missing here is a 500 a test
-#: sees, where a default would word it as some other refusal.
-_HOLD_REFUSALS: dict[str, str] = {
-    lending.NOT_HOLDABLE: "not_holdable",
-    lending.ALREADY_HAS_IT: "already_has_it",
-    lending.ALREADY_WAITING: "already_requested",
-    lending.REQUEST_LIMIT: "request_limit",
-}
-
-#: How many copies one ask tries, in shelf order, before answering `no_copy_in`:
-#: the first may be taken by another patron's ask while this one waits on its
-#: hold, and the next in is then as good. Two, so an ask never walks a shelf.
-_CHOICES: Final = 2
-
 
 @session_router.post("/requests", response_model=PatronRequestOut, status_code=status.HTTP_201_CREATED)
 @refuses(status.HTTP_404_NOT_FOUND)
@@ -750,22 +733,17 @@ def patron_request(payload: PatronRequestIn, signed_in: SignedInAs, db: DbSessio
     `request_limit` and `already_requested` from `circulation.may_file`,
     which every patron's door asks; `not_holdable` for a title no copy of
     which may be lent; and `no_copy_in` where a copy was taken by another
-    request at the same moment.
+    request at the same moment. The filing is `circulation.file_request`'s,
+    which the card typed at a Lectern shares.
     """
     patron = signed_in[1]
     patron_request_limiter.check(f"patron:{patron.id}")
     book = _public_copy(db, payload.book_id)
     at = now()
-    # Before counting, so two requests at once count each other on Postgres:
-    # the row lock every settlement and lend takes on the patron first.
-    fees.hold_patron(db, patron.id)
-    refusal = circulation.may_file(db, patron.id, book.instance_id, at)
-    if refusal is not None:
-        db.rollback()
-        _refuse_request(refusal)
-    filed = _put_aside(db, book.instance_id, patron.id, at) or _join_the_queue(
-        db, book.instance_id, patron.id, at
-    )
+    filed = circulation.file_request(db, patron.id, book.instance_id, circulation.PATRON_DOOR, at)
+    if isinstance(filed, str):
+        db.commit()  # keeps the request limit count a refusal leaves (REQ8), and nothing else
+        _refuse_request(filed)
     db.commit()
     return _filed_out(db, filed, at)
 
@@ -777,32 +755,6 @@ def _filed_out(db: Session, filed: Pickup | Hold, at: datetime) -> PatronRequest
         return PatronRequestOut(requested_at=filed.requested_at, in_building=in_building)
     place = lending.positions(db, [filed.id], at)[filed.id]
     return PatronRequestOut(outcome="hold", requested_at=filed.placed_at, position=place)
-
-
-def _join_the_queue(db: Session, instance_id: int, patron_id: int, at: datetime) -> Pickup | Hold:
-    """The patron's place in the title's queue, flushed, or a copy put aside where one came in meanwhile.
-
-    **Under the patron's figure** though `circulation.may_file` counted it
-    already under the same row lock, so the count agrees and refuses
-    nothing new: `lending.Placing` takes no place without one. Every refusal ends
-    the ask as a 409, worded by `_HOLD_REFUSALS`; an `IntegrityError` is a
-    copy or a place taken at the same moment, as `_put_aside` reads one.
-    """
-    placing = lending.Placing(
-        patron_id=patron_id,
-        source=HoldSource.PATRON,
-        pickup_source=PickupSource.PATRON,
-        placed_by_user_id=None,
-        limit=circulation.request_limit(db, patron_id),
-    )
-    try:
-        return lending.place_hold(db, instance_id, placing, at)
-    except lending.HoldRefused as refused:
-        db.rollback()
-        _refuse_request(_HOLD_REFUSALS[refused.code])
-    except IntegrityError:
-        db.rollback()
-        _refuse_request("no_copy_in")
 
 
 @session_router.post("/requests/withdraw", status_code=status.HTTP_204_NO_CONTENT)
@@ -955,43 +907,6 @@ def _public_copy(db: Session, book_id: int) -> Book:
     if book is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
     return book
-
-
-def _put_aside(db: Session, instance_id: int, patron_id: int, at: datetime) -> Pickup | None:
-    """A pickup of the chosen copy for this patron, flushed, or None where none can be put aside.
-
-    **Every `IntegrityError` reads as a copy taken at the same moment**:
-    `uq_pickups_one_live_per_book` refuses the second of two pickups racing
-    for one copy on SQLite, where the hold takes no lock. The failed flush
-    leaves the session nothing to try a second copy or a queue with, so it
-    ends the ask as `no_copy_in`.
-    """
-    try:
-        return _first_copy_put_aside(db, instance_id, patron_id, at)
-    except IntegrityError:
-        db.rollback()
-        _refuse_request("no_copy_in")
-
-
-def _first_copy_put_aside(db: Session, instance_id: int, patron_id: int, at: datetime) -> Pickup | None:
-    """Up to `_CHOICES` copies in shelf order, each held then put aside, passing over one taken meanwhile.
-
-    The copy is held (`database.hold_book_ceilings`) after the patron's row,
-    the order every lend takes them in. On Postgres a second ask for the same
-    copy waits on that hold, then rereads it out (`lending.put_aside_for_patron`)
-    and tries the next copy in rather than refusing.
-    """
-    taken: list[int] = []
-    for _ in range(_CHOICES):
-        copy = circulation.copy_to_put_aside(db, instance_id, at, passing=taken)
-        if copy is None:
-            return None
-        held = hold_book_ceilings(db, copy.id)
-        pickup = lending.put_aside_for_patron(db, copy.id, patron_id, at) if held else None
-        if pickup is not None:
-            return pickup
-        taken.append(copy.id)
-    return None
 
 
 def _refuse_request(reason: str) -> NoReturn:

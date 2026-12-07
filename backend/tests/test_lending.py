@@ -1952,7 +1952,7 @@ class TestTheInboxVerbs:
         pickup = a_pickup(db, copy, patron_id=_a_patron(db))
         hold = _filled_by(db, pickup, placed)
         lending.not_found(db, pickup, now(), admin["user"]["id"])
-        lending.release_hold(db, [pickup])
+        lending.release_hold(db, [pickup], now())
         db.commit()
         db.refresh(hold)
         assert (hold.state, hold.closed_at, hold.pickup_id, hold.placed_at) == (
@@ -2114,3 +2114,311 @@ class TestTheInboxLists:
         last = a_pickup(db, self._shelved(db, owner, "A"), PickupState.READY, patron_id=zeller.id)
         kim = a_pickup(db, self._shelved(db, owner, "B"), PickupState.READY)
         assert self._ids(db, owner, InboxTab.ON_THE_COUNTER, InboxSort.SURNAME) == [kim.id, last.id]
+
+
+# ── Pickups and holds counted (ticket 898 A13) ────────────────────────────────
+
+
+def _tallied(db) -> dict[tuple[str, str], int]:
+    """Every month count written, by measure and detail, summed over the other dimensions."""
+    counted: dict[tuple[str, str], int] = {}
+    for row in db.query(TallyMonth):
+        key = (row.measure, row.detail)
+        counted[key] = counted.get(key, 0) + row.value
+    return counted
+
+
+def _measures(db) -> dict[str, int]:
+    """Every month count written, by measure alone."""
+    counted: dict[str, int] = {}
+    for (measure, _), value in _tallied(db).items():
+        counted[measure] = counted.get(measure, 0) + value
+    return counted
+
+
+def _filed_at(db, book_id: int, requested_at: datetime, **columns) -> Pickup:
+    """A live pickup of `book_id` asked for at `requested_at`, for the name "Kim"."""
+    from enums import PickupSource
+
+    row = Pickup(
+        book_id=book_id, loaned_to_name="Kim", source=PickupSource.DESK, requested_at=requested_at, **columns
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+class TestThePickupsCounted:
+    """Each pickup verb counts its event once, on the copy (design REQ2 to REQ4)."""
+
+    def test_a_copy_put_aside_for_a_patron_is_counted_filed_at_the_patron_door(self, db, admin):
+        copy = _a_copy(db, admin["user"]["id"])
+        lending.put_aside_for_patron(db, copy, _a_patron(db), now())
+        assert _tallied(db) == {("pickup_filed", "patron"): 1}
+
+    def test_an_approved_request_is_counted_filed_at_the_approval_door(self, db, admin):
+        owner = admin["user"]["id"]
+        asked = LoanRequest(
+            book_id=_a_copy(db, owner),
+            requested_by_user_id=owner,
+            loaned_to_name="Kim",
+            status=LoanRequestStatus.APPROVED,
+            decided_by_user_id=owner,
+            decided_at=now(),
+        )
+        db.add(asked)
+        db.commit()
+        lending.file_pickup(db, asked, now(), None)
+        assert _tallied(db) == {("pickup_filed", "approval"): 1}
+
+    def test_a_copy_out_put_aside_for_nobody_counts_nothing(self, db, admin):
+        owner = admin["user"]["id"]
+        copy = _a_copy(db, owner)
+        _lent_out(db, owner, [copy])
+        assert lending.put_aside_for_patron(db, copy, _a_patron(db), now()) is None
+        assert _tallied(db) == {}
+
+    def test_a_pickup_passed_on_to_another_copy_is_not_counted_filed_again(self, db, admin):
+        owner = admin["user"]["id"]
+        _, (first, second) = _a_title(db, owner, copies=2)
+        closed = a_pickup(db, first)
+        lending.not_found(db, closed, now(), owner)
+        lending.pass_on(db, closed, second, now())
+        assert _tallied(db) == {("pickup_not_found", ""): 1}
+
+    def test_make_ready_counts_the_copy_ready_and_the_minutes_since_it_was_asked_for(self, db, admin):
+        moment = now()
+        pickup = _filed_at(db, _a_copy(db, admin["user"]["id"]), moment - timedelta(minutes=90, seconds=30))
+        lending.make_ready(db, pickup, moment, moment + timedelta(days=7))
+        assert _measures(db) == {"pickup_ready": 1, "fetch_minutes": 90}
+
+    def test_a_copy_collected_from_the_counter_counts_the_minutes_it_stood_there(self, db, admin):
+        owner = admin["user"]["id"]
+        moment = now()
+        copy = _a_copy(db, owner)
+        pickup = _filed_at(
+            db,
+            copy,
+            moment - timedelta(hours=2),
+            state=PickupState.READY,
+            ready_at=moment - timedelta(minutes=30),
+            expires_at=moment + timedelta(days=7),
+        )
+        lent = Loan(book_id=copy, loaned_to_name="Kim", loaned_by_user_id=owner)
+        db.add(lent)
+        db.flush()
+        lending.collect(db, pickup, lent, moment, owner)
+        assert _measures(db) == {"pickup_collected": 1, "collected_from_counter": 1, "collect_minutes": 30}
+
+    def test_a_copy_lent_before_it_reached_the_counter_counts_no_wait_there(self, db, admin):
+        owner = admin["user"]["id"]
+        copy = _a_copy(db, owner)
+        pickup = a_pickup(db, copy)
+        lent = Loan(book_id=copy, loaned_to_name="Kim", loaned_by_user_id=owner)
+        db.add(lent)
+        db.flush()
+        lending.collect(db, pickup, lent, now(), owner)
+        assert _measures(db) == {"pickup_collected": 1}
+
+    def test_the_desk_cancelling_a_pickup_counts_it_cancelled(self, db, admin):
+        owner = admin["user"]["id"]
+        lending.cancel_pickup(db, a_pickup(db, _a_copy(db, owner)), now(), owner)
+        assert _measures(db) == {"pickup_cancelled": 1}
+
+    def test_a_patron_cancelling_their_request_counts_it_cancelled(self, db, admin):
+        copy = _a_copy(db, admin["user"]["id"])
+        patron = _a_patron(db)
+        lending.put_aside_for_patron(db, copy, patron, now())
+        assert lending.cancel_for_patron(db, patron, [copy], now()) == 1
+        assert _measures(db) == {"pickup_filed": 1, "pickup_cancelled": 1}
+
+    def test_a_copy_not_found_is_counted_not_found(self, db, admin):
+        owner = admin["user"]["id"]
+        lending.not_found(db, a_pickup(db, _a_copy(db, owner)), now(), owner)
+        assert _measures(db) == {"pickup_not_found": 1}
+
+    def test_a_lapse_stored_after_its_month_ended_counts_once_in_the_month_it_was_stored(self, db, admin):
+        """Never back at its `expires_at`: that month may be closed (Q248)."""
+        copy = _a_copy(db, admin["user"]["id"])
+        stored = now().replace(day=15, hour=12)
+        a_pickup(db, copy, PickupState.READY, expires_at=stored - timedelta(days=62))
+        lending.store_lapses(db, [copy], stored)
+        lending.store_lapses(db, [copy], stored)
+        counted = db.query(TallyMonth).one()
+        assert (counted.measure, counted.year, counted.month, counted.value) == (
+            "pickup_lapsed",
+            stored.year,
+            stored.month,
+            1,
+        )
+
+    def test_a_ready_copy_still_inside_its_date_counts_no_lapse(self, db, admin):
+        copy = _a_copy(db, admin["user"]["id"])
+        a_pickup(db, copy, PickupState.READY, expires_at=now() + timedelta(minutes=1))
+        lending.store_lapses(db, [copy], now())
+        assert _tallied(db) == {}
+
+
+class TestTheHoldsCounted:
+    """Each hold verb counts its event once, with no copy (design REQ6, REQ8)."""
+
+    def test_a_hold_joining_the_queue_is_counted_placed_at_its_door(self, db, admin):
+        from enums import HoldSource
+
+        owner = admin["user"]["id"]
+        title, copies = _a_title(db, owner)
+        _lent_out(db, owner, copies)
+        lending.place_hold(db, title, _placing(_a_patron(db), source=HoldSource.LECTERN), now())
+        assert _tallied(db) == {("hold_placed", "lectern"): 1}
+
+    def test_a_hold_on_a_copy_in_is_counted_a_pickup_filed_and_no_hold(self, db, admin):
+        title, _ = _a_title(db, admin["user"]["id"])
+        lending.place_hold(db, title, _placing(_a_patron(db)), now())
+        assert _tallied(db) == {("pickup_filed", "desk"): 1}
+
+    def test_a_hold_filled_by_a_copy_put_aside_counts_the_days_it_waited(self, db, admin):
+        owner = admin["user"]["id"]
+        instance_id, copies = _a_title(db, owner)
+        _lent_out(db, owner, copies)
+        hold = _waiting_hold(db, instance_id, _a_patron(db), now() - timedelta(days=5, hours=3))
+        db.add(Book(instance_id=instance_id, added_by_user_id=owner))
+        db.commit()
+        lending.fill(db, hold, now(), library_today=now().date())
+        assert _tallied(db) == {("pickup_filed", "hold"): 1, ("hold_filled", ""): 1, ("wait_days", ""): 5}
+
+    def test_a_hold_filled_by_a_loan_of_the_title_counts_the_days_it_waited(self, db, admin):
+        owner = admin["user"]["id"]
+        instance_id, copies = _a_title(db, owner)
+        patron = _a_patron(db)
+        _waiting_hold(db, instance_id, patron, now() - timedelta(days=4))
+        lending.lent_to_a_waiting_patron(db, db.get(Book, copies[0]), patron, now(), owner)
+        assert _measures(db) == {"hold_filled": 1, "wait_days": 4}
+
+    def test_a_hold_returned_by_a_not_found_counts_back_its_fill_and_its_wait(self, db, admin):
+        """Returned with the five days its fill counted, though found missing three days later,
+        so a refill reads one fill and one wait."""
+        owner = admin["user"]["id"]
+        instance_id, copies = _a_title(db, owner)
+        _lent_out(db, owner, copies)
+        hold = _waiting_hold(db, instance_id, _a_patron(db), now() - timedelta(days=5, hours=3))
+        db.add(Book(instance_id=instance_id, added_by_user_id=owner))
+        db.commit()
+        pickup = lending.fill(db, hold, now(), library_today=now().date())
+        later = now() + timedelta(days=3)
+        lending.not_found(db, pickup, later, owner)
+        lending.release_hold(db, [pickup], later)
+        counted = _measures(db)
+        assert (counted["hold_filled"] - counted["hold_returned"], counted["returned_wait_days"]) == (0, 5)
+
+    def test_a_loan_to_a_patron_with_no_hold_counts_nothing(self, db, admin):
+        owner = admin["user"]["id"]
+        _, copies = _a_title(db, owner)
+        lending.lent_to_a_waiting_patron(db, db.get(Book, copies[0]), _a_patron(db), now(), owner)
+        assert _tallied(db) == {}
+
+    def test_cancelling_a_hold_counts_it_cancelled(self, db, admin):
+        owner = admin["user"]["id"]
+        title, _ = _a_title(db, owner)
+        hold = _waiting_hold(db, title, _a_patron(db), now())
+        lending.cancel_hold(db, hold, now(), owner)
+        assert _measures(db) == {"hold_cancelled": 1}
+
+    def test_a_patron_withdrawing_a_hold_counts_it_cancelled(self, db, admin):
+        title, _ = _a_title(db, admin["user"]["id"])
+        patron = _a_patron(db)
+        _waiting_hold(db, title, patron, now())
+        assert lending.withdraw_hold(db, patron, title, now()) == 1
+        assert _measures(db) == {"hold_cancelled": 1}
+
+    def test_withdrawing_with_no_hold_waiting_counts_nothing(self, db, admin):
+        title, _ = _a_title(db, admin["user"]["id"])
+        assert lending.withdraw_hold(db, _a_patron(db), title, now()) == 0
+        assert _tallied(db) == {}
+
+    def test_storing_expiries_counts_each_hold_past_its_date_once(self, db, admin):
+        title, _ = _a_title(db, admin["user"]["id"])
+        gone = (now() - timedelta(days=2)).date()
+        for card in ("C1", "C2"):
+            _waiting_hold(db, title, _a_patron(db, card), now(), not_wanted_after=gone)
+        _waiting_hold(db, title, _a_patron(db, "C3"), now())
+        lending.store_expiries(db, [title], now())
+        lending.store_expiries(db, [title], now())
+        assert _measures(db) == {"hold_expired": 2}
+
+    def test_a_request_refused_at_the_limit_is_counted_under_its_door(self, db):
+        from enums import HoldSource
+
+        lending.count_limit_hit(db, HoldSource.PATRON, now())
+        assert _tallied(db) == {("request_limit_hit", "patron"): 1}
+
+
+class TestTheQueues:
+    """`queues`: a count per title, never a patron, over the titles a hold can bind."""
+
+    def test_the_longest_queue_comes_first_with_its_holdable_copies(self, db, admin):
+        owner = admin["user"]["id"]
+        short, _ = _a_title(db, owner)
+        long, _ = _a_title(db, owner, copies=2)
+        _waiting_hold(db, short, _a_patron(db, "C1"), now())
+        for card in ("C2", "C3"):
+            _waiting_hold(db, long, _a_patron(db, card), now())
+        found = [(row.instance_id, row.waiting, row.copies) for row in lending.queues(db, now())]
+        assert found == [(long, 2, 2), (short, 1, 1)]
+
+    def test_a_title_whose_copies_were_made_private_is_left_out(self, db, admin):
+        title, copies = _a_title(db, admin["user"]["id"])
+        _waiting_hold(db, title, _a_patron(db), now())
+        db.get(Book, copies[0]).is_private = True
+        db.commit()
+        assert lending.queues(db, now()) == []
+
+    def test_a_title_whose_only_copy_is_on_a_restricted_shelf_is_left_out(self, db, admin):
+        from enums import CollectionAccess
+        from models import Collection
+
+        title, copies = _a_title(db, admin["user"]["id"])
+        _waiting_hold(db, title, _a_patron(db), now())
+        shelf = Collection(name="restricted", access=CollectionAccess.RESTRICTED)
+        db.add(shelf)
+        db.flush()
+        db.get(Book, copies[0]).collection_id = shelf.id
+        db.commit()
+        assert lending.queues(db, now()) == []
+
+    def test_a_second_audiobook_copy_costs_no_statement(self, db, admin):
+        """`_bindable` reads each audiobook's references; loaded for every copy at once,
+        the statements stay the same however many copies the title has."""
+        from sqlalchemy import event
+
+        owner = admin["user"]["id"]
+        title, copies = _a_title(db, owner)
+        _waiting_hold(db, title, _a_patron(db), now())
+
+        def statements() -> int:
+            for copy in copies:
+                db.get(Book, copy).format = BookFormat.AUDIOBOOK
+            db.commit()
+            db.expunge_all()
+            seen: list[str] = []
+
+            def record(conn, cursor, statement, *rest):
+                seen.append(statement)
+
+            event.listen(db.get_bind(), "before_cursor_execute", record)
+            try:
+                assert [row.copies for row in lending.queues(db, now())] == [len(copies)]
+            finally:
+                event.remove(db.get_bind(), "before_cursor_execute", record)
+            return len(seen)
+
+        one = statements()
+        twin = Book(instance_id=title, added_by_user_id=owner)
+        db.add(twin)
+        db.commit()
+        copies.append(twin.id)
+        assert statements() == one
+
+    def test_a_hold_past_its_date_is_not_in_a_queue_before_it_is_stored(self, db, admin):
+        title, _ = _a_title(db, admin["user"]["id"])
+        _waiting_hold(db, title, _a_patron(db), now(), not_wanted_after=(now() - timedelta(days=1)).date())
+        assert lending.queues(db, now()) == []

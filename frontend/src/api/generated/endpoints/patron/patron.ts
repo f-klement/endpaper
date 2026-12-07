@@ -1480,7 +1480,8 @@ export const getPatronRequestUrl = () => {
  * `request_limit` and `already_requested` from `circulation.may_file`,
  * which every patron's door asks; `not_holdable` for a title no copy of
  * which may be lent; and `no_copy_in` where a copy was taken by another
- * request at the same moment.
+ * request at the same moment. The filing is `circulation.file_request`'s,
+ * which the card typed at a Lectern shares.
  * @summary Patron Request
  */
 export const patronRequest = async (
@@ -1561,7 +1562,8 @@ export type PatronRequestMutationVariables = { data: PatronRequestIn };
  * `request_limit` and `already_requested` from `circulation.may_file`,
  * which every patron's door asks; `not_holdable` for a title no copy of
  * which may be lent; and `no_copy_in` where a copy was taken by another
- * request at the same moment.
+ * request at the same moment. The filing is `circulation.file_request`'s,
+ * which the card typed at a Lectern shares.
  * @summary Patron Request
  */
 export const usePatronRequest = <

@@ -16,6 +16,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
+import accession
 import patrons
 from accession import TYPED_CODE_PATTERN
 from enums import ContactNotice
@@ -28,7 +29,7 @@ from models import (
     PATRON_POSTCODE_MAX,
     PATRON_STREET_MAX,
 )
-from schemas.common import MAX_ROW_ID, UtcDateTime, one_line_without_invisible_characters
+from schemas.common import MAX_ROW_ID, RowIdField, UtcDateTime, one_line_without_invisible_characters
 from schemas.patron_account import PatronAccountOut, PatronCodeStateOut
 from schemas.user import AddressField
 
@@ -345,3 +346,23 @@ class PatronUpdatedOut(PatronOut):
     #: changed (`patron_access.contact_notice`, Q134); null where it changed
     #: none. The edit has saved whatever this says.
     contact_notice: ContactNotice | None = None
+
+
+def _not_mistyped(value: str) -> str:
+    """The card number, refused where its shape is a minted card's and its check digit is not."""
+    if accession.is_mistyped_card(value):
+        raise ValueError("This card number is mistyped.")
+    return value
+
+
+class LecternRequestIn(BaseModel):
+    """A card number typed at a Lectern, asking for a title by a copy the catalogue showed (Q131).
+
+    The card as `CardNumber` stores it, legacy numbers included (Q159), **and
+    a minted shape with an unsound check digit refused** as a 422 before
+    anything is counted against a holder (Q290): the form refuses it first,
+    and this is the same rule for a caller that skipped the form.
+    """
+
+    book_id: RowIdField
+    card_number: Annotated[CardNumber, AfterValidator(_not_mistyped)]

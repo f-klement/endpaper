@@ -32,7 +32,10 @@ is no second process to share counters with. Restarting clears the windows,
 which is an accepted tradeoff for not adding Redis to a catalogue this size.
 """
 
+import hashlib
+import hmac
 import ipaddress
+import secrets
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -138,6 +141,36 @@ PATRON_RESET_REQUEST_LIMIT = RateLimit(max_attempts=300, window_seconds=3600)
 # twenty or more, and a patron filling that one meets the 429 first and fills
 # it over more than an hour.
 PATRON_REQUEST_LIMIT = RateLimit(max_attempts=20, window_seconds=3600)
+
+# A card number typed at a Lectern to ask for a title (Q131), every ask counted
+# before any lookup, so the count says nothing about the card. Four counters,
+# the three of section 6 of the third design of ticket 825 and the owner's cap
+# on filings (Q292). **Per Lectern, keyed on the device, never the address**,
+# for `VISIT_LIMIT`'s reason: thirty in a quarter hour is a queue of visitors
+# at one screen and not a script.
+LECTERN_REQUEST_LIMIT = RateLimit(max_attempts=30, window_seconds=900)
+# **Per card, keyed on the number typed whether or not a patron carries it**, so
+# a refusal here is the same for a held card and an unheld one. Five an hour
+# bounds what a stranger holding a known number can file in its holder's name.
+TYPED_CARD_LIMIT = RateLimit(max_attempts=5, window_seconds=3600)
+# **Unknown numbers per Lectern.** Every ask is counted at the door and given
+# back once a patron is found to carry the number, so asks sent together count
+# while they are in flight. The tenth unknown in an hour closes the typed door
+# at that Lectern for a whole hour and pages the admins once
+# (`SlidingWindowLimiter.close_if_full`). It bounds guessing: ten guesses an
+# hour at 10^4 cards in 10^9 minted numbers hit about once in 10^4 hours. It
+# does **not** bound a dense legacy range, where a guess hits and counts
+# nothing here; the next counter does.
+LECTERN_UNKNOWN_CARD_LIMIT = RateLimit(max_attempts=10, window_seconds=3600)
+# **Typed card filings per Lectern** (Q292): every ask whose number a patron
+# carries, whatever it then files. The twentieth in a day closes the typed door
+# at that Lectern until the next midnight in the library's zone, UTC's where
+# none is set ("until the next day", Q292), and pages the admins once. It
+# bounds what a script filing in strangers' names reaches, a dense legacy range
+# included (Q159), where the holder's mail arrives after the copy is set
+# aside. Counted at the door and given back for a number nobody carries, as the
+# one above.
+LECTERN_TYPED_FILING_LIMIT = RateLimit(max_attempts=20, window_seconds=86400)
 
 # An import parses a whole file and writes thousands of rows inside one
 # transaction, which holds the single SQLite writer for its duration. Nobody
@@ -488,6 +521,9 @@ class SlidingWindowLimiter:
         # type in place would advertise a guarantee `_sweep` was wrong to rely
         # on once already.
         self._hits: dict[str, deque[float]] = {}
+        # Each key `close_if_full` closed, to the moment it opens again. Empty
+        # on every limiter whose caller never closes one.
+        self._closed_until: dict[str, float] = {}
 
     def _prune(self, key: str, now: float) -> deque[float]:
         """This key's hits inside the window, and **nothing left behind**.
@@ -513,6 +549,7 @@ class SlidingWindowLimiter:
     def check(self, key: str) -> None:
         """Record an attempt for `key`, or raise 429 if it is over the limit."""
         now = time.monotonic()
+        self._refuse_if_closed(key, now)
         hits = self._prune(key, now)
         self._refuse_if_spent(hits, now)
         if key in self._hits:
@@ -564,7 +601,59 @@ class SlidingWindowLimiter:
         calls `check` once the attempt has failed, so a success spends nothing.
         """
         now = time.monotonic()
+        self._refuse_if_closed(key, now)
         self._refuse_if_spent(self._prune(key, now), now)
+
+    def refund(self, key: str) -> None:
+        """Give back one of `key`'s hits: an ask counted at the door that proved not to be one this counts.
+
+        **The oldest**, so what is left expires no sooner than the true set
+        would have: a refund never opens the window early.
+        """
+        hits = self._prune(key, time.monotonic())
+        if hits:
+            hits.popleft()
+            if not hits:
+                # `pop`, never `del`: a request and a background task share the key
+                # unlocked on the threadpool, and a KeyError in `_closing_page` loses a
+                # filing already answered 202.
+                self._hits.pop(key, None)
+
+    def close_if_full(self, key: str, for_seconds: float | None = None) -> bool:
+        """Close `key` from now if its hits fill it; True for the call that closed it.
+
+        **For `for_seconds`, else one whole window**: the filing cap closes the
+        door until the library's next midnight (Q292), which only its caller
+        can tell, since this clock is monotonic and knows no zone.
+
+        **A fixed span from the crossing, never the sliding window**: a sliding
+        window reopens as each hit ages out, so a caller spacing its asks reads
+        the moment of every hit off the reopening, and on a count of unknown
+        card numbers that says which guesses hit (review of ticket 825 phase
+        28). **The hits are forgotten**, so the closure is the only state left
+        and the crossing is met once; while closed, `check` answers one
+        `Retry-After`, the window, whenever it is asked.
+        """
+        now = time.monotonic()
+        if len(self._prune(key, now)) < self._limit.max_attempts:
+            return False
+        self._closed_until[key] = now + (self._limit.window_seconds if for_seconds is None else for_seconds)
+        self._hits.pop(key, None)
+        return True
+
+    def _refuse_if_closed(self, key: str, now: float) -> None:
+        """429 while `close_if_full` has `key` closed; a closure that has run out is forgotten."""
+        until = self._closed_until.get(key)
+        if until is None:
+            return
+        if until <= now:
+            del self._closed_until[key]
+            return
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts. Please wait and try again.",
+            headers={"Retry-After": str(self._limit.window_seconds)},
+        )
 
     def _refuse_if_spent(self, hits: deque[float], now: float) -> None:
         """429 when `hits`, already pruned, fill the window."""
@@ -623,8 +712,10 @@ class SlidingWindowLimiter:
         (used to isolate tests from one another)."""
         if key is None:
             self._hits.clear()
+            self._closed_until.clear()
         else:
             self._hits.pop(key, None)
+            self._closed_until.pop(key, None)
 
 
 login_limiter = SlidingWindowLimiter(LOGIN_LIMIT)
@@ -661,6 +752,14 @@ patron_sign_in_failure_limiter = SlidingWindowLimiter(PATRON_SIGN_IN_FAILURE_LIM
 patron_reset_request_limiter = SlidingWindowLimiter(PATRON_RESET_REQUEST_LIMIT)
 # A signed in patron's asks, keyed `patron:<id>`.
 patron_request_limiter = SlidingWindowLimiter(PATRON_REQUEST_LIMIT)
+# A Lectern's typed card asks, keyed `lectern:<id>`.
+lectern_request_limiter = SlidingWindowLimiter(LECTERN_REQUEST_LIMIT)
+# The same asks per number typed, keyed by `typed_card_key`.
+typed_card_limiter = SlidingWindowLimiter(TYPED_CARD_LIMIT)
+# A Lectern's unknown numbers, keyed `lectern:<id>`; a number a patron carries is refunded.
+lectern_unknown_card_limiter = SlidingWindowLimiter(LECTERN_UNKNOWN_CARD_LIMIT)
+# A Lectern's typed card filings, keyed `lectern:<id>`; a number nobody carries is refunded.
+lectern_typed_filing_limiter = SlidingWindowLimiter(LECTERN_TYPED_FILING_LIMIT)
 # The patron validation door's checks, keyed `caller:<id>`.
 patron_validation_limiter = SlidingWindowLimiter(PATRON_VALIDATION_LIMIT)
 # The same checks per patron's address, keyed `caller:<id>:<address or /64>`.
@@ -716,6 +815,27 @@ def account_key(username: str) -> str:
     stays under a per address ceiling and is caught here.
     """
     return username.lower()
+
+
+def lectern_key(lectern_id: int) -> str:
+    """A Lectern's key on its own counters: its asks, its unknown numbers, its typed filings."""
+    return f"lectern:{lectern_id}"
+
+
+#: The key of `typed_card_key`, made at import and never written anywhere.
+_TYPED_CARD_KEY: Final = secrets.token_bytes(32)
+
+
+def typed_card_key(card_number: str) -> str:
+    """The per card key for a number typed at a Lectern: a keyed digest of it, as the form stores it.
+
+    **Keyed, never a bare hash**: a minted number is eleven digits, so an
+    unkeyed SHA 256 of it is inverted in seconds, and a card number is what a
+    stranger needs to ask in its holder's name. The key is made at import and
+    dies with the process, as the window does. It is the number as
+    `schemas.patron.CardNumber` stores it, so `a12` and `A12` spend one window.
+    """
+    return "card:" + hmac.new(_TYPED_CARD_KEY, card_number.encode(), hashlib.sha256).hexdigest()
 
 
 def validation_caller_key(caller_id: int) -> str:

@@ -24,9 +24,12 @@ from enums import (
     ClassificationScheme,
     FeePer,
     HeadingKind,
+    HoldSource,
     LendingWillingness,
     OwnershipStatus,
     PaymentMethod,
+    PickupSource,
+    PickupState,
     RecordOrigin,
     ReplacementSource,
     SettingKey,
@@ -48,11 +51,13 @@ from models import (
     DigitalCopy,
     Fee,
     Harvest,
+    Hold,
     HoursMonth,
     Loan,
     Patron,
     PatronCategory,
     PendingHeading,
+    Pickup,
     Receipt,
     Refund,
     Station,
@@ -1855,3 +1860,157 @@ class TestBusyTimes:
         _opening_hours(db)
         week = analytics.busy_times(db, OCTOBER, NOW, admin=False).week
         assert ([span.minutes for span in week[0]], len(week), week[1]) == ([180], 7, ())
+
+
+def _req(db, metric: StatisticsMetric, *, admin: bool = True) -> analytics.Reading:
+    return _family(db, StatisticsTab.REQUESTS, metric, admin=admin)
+
+
+class TestThePickupAndHoldFigures:
+    """REQ2 to REQ6 and REQ8, read from the tallies the lending verbs write."""
+
+    def test_pickups_filed_are_read_by_door(self, db):
+        tallies.count(db, tallies.Measure.PICKUP_FILED, NOW, tallies.Dims(detail="patron"), by=2)
+        tallies.count(db, tallies.Measure.PICKUP_FILED, NOW, tallies.Dims(detail="hold"))
+        reading = _req(db, StatisticsMetric.PICKUPS_FILED)
+        assert (reading.value, _parts(reading)) == (3, {"hold": 1, "patron": 2})
+
+    def test_pickup_outcomes_are_read_beside_their_whole(self, db):
+        tallies.count(db, tallies.Measure.PICKUP_COLLECTED, NOW, by=3)
+        tallies.count(db, tallies.Measure.PICKUP_LAPSED, NOW)
+        reading = _req(db, StatisticsMetric.PICKUP_OUTCOMES)
+        assert (reading.value, _parts(reading)) == (
+            4,
+            {"collected": 3, "cancelled": 0, "lapsed": 1, "not_found": 0},
+        )
+
+    def test_pickup_times_are_means_each_over_its_own_count(self, db):
+        tallies.count(db, tallies.Measure.PICKUP_READY, NOW, by=2)
+        tallies.count(db, tallies.Measure.FETCH_MINUTES, NOW, by=51)
+        tallies.count(db, tallies.Measure.COLLECTED_FROM_COUNTER, NOW, by=3)
+        tallies.count(db, tallies.Measure.COLLECT_MINUTES, NOW, by=30)
+        reading = _req(db, StatisticsMetric.PICKUP_TIMES)
+        assert (reading.value, _parts(reading)) == (
+            25,
+            {"ready": 2, analytics.COLLECT_MINUTES: 10, "collected_from_counter": 3},
+        )
+
+    def test_no_copy_ready_waits_no_minutes(self, db):
+        tallies.count(db, tallies.Measure.PICKUP_COLLECTED, NOW)
+        reading = _req(db, StatisticsMetric.PICKUP_TIMES)
+        assert (reading.value, _parts(reading)[analytics.COLLECT_MINUTES]) == (0, 0)
+
+    def test_holds_placed_sit_beside_how_they_ended_and_the_mean_wait(self, db):
+        tallies.count(db, tallies.Measure.HOLD_PLACED, NOW, tallies.Dims(detail="desk"), by=5)
+        tallies.count(db, tallies.Measure.HOLD_FILLED, NOW, by=2)
+        tallies.count(db, tallies.Measure.WAIT_DAYS, NOW, by=9)
+        tallies.count(db, tallies.Measure.HOLD_CANCELLED, NOW)
+        tallies.count(db, tallies.Measure.HOLD_EXPIRED, NOW)
+        reading = _req(db, StatisticsMetric.HOLDS)
+        assert (reading.value, _parts(reading)) == (
+            5,
+            {"filled": 2, "cancelled": 1, "expired": 1, analytics.WAIT_DAYS: 4},
+        )
+
+    def test_a_hold_refilled_after_a_not_found_reads_one_fill_and_one_wait(self, db):
+        tallies.count(db, tallies.Measure.HOLD_FILLED, NOW, by=2)
+        tallies.count(db, tallies.Measure.WAIT_DAYS, NOW, by=11)
+        tallies.count(db, tallies.Measure.HOLD_RETURNED, NOW)
+        tallies.count(db, tallies.Measure.RETURNED_WAIT_DAYS, NOW, by=5)
+        parts = _parts(_req(db, StatisticsMetric.HOLDS))
+        assert (parts["filled"], parts[analytics.WAIT_DAYS]) == (1, 6)
+
+    def test_a_return_whose_fill_fell_before_the_period_reads_no_fill_rather_than_a_negative(self, db):
+        tallies.count(db, tallies.Measure.HOLD_RETURNED, NOW)
+        tallies.count(db, tallies.Measure.RETURNED_WAIT_DAYS, NOW, by=5)
+        parts = _parts(_req(db, StatisticsMetric.HOLDS))
+        assert (parts["filled"], parts[analytics.WAIT_DAYS]) == (0, 0)
+
+    def test_requests_refused_at_the_limit_are_read_by_door(self, db):
+        tallies.count(db, tallies.Measure.REQUEST_LIMIT_HIT, NOW, tallies.Dims(detail="lectern"), by=2)
+        assert _parts(_req(db, StatisticsMetric.REQUEST_LIMIT_HITS)) == {"lectern": 2}
+
+    @pytest.mark.parametrize(
+        "metric", [StatisticsMetric.PICKUPS_FILED, StatisticsMetric.REQUEST_LIMIT_HITS], ids=str
+    )
+    def test_a_figure_by_door_over_a_week_reads_partial(self, db, metric):
+        _counting_since(db, datetime(2026, 1, 1))
+        week = analytics.period(StatisticsPeriod.WEEK, NOW.date(), None, None)
+        read = analytics.family(db, StatisticsTab.REQUESTS, week, None, NOW, admin=True)
+        tile = next(tile for tile in read.tiles if tile.metric is metric)
+        assert tile.reading.complete is False
+
+    def test_a_member_reads_the_pickup_outcomes_off_the_open_shelves(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        db.add(TallyDay(day=date(2026, 11, 3), measure="pickup_collected", restricted=True, value=4))
+        assert _req(db, StatisticsMetric.PICKUP_OUTCOMES, admin=False).value == 0
+
+    def test_copies_waiting_to_go_back_are_read_now_beside_the_other_inbox_lists(self, db, lender):
+        back, fetch = _copy(db, lender), _copy(db, lender)
+        db.add_all(
+            [
+                Pickup(
+                    book_id=back.id,
+                    loaned_to_name="Kim",
+                    source=PickupSource.DESK,
+                    state=PickupState.CANCELLED,
+                    ready_at=NOW - timedelta(days=2),
+                    closed_at=NOW - timedelta(days=1),
+                ),
+                Pickup(book_id=fetch.id, loaned_to_name="Kim", source=PickupSource.DESK),
+            ]
+        )
+        reading = _req(db, StatisticsMetric.PUT_BACK)
+        assert (reading.value, _parts(reading)) == (1, {"to_fetch": 1, "on_the_counter": 0})
+
+
+def _queue(db, lender, waiting: int, copies: int = 1) -> int:
+    """A title with `copies` held copies and `waiting` holds placed a day before `NOW`; its instance."""
+    first = _copy(db, lender)
+    for _ in range(copies - 1):
+        _copy(db, lender, instance=first.instance)
+    for _ in range(waiting):
+        patron = Patron(card_number=f"Q{db.query(Patron).count()}", surname="Lee")
+        db.add(patron)
+        db.flush()
+        db.add(
+            Hold(
+                instance_id=first.instance_id,
+                patron_id=patron.id,
+                source=HoldSource.DESK,
+                placed_at=NOW - timedelta(days=1),
+            )
+        )
+    db.flush()
+    return first.instance_id
+
+
+class TestTheQueueFigures:
+    """REQ7, USE9 and ACQ8: waiting holds counted per title now, never per patron."""
+
+    def test_hold_queues_count_the_holds_beside_the_titles_and_the_longest(self, db, lender):
+        _queue(db, lender, waiting=2)
+        _queue(db, lender, waiting=1)
+        reading = _req(db, StatisticsMetric.HOLD_QUEUES)
+        assert (reading.value, _parts(reading)) == (3, {"titles": 2, "longest": 2})
+
+    def test_no_queue_is_no_longest(self, db):
+        assert _parts(_req(db, StatisticsMetric.HOLD_QUEUES)) == {"titles": 0, "longest": 0}
+
+    def test_demand_pressure_is_the_holds_per_copy_in_hundredths(self, db, lender):
+        _queue(db, lender, waiting=3, copies=2)
+        reading = _req(db, StatisticsMetric.DEMAND_PRESSURE)
+        assert (reading.value, _parts(reading)) == (150, {"waiting": 3, "copies": 2})
+
+    def test_a_title_is_a_buy_signal_once_its_holds_reach_the_ratio_per_copy(self, db, lender):
+        _queue(db, lender, waiting=analytics.BUY_RATIO)
+        _queue(db, lender, waiting=analytics.BUY_RATIO * 2 - 1, copies=2)
+        reading = _req(db, StatisticsMetric.BUY_SIGNALS)
+        assert (reading.value, _parts(reading)) == (1, {"titles": 2})
+
+    def test_the_queue_table_lists_at_most_its_cap_and_counts_every_title(self, db, lender, monkeypatch):
+        monkeypatch.setattr(analytics, "QUEUES_MAX", 1)
+        longest = _queue(db, lender, waiting=2)
+        _queue(db, lender, waiting=1)
+        found = analytics.queues(db, NOW)
+        assert (found.total, [row.instance_id for row in found.titles]) == (2, [longest])

@@ -5,20 +5,25 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import pytest
+from fastapi import HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, update
 
 import fees
+import mail_text
+import mailer
 import notifications
 import patron_access
 import patrons
+import ratelimit
 import settings_store
 import sip2
 from accounts import now
 from auth import verify_password
 from database import SessionLocal
-from enums import CodeDelivery, PasswordSetVia, PatronCodePurpose, SettingKey
+from enums import CodeDelivery, OwnershipStatus, PasswordSetVia, PatronCodePurpose, SettingKey
 from models import (
+    Book,
     Patron,
     PatronAccount,
     PatronCode,
@@ -28,6 +33,7 @@ from models import (
     User,
     ValidationCaller,
 )
+from ratelimit import RateLimit, SlidingWindowLimiter
 from tests.helpers import rendered_records
 
 GOOD = "lantern-oak-river"
@@ -1262,3 +1268,111 @@ class TestNoPatronRecordNamesThePatron:
 
         naming = [record for record in records if MARK in json.dumps(record).lower()]
         assert (event in [record.get("event") for record in records], naming) == (True, [])
+
+
+def _mailing(db) -> None:
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+
+
+class TestTheTypedCardRequestMail:
+    """The holder's mail about a card typed at a Lectern (Q131, Q291)."""
+
+    @pytest.mark.parametrize(
+        ("outcome", "said"),
+        [("filed", "ready to collect"), ("queued", "in its queue"), ("refused", "could not be filed")],
+    )
+    def test_it_names_the_title_and_what_became_of_it(self, db, patron, outcome, said):
+        _mailing(db)
+        patron.email = "anna@example.org"
+
+        parts = patron_access.lectern_request_notice(db, patron, "Dune", outcome)
+
+        assert parts is not None
+        _config, subject, body = parts
+        subject_said = "A request made with your library card"
+        assert (subject, "Dune" in body, said in body) == (subject_said, True, True)
+
+    def test_it_tells_the_holder_whom_to_tell_if_it_was_not_them(self, db, patron):
+        _mailing(db)
+        patron.email = "anna@example.org"
+
+        parts = patron_access.lectern_request_notice(db, patron, "Dune", "filed")
+
+        assert parts is not None
+        assert "If this was not you, please tell the desk." in parts[2]
+
+    def test_a_holder_with_no_address_is_sent_nothing(self, db, patron):
+        _mailing(db)
+
+        assert patron_access.lectern_request_notice(db, patron, "Dune", "filed") is None
+
+
+class TestTheUnknownCardsPage:
+    def test_it_says_how_many_numbers_closed_the_lectern(self, db):
+        subject, text = patron_access.unknown_cards_page_text(mail_text.voice(db), 10)
+
+        assert (subject, "10 card numbers" in text) == ("A Lectern refused unknown card numbers", True)
+
+
+class TestATypedCardRequestAfterTheResponse:
+    """`file_typed_request`, which runs once the Lectern has had its 202 (Q131)."""
+
+    def test_a_failure_is_logged_by_its_type_and_never_raised(self, monkeypatch):
+        def broken(_db, card_number):
+            raise RuntimeError(card_number)
+
+        monkeypatch.setattr(patrons, "card_holder", broken)
+
+        with rendered_records() as records:
+            patron_access.file_typed_request(7, 1, "C1", now())
+
+        assert [(record.get("event"), record.get("error")) for record in records] == [
+            ("typed_request.failed", "RuntimeError")
+        ]
+        assert [record for record in records if "C1" in str(record)] == []
+
+    def test_a_mail_that_fails_is_logged_and_never_raised(self, db, admin, monkeypatch):
+        settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+        settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+        patron = Patron(card_number="C1", surname="Anna Kern", email="anna@example.org")
+        book = Book(title="Dune", ownership=OwnershipStatus.OWNED, added_by_user_id=admin["user"]["id"])
+        db.add_all([patron, book])
+        db.commit()
+
+        def refused(*_parts):
+            raise OSError("smtp down")
+
+        monkeypatch.setattr(mailer, "send", refused)
+
+        with rendered_records() as records:
+            patron_access.file_typed_request(7, book.id, "C1", now())
+
+        assert "patron_mail.failed" in [record.get("event") for record in records]
+
+
+class TestTheFilingThatFillsTheCap:
+    """`LECTERN_TYPED_FILING_LIMIT` closes a Lectern's typed door "until the next day" (Q292)."""
+
+    @pytest.mark.parametrize(("zone", "closed_for"), [("Europe/Berlin", 3600), ("", 7200)])
+    def test_closes_the_lectern_until_midnight_in_the_librarys_zone_else_utcs(
+        self, db, monkeypatch, zone, closed_for
+    ):
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, zone)
+        db.add(Patron(card_number="C1", surname="Anna Kern"))
+        db.commit()
+        clock = [1000.0]
+        monkeypatch.setattr("ratelimit.time.monotonic", lambda: clock[0])
+        filings = SlidingWindowLimiter(RateLimit(max_attempts=1, window_seconds=86400))
+        monkeypatch.setattr(ratelimit, "lectern_typed_filing_limiter", filings)
+        monkeypatch.setattr(notifications, "page_admins_off_the_request", lambda *_said: None)
+        key = ratelimit.lectern_key(7)
+        filings.check(key)
+
+        patron_access.file_typed_request(7, 0, "C1", datetime(2026, 12, 6, 22, 0))
+
+        clock[0] += closed_for - 1
+        with pytest.raises(HTTPException):
+            filings.check_without_counting(key)
+        clock[0] += 1
+        filings.check_without_counting(key)

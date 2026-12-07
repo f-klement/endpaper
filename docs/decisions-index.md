@@ -1248,7 +1248,7 @@ repeat the argument.
 | The catalogue in the building (2026-11-27) | [One rule for "is it in": every public copy the library owns, in any format](decisions.md#one-rule-for-is-it-in-every-public-copy-the-library-owns-in-any-format) | 166 |
 | The catalogue in the building (2026-11-27) | [The visit queries stay outside the invalidation catalogue group](decisions.md#the-visit-queries-stay-outside-the-invalidation-catalogue-group) | 22 |
 |  | [The Lectern (2026-11-28)](decisions.md#the-lectern-2026-11-28) | 223 |
-|  | [Patron accounts and invites at the desk (2026-11-27)](decisions.md#patron-accounts-and-invites-at-the-desk-2026-11-27) | 2,370 |
+|  | [Patron accounts and invites at the desk (2026-11-27)](decisions.md#patron-accounts-and-invites-at-the-desk-2026-11-27) | 2,762 |
 | Patron accounts and invites at the desk (2026-11-27) | [Whether patron accounts are offered is a public feature flag](decisions.md#whether-patron-accounts-are-offered-is-a-public-feature-flag) | 53 |
 | Patron accounts and invites at the desk (2026-11-27) | [Patron usernames are a namespace apart from members'](decisions.md#patron-usernames-are-a-namespace-apart-from-members) | 32 |
 | Patron accounts and invites at the desk (2026-11-27) | [A patron's invite code is stored as a keyed digest](decisions.md#a-patrons-invite-code-is-stored-as-a-keyed-digest) | 85 |
@@ -1260,6 +1260,7 @@ repeat the argument.
 | Patron accounts and invites at the desk (2026-11-27) | [Patron sign in (2026-11-30)](decisions.md#patron-sign-in-2026-11-30) | 172 |
 | Patron accounts and invites at the desk (2026-11-27) | [A patron's own page at /patron (2026-11-30)](decisions.md#a-patrons-own-page-at-patron-2026-11-30) | 236 |
 | Patron accounts and invites at the desk (2026-11-27) | [A patron signs in at a Lectern (ticket 826 phase 5, 2026-12-06)](decisions.md#a-patron-signs-in-at-a-lectern-ticket-826-phase-5-2026-12-06) | 285 |
+| Patron accounts and invites at the desk (2026-11-27) | [A card typed at a Lectern (ticket 825 phase 28, 2026-12-07)](decisions.md#a-card-typed-at-a-lectern-ticket-825-phase-28-2026-12-07) | 380 |
 | Patron accounts and invites at the desk (2026-11-27) | [A patron's forgotten password (2026-11-30)](decisions.md#a-patrons-forgotten-password-2026-11-30) | 274 |
 | Patron accounts and invites at the desk (2026-11-27) | [The patron validation door (2026-12-01)](decisions.md#the-patron-validation-door-2026-12-01) | 388 |
 | Patron accounts and invites at the desk (2026-11-27) | [SIP2 card validation (2026-12-01)](decisions.md#sip2-card-validation-2026-12-01) | 186 |
@@ -1284,7 +1285,7 @@ repeat the argument.
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron waits for a title from the patron door (2026-12-03)](decisions.md#a-patron-waits-for-a-title-from-the-patron-door-2026-12-03) | 234 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron pauses a hold and sets when it stops being wanted (2026-12-04)](decisions.md#a-patron-pauses-a-hold-and-sets-when-it-stops-being-wanted-2026-12-04) | 290 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [The desk counts reach the reminder channels (2026-12-05)](decisions.md#the-desk-counts-reach-the-reminder-channels-2026-12-05) | 126 |
-|  | [Loan statistics outlive the loans they count (2026-11-23)](decisions.md#loan-statistics-outlive-the-loans-they-count-2026-11-23) | 3,011 |
+|  | [Loan statistics outlive the loans they count (2026-11-23)](decisions.md#loan-statistics-outlive-the-loans-they-count-2026-11-23) | 3,263 |
 | Loan statistics outlive the loans they count (2026-11-23) | [The library's statistics (2026-12-01)](decisions.md#the-librarys-statistics-2026-12-01) | 124 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Library events are counted as they happen (2026-12-01)](decisions.md#library-events-are-counted-as-they-happen-2026-12-01) | 576 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Month end snapshots (2026-12-02)](decisions.md#month-end-snapshots-2026-12-02) | 145 |
@@ -1293,18 +1294,19 @@ repeat the argument.
 | Loan statistics outlive the loans they count (2026-11-23) | [The patron and requests tabs (2026-12-02)](decisions.md#the-patron-and-requests-tabs-2026-12-02) | 346 |
 | Loan statistics outlive the loans they count (2026-11-23) | [The money tab and the cash up (2026-12-03)](decisions.md#the-money-tab-and-the-cash-up-2026-12-03) | 301 |
 | Loan statistics outlive the loans they count (2026-11-23) | [The catalogue tiles and the system tab (2026-12-06)](decisions.md#the-catalogue-tiles-and-the-system-tab-2026-12-06) | 222 |
+| Loan statistics outlive the loans they count (2026-11-23) | [The pickups and holds figures (ticket 898 A13, 2026-12-07)](decisions.md#the-pickups-and-holds-figures-ticket-898-a13-2026-12-07) | 208 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Visits counted at the door, and the counter's token (ticket 906 A8, 2026-12-06)](decisions.md#visits-counted-at-the-door-and-the-counters-token-ticket-906-a8-2026-12-06) | 229 |
-| Loan statistics outlive the loans they count (2026-11-23) | [Lost and claimed at the desk and on the record (ticket 844 phase 5, 2026-12-06)](decisions.md#lost-and-claimed-at-the-desk-and-on-the-record-ticket-844-phase-5-2026-12-06) | 285 |
+| Loan statistics outlive the loans they count (2026-11-23) | [Lost and claimed at the desk and on the record (ticket 844 phase 5, 2026-12-06)](decisions.md#lost-and-claimed-at-the-desk-and-on-the-record-ticket-844-phase-5-2026-12-06) | 319 |
 |  | [A joined scanning station (2026-11-23)](decisions.md#a-joined-scanning-station-2026-11-23) | 1,438 |
 | A joined scanning station (2026-11-23) | [A joined station runs the desk, and lends as its member could (2026-11-26)](decisions.md#a-joined-station-runs-the-desk-and-lends-as-its-member-could-2026-11-26) | 202 |
 | A joined scanning station (2026-11-23) | [A joined station reads its member's private Books as absent (2026-11-27)](decisions.md#a-joined-station-reads-its-members-private-books-as-absent-2026-11-27) | 445 |
 | A joined scanning station (2026-11-23) | [A device asks an admin to join it (2026-11-30)](decisions.md#a-device-asks-an-admin-to-join-it-2026-11-30) | 142 |
 | A joined scanning station (2026-11-23) | [The devices register (2026-12-01)](decisions.md#the-devices-register-2026-12-01) | 156 |
 |  | [Each scanning mode is a route (2026-11-26)](decisions.md#each-scanning-mode-is-a-route-2026-11-26) | 136 |
-|  | [Withdrawn is an ownership, damaged a condition (2026-11-26)](decisions.md#withdrawn-is-an-ownership-damaged-a-condition-2026-11-26) | 1,660 |
+|  | [Withdrawn is an ownership, damaged a condition (2026-11-26)](decisions.md#withdrawn-is-an-ownership-damaged-a-condition-2026-11-26) | 1,696 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost loan and a lost copy (2026-12-01)](decisions.md#a-lost-loan-and-a-lost-copy-2026-12-01) | 116 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A loan claimed returned (2026-12-02)](decisions.md#a-loan-claimed-returned-2026-12-02) | 239 |
-| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost copy is charged (2026-12-03)](decisions.md#a-lost-copy-is-charged-2026-12-03) | 237 |
+| Withdrawn is an ownership, damaged a condition (2026-11-26) | [A lost copy is charged (2026-12-03)](decisions.md#a-lost-copy-is-charged-2026-12-03) | 273 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A found copy's payment is refunded (2026-12-03)](decisions.md#a-found-copys-payment-is-refunded-2026-12-03) | 249 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [Long overdue loans are declared lost on their own (2026-12-06)](decisions.md#long-overdue-loans-are-declared-lost-on-their-own-2026-12-06) | 180 |
 | Withdrawn is an ownership, damaged a condition (2026-11-26) | [A copy on loan is refused the trash and a merge away (2026-11-30)](decisions.md#a-copy-on-loan-is-refused-the-trash-and-a-merge-away-2026-11-30) | 137 |

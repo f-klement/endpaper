@@ -29686,6 +29686,36 @@ Ticket 826 phase 2, the frontend.
 - **The Lectern draws no invite or reset code door**: a forgotten password goes to the desk, so
   the design's per Lectern bound on code guessing is not built; the per address bound stands.
 
+### A card typed at a Lectern (ticket 825 phase 28, 2026-12-07)
+
+Owner Q131, Q159, Q290, Q292 and Q293.
+
+- **The typed door closes for a whole window, and its 429 is one answer.** A sliding window
+  reopening as each unknown number aged out, with `Retry-After` read off the oldest, told a
+  caller the moment of every unknown number and so which guesses hit. The tenth unknown number
+  in an hour closes the Lectern's typed door for one hour from that moment and clears the
+  count; the twentieth typed filing in a day closes it until the library's next midnight, in
+  its time zone and UTC's where none is set (Q292). Both answer 429 with
+  `Retry-After: 3600`, so the answer says neither which count closed it nor when. The closure
+  is held against the monotonic clock as a span worked out from the ask's wall time, so a
+  clock change mid closure does not move it. Every ask is counted on both counts at the door
+  and given back on the one it does not belong to after the lookup, so asks sent together count
+  while in flight; a burst may close the door early, never late.
+- **A filing shows in the Lectern's copy count, accepted (Q293).** `copies_in` drops when a typed
+  number puts a copy aside, so reading a title before and after an ask tells whether the number
+  is carried. Bounded by the typed door: ten unknown numbers an hour and twenty filings a day
+  per Lectern. Delaying the filing only blurs it; hiding counts costs every visitor.
+- **A refused title on the staff record goes through the viewer's Shelf**, matched by title,
+  since the row keeps the title as it read and no Book key. A title the viewer's Shelf shows no
+  Book under is listed with no title, as a loan over an unseen copy is. My card and the admin's
+  export carry every title: they are the patron's own.
+- **One filing serves every patron door**: `circulation.file_request`; the typed door's workflow
+  is `patron_access.file_typed_request`, run after the response, and it lives in `patron_access`
+  because `circulation` is Domain and would import notifications, mailer and `patron_access`
+  upward.
+- **A refused typed request is kept as a row** with the title as it read, pruned by the loan
+  retention, and served as `refusal`, since a card never carries `reason`.
+
 ### A patron's forgotten password (2026-11-30)
 
 Ticket 826 phase 3.
@@ -30423,6 +30453,24 @@ Analytics A7, ticket 905, owner Q218.
   writes the version it was built as beside the schema revision the database is stamped at, both
   from one image.
 
+### The pickups and holds figures (ticket 898 A13, 2026-12-07)
+
+Analytics A13; owner Q216, Q248 and Q300.
+
+- **Pickups and holds are counted at the verb in `lending.py`.** A pass on is not a new filing.
+  Hold events carry no copy: a hold binds only public copies off the restricted shelves.
+- **A lapse and an expiry count in the month a write first stores them**, never back at their own
+  date (Q248). One nobody touches counts late, or never; no ticker stores them, since Q204 keeps
+  expiry read and the count alone does not justify a sweep.
+- **A hold returned to the queue** (its pickup not found, no other copy in) counts `hold_returned`
+  with the days its fill counted; REQ6 reads filled and the mean wait net of them, floored at zero.
+- **A refusal at the request limit is counted after the rollback and committed alone**, as a
+  refused renewal is, by the door it came through (`circulation.file_request`, so a card typed
+  at a Lectern counts too).
+- **Per title queue counts are item figures with no threshold** (Q216 facts; the book page shows
+  members each queue). ACQ8's ratio is 3 holds per lendable copy, Koha's default.
+- **REQ4 and REQ6 are means, not the design's median and p90** (owner, Q300), as REQ1's wait is.
+
 ### Visits counted at the door, and the counter's token (ticket 906 A8, 2026-12-06)
 
 Owners Q221 B and Q289.
@@ -30453,16 +30501,19 @@ Owners Q221 B and Q289.
   the stocktake's Found stay one click: Mark lost moves no money and Found undoes it, and a scan
   proves the copy is there. Withdrawing a claim asks nothing, since it restores the loan as it
   was.
-- **The declare sends no body**, so the server charges the computed replacement.
+- **The declare sends no body until an admin types or clears the replacement**, so the server
+  charges the computed one.
 - **A screen offers a verb only to a reader the server allows**: an admin; in a household, the
   member who lent the loan or added the copy; the claim in library mode alone. The stocktake
   offers the loss verbs to admins only, and the Overdue page offers none.
 - **The desk's refund line names no amount and no giver**: any joined station gives a refund
-  too (Q187, Q233). A station's Declare lost waits for phase 6.
+  too (Q187, Q233). A station's Declare lost is the desk's (ticket 844 phase 6).
 - **At a Lectern a fee touched by a refund, due or given, shows no amount, nor does a receipt
   that paid it** (ticket 844 phase 7), departing from design section 8's paid and waived column
   for those fees only: what was paid on a found replacement is the refund, and a receipt's total
   gives it away. A fee and a receipt untouched by a refund keep their amounts.
+- **A scan under the desk's declare question is dropped**, so the copy asked about is the copy
+  declared (ticket 844 phase 6).
 
 ## A joined scanning station (2026-11-23)
 
@@ -30670,8 +30721,10 @@ Ticket 844 phase 3, owner Q183 to Q186, Q190 and Q254 to Q256.
   refunded. **A found settlement is tallied as waived, with detail `found`** (owner, Q256), so
   the money tab shows it as a reason under waived.
 - **The lost amounts keep their stored value when a fee settings write leaves them out**
-  (owner, Q255), because the fee form does not send them yet; once it does, they are written
-  whole like the rest.
+  (owner, Q255): the settings form sends all three and clears both amounts with the limit on a
+  currency change; a write that leaves one out, an API client's, keeps it.
+- **The replacement box is its own module**, handed in by the screens that offer it, so the
+  station never reaches the admin only fee settings read.
 
 ### A found copy's payment is refunded (2026-12-03)
 

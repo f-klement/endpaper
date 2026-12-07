@@ -1,7 +1,7 @@
 /**
  * Tests for src/pages/VisitPage/hooks.ts: spending a Lectern code, once, and
  * what each refusal reads as, and that a join leaves nothing of whoever was
- * signed in before.
+ * signed in before; and what a refused typed card request reads as.
  */
 
 import { QueryClient } from "@tanstack/react-query";
@@ -9,13 +9,17 @@ import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ApiError,
   getToken,
   hasLecternToken,
   setSession,
 } from "../../../src/api/mutator";
 import { stationPreference } from "../../../src/lib/station";
 import { lecternPreference } from "../../../src/lib/visit";
-import { useJoinLectern } from "../../../src/pages/VisitPage/hooks";
+import {
+  typedCardFailure,
+  useJoinLectern,
+} from "../../../src/pages/VisitPage/hooks";
 import { makeUser } from "../../factories";
 import { mockApi, renderHookWithProviders, type MockApi } from "../../utils";
 
@@ -133,5 +137,19 @@ describe("joining a Lectern", () => {
 
     expect(result.current.state).toBe("noCode");
     expect(api.calls).toEqual([]);
+  });
+});
+
+describe("typedCardFailure", () => {
+  it.each([
+    [429, "tooMany"],
+    [422, "mistyped"],
+    [500, "failed"],
+  ] as const)("reads a %i as %s", (status, read) => {
+    expect(typedCardFailure(new ApiError("refused", status))).toBe(read);
+  });
+
+  it("reads a failure that is no answer as failed", () => {
+    expect(typedCardFailure(new TypeError("offline"))).toBe("failed");
   });
 });

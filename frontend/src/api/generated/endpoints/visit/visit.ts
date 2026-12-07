@@ -5,19 +5,22 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import type {
   DataTag,
   DefinedInitialDataOptions,
   DefinedUseInfiniteQueryResult,
   DefinedUseQueryResult,
   InfiniteData,
+  MutationFunction,
   QueryClient,
   QueryFunction,
   QueryKey,
   UndefinedInitialDataOptions,
   UseInfiniteQueryOptions,
   UseInfiniteQueryResult,
+  UseMutationOptions,
+  UseMutationResult,
   UseQueryOptions,
   UseQueryResult,
 } from "@tanstack/react-query";
@@ -25,6 +28,7 @@ import type {
 import type {
   HTTPValidationError,
   LecternPassOut,
+  LecternRequestIn,
   ListVisitBooksParams,
   PageVisitBookOut,
   Refusal,
@@ -34,6 +38,36 @@ import type {
 import { customFetch } from "../../../mutator.ts";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+const getHeaders = (
+  ...sources: (RequestInit["headers"] | Record<string, string | undefined>)[]
+) => {
+  const seen = new Set<string>();
+  const layers: [string, string | readonly string[]][][] = [];
+  for (const source of sources.reverse()) {
+    if (!source) continue;
+    const entries =
+      source instanceof Headers
+        ? source.entries()
+        : Symbol.iterator in source
+          ? Array.from(
+              source as Iterable<Iterable<string>>,
+              (entry) => Array.from(entry) as [string, string],
+            )
+          : Object.entries<string | readonly string[] | undefined>(source);
+    const layer: [string, string | readonly string[]][] = [];
+    for (const [name, value] of entries) {
+      if (value !== undefined && !seen.has(name.toLowerCase()))
+        layer.push([name, value]);
+    }
+    for (const [name] of layer) seen.add(name.toLowerCase());
+    layers.push(layer);
+  }
+  return Object.fromEntries(layers.reverse().flat()) as Extract<
+    RequestInit["headers"],
+    Record<string, unknown>
+  >;
+};
 
 const withQueryKey = <T extends object, K>(
   query: T,
@@ -846,3 +880,127 @@ export function useGetVisitPass<
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+export const getAskWithATypedCardUrl = () => {
+  return `/api/visit/requests`;
+};
+
+/**
+ * Ask for the title of this copy in the name of the card typed, at a Lectern (Q131).
+ *
+ * **The router's one write, and a Lectern's alone**: a station's token is
+ * answered 401, as on every route not marked `station_route`, and a
+ * member's session 404; a signed in patron asks through
+ * `/api/patron/requests`. **202 and no body whatever happens next**: a
+ * number nobody carries, a refusal and a filing are answered alike, and the
+ * lookup, the filing and the holder's mail all happen after the response
+ * (`patron_access.file_typed_request`), so neither the bytes nor the clock
+ * says whether a number exists. 422 for a minted card shape with an unsound
+ * check digit (Q290), which names no card. 429 past any of four counts, all
+ * counted before the lookup: the Lectern's asks, the number's, and the
+ * Lectern's typed door, its unknown numbers and its filings (`ratelimit`),
+ * whose 429 is one answer whichever closed it.
+ * @summary Ask for a title with a card number typed at this Lectern
+ */
+export const askWithATypedCard = async (
+  lecternRequestIn: LecternRequestIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getAskWithATypedCardUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(lecternRequestIn),
+  });
+};
+
+export const getAskWithATypedCardMutationKey = () =>
+  ["askWithATypedCard"] as const;
+
+export const getAskWithATypedCardMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof askWithATypedCard>>,
+    TError,
+    AskWithATypedCardMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof askWithATypedCard>>,
+  TError,
+  AskWithATypedCardMutationVariables,
+  TContext
+> => {
+  const mutationKey = getAskWithATypedCardMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof askWithATypedCard>>,
+    AskWithATypedCardMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return askWithATypedCard(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type AskWithATypedCardMutationResult = NonNullable<
+  Awaited<ReturnType<typeof askWithATypedCard>>
+>;
+export type AskWithATypedCardMutationBody = LecternRequestIn;
+export type AskWithATypedCardMutationError = Refusal | HTTPValidationError;
+export type AskWithATypedCardMutationVariables = { data: LecternRequestIn };
+
+/**
+ * Ask for the title of this copy in the name of the card typed, at a Lectern (Q131).
+ *
+ * **The router's one write, and a Lectern's alone**: a station's token is
+ * answered 401, as on every route not marked `station_route`, and a
+ * member's session 404; a signed in patron asks through
+ * `/api/patron/requests`. **202 and no body whatever happens next**: a
+ * number nobody carries, a refusal and a filing are answered alike, and the
+ * lookup, the filing and the holder's mail all happen after the response
+ * (`patron_access.file_typed_request`), so neither the bytes nor the clock
+ * says whether a number exists. 422 for a minted card shape with an unsound
+ * check digit (Q290), which names no card. 429 past any of four counts, all
+ * counted before the lookup: the Lectern's asks, the number's, and the
+ * Lectern's typed door, its unknown numbers and its filings (`ratelimit`),
+ * whose 429 is one answer whichever closed it.
+ * @summary Ask for a title with a card number typed at this Lectern
+ */
+export const useAskWithATypedCard = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof askWithATypedCard>>,
+      TError,
+      AskWithATypedCardMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof askWithATypedCard>>,
+  TError,
+  AskWithATypedCardMutationVariables,
+  TContext
+> => {
+  return useMutation(getAskWithATypedCardMutationOptions(options), queryClient);
+};

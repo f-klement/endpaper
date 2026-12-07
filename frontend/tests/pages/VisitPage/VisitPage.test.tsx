@@ -373,7 +373,11 @@ describe("a Lectern's legal read refused once", () => {
       vi.useRealTimers();
     }
     await screen.findByRole("region", WELCOME);
+    // The touch ends in its click, as a real one does. A waking touch leaves
+    // a capture listener on `document` until that click, and it outlives the
+    // file: under `isolate: false` it swallowed the next file's first click.
     fireEvent.pointerDown(document.body);
+    fireEvent.click(document.body);
 
     expect(
       await screen.findByRole("button", { name: "Imprint" }),

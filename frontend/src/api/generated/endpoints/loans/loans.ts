@@ -2875,6 +2875,122 @@ export const useDeskCheckout = <
 > => {
   return useMutation(getDeskCheckoutMutationOptions(options), queryClient);
 };
+export const getDeskLostUrl = () => {
+  return `/api/loans/desk/lost`;
+};
+
+/**
+ * Declare the scanned copy's open loan lost, at the desk (ticket 844).
+ *
+ * **The station's door to a declare** (owner, Q233: any joined station may
+ * declare): a station lists no loans and the desk names no borrower, so the
+ * copy is named by a typed or scanned code, as a renewal's is, and the loan
+ * is the copy's open one. Who may is `_refuse_a_declare_by`'s, as at
+ * `POST /api/loans/{id}/lost`; **no amount is taken**, so the computed
+ * replacement is charged (Q254: typing one is an admin's in their own
+ * session, on the loan's own route). A scan naming several copies on loan
+ * declares none and answers `choose`. A lost copy is not on the desk's shelf
+ * and a station reads a private copy as absent, both as `_scanned` says.
+ * @summary Desk Lost
+ */
+export const deskLost = async (
+  deskScanIn: DeskScanIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskResultOut> => {
+  return customFetch<DeskResultOut>(getDeskLostUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskScanIn),
+  });
+};
+
+export const getDeskLostMutationKey = () => ["deskLost"] as const;
+
+export const getDeskLostMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deskLost>>,
+    TError,
+    DeskLostMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deskLost>>,
+  TError,
+  DeskLostMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeskLostMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deskLost>>,
+    DeskLostMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return deskLost(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeskLostMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deskLost>>
+>;
+export type DeskLostMutationBody = DeskScanIn;
+export type DeskLostMutationError = Refusal | HTTPValidationError;
+export type DeskLostMutationVariables = { data: DeskScanIn };
+
+/**
+ * Declare the scanned copy's open loan lost, at the desk (ticket 844).
+ *
+ * **The station's door to a declare** (owner, Q233: any joined station may
+ * declare): a station lists no loans and the desk names no borrower, so the
+ * copy is named by a typed or scanned code, as a renewal's is, and the loan
+ * is the copy's open one. Who may is `_refuse_a_declare_by`'s, as at
+ * `POST /api/loans/{id}/lost`; **no amount is taken**, so the computed
+ * replacement is charged (Q254: typing one is an admin's in their own
+ * session, on the loan's own route). A scan naming several copies on loan
+ * declares none and answers `choose`. A lost copy is not on the desk's shelf
+ * and a station reads a private copy as absent, both as `_scanned` says.
+ * @summary Desk Lost
+ */
+export const useDeskLost = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deskLost>>,
+      TError,
+      DeskLostMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deskLost>>,
+  TError,
+  DeskLostMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeskLostMutationOptions(options), queryClient);
+};
 export const getDeskRenewUrl = () => {
   return `/api/loans/desk/renew`;
 };

@@ -42,6 +42,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+import circulation
 import downloads
 import fees
 import labels
@@ -70,6 +71,7 @@ from models import (
     PatronNote,
     PatronSession,
     Pickup,
+    RefusedRequest,
     User,
 )
 from ratelimit import label_limiter, label_plan_limiter
@@ -725,6 +727,7 @@ def _staff_record(db: Session, viewer: User, patron: Patron) -> PatronRecordOut:
     owing = fees.balance(db, patron.id)
     fee_titles = _fee_titles(loans, titles)
     category, fee_exempt = _fee_terms_of(db, patron)
+    refused = circulation.refused_requests(db, patron.id)
     return PatronRecordOut(
         id=patron.id,
         surname=patron.surname,
@@ -752,7 +755,23 @@ def _staff_record(db: Session, viewer: User, patron: Patron) -> PatronRecordOut:
             if row.owed_minor > 0
         ],
         notes=_notes(db, patron.id),
+        refused_requests=serialisation.refused_requests_out(refused, _seen_titles(db, viewer, refused)),
     )
+
+
+def _seen_titles(db: Session, viewer: User, refused: list[RefusedRequest]) -> set[str]:
+    """The titles of these refusals the viewer's Shelf shows a Book under.
+
+    **Matched by title**, since a refusal keeps the title as it read and no
+    key to a Book. A title public when refused and private since is then
+    shown only to a viewer who can read a Book of that name, so the record
+    tells them no title they could not read already.
+    """
+    titles = {row.title for row in refused}
+    if not titles:
+        return set()
+    shelf = Shelf.seen_by(db, viewer.id).where(Book.title.in_(titles))
+    return {title for (title,) in shelf.select(Book.title)}
 
 
 @records.get("/{patron_id}", response_model=PatronRecordOut)
@@ -762,7 +781,8 @@ def get_patron_record(patron: PatronById, db: DbSession, viewer: Staff) -> Patro
 
     **No contact and the card's last four alone**, whoever asks (Q132): an
     admin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the
-    viewer may not see is listed with no title and no Book id.
+    viewer may not see is listed with no title and no Book id, and a refused
+    typed card request under a title they may not see with no title.
     """
     return _staff_record(db, viewer, patron)
 
@@ -1064,7 +1084,8 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
 
     Admin only. The register's record with contact and account, every loan
     retention keeps, every fee with its settlements, every receipt, refund and
-    loan request, every pickup and hold, the account's sessions and codes, the years
+    loan request, every pickup and hold, every typed card request refused, the
+    account's sessions and codes, the years
     the patron borrowed in, and every staff note; the file's `left_out` says
     what it does not carry and why. Each loan, each fee on one, each loan
     request, each pickup and each hold is titled even where the copy is
@@ -1090,6 +1111,7 @@ def export_patron(patron: PatronById, db: DbSession, admin: Admin, response: Res
         requests=_export_requests(db, patron.id, titles),
         pickups=_export_pickups(db, patron.id, titles),
         holds=_export_holds(db, patron.id),
+        refused_requests=serialisation.refused_requests_out(circulation.refused_requests(db, patron.id)),
         sessions=_export_sessions(db, patron.id),
         codes=_export_codes(db, patron.id),
         borrower_years=_export_borrower_years(db, patron.id),

@@ -39,6 +39,18 @@ beforeEach(() => {
 });
 
 describe("the station's Catalogue mode", () => {
+  it("draws the screen's action under each title, for that title", async () => {
+    renderWithProviders(
+      <Catalogue
+        rowAction={(book) => <button>{`Ask for ${book.id}`}</button>}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Ask for 1" }),
+    ).toBeInTheDocument();
+  });
+
   it("draws each title with its copies in and where they stand", async () => {
     renderWithProviders(<Catalogue />);
 

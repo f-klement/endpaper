@@ -43,6 +43,7 @@ from models import (
     Pickup,
     Receipt,
     Refund,
+    RefusedRequest,
     User,
     WithdrawnCardNumber,
     fold_patron_name,
@@ -249,7 +250,8 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     over money (owner, Q69).
 
     The patron's account and codes go with the row (`forget_accounts`), and
-    every loan request, pickup, hold and staff note naming them.
+    every loan request, pickup, hold, refused typed card request and staff
+    note naming them.
 
     Flushes and does not commit, so the caller decides the transaction and the
     statements land together or not at all.
@@ -294,6 +296,12 @@ def erase(db: Session, patron_ids: Collection[int], now: datetime) -> int:
     # nobody, and a closed one a reading interest with a name on it. Before
     # the pickups, one of which a filled hold may name.
     db.execute(delete(Hold).where(Hold.patron_id.in_(ids)).execution_options(synchronize_session=False))
+    # A refused typed card request is the same reading interest, never filed.
+    db.execute(
+        delete(RefusedRequest)
+        .where(RefusedRequest.patron_id.in_(ids))
+        .execution_options(synchronize_session=False)
+    )
     # A pickup naming them is deleted, live or closed: a live one
     # holds a copy for nobody, and a closed one is a reading interest with a
     # name on it. The copy reads as in at once.

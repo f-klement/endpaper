@@ -231,6 +231,29 @@ class StatisticsWeedingOut(BaseModel):
     copies: list[StatisticsIdleOut]
 
 
+class StatisticsQueueOut(BaseModel):
+    """One title somebody waits for now (REQ7). Counts alone: no patron, no place in the queue."""
+
+    instance_id: int
+    title: str
+    waiting: int = Field(ge=1)
+    #: The copies a hold could bind: public, held, lent rather than asked for.
+    copies: int = Field(ge=1)
+    #: Its waiting holds reach `buy_ratio` per copy (ACQ8).
+    buy_signal: bool
+
+
+class StatisticsQueuesOut(BaseModel):
+    """The titles with waiting holds now, the longest queue first (REQ7, USE9, ACQ8).
+
+    `total` counts every such title, past the rows sent.
+    """
+
+    total: int = Field(ge=0)
+    buy_ratio: int
+    titles: list[StatisticsQueueOut]
+
+
 class StatisticsCashLineOut(BaseModel):
     """One receipt on the cash up; its number is its id. Names no patron and no member."""
 

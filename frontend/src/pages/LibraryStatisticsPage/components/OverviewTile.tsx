@@ -2,9 +2,11 @@ import {
   BookCondition,
   BookFormat,
   FeeKind,
+  HoldSource,
   type Locale,
   OwnershipStatus,
   PaymentMethod,
+  PickupSource,
   StatisticsMetric,
   type StatisticsPartOut,
   type StatisticsReadingOut,
@@ -71,6 +73,15 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.reachable]: "libraryStats.metric.reachable",
   [StatisticsMetric.fee_exempt]: "libraryStats.metric.feeExempt",
   [StatisticsMetric.approval_requests]: "libraryStats.metric.approvalRequests",
+  [StatisticsMetric.pickups_filed]: "libraryStats.metric.pickupsFiled",
+  [StatisticsMetric.pickup_outcomes]: "libraryStats.metric.pickupOutcomes",
+  [StatisticsMetric.pickup_times]: "libraryStats.metric.pickupTimes",
+  [StatisticsMetric.put_back]: "libraryStats.metric.putBack",
+  [StatisticsMetric.holds]: "libraryStats.metric.holds",
+  [StatisticsMetric.hold_queues]: "libraryStats.metric.holdQueues",
+  [StatisticsMetric.request_limit_hits]: "libraryStats.metric.requestLimitHits",
+  [StatisticsMetric.demand_pressure]: "libraryStats.metric.demandPressure",
+  [StatisticsMetric.buy_signals]: "libraryStats.metric.buySignals",
   [StatisticsMetric.fees_charged]: "libraryStats.metric.feesCharged",
   [StatisticsMetric.fees_settled]: "libraryStats.metric.feesSettled",
   [StatisticsMetric.fees_outstanding]: "libraryStats.metric.feesOutstanding",
@@ -247,6 +258,45 @@ const METRIC_PARTS: Partial<
     ["cancelled", "libraryStats.part.cancelled"],
     ["decision_minutes", "libraryStats.part.decisionMinutes"],
   ]),
+  [StatisticsMetric.pickups_filed]: new Map<string, MessageKey>([
+    [PickupSource.desk, "libraryStats.part.doorDesk"],
+    [PickupSource.patron, "libraryStats.part.doorPatron"],
+    [PickupSource.lectern, "libraryStats.part.doorLectern"],
+    [PickupSource.approval, "libraryStats.part.doorApproval"],
+    [PickupSource.hold, "libraryStats.part.doorHold"],
+  ]),
+  [StatisticsMetric.pickup_outcomes]: new Map<string, MessageKey>([
+    ["collected", "libraryStats.part.collected"],
+    ["cancelled", "libraryStats.part.pickupCancelled"],
+    ["lapsed", "libraryStats.part.lapsed"],
+    ["not_found", "libraryStats.part.notFound"],
+  ]),
+  [StatisticsMetric.pickup_times]: new Map<string, MessageKey>([
+    ["ready", "libraryStats.part.ready"],
+    ["collect_minutes", "libraryStats.part.collectMinutes"],
+    ["collected_from_counter", "libraryStats.part.collectedFromCounter"],
+  ]),
+  [StatisticsMetric.put_back]: new Map<string, MessageKey>([
+    ["to_fetch", "libraryStats.part.toFetch"],
+    ["on_the_counter", "libraryStats.part.onTheCounter"],
+  ]),
+  [StatisticsMetric.holds]: new Map<string, MessageKey>([
+    ["filled", "libraryStats.part.filled"],
+    ["cancelled", "libraryStats.part.pickupCancelled"],
+    ["expired", "libraryStats.part.expired"],
+    ["wait_days", "libraryStats.part.waitDays"],
+  ]),
+  [StatisticsMetric.hold_queues]: new Map<string, MessageKey>([
+    ["longest", "libraryStats.part.longest"],
+  ]),
+  [StatisticsMetric.request_limit_hits]: new Map<string, MessageKey>([
+    [HoldSource.desk, "libraryStats.part.doorDesk"],
+    [HoldSource.patron, "libraryStats.part.doorPatron"],
+    [HoldSource.lectern, "libraryStats.part.doorLectern"],
+  ]),
+  [StatisticsMetric.demand_pressure]: new Map<string, MessageKey>([
+    ["waiting", "libraryStats.part.waiting"],
+  ]),
   [StatisticsMetric.fees_charged]: new Map<string, MessageKey>([
     [FeeKind.overdue, "libraryStats.part.feeOverdue"],
     [FeeKind.manual, "libraryStats.part.feeManual"],
@@ -366,6 +416,8 @@ const UNITS: Partial<Record<StatisticsMetric, Written>> = {
   [StatisticsMetric.fee_collection_rate]: percent,
   [StatisticsMetric.scheduled_hours]: hours,
   [StatisticsMetric.loans_per_open_hour]: hundredths,
+  [StatisticsMetric.pickup_times]: minutes,
+  [StatisticsMetric.demand_pressure]: hundredths,
 };
 
 /**
@@ -383,8 +435,11 @@ const MONEY: ReadonlySet<StatisticsMetric> = new Set([
  * Figures whose parts are the counts they were worked out from rather than
  * shares of them: turnover is loans over copies, and the mean loan time is
  * over the returns; a lapsed card count stands beside the cards renewed, and
- * the requests filed beside how each was settled; the hours scheduled stand
- * beside the days open and closed, and the loans per open hour over both.
+ * the requests filed beside how each was settled, as the holds placed are, and the
+ * hours scheduled stand beside the days open and closed, and the loans per open
+ * hour over both. The pickup times and the holds per copy are means over their
+ * counts; the copies to put back and the holds waiting stand beside other counts
+ * of now.
  * Their parts are written as counts, with no bar.
  */
 const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
@@ -394,19 +449,27 @@ const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.loan_time,
   StatisticsMetric.cards_lapsed,
   StatisticsMetric.approval_requests,
+  StatisticsMetric.pickup_times,
+  StatisticsMetric.put_back,
+  StatisticsMetric.holds,
+  StatisticsMetric.hold_queues,
+  StatisticsMetric.demand_pressure,
+  StatisticsMetric.buy_signals,
 ]);
 
 /**
  * Parts that measure something other than a share of the tile's figure: the
  * oldest loan kept is an age beside a count of loans, so it is written and
  * drawn with no bar against that count; a request's mean wait for a
- * decision is in minutes; the hours open are sent in minutes. A measure is
- * read before `ALONGSIDE`.
+ * decision and a pickup's on the counter are in minutes, a hold's in days, and the
+ * hours open are sent in minutes. A measure is read before `ALONGSIDE`.
  */
 const MEASURES: ReadonlyMap<string, Written> = new Map([
   ["oldest_returned_days", days],
   ["decision_minutes", minutes],
   ["open_minutes", hours],
+  ["collect_minutes", minutes],
+  ["wait_days", days],
 ]);
 
 /**

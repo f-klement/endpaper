@@ -463,6 +463,23 @@ class HoldSource(StrEnum):
     DESK = "desk"
 
 
+class RefusedRequestReason(StrEnum):
+    """Why a card typed at a Lectern filed nothing (`models.RefusedRequest`, Q291).
+
+    `circulation.FilingRefusal`, one member each, so the holder's list says
+    what the signed in request's 409 would have said. Constrained by
+    `ck_refused_requests_reason`.
+    """
+
+    CARD_EXPIRED = "card_expired"
+    FEE_BLOCKED = "fee_blocked"
+    ALREADY_HAS_IT = "already_has_it"
+    REQUEST_LIMIT = "request_limit"
+    ALREADY_REQUESTED = "already_requested"
+    NOT_HOLDABLE = "not_holdable"
+    NO_COPY_IN = "no_copy_in"
+
+
 class RightsBasis(StrEnum):
     """Why a library may lend one file it holds: the four answers the law leaves.
 
@@ -2540,6 +2557,24 @@ class StatisticsMetric(StrEnum):
     FEE_EXEMPT = "fee_exempt"
     #: Approval requests filed in the period, with how they were decided.
     APPROVAL_REQUESTS = "approval_requests"
+    #: Copies put aside in the period, by the door that filed them.
+    PICKUPS_FILED = "pickups_filed"
+    #: Pickups closed in the period, by how: collected, cancelled, lapsed, not found.
+    PICKUP_OUTCOMES = "pickup_outcomes"
+    #: The mean minutes from filing to the counter, and on the counter until collected.
+    PICKUP_TIMES = "pickup_times"
+    #: Copies that reached the counter, were not collected and wait to go back, now.
+    PUT_BACK = "put_back"
+    #: Holds placed in the period, with how many filled, were cancelled and expired.
+    HOLDS = "holds"
+    #: Holds waiting now, over the titles they wait for.
+    HOLD_QUEUES = "hold_queues"
+    #: Requests refused at a patron's limit of open requests, by door.
+    REQUEST_LIMIT_HITS = "request_limit_hits"
+    #: Holds waiting now per copy that could fill them, in hundredths.
+    DEMAND_PRESSURE = "demand_pressure"
+    #: Titles whose waiting holds per lendable copy reach `analytics.BUY_RATIO`, now.
+    BUY_SIGNALS = "buy_signals"
     #: Owned copies still missing a step of processing.
     PROCESSING_BACKLOG = "processing_backlog"
     #: Titles lacking a field a catalogue record should carry.

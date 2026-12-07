@@ -31,6 +31,8 @@ const CARD = "41234567895";
 /** A second sound card: lead `4`, nine zeros, Damm check digit `5`. */
 const OTHER_CARD = "40000000005";
 const ISBN = "9780306406157";
+/** A second sound ISBN, for a label beside the first. */
+const OTHER_ISBN = "9780140449136";
 
 function copy(overrides: Partial<DeskCopyOut> = {}): DeskCopyOut {
   return { book_id: 1, title: "Piranesi", is_out: false, ...overrides };
@@ -1031,6 +1033,138 @@ async function holdCard(locale: Locale = Locale.en) {
   );
   return user;
 }
+
+/** Opens Declare lost as an admin and scans the ISBN, which asks first. */
+async function declaring(locale: Locale = Locale.en) {
+  renderWithProviders(<DeskPage canCheckOut={false} isAdmin />, { locale });
+  const user = userEvent.setup();
+  await user.click(
+    screen.getByRole("tab", {
+      name: locale === Locale.de ? "Als verloren melden" : "Declare lost",
+    }),
+  );
+  const field = screen.getByLabelText(
+    locale === Locale.de
+      ? "Zugangsnummer oder ISBN"
+      : "Accession number or ISBN",
+  );
+  await user.type(field, `${ISBN}{Enter}`);
+  return user;
+}
+
+const confirmIn = (dialog: HTMLElement) =>
+  within(dialog).getByRole("button", { name: "Declare lost" });
+
+describe("declaring a copy's loan lost at the desk", () => {
+  const LOST = "/api/loans/desk/lost";
+
+  it("offers Declare lost to an admin", () => {
+    renderWithProviders(<DeskPage canCheckOut={false} isAdmin />);
+
+    expect(
+      screen.getByRole("tab", { name: "Declare lost" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers Declare lost at a station", () => {
+    renderWithProviders(<DeskPage canCheckOut={false} atStation />);
+
+    expect(
+      screen.getByRole("tab", { name: "Declare lost" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a member no Declare lost", () => {
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+
+    expect(screen.queryByRole("tab", { name: "Declare lost" })).toBeNull();
+  });
+
+  it("asks before declaring, and Cancel sends nothing", async () => {
+    const user = await declaring();
+
+    const dialog = screen.getByRole("dialog", {
+      name: `Declare the loan on ${ISBN} lost?`,
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.lastCall(LOST)).toBeUndefined();
+  });
+
+  it("declares the scanned code once the question is confirmed", async () => {
+    api.on(LOST, { body: { outcome: "done", copies: [copy()] } });
+    const user = await declaring();
+
+    await user.click(confirmIn(screen.getByRole("dialog")));
+
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(api.lastCall(LOST, "POST")?.body).toEqual({ scanned: ISBN });
+  });
+
+  it("keeps the copy asked about when the camera reads another under the question", async () => {
+    // A neighbouring label in view must not replace the copy the question
+    // names, or Confirm would declare that one and charge its patron.
+    api.on(LOST, { body: { outcome: "done", copies: [copy()] } });
+    renderWithProviders(<DeskPage canCheckOut={false} isAdmin />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Declare lost" }));
+    await user.click(screen.getByRole("button", { name: "Use the camera" }));
+    await waitFor(() => expect(decodeFromStream).toHaveBeenCalled());
+    act(() => emitBarcode(ISBN));
+    const dialog = await screen.findByRole("dialog", {
+      name: `Declare the loan on ${ISBN} lost?`,
+    });
+
+    act(() => emitBarcode(OTHER_ISBN));
+    await user.click(confirmIn(dialog));
+
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(api.lastCall(LOST, "POST")?.body).toEqual({ scanned: ISBN });
+  });
+
+  it("sends a copy picked from those the scan names without asking again", async () => {
+    api.on(LOST, {
+      body: {
+        outcome: "choose",
+        copies: [copy({ is_out: true }), copy({ book_id: 2, is_out: true })],
+      },
+    });
+    const user = await declaring();
+    await user.click(confirmIn(screen.getByRole("dialog")));
+    const picks = await screen.findAllByRole("button", { name: "This one" });
+    await user.click(picks[1]!);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.lastCall(LOST, "POST")?.body).toEqual({ book_id: 2 });
+  });
+
+  it("words a declare refused for a copy not out", async () => {
+    api.on(LOST, {
+      status: 409,
+      body: { detail: { message: "x", code: "not_out" } },
+    });
+    const user = await declaring();
+
+    await user.click(confirmIn(screen.getByRole("dialog")));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This copy is not out.",
+    );
+  });
+
+  it("asks in German", async () => {
+    await declaring(Locale.de);
+
+    expect(
+      screen.getByRole("dialog", {
+        name: `Die Ausleihe von ${ISBN} als verloren melden?`,
+      }),
+    ).toHaveTextContent(
+      /Die Ausleihe dieses Exemplars wird als verloren geschlossen/,
+    );
+  });
+});
 
 describe("a card owing fees", () => {
   const PATRON = 7;

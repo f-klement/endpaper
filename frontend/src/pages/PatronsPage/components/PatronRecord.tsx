@@ -19,8 +19,10 @@ import {
   ClaimedMark,
   LoanLossVerbs,
   LostMark,
+  RefusedRequests,
   type LoanLossActions,
 } from "../../components";
+import LostCharge from "../../components/LostCharge";
 import {
   usePatronExport,
   usePatronRecord,
@@ -93,6 +95,7 @@ function RecordBody({
         libraryMode={libraryMode}
       />
       <History record={record} />
+      <Refused record={record} />
       <Owed record={record} />
       <NotesBox patronId={record.id} notes={record.notes} isAdmin={isAdmin} />
       {libraryMode && <PlaceHoldBox patronId={record.id} isAdmin={isAdmin} />}
@@ -171,6 +174,7 @@ function OpenLoans({
   const actions = (loanId: number): LoanLossActions => ({
     mayDeclare: isAdmin,
     mayClaim: isAdmin && libraryMode,
+    chargeBox: isAdmin && libraryMode ? LostCharge : undefined,
     isBusy: loss.busyIds.has(loanId),
     declareLost: loss.declareLost,
     claimReturned: loss.claimReturned,
@@ -277,6 +281,18 @@ function History({ record }: { record: PatronRecordOut }) {
           {t("patronRecord.historyMore", { count: record.history.length })}
         </p>
       )}
+    </section>
+  );
+}
+
+/** The requests typed at a Lectern with this card that filed nothing (Q291); nothing while none. */
+function Refused({ record }: { record: PatronRecordOut }) {
+  const { t } = useTranslation();
+  if (record.refused_requests.length === 0) return null;
+  return (
+    <section>
+      <h3 className={HEADING}>{t("patronRecord.refusedRequests")}</h3>
+      <RefusedRequests refused={record.refused_requests} />
     </section>
   );
 }

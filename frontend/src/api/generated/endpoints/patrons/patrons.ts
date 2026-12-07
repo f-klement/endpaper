@@ -105,7 +105,8 @@ export const getGetPatronRecordUrl = (patronId: number) => {
  *
  * **No contact and the card's last four alone**, whoever asks (Q132): an
  * admin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the
- * viewer may not see is listed with no title and no Book id.
+ * viewer may not see is listed with no title and no Book id, and a refused
+ * typed card request under a title they may not see with no title.
  * @summary Get Patron Record
  */
 export const getPatronRecord = async (
@@ -170,7 +171,8 @@ export type GetPatronRecordQueryError = Refusal | HTTPValidationError;
  *
  * **No contact and the card's last four alone**, whoever asks (Q132): an
  * admin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the
- * viewer may not see is listed with no title and no Book id.
+ * viewer may not see is listed with no title and no Book id, and a refused
+ * typed card request under a title they may not see with no title.
  * @summary Get Patron Record
  */
 export function useGetPatronRecord<
@@ -206,7 +208,8 @@ export function useGetPatronRecord<
  *
  * **No contact and the card's last four alone**, whoever asks (Q132): an
  * admin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the
- * viewer may not see is listed with no title and no Book id.
+ * viewer may not see is listed with no title and no Book id, and a refused
+ * typed card request under a title they may not see with no title.
  * @summary Get Patron Record
  */
 export function useGetPatronRecord<
@@ -242,7 +245,8 @@ export function useGetPatronRecord<
  *
  * **No contact and the card's last four alone**, whoever asks (Q132): an
  * admin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the
- * viewer may not see is listed with no title and no Book id.
+ * viewer may not see is listed with no title and no Book id, and a refused
+ * typed card request under a title they may not see with no title.
  * @summary Get Patron Record
  */
 export function useGetPatronRecord<
@@ -270,7 +274,8 @@ export function useGetPatronRecord<
  *
  * **No contact and the card's last four alone**, whoever asks (Q132): an
  * admin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the
- * viewer may not see is listed with no title and no Book id.
+ * viewer may not see is listed with no title and no Book id, and a refused
+ * typed card request under a title they may not see with no title.
  * @summary Get Patron Record
  */
 export function useGetPatronRecord<
@@ -311,7 +316,8 @@ export const getExportPatronUrl = (patronId: number) => {
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, the account's sessions and codes, the years
+ * loan request, every pickup and hold, every typed card request refused, the
+ * account's sessions and codes, the years
  * the patron borrowed in, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
@@ -375,7 +381,8 @@ export type ExportPatronQueryError = Refusal | HTTPValidationError;
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, the account's sessions and codes, the years
+ * loan request, every pickup and hold, every typed card request refused, the
+ * account's sessions and codes, the years
  * the patron borrowed in, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
@@ -411,7 +418,8 @@ export function useExportPatron<
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, the account's sessions and codes, the years
+ * loan request, every pickup and hold, every typed card request refused, the
+ * account's sessions and codes, the years
  * the patron borrowed in, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
@@ -447,7 +455,8 @@ export function useExportPatron<
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, the account's sessions and codes, the years
+ * loan request, every pickup and hold, every typed card request refused, the
+ * account's sessions and codes, the years
  * the patron borrowed in, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is
@@ -475,7 +484,8 @@ export function useExportPatron<
  *
  * Admin only. The register's record with contact and account, every loan
  * retention keeps, every fee with its settlements, every receipt, refund and
- * loan request, every pickup and hold, the account's sessions and codes, the years
+ * loan request, every pickup and hold, every typed card request refused, the
+ * account's sessions and codes, the years
  * the patron borrowed in, and every staff note; the file's `left_out` says
  * what it does not carry and why. Each loan, each fee on one, each loan
  * request, each pickup and each hold is titled even where the copy is

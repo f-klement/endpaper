@@ -49,6 +49,7 @@ const NOTHING_OUT = {
   forgets_returned_loans: false,
   loan_limit: null,
   request_limit: null,
+  refused_requests: [],
 };
 
 const ANNA = {
@@ -395,6 +396,7 @@ const ANNAS_CARD = {
   forgets_returned_loans: false,
   loan_limit: null,
   request_limit: null,
+  refused_requests: [],
 };
 
 const RENEW_MOMO = "/api/patron/loans/7/renew";
@@ -778,6 +780,32 @@ describe("PatronPage, the patron's own loans", () => {
     await openCard();
 
     expect(screen.getByText("The latest 1 of 140.")).toBeInTheDocument();
+  });
+
+  it("lists a request typed at a Lectern with the card that filed nothing, and why", async () => {
+    const refused = {
+      title: "Das Sams",
+      refusal: "request_limit",
+      refused_at: "2026-11-10T10:00:00Z",
+    };
+    api.on(
+      LOANS,
+      { body: { ...ANNAS_CARD, refused_requests: [refused] } },
+      "GET",
+    );
+    await openCard();
+
+    expect(screen.getByText("Not filed")).toBeInTheDocument();
+    expect(screen.getByText("Das Sams")).toBeInTheDocument();
+    expect(
+      screen.getByText(/the limit of open requests was reached/),
+    ).toBeInTheDocument();
+  });
+
+  it("draws no refused requests while there are none", async () => {
+    await openCard();
+
+    expect(screen.queryByText("Not filed")).toBeNull();
   });
 });
 

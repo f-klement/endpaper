@@ -320,6 +320,48 @@
       "input": "K 12",
       "expect": null,
       "why": "What typed-code cannot spell no copy carries, so the refusal of a shape comes before the refusal of a misread."
+    },
+    {
+      "id": "is-mistyped-card-finds-a-wrong-check-digit",
+      "op": "is-mistyped-card",
+      "input": "41234567896",
+      "expect": true,
+      "why": "An issued card with one digit wrong, typed at a Lectern, would file a request in a stranger's name, so the form and the server refuse it (Q290)."
+    },
+    {
+      "id": "is-mistyped-card-passes-an-issued-card",
+      "op": "is-mistyped-card",
+      "input": "41234567895",
+      "expect": false,
+      "why": "An issued card with a sound Damm digit is the number its holder carries and is sent as typed."
+    },
+    {
+      "id": "is-mistyped-card-strips-a-wedges-newline",
+      "op": "is-mistyped-card",
+      "input": "41234567896\n",
+      "expect": true,
+      "why": "A card scanned by a keyboard wedge ends with Enter, and the strip classify applies holds here too."
+    },
+    {
+      "id": "is-mistyped-card-passes-a-legacy-number",
+      "op": "is-mistyped-card",
+      "input": "C1",
+      "expect": false,
+      "why": "Every card may ask by typing, legacy numbers included (Q159), so a number outside the minted shape has no check digit to fail."
+    },
+    {
+      "id": "is-mistyped-card-passes-another-lead-digit",
+      "op": "is-mistyped-card",
+      "input": "51234567896",
+      "expect": false,
+      "why": "Eleven digits under another lead are no minted card, so a legacy number of that length is no mistype (Q290)."
+    },
+    {
+      "id": "is-mistyped-card-passes-ten-digits",
+      "op": "is-mistyped-card",
+      "input": "4123456789",
+      "expect": false,
+      "why": "Ten digits are no minted card's length, so the shape alone and never the digit decides a mistype."
     }
   ]
 }

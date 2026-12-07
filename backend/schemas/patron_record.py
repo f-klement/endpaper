@@ -28,6 +28,7 @@ from enums import (
 from models import PATRON_NOTE_MAX
 from schemas.common import UtcDateTime
 from schemas.patron import PatronOut
+from schemas.patron_card import RefusedRequestOut
 
 
 def _a_note(value: str) -> str:
@@ -120,6 +121,9 @@ class PatronRecordOut(BaseModel):
     blocks_lending: bool
     open_fees: list[RecordFeeOut]
     notes: list[PatronNoteOut]
+    #: The requests made with the card at a Lectern that filed nothing, newest
+    #: first, as the patron reads them on My card (Q291).
+    refused_requests: list[RefusedRequestOut]
 
 
 #: The most returned loans the record lists. The export carries every one.
@@ -301,9 +305,10 @@ class PatronExportOut(BaseModel):
 
     The register's record with its contact, account and waiting code; every
     loan retention keeps; every fee with its settlements, every receipt and
-    refund, and every loan request, pickup and hold; the account's sessions and codes,
-    never a secret; the calendar years the patron borrowed in, which the
-    statistics keep after the loans are gone; and **every staff note**, which
+    refund, every loan request, pickup and hold, and every typed card request
+    refused; the account's sessions and codes, never a secret; the calendar
+    years the patron borrowed in, which the statistics keep after the loans
+    are gone; and **every staff note**, which
     the patron never sees on a screen but may ask to read. A loan, a fee on
     one, a loan request, a pickup and a hold are titled even where the copy is
     another member's private book (Q234, Q238).
@@ -320,6 +325,7 @@ class PatronExportOut(BaseModel):
     requests: list[ExportRequestOut]
     pickups: list[ExportPickupOut]
     holds: list[ExportHoldOut]
+    refused_requests: list[RefusedRequestOut]
     sessions: list[ExportSessionOut]
     codes: list[ExportCodeOut]
     #: The calendar years, in the library's zone, the patron borrowed in at

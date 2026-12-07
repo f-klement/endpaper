@@ -9,6 +9,8 @@ interface ConfirmDialogProps {
   /** What confirming does, said before it is done. */
   children: ReactNode;
   confirmLabel: string;
+  /** Holds the way forward shut, such as while a box in the dialog cannot be read. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -24,6 +26,7 @@ export default function ConfirmDialog({
   title,
   children,
   confirmLabel,
+  confirmDisabled = false,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
@@ -42,7 +45,7 @@ export default function ConfirmDialog({
         <Button variant="secondary" size="sm" onClick={onClose}>
           {t("common.cancel")}
         </Button>
-        <Button size="sm" onClick={confirm}>
+        <Button size="sm" disabled={confirmDisabled} onClick={confirm}>
           {confirmLabel}
         </Button>
       </div>

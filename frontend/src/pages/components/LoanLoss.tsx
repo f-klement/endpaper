@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentType } from "react";
 
 import { Button, ConfirmDialog } from "../../components";
 import { useTranslation } from "../../i18n";
@@ -14,8 +14,16 @@ export interface LoanLossActions {
   mayDeclare: boolean;
   /** Whether the reader may take or withdraw a claim: an admin in library mode (Q243). */
   mayClaim: boolean;
+  /**
+   * The box the declare dialog offers the replacement in, to change or clear:
+   * an admin's in their own session, in library mode, on a patron's loan
+   * (Q254). Left out elsewhere, where the computed amount is charged and
+   * nothing is typed. The screen hands in `LostCharge`, which this module
+   * never imports: its docstring says why.
+   */
+  chargeBox?: ComponentType<ChargeBoxProps>;
   isBusy: boolean;
-  declareLost: (loanId: number) => void;
+  declareLost: (loanId: number, amount?: number | null) => void;
   claimReturned: (loanId: number) => void;
   withdrawClaim: (loanId: number) => void;
 }
@@ -90,14 +98,12 @@ export default function LoanLossVerbs({
         />
       )}
       {asking === "declare" && (
-        <ConfirmDialog
-          title={t("loans.declareLostTitle")}
-          confirmLabel={t("loans.declareLost")}
-          onConfirm={() => actions.declareLost(loanId)}
+        <DeclareLostDialog
+          loanId={loanId}
+          chargeBox={actions.chargeBox}
+          onDeclare={(amount) => actions.declareLost(loanId, amount)}
           onClose={close}
-        >
-          <p>{t("loans.declareLostExplain")}</p>
-        </ConfirmDialog>
+        />
       )}
       {asking === "claim" && (
         <ConfirmDialog
@@ -134,5 +140,53 @@ function ClaimButton({
     >
       {t(claimed ? "loans.withdrawClaim" : "loans.claimReturned")}
     </Button>
+  );
+}
+
+/** A box that cannot be read as an amount: the declare waits for it. */
+export const UNREADABLE = "unreadable";
+
+/**
+ * The replacement the admin settled on: `undefined` for the computed one left
+ * as it was, a number as typed, null for none, or a box not yet readable.
+ */
+export type Chosen = number | null | undefined | typeof UNREADABLE;
+
+/** What the declare dialog hands the box the replacement is typed in. */
+export interface ChargeBoxProps {
+  loanId: number;
+  onChange: (chosen: Chosen) => void;
+}
+
+/**
+ * Declare lost, saying what it does and, for an admin who may change it, what
+ * it charges.
+ */
+function DeclareLostDialog({
+  loanId,
+  chargeBox: Box,
+  onDeclare,
+  onClose,
+}: {
+  loanId: number;
+  chargeBox: LoanLossActions["chargeBox"];
+  onDeclare: (amount: number | null | undefined) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const [chosen, setChosen] = useState<Chosen>(undefined);
+  return (
+    <ConfirmDialog
+      title={t("loans.declareLostTitle")}
+      confirmLabel={t("loans.declareLost")}
+      confirmDisabled={chosen === UNREADABLE}
+      onConfirm={() => {
+        if (chosen !== UNREADABLE) onDeclare(chosen);
+      }}
+      onClose={onClose}
+    >
+      <p>{t("loans.declareLostExplain")}</p>
+      {Box !== undefined && <Box loanId={loanId} onChange={setChosen} />}
+    </ConfirmDialog>
   );
 }

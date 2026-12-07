@@ -140,6 +140,7 @@ from models import (
     ReadwiseBook,
     Receipt,
     Refund,
+    RefusedRequest,
     RegisterMonth,
     Setting,
     SnapshotMonth,
@@ -372,6 +373,9 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # `_REQUIRED_TABLES` for the reason `quotes` is: an older archive
         # restores with nobody waiting.
         ("holds", Hold),
+        # After the patrons a refusal names. Absent from `_REQUIRED_TABLES` for
+        # the reason `quotes` is: an older archive restores with no refusal kept.
+        ("refused_requests", RefusedRequest),
         ("notes", Note),
         # After notes, which it is shaped after and has no relationship with.
         # Deliberately absent from `_REQUIRED_TABLES`: an archive taken before

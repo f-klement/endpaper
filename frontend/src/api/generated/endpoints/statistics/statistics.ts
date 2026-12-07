@@ -42,6 +42,7 @@ import type {
   StatisticsMonthVisitsIn,
   StatisticsMostLentOut,
   StatisticsOverviewOut,
+  StatisticsQueuesOut,
   StatisticsSnapshotsOut,
   StatisticsStocktakesOut,
   StatisticsSystemOut,
@@ -1050,6 +1051,174 @@ export function useReadOverview<
   queryKey: DataTag<QueryKey, TData, TError>;
 } {
   const queryOptions = getReadOverviewQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getReadQueuesUrl = () => {
+  return `/api/statistics/queues`;
+};
+
+/**
+ * The titles somebody waits for now, the longest queue first, at most `analytics.QUEUES_MAX`.
+ *
+ * Item free, so every member reads it (owner, Q218): a count per title, as
+ * the book page shows each queue to a member already, and only titles a
+ * hold can bind, which are public and off the restricted shelves.
+ * @summary Read Queues
+ */
+export const readQueues = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsQueuesOut> => {
+  return customFetch<StatisticsQueuesOut>(getReadQueuesUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadQueuesQueryKey = () => {
+  return [`/api/statistics/queues`] as const;
+};
+
+export const getReadQueuesQueryOptions = <
+  TData = Awaited<ReturnType<typeof readQueues>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof readQueues>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadQueuesQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof readQueues>>> = ({
+    signal,
+  }) => readQueues({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readQueues>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadQueuesQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readQueues>>
+>;
+export type ReadQueuesQueryError = Refusal;
+
+/**
+ * The titles somebody waits for now, the longest queue first, at most `analytics.QUEUES_MAX`.
+ *
+ * Item free, so every member reads it (owner, Q218): a count per title, as
+ * the book page shows each queue to a member already, and only titles a
+ * hold can bind, which are public and off the restricted shelves.
+ * @summary Read Queues
+ */
+export function useReadQueues<
+  TData = Awaited<ReturnType<typeof readQueues>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readQueues>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readQueues>>,
+          TError,
+          Awaited<ReturnType<typeof readQueues>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles somebody waits for now, the longest queue first, at most `analytics.QUEUES_MAX`.
+ *
+ * Item free, so every member reads it (owner, Q218): a count per title, as
+ * the book page shows each queue to a member already, and only titles a
+ * hold can bind, which are public and off the restricted shelves.
+ * @summary Read Queues
+ */
+export function useReadQueues<
+  TData = Awaited<ReturnType<typeof readQueues>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readQueues>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readQueues>>,
+          TError,
+          Awaited<ReturnType<typeof readQueues>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles somebody waits for now, the longest queue first, at most `analytics.QUEUES_MAX`.
+ *
+ * Item free, so every member reads it (owner, Q218): a count per title, as
+ * the book page shows each queue to a member already, and only titles a
+ * hold can bind, which are public and off the restricted shelves.
+ * @summary Read Queues
+ */
+export function useReadQueues<
+  TData = Awaited<ReturnType<typeof readQueues>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readQueues>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The titles somebody waits for now, the longest queue first, at most `analytics.QUEUES_MAX`.
+ *
+ * Item free, so every member reads it (owner, Q218): a count per title, as
+ * the book page shows each queue to a member already, and only titles a
+ * hold can bind, which are public and off the restricted shelves.
+ * @summary Read Queues
+ */
+export function useReadQueues<
+  TData = Awaited<ReturnType<typeof readQueues>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readQueues>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadQueuesQueryOptions(options);
 
   const query = useQuery(queryOptions, queryClient) as UseQueryResult<
     TData,

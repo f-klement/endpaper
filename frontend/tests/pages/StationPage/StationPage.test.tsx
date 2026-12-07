@@ -279,7 +279,9 @@ describe("the station's screen", () => {
     // Fifty one: what a declare lost would charge, by ticket 844. A read
     // only; typing a replacement stays admin only (Q254).
     // Fifty two: giving a refund on a found copy, by ticket 844 (Q187, Q233).
-    expect(marked().size).toBe(52);
+    // Fifty three: declaring a scanned copy's loan lost at the desk, by
+    // ticket 844 (Q233).
+    expect(marked().size).toBe(53);
   });
 
   it("exempts only operations the screen reaches and the schema still has", () => {
@@ -382,6 +384,14 @@ describe("what a station draws", () => {
       screen.getByRole("heading", { name: "Circulation desk" }),
     ).toBeInTheDocument();
     expect(strip().current).toEqual(["Desk"]);
+  });
+
+  it("offers Declare lost at the desk, though acting for no admin", () => {
+    renderAt("/desk");
+
+    expect(
+      screen.getByRole("tab", { name: "Declare lost" }),
+    ).toBeInTheDocument();
   });
 
   it("offers no lending past a loan limit, though enrolled for an admin", async () => {

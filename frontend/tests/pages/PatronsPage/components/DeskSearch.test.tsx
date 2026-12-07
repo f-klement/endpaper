@@ -51,6 +51,7 @@ const RECORD: PatronRecordOut = {
   blocks_lending: false,
   open_fees: [],
   notes: [],
+  refused_requests: [],
 };
 
 function answer(patrons: PatronFoundOut[], more = false): PatronFindOut {

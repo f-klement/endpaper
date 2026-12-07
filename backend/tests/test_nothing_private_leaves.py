@@ -248,6 +248,10 @@ UNAUTHENTICATED: dict[str, str] = {
     "GET /api/visit/books": "the catalogue in the building, for a Lectern, a station or a member",
     "GET /api/visit/books/{book_id}": "one record of it, 404 for every reason the public record gives one",
     "GET /api/visit/pass": "a Lectern's own name and the end of its pass, 401 to every other caller",
+    "POST /api/visit/requests": (
+        "a Lectern asking for a public title in the name of a typed card; 202 and no body whatever "
+        "follows, so it answers nothing about the card, and a station or a member is refused"
+    ),
     "POST /api/patron/join": (
         "a patron spending the invite the desk gave them, which is their only credential; every "
         "refused code is one 403, it issues no session and answers no Book data"

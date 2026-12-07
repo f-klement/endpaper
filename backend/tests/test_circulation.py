@@ -3,6 +3,7 @@ and how long loan history is kept."""
 
 import logging
 from datetime import UTC, date, datetime, timedelta
+from typing import get_args
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -14,7 +15,7 @@ import folding
 import lending
 import settings_store
 from database import SessionLocal
-from enums import FeeKind, FeePer, OwnershipStatus, PaymentMethod, SettingKey
+from enums import FeeKind, FeePer, OwnershipStatus, PaymentMethod, RefusedRequestReason, SettingKey
 from models import (
     Book,
     CirculationMonth,
@@ -1233,3 +1234,53 @@ class TestNotFound:
         passed = circulation.not_found(db, pickup, _now(), lender.id)
         assert passed is not None
         assert passed.book_id == free.id
+
+
+class TestARefusedTypedCardRequest:
+    """A card typed at a Lectern that filed nothing, kept for its holder (Q291)."""
+
+    def test_every_refusal_a_filing_meets_is_one_a_refusal_row_may_keep(self):
+        """A code the filing gains and the row lacks would raise in the background task, keeping nothing."""
+        codes = {code for literal in get_args(circulation.FilingRefusal) for code in get_args(literal)}
+
+        assert codes == set(RefusedRequestReason)
+
+    @pytest.fixture
+    def patron(self, db) -> Patron:
+        patron = Patron(card_number="N1", surname="Lee")
+        db.add(patron)
+        db.commit()
+        return patron
+
+    def test_it_keeps_the_title_as_it_read_and_why(self, db, patron):
+        circulation.refuse_typed_request(db, patron.id, "Dune", "already_requested", NOW)
+        db.commit()
+
+        (row,) = circulation.refused_requests(db, patron.id)
+        assert (row.title, row.reason, row.refused_at) == ("Dune", "already_requested", NOW)
+
+    def test_the_holders_list_is_newest_first(self, db, patron):
+        for days, title in ((3, "Old"), (1, "New"), (2, "Middle")):
+            at = NOW - timedelta(days=days)
+            circulation.refuse_typed_request(db, patron.id, title, "request_limit", at)
+        db.commit()
+
+        assert [row.title for row in circulation.refused_requests(db, patron.id)] == ["New", "Middle", "Old"]
+
+    def test_another_patrons_refusals_are_not_listed(self, db, patron):
+        other = Patron(card_number="N2", surname="Roe")
+        db.add(other)
+        db.flush()
+        circulation.refuse_typed_request(db, other.id, "Dune", "request_limit", NOW)
+        db.commit()
+
+        assert circulation.refused_requests(db, patron.id) == []
+
+    def test_a_prune_deletes_the_refusals_the_loan_retention_no_longer_keeps(self, db, patron):
+        circulation.refuse_typed_request(db, patron.id, "Gone", "request_limit", NOW - timedelta(days=31))
+        circulation.refuse_typed_request(db, patron.id, "Kept", "request_limit", NOW - timedelta(days=29))
+        circulation.set_retention(db, 30, 0, NOW)
+        circulation.prune(db, NOW)
+        db.commit()
+
+        assert [row.title for row in circulation.refused_requests(db, patron.id)] == ["Kept"]

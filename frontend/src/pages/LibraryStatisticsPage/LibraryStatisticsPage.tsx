@@ -13,6 +13,7 @@ import { Page, PageHeader } from "../components";
 import BusyTimes from "./components/BusyTimes";
 import CollectionsUse from "./components/CollectionsUse";
 import DoorCounter from "./components/DoorCounter";
+import HoldQueues from "./components/HoldQueues";
 import MostLent from "./components/MostLent";
 import OverviewTile, { type Written } from "./components/OverviewTile";
 import PeriodBar from "./components/PeriodBar";
@@ -245,6 +246,7 @@ function TabTables({
   if (view === StatisticsTab.stocktake)
     return <StocktakeWalks choice={choice} />;
   if (view === StatisticsTab.circulation) return <MostLent choice={choice} />;
+  if (view === StatisticsTab.requests) return <HoldQueues />;
   if (view === StatisticsTab.money) return <CashUpLink />;
   if (view === StatisticsTab.system) return <SystemFacts />;
   if (view !== StatisticsTab.collection) return null;

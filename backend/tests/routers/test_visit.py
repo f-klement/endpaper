@@ -6,18 +6,23 @@ facts on top are counted over public copies alone.
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from fastapi.routing import APIRoute
-from sqlalchemy import event
+from sqlalchemy import event, select
 
+import accession
+import mailer
+import notifications
+import ratelimit
 import routers.visit
 import settings_store
 from auth import _encode, create_cover_token, is_station_route
 from database import engine
-from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, PickupState, SettingKey
+from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, PickupSource, PickupState, SettingKey
 from main import app, iter_api_routes
-from models import Book, DigitalReference, Loan, Station
+from models import Book, DigitalReference, Loan, Patron, Pickup, RefusedRequest, Station
 from ratelimit import RateLimit, SlidingWindowLimiter
 from routers.public import PUBLIC_PREFIX
 from routers.visit import VISIT_PREFIX, visiting_device
@@ -490,7 +495,7 @@ class TestEveryVisitRouteIsGated:
         ]
 
     def test_there_are_routes_to_check(self):
-        assert len(self._module_routes()) == 3
+        assert len(self._module_routes()) == 4
 
     def test_every_route_carries_the_gate(self):
         ungated = [
@@ -500,17 +505,17 @@ class TestEveryVisitRouteIsGated:
         ]
         assert ungated == []
 
-    def test_every_route_but_the_lecterns_pass_is_one_a_station_may_call(self):
+    def test_every_route_but_the_lecterns_own_two_is_one_a_station_may_call(self):
         unmarked = [route.path for route in self._module_routes() if not is_station_route(route.endpoint)]
-        assert unmarked == [f"{VISIT_PREFIX}/pass"]
+        assert unmarked == [f"{VISIT_PREFIX}/pass", f"{VISIT_PREFIX}/requests"]
 
-    def test_nothing_in_the_module_writes(self):
+    def test_the_one_write_is_the_typed_card_request(self):
         writing = [
             route.path
             for route in self._module_routes()
             if (route.methods or set()) - {"GET", "HEAD", "OPTIONS"}
         ]
-        assert writing == []
+        assert writing == [f"{VISIT_PREFIX}/requests"]
 
     def test_nothing_outside_the_module_serves_a_path_under_the_prefix(self):
         strangers = [
@@ -629,3 +634,274 @@ def _selects(client, headers) -> int:
     finally:
         event.remove(engine, "before_cursor_execute", record)
     return sum(1 for statement in statements if statement.lstrip().upper().startswith("SELECT"))
+
+
+REQUESTS = f"{VISIT_PREFIX}/requests"
+CARD = "C1"
+
+
+@pytest.fixture
+def mail(db, monkeypatch) -> list[tuple[Any, str, str]]:
+    """A mail server set, and every send recorded rather than made."""
+    settings_store.set_value(db, SettingKey.MAIL_SERVER, "smtp.example.org")
+    settings_store.set_value(db, SettingKey.MAIL_DEFAULT_SENDER, "library@example.org")
+    sent: list[tuple[Any, str, str]] = []
+    monkeypatch.setattr(mailer, "send", lambda config, subject, body: sent.append((config, subject, body)))
+    return sent
+
+
+@pytest.fixture
+def pages(monkeypatch) -> list[str]:
+    """Every admin page recorded by subject rather than sent."""
+    paged: list[str] = []
+    monkeypatch.setattr(
+        notifications, "page_admins_off_the_request", lambda subject, _t: paged.append(subject)
+    )
+    return paged
+
+
+@pytest.fixture
+def holder(db) -> int:
+    """The patron carrying `CARD`, with an address for the mail."""
+    patron = Patron(card_number=CARD, surname="Anna Kern", email="anna@example.org")
+    db.add(patron)
+    db.commit()
+    return patron.id
+
+
+@pytest.fixture
+def lectern(client, db, admin) -> dict[str, str]:
+    return _lectern(client, db, admin)
+
+
+@pytest.fixture
+def title(db, admin) -> int:
+    """A public copy the library owns and lends."""
+    book = Book(
+        title="Dune", ownership=OwnershipStatus.OWNED, added_by_user_id=admin["user"]["id"], location="A"
+    )
+    db.add(book)
+    db.commit()
+    return book.id
+
+
+def _type(client, headers, book_id: int, card: str = CARD):
+    return client.post(REQUESTS, json={"book_id": book_id, "card_number": card}, headers=headers)
+
+
+def _put_aside(db) -> list[tuple[int, int | None, str]]:
+    db.expire_all()
+    rows = db.execute(select(Pickup.book_id, Pickup.loaned_to_patron_id, Pickup.source).order_by(Pickup.id))
+    return [tuple(row) for row in rows]
+
+
+class TestATypedCardRequest:
+    """`POST /api/visit/requests`, a card number typed at a Lectern (Q131)."""
+
+    def test_a_holders_card_puts_a_copy_aside_for_them_by_the_lecterns_door(
+        self, client, db, lectern, holder, title, mail
+    ):
+        res = _type(client, lectern, title)
+
+        assert (res.status_code, res.content) == (202, b"")
+        assert _put_aside(db) == [(title, holder, PickupSource.LECTERN)]
+
+    def test_the_holder_is_mailed_what_was_filed(self, client, lectern, holder, title, mail):
+        _type(client, lectern, title)
+
+        assert [(config.recipients, subject) for config, subject, _body in mail] == [
+            (("anna@example.org",), "A request made with your library card")
+        ]
+        assert "ready to collect" in mail[0][2]
+
+    def test_a_number_nobody_carries_is_answered_as_a_holders_is(
+        self, client, db, lectern, holder, title, mail
+    ):
+        known = _type(client, lectern, title)
+        unknown = _type(client, lectern, title, "C2")
+
+        assert (unknown.status_code, unknown.content, unknown.headers.get("content-length")) == (
+            known.status_code,
+            known.content,
+            known.headers.get("content-length"),
+        )
+        assert len(_put_aside(db)) == 1
+
+    def test_a_refusal_is_answered_alike_kept_and_mailed(self, client, db, lectern, holder, title, mail):
+        _type(client, lectern, title)
+
+        res = _type(client, lectern, title)
+
+        db.expire_all()
+        assert (res.status_code, res.content) == (202, b"")
+        kept = [(row.title, row.reason) for row in db.query(RefusedRequest)]
+        assert kept == [("Dune", "already_requested")]
+        assert "could not be filed" in mail[-1][2]
+
+    def test_a_private_copy_files_nothing_and_mails_nobody(
+        self, client, db, admin, member, lectern, holder, mail
+    ):
+        private = Book(title="Diary", added_by_user_id=member["user"]["id"], is_private=True)
+        db.add(private)
+        db.commit()
+
+        assert _type(client, lectern, private.id).status_code == 202
+        assert (_put_aside(db), mail) == ([], [])
+
+    def test_a_stations_token_is_refused_as_on_every_route_not_marked_for_one(
+        self, client, db, station, holder, title
+    ):
+        _library(db)
+        assert _type(client, station, title).status_code == 401
+
+    def test_a_members_session_is_a_404(self, client, db, member, holder, title):
+        _library(db)
+        assert _type(client, member["headers"], title).status_code == 404
+
+    def test_a_minted_card_with_a_wrong_check_digit_is_a_422(self, client, lectern, title):
+        issued = accession.card_code(7)
+        mistyped = issued[:-1] + str((int(issued[-1]) + 1) % 10)
+
+        assert _type(client, lectern, title, mistyped).status_code == 422
+
+    def test_no_log_record_carries_a_typed_number_or_the_title(self, client, lectern, holder, title, mail):
+        with rendered_records() as records:
+            _type(client, lectern, title)
+            _type(client, lectern, title)  # refused: already requested
+            _type(client, lectern, title, "C2")
+
+        said = ("Dune", CARD, "C2")
+        assert [record for record in records if any(word in str(record) for word in said)] == []
+
+
+def _door(monkeypatch, unknown: int = 10, filings: int = 20) -> None:
+    """The typed door at these counts over ten minutes, so a limiter's own `Retry-After` is not the door's."""
+    monkeypatch.setattr(
+        ratelimit, "lectern_unknown_card_limiter", SlidingWindowLimiter(RateLimit(unknown, 600))
+    )
+    monkeypatch.setattr(
+        ratelimit, "lectern_typed_filing_limiter", SlidingWindowLimiter(RateLimit(filings, 600))
+    )
+
+
+class TestATypedCardRequestIsCounted:
+    """Four counts, every one spent before the lookup (`ratelimit`)."""
+
+    def test_the_lecterns_asks_past_its_count_are_a_429(self, client, lectern, title, monkeypatch):
+        two = SlidingWindowLimiter(RateLimit(max_attempts=2, window_seconds=60))
+        monkeypatch.setattr(routers.visit, "lectern_request_limiter", two)
+
+        answers = [_type(client, lectern, title, f"C{n}").status_code for n in range(3)]
+
+        assert answers == [202, 202, 429]
+
+    def test_one_numbers_asks_past_its_count_are_a_429_at_any_lectern(
+        self, client, db, admin, title, monkeypatch
+    ):
+        two = SlidingWindowLimiter(RateLimit(max_attempts=2, window_seconds=60))
+        monkeypatch.setattr(routers.visit, "typed_card_limiter", two)
+        first, second = _lectern(client, db, admin, "Hall"), _lectern(client, db, admin, "Stacks")
+
+        answers = [_type(client, headers, title).status_code for headers in (first, second, second)]
+
+        assert answers == [202, 202, 429]
+
+    def test_unknown_numbers_past_their_count_close_the_lectern_to_any_number(
+        self, client, lectern, holder, title, mail, pages, monkeypatch
+    ):
+        _door(monkeypatch, unknown=2)
+        for n in (2, 3):
+            assert _type(client, lectern, title, f"C{n}").status_code == 202
+
+        assert _type(client, lectern, title).status_code == 429
+
+    def test_the_unknown_number_that_closes_the_lectern_pages_once(
+        self, client, lectern, title, pages, monkeypatch
+    ):
+        _door(monkeypatch, unknown=2)
+
+        answers = [_type(client, lectern, title, f"C{n}").status_code for n in (2, 3, 4)]
+
+        assert (answers, pages) == ([202, 202, 429], ["A Lectern refused unknown card numbers"])
+
+    def test_a_number_a_patron_carries_is_given_back_to_the_unknown_count(
+        self, client, db, lectern, holder, title, mail, pages, monkeypatch
+    ):
+        _door(monkeypatch, unknown=2)
+        db.add(Patron(card_number="C9", surname="Ben Ode"))
+        db.commit()
+
+        answers = [_type(client, lectern, title, card).status_code for card in (CARD, "C9", "C2", "C3")]
+
+        assert (answers, pages) == ([202, 202, 202, 202], ["A Lectern refused unknown card numbers"])
+
+    def test_the_filing_that_fills_the_lecterns_cap_closes_it_and_pages_once(
+        self, client, db, lectern, holder, title, mail, pages, monkeypatch
+    ):
+        _door(monkeypatch, filings=2)
+        db.add(Patron(card_number="C9", surname="Ben Ode"))
+        db.commit()
+
+        answers = [_type(client, lectern, title, card).status_code for card in (CARD, "C9", "C2")]
+
+        paged = ["A Lectern reached its typed card requests for the day"]
+        assert (answers, pages) == ([202, 202, 429], paged)
+
+    def test_the_closing_filing_logs_which_lectern_closed_and_by_which_count(
+        self, client, db, lectern, holder, title, mail, pages, monkeypatch
+    ):
+        _door(monkeypatch, filings=2)
+        db.add(Patron(card_number="C9", surname="Ben Ode"))
+        db.commit()
+
+        with rendered_records() as records:
+            for card in (CARD, "C9"):
+                _type(client, lectern, title, card)
+
+        closed = [
+            (record["lectern_id"], record["count"])
+            for record in records
+            if record.get("event") == "typed_request.door_closed"
+        ]
+        assert closed == [(db.query(Station).one().id, "filings")]
+
+    def test_a_number_nobody_carries_is_given_back_to_the_filing_cap(
+        self, client, lectern, holder, title, mail, pages, monkeypatch
+    ):
+        _door(monkeypatch, filings=2)
+
+        answers = [_type(client, lectern, title, card).status_code for card in ("C2", "C3", CARD)]
+
+        assert (answers, pages) == ([202, 202, 202], [])
+
+    @pytest.mark.parametrize(
+        ("count", "closing"),
+        [("unknown", ("C2", "C3")), ("filings", (CARD, "C9"))],
+        ids=["unknown", "filings"],
+    )
+    def test_the_closed_door_answers_one_retry_after_whatever_was_typed(
+        self, client, db, lectern, holder, title, mail, pages, monkeypatch, count, closing
+    ):
+        _door(monkeypatch, **{count: 2})
+        db.add(Patron(card_number="C9", surname="Ben Ode"))
+        db.commit()
+        for card in closing:
+            _type(client, lectern, title, card)
+
+        refused = [_type(client, lectern, title, card) for card in (CARD, "C4")]
+
+        assert [(res.status_code, res.content, res.headers["retry-after"]) for res in refused] == [
+            (429, refused[0].content, "3600")
+        ] * 2
+
+    def test_the_closed_door_spends_nothing_of_the_lecterns_asks(
+        self, client, lectern, title, pages, monkeypatch
+    ):
+        _door(monkeypatch, unknown=1)
+        asks = SlidingWindowLimiter(RateLimit(max_attempts=3, window_seconds=60))
+        monkeypatch.setattr(routers.visit, "lectern_request_limiter", asks)
+        _type(client, lectern, title, "C2")
+        closed = [_type(client, lectern, title, "C3").status_code for _ in range(3)]
+        ratelimit.lectern_unknown_card_limiter.reset()
+
+        assert (closed, _type(client, lectern, title, "C3").status_code) == ([429] * 3, 202)

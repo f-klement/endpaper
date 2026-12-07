@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import accession
+import circulation
 import labels
 import mailer
 import patron_access
@@ -29,6 +30,7 @@ from models import (
     PatronCode,
     PatronSession,
     Pickup,
+    RefusedRequest,
     User,
     WithdrawnCardNumber,
 )
@@ -1758,6 +1760,7 @@ PATRON_TABLES_EXPORTED_AS = {
     "loan_requests": "requests",
     "pickups": "pickups",
     "holds": "holds",
+    "refused_requests": "refused_requests",
     "borrower_years": "borrower_years",
 }
 
@@ -1932,3 +1935,52 @@ class TestTheContactNotice:
             {"patron_id": created["id"], "notice": "sent"},
             False,
         )
+
+
+def _a_refusal(db, patron_id: int, title: str = "Dune") -> None:
+    """A card typed at a Lectern that filed nothing, as the visit router keeps it."""
+    circulation.refuse_typed_request(
+        db, patron_id, title, "already_requested", datetime.now(UTC).replace(tzinfo=None)
+    )
+    db.commit()
+
+
+class TestARefusedTypedCardRequest:
+    """Kept for the holder and the desk (Q291): on the staff record, in the export, gone with the patron."""
+
+    def test_the_staff_record_lists_it_with_its_title_and_why(self, client, db, admin, member, library):
+        patron = _register(client, admin)
+        db.add(Book(title="Dune", added_by_user_id=admin["user"]["id"]))
+        _a_refusal(db, patron["id"])
+
+        listed = _staff_record(client, member, patron["id"]).json()["refused_requests"]
+
+        assert [(row["title"], row["refusal"]) for row in listed] == [("Dune", "already_requested")]
+
+    def test_the_staff_record_lists_a_title_the_viewer_cannot_see_with_no_title(
+        self, client, db, admin, member, library
+    ):
+        patron = _register(client, admin)
+        db.add(Book(title="Diary", added_by_user_id=admin["user"]["id"], is_private=True))
+        _a_refusal(db, patron["id"], "Diary")
+
+        listed = _staff_record(client, member, patron["id"]).json()["refused_requests"]
+
+        assert [(row["title"], row["refusal"]) for row in listed] == [(None, "already_requested")]
+
+    def test_the_export_carries_it(self, client, db, admin, library):
+        patron = _register(client, admin)
+        _a_refusal(db, patron["id"])
+
+        export = _export(client, admin, patron["id"]).json()
+
+        assert [row["title"] for row in export["refused_requests"]] == ["Dune"]
+
+    def test_deleting_the_patron_deletes_it(self, client, db, admin):
+        patron = _register(client, admin)
+        _a_refusal(db, patron["id"])
+
+        assert client.delete(f"{URL}/{patron['id']}", headers=admin["headers"]).status_code == 204
+
+        db.expire_all()
+        assert db.query(RefusedRequest).count() == 0

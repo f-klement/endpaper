@@ -124,6 +124,58 @@ class Measure(StrEnum):
     NOTICE_SENT = "notice_sent"
     #: A notice that failed.
     NOTICE_FAILED = "notice_failed"
+    #: A copy put aside for a borrower, its `PickupSource` as the detail:
+    #: `lending.file_pickup`, `put_aside_for_patron`, `place_hold` and a hold
+    #: filled. A pickup passed on to another copy is the same request, and
+    #: is not counted again.
+    PICKUP_FILED = "pickup_filed"
+    #: A pickup put on the counter: `lending.make_ready`.
+    PICKUP_READY = "pickup_ready"
+    #: The whole minutes from filing to the counter, summed: over
+    #: `PICKUP_READY`, the mean fetch time.
+    FETCH_MINUTES = "fetch_minutes"
+    #: A pickup its borrower took: `lending.collect`.
+    PICKUP_COLLECTED = "pickup_collected"
+    #: A pickup taken from the counter, beside `COLLECT_MINUTES`: a copy put
+    #: aside may be lent before it reached the counter, which has no wait there.
+    COLLECTED_FROM_COUNTER = "collected_from_counter"
+    #: The whole minutes a collected pickup stood on the counter, summed: over
+    #: `COLLECTED_FROM_COUNTER`, the mean.
+    COLLECT_MINUTES = "collect_minutes"
+    #: A live pickup cancelled, by the desk or by its patron.
+    PICKUP_CANCELLED = "pickup_cancelled"
+    #: A ready pickup past its date: `lending.store_lapses`, counted in the
+    #: month a write first stores it, never back at its `expires_at` (Q248).
+    PICKUP_LAPSED = "pickup_lapsed"
+    #: A fetcher did not find the copy: `lending.not_found`. A pickup passed
+    #: on counts here and its successor's outcome again, so REQ3's outcomes
+    #: are pickups closed and need not sum to REQ2's filings.
+    PICKUP_NOT_FOUND = "pickup_not_found"
+    #: A patron joined a title's queue, its `HoldSource` as the detail:
+    #: `lending.place_hold`. No copy: a hold binds only public copies off the
+    #: restricted shelves (`lending.holdable_copies`), so it counts open.
+    HOLD_PLACED = "hold_placed"
+    #: A hold filled, by a copy put aside for it or by a loan of the title.
+    #: A hold returned to the queue counts again when it fills again, so REQ6
+    #: reads it net of `HOLD_RETURNED`.
+    HOLD_FILLED = "hold_filled"
+    #: The whole days from placing to filling, summed: over `HOLD_FILLED`, the mean wait.
+    WAIT_DAYS = "wait_days"
+    #: A filled hold back to waiting, its pickup not found with no other copy
+    #: in: `lending.release_hold`. A tally never goes below zero, so the fill
+    #: is not taken back; REQ6 subtracts this from `HOLD_FILLED`.
+    HOLD_RETURNED = "hold_returned"
+    #: The whole days a returned hold had waited when it filled, summed: what
+    #: its first fill added to `WAIT_DAYS`, subtracted from it by REQ6.
+    RETURNED_WAIT_DAYS = "returned_wait_days"
+    #: A waiting hold ended by its patron or the desk.
+    HOLD_CANCELLED = "hold_cancelled"
+    #: A waiting hold past its date: `lending.store_expiries`, when a write first stores it.
+    HOLD_EXPIRED = "hold_expired"
+    #: A request refused at the patron's limit of open requests, its door as
+    #: the detail, a `HoldSource`:
+    #: `lending.count_limit_hit`.
+    REQUEST_LIMIT_HIT = "request_limit_hit"
 
 
 #: The measures also counted by weekday and hour: the desk's load (WRK1), loans,
@@ -302,9 +354,11 @@ def count_loan(
     count(db, measure, at, replace(of_loan(loan, door), detail=detail), book=loan.book, by=by)
 
 
-def count_copy(db: Session, measure: Measure, book: Book, at: datetime, *, detail: str = NONE_CODE) -> None:
+def count_copy(
+    db: Session, measure: Measure, book: Book, at: datetime, *, detail: str = NONE_CODE, by: int = 1
+) -> None:
     """`count` for an event on a copy: its dimensions are `of_copy`'s, and a private one counts nowhere."""
-    count(db, measure, at, replace(of_copy(book), detail=detail), book=book)
+    count(db, measure, at, replace(of_copy(book), detail=detail), book=book, by=by)
 
 
 def count_holding(

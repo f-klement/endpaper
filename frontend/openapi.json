@@ -7186,7 +7186,7 @@
         "type": "object"
       },
       "FeeSettingsIn": {
-        "description": "The library wide fee settings, written whole.\n\n**Fees switch on only with a currency**, and with the library's time\nzone, which the library profile holds (`schemas.library.LibraryProfileIn`):\na late day is a calendar date in the library. The route refuses the switch\nwhile none is stored. `block_at_minor` null is no limit.\n\n`lost_replacement_minor` is the replacement a lost copy with no price in\nthe library's currency is charged, and `lost_processing_minor` the fee\ncharged beside every replacement, null for none (ticket 844). **Left out,\neach keeps what is stored**, so a form that does not offer them yet clears\nneither; sent, null clears it.\n\n`lost_after_days` is how many calendar days past due a patron's loan is\ndeclared lost by the ticker, null for never (owner, Q188); left out, it\nkeeps what is stored, as the lost amounts do.",
+        "description": "The library wide fee settings, written whole.\n\n**Fees switch on only with a currency**, and with the library's time\nzone, which the library profile holds (`schemas.library.LibraryProfileIn`):\na late day is a calendar date in the library. The route refuses the switch\nwhile none is stored. `block_at_minor` null is no limit.\n\n`lost_replacement_minor` is the replacement a lost copy with no price in\nthe library's currency is charged, and `lost_processing_minor` the fee\ncharged beside every replacement, null for none (ticket 844). **Left out,\neach keeps what is stored** (owner, Q255); sent, null clears it.\nThe settings form sends all three lost settings, and clears both\namounts with the limit on a currency change.\n\n`lost_after_days` is how many calendar days past due a patron's loan is\ndeclared lost by the ticker, null for never (owner, Q188); left out, it\nkeeps what is stored, as the lost amounts do.",
         "properties": {
           "block_at_minor": {
             "anyOf": [
@@ -9650,6 +9650,30 @@
           "ends_at"
         ],
         "title": "LecternPassOut",
+        "type": "object"
+      },
+      "LecternRequestIn": {
+        "description": "A card number typed at a Lectern, asking for a title by a copy the catalogue showed (Q131).\n\nThe card as `CardNumber` stores it, legacy numbers included (Q159), **and\na minted shape with an unsound check digit refused** as a 422 before\nanything is counted against a holder (Q290): the form refuses it first,\nand this is the same rule for a caller that skipped the form.",
+        "properties": {
+          "book_id": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Book Id",
+            "type": "integer"
+          },
+          "card_number": {
+            "maxLength": 32,
+            "minLength": 1,
+            "pattern": "^[0-9A-Za-z]+(?:[./-][0-9A-Za-z]+)*$",
+            "title": "Card Number",
+            "type": "string"
+          }
+        },
+        "required": [
+          "book_id",
+          "card_number"
+        ],
+        "title": "LecternRequestIn",
         "type": "object"
       },
       "LecternTokenOut": {
@@ -12816,7 +12840,7 @@
         "type": "object"
       },
       "PatronCardOut": {
-        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).",
+        "description": "A patron's loans: those out, and those back that the library still keeps.\n\n`history` is the newest `routers.patron.CARD_LOANS_MAX` returns, of\n`history_total`, as far back as `history_days` (null: as far as any loan\nis kept). Empty while the patron asks to be forgotten.\n\n`loan_limit` and `request_limit` are the patron's own terms as they stand\nnow: how many loans and how many open requests the card may hold at once,\nnull for no limit. The figures alone, never which category set them\n(owner, Q144 of ticket 841).\n\n`refused_requests` is every request made with this card at a Lectern that\nfiled nothing, newest first, as the loan retention keeps them (Q291).",
         "properties": {
           "forgets_returned_loans": {
             "title": "Forgets Returned Loans",
@@ -12862,6 +12886,13 @@
             "title": "Open",
             "type": "array"
           },
+          "refused_requests": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedRequestOut"
+            },
+            "title": "Refused Requests",
+            "type": "array"
+          },
           "request_limit": {
             "anyOf": [
               {
@@ -12881,7 +12912,8 @@
           "history_days",
           "forgets_returned_loans",
           "loan_limit",
-          "request_limit"
+          "request_limit",
+          "refused_requests"
         ],
         "title": "PatronCardOut",
         "type": "object"
@@ -13169,7 +13201,7 @@
         "type": "object"
       },
       "PatronExportOut": {
-        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, and every loan request, pickup and hold; the account's sessions and codes,\nnever a secret; the calendar years the patron borrowed in, which the\nstatistics keep after the loans are gone; and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
+        "description": "What this application holds about one patron, for a right of access request (Q133).\n\nThe register's record with its contact, account and waiting code; every\nloan retention keeps; every fee with its settlements, every receipt and\nrefund, every loan request, pickup and hold, and every typed card request\nrefused; the account's sessions and codes, never a secret; the calendar\nyears the patron borrowed in, which the statistics keep after the loans\nare gone; and **every staff note**, which\nthe patron never sees on a screen but may ask to read. A loan, a fee on\none, a loan request, a pickup and a hold are titled even where the copy is\nanother member's private book (Q234, Q238).\n`left_out` says in the file what is not here, and why.",
         "properties": {
           "borrower_years": {
             "items": {
@@ -13260,6 +13292,13 @@
             "title": "Refunds",
             "type": "array"
           },
+          "refused_requests": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedRequestOut"
+            },
+            "title": "Refused Requests",
+            "type": "array"
+          },
           "requests": {
             "items": {
               "$ref": "#/components/schemas/ExportRequestOut"
@@ -13285,6 +13324,7 @@
           "requests",
           "pickups",
           "holds",
+          "refused_requests",
           "sessions",
           "codes",
           "borrower_years",
@@ -14468,6 +14508,13 @@
             "title": "Owed Minor",
             "type": "integer"
           },
+          "refused_requests": {
+            "items": {
+              "$ref": "#/components/schemas/RefusedRequestOut"
+            },
+            "title": "Refused Requests",
+            "type": "array"
+          },
           "surname": {
             "title": "Surname",
             "type": "string"
@@ -14484,7 +14531,8 @@
           "owed_minor",
           "blocks_lending",
           "open_fees",
-          "notes"
+          "notes",
+          "refused_requests"
         ],
         "title": "PatronRecordOut",
         "type": "object"
@@ -17199,6 +17247,51 @@
         "title": "RefusedAssertionOut",
         "type": "object"
       },
+      "RefusedRequestOut": {
+        "description": "A card typed at a Lectern that filed nothing, as its holder and the desk read it (Q291).\n\n**The day, the title and why, and nothing else**: never which Lectern,\nnever what was typed beyond the title. `refusal` is the code the signed in\nrequest's 409 carries for the same refusal; not `reason`, which a card\nnever carries (`NEVER_ON_A_CARD` in `tests/routers/test_patron.py`).\n`title` is null on the staff record for a title the viewer's Shelf does\nnot show, and never on the patron's own card.",
+        "properties": {
+          "refusal": {
+            "$ref": "#/components/schemas/RefusedRequestReason"
+          },
+          "refused_at": {
+            "format": "date-time",
+            "title": "Refused At",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "title",
+          "refusal",
+          "refused_at"
+        ],
+        "title": "RefusedRequestOut",
+        "type": "object"
+      },
+      "RefusedRequestReason": {
+        "description": "Why a card typed at a Lectern filed nothing (`models.RefusedRequest`, Q291).\n\n`circulation.FilingRefusal`, one member each, so the holder's list says\nwhat the signed in request's 409 would have said. Constrained by\n`ck_refused_requests_reason`.",
+        "enum": [
+          "card_expired",
+          "fee_blocked",
+          "already_has_it",
+          "request_limit",
+          "already_requested",
+          "not_holdable",
+          "no_copy_in"
+        ],
+        "title": "RefusedRequestReason",
+        "type": "string"
+      },
       "RegisteredCatalogue": {
         "description": "A catalogue in the curated registry this build ships: `registry.ENTRIES`.\n\n**Closed, and a second enum rather than more `CatalogueSource` members.** A\n`CatalogueSource` is asked by default and has a measured place in\n`sources.DEFAULT_ORDER`; one of these is asked by nobody until an admin\npicks it, and has no measurement to place it by, so a pick is asked only\nafter the whole chain missed: `sources.Plan.picked`. Folding them would put\nan unmeasured catalogue into every household's roster on upgrade.\n\n**Closed because the registry is vendored**: a member is a reachable host\nthis build ships, so adding one is a diff somebody reads, which is the\nproperty ticket 148 exists for. `registry` refuses at import a member with\nno entry and an entry with no member, and a value one `CatalogueSource`\nalready spells: the test route tries `CatalogueSource` first, so the entry\ncould not be named, and logins and `sources.Plan` key on the same string.",
         "enum": [
@@ -19844,6 +19937,15 @@
           "reachable",
           "fee_exempt",
           "approval_requests",
+          "pickups_filed",
+          "pickup_outcomes",
+          "pickup_times",
+          "put_back",
+          "holds",
+          "hold_queues",
+          "request_limit_hits",
+          "demand_pressure",
+          "buy_signals",
           "processing_backlog",
           "missing_fields",
           "record_origin",
@@ -20057,6 +20159,70 @@
         ],
         "title": "StatisticsPeriod",
         "type": "string"
+      },
+      "StatisticsQueueOut": {
+        "description": "One title somebody waits for now (REQ7). Counts alone: no patron, no place in the queue.",
+        "properties": {
+          "buy_signal": {
+            "title": "Buy Signal",
+            "type": "boolean"
+          },
+          "copies": {
+            "minimum": 1.0,
+            "title": "Copies",
+            "type": "integer"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "waiting": {
+            "minimum": 1.0,
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "title",
+          "waiting",
+          "copies",
+          "buy_signal"
+        ],
+        "title": "StatisticsQueueOut",
+        "type": "object"
+      },
+      "StatisticsQueuesOut": {
+        "description": "The titles with waiting holds now, the longest queue first (REQ7, USE9, ACQ8).\n\n`total` counts every such title, past the rows sent.",
+        "properties": {
+          "buy_ratio": {
+            "title": "Buy Ratio",
+            "type": "integer"
+          },
+          "titles": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsQueueOut"
+            },
+            "title": "Titles",
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "buy_ratio",
+          "titles"
+        ],
+        "title": "StatisticsQueuesOut",
+        "type": "object"
       },
       "StatisticsReadingOut": {
         "description": "One figure read once.",
@@ -37903,6 +38069,84 @@
         "x-station": true
       }
     },
+    "/api/loans/desk/lost": {
+      "post": {
+        "description": "Declare the scanned copy's open loan lost, at the desk (ticket 844).\n\n**The station's door to a declare** (owner, Q233: any joined station may\ndeclare): a station lists no loans and the desk names no borrower, so the\ncopy is named by a typed or scanned code, as a renewal's is, and the loan\nis the copy's open one. Who may is `_refuse_a_declare_by`'s, as at\n`POST /api/loans/{id}/lost`; **no amount is taken**, so the computed\nreplacement is charged (Q254: typing one is an admin's in their own\nsession, on the loan's own route). A scan naming several copies on loan\ndeclares none and answers `choose`. A lost copy is not on the desk's shelf\nand a station reads a private copy as absent, both as `_scanned` says.",
+        "operationId": "desk_lost",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeskScanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeskResultOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Desk Lost",
+        "tags": [
+          "loans"
+        ],
+        "x-station": true
+      }
+    },
     "/api/loans/desk/renew": {
       "post": {
         "description": "Give the scanned copy's open loan another loan period, as the borrower's terms allow.\n\nThe terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),\nso a category, a shelf or their terms changed while the loan is out apply\nfrom this renewal (owner, Q70 A); a typed name, and a member in a\nhousehold, renew under `circulation.fallback_terms`.\n\n**A member renews only a loan made to them; an admin renews any** (owner,\n2026-11-23). Membership may be open to anybody, and a patron's loan is one\nonly an admin could have issued, so another member may not change what the\npatron owes. What the rule refuses, and why an overdue loan may be\nrenewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;\nanother member's loan is a 403. A station reads a private copy as absent,\nas `_scanned` says.",
@@ -40168,7 +40412,7 @@
     },
     "/api/patron-records/{patron_id}": {
       "get": {
-        "description": "One patron's record for staff: the desk's fields, open loans, the loan\nhistory retention keeps, what is owed, and the staff notes.\n\n**No contact and the card's last four alone**, whoever asks (Q132): an\nadmin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the\nviewer may not see is listed with no title and no Book id.",
+        "description": "One patron's record for staff: the desk's fields, open loans, the loan\nhistory retention keeps, what is owed, and the staff notes.\n\n**No contact and the card's last four alone**, whoever asks (Q132): an\nadmin reads those on `GET /api/patrons/{patron_id}`. A loan over a copy the\nviewer may not see is listed with no title and no Book id, and a refused\ntyped card request under a title they may not see with no title.",
         "operationId": "get_patron_record",
         "parameters": [
           {
@@ -40238,7 +40482,7 @@
     },
     "/api/patron-records/{patron_id}/export": {
       "get": {
-        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, the account's sessions and codes, the years\nthe patron borrowed in, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
+        "description": "What this application holds about one patron, as a JSON file, for a right of access request (Q133).\n\nAdmin only. The register's record with contact and account, every loan\nretention keeps, every fee with its settlements, every receipt, refund and\nloan request, every pickup and hold, every typed card request refused, the\naccount's sessions and codes, the years\nthe patron borrowed in, and every staff note; the file's `left_out` says\nwhat it does not carry and why. Each loan, each fee on one, each loan\nrequest, each pickup and each hold is titled even where the copy is\nanother member's private book (Q234, Q238).\nNamed by id and date, never by the patron, and never cached.",
         "operationId": "export_patron",
         "parameters": [
           {
@@ -41585,7 +41829,7 @@
     },
     "/api/patron/requests": {
       "post": {
-        "description": "Ask for a title to be put aside at the desk, or to wait in its queue, from home or at a Lectern.\n\nThe copy named is how the patron found the title; the library puts aside\nthe first copy in by shelf that a patron may borrow\n(`circulation.copy_to_put_aside`), as a `patron` pickup the fetch inbox\nreads (Q33, Q51). **Where every copy is out the patron joins the title's\nqueue** (ticket 843, Q179), and the answer is `outcome: \"hold\"` with\ntheir place in it. 429 past the patron's hourly asks\n(`ratelimit.PATRON_REQUEST_LIMIT`), counted first. 404 for a copy the\npublic catalogue does not show, for every reason, an unpublished\ncatalogue included, as `routers/public.get_public_book` answers. 409 with\na `code` otherwise: `card_expired`, `fee_blocked`, `already_has_it`,\n`request_limit` and `already_requested` from `circulation.may_file`,\nwhich every patron's door asks; `not_holdable` for a title no copy of\nwhich may be lent; and `no_copy_in` where a copy was taken by another\nrequest at the same moment.",
+        "description": "Ask for a title to be put aside at the desk, or to wait in its queue, from home or at a Lectern.\n\nThe copy named is how the patron found the title; the library puts aside\nthe first copy in by shelf that a patron may borrow\n(`circulation.copy_to_put_aside`), as a `patron` pickup the fetch inbox\nreads (Q33, Q51). **Where every copy is out the patron joins the title's\nqueue** (ticket 843, Q179), and the answer is `outcome: \"hold\"` with\ntheir place in it. 429 past the patron's hourly asks\n(`ratelimit.PATRON_REQUEST_LIMIT`), counted first. 404 for a copy the\npublic catalogue does not show, for every reason, an unpublished\ncatalogue included, as `routers/public.get_public_book` answers. 409 with\na `code` otherwise: `card_expired`, `fee_blocked`, `already_has_it`,\n`request_limit` and `already_requested` from `circulation.may_file`,\nwhich every patron's door asks; `not_holdable` for a title no copy of\nwhich may be lent; and `no_copy_in` where a copy was taken by another\nrequest at the same moment. The filing is `circulation.file_request`'s,\nwhich the card typed at a Lectern shares.",
         "operationId": "patron_request",
         "requestBody": {
           "content": {
@@ -47457,6 +47701,53 @@
         ]
       }
     },
+    "/api/statistics/queues": {
+      "get": {
+        "description": "The titles somebody waits for now, the longest queue first, at most `analytics.QUEUES_MAX`.\n\nItem free, so every member reads it (owner, Q218): a count per title, as\nthe book page shows each queue to a member already, and only titles a\nhold can bind, which are public and off the restricted shelves.",
+        "operationId": "read_queues",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsQueuesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Queues",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
     "/api/statistics/snapshots": {
       "get": {
         "description": "Which month ends were snapshotted, and when each ticker chore last ran.\n\nAdmin only: the system figures are not among the tabs a member reads\n(owner, Q218).",
@@ -50415,6 +50706,66 @@
           }
         ],
         "summary": "This Lectern's pass",
+        "tags": [
+          "visit"
+        ]
+      }
+    },
+    "/api/visit/requests": {
+      "post": {
+        "description": "Ask for the title of this copy in the name of the card typed, at a Lectern (Q131).\n\n**The router's one write, and a Lectern's alone**: a station's token is\nanswered 401, as on every route not marked `station_route`, and a\nmember's session 404; a signed in patron asks through\n`/api/patron/requests`. **202 and no body whatever happens next**: a\nnumber nobody carries, a refusal and a filing are answered alike, and the\nlookup, the filing and the holder's mail all happen after the response\n(`patron_access.file_typed_request`), so neither the bytes nor the clock\nsays whether a number exists. 422 for a minted card shape with an unsound\ncheck digit (Q290), which names no card. 429 past any of four counts, all\ncounted before the lookup: the Lectern's asks, the number's, and the\nLectern's typed door, its unknown numbers and its filings (`ratelimit`),\nwhose 429 is one answer whichever closed it.",
+        "operationId": "ask_with_a_typed_card",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LecternRequestIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Ask for a title with a card number typed at this Lectern",
         "tags": [
           "visit"
         ]

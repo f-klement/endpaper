@@ -49,6 +49,7 @@ from enums import (
     CollectionAccess,
     FeeKind,
     HeadingKind,
+    InboxTab,
     LabelKind,
     LendingWillingness,
     OwnershipStatus,
@@ -295,6 +296,23 @@ def _patrons_over(code: str, sources: frozenset[Source]) -> Metric:
     )
 
 
+def _requests_over(code: str, *, months: bool = False) -> Metric:
+    """A whole library count of pickups, holds or refused requests over the chosen period, from the tallies.
+
+    Item free: a door or an outcome is no group of patrons, as REQ1's are
+    not. `months`: its parts are a month row's detail (Q214 B), so it takes
+    no grain finer than the month.
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.REQUESTS,
+        sources=frozenset({Source.TALLY}),
+        grains=_MONTH_GRAINS if months else _PERIOD_GRAINS,
+        filters=_TALLY_FILTERS,
+        privacy=Privacy.ITEM_FREE,
+    )
+
+
 def _money(code: str, grains: frozenset[Grain]) -> Metric:
     """A figure of money owed or paid, read live from the fee ledger: an admin's alone.
 
@@ -417,6 +435,15 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
             filters=_TALLY_FILTERS,
             privacy=Privacy.ITEM_FREE,
         ),
+        StatisticsMetric.PICKUPS_FILED: _requests_over("REQ2", months=True),
+        StatisticsMetric.PICKUP_OUTCOMES: _requests_over("REQ3"),
+        StatisticsMetric.PICKUP_TIMES: _requests_over("REQ4"),
+        StatisticsMetric.PUT_BACK: _state_now(StatisticsTab.REQUESTS, "REQ5", UNFILTERED),
+        StatisticsMetric.HOLDS: _requests_over("REQ6"),
+        StatisticsMetric.HOLD_QUEUES: _state_now(StatisticsTab.REQUESTS, "REQ7", UNFILTERED),
+        StatisticsMetric.REQUEST_LIMIT_HITS: _requests_over("REQ8", months=True),
+        StatisticsMetric.DEMAND_PRESSURE: _state_now(StatisticsTab.REQUESTS, "USE9", UNFILTERED),
+        StatisticsMetric.BUY_SIGNALS: _state_now(StatisticsTab.REQUESTS, "ACQ8", UNFILTERED),
         StatisticsMetric.PROCESSING_BACKLOG: Metric(
             code="WRK6",
             tab=StatisticsTab.CATALOGUE,
@@ -668,6 +695,10 @@ class _Ask:
     #: Shared by `replace`, which copies every field it is not handed, and
     #: keyed by the period because a comparison is the one field it changes.
     walked: dict[Period, tuple[Walk, ...]] = field(default_factory=dict, compare=False, repr=False)
+    #: `lending.queues` at `now`, by `now`: REQ7, USE9 and ACQ8 each read it,
+    #: so without it the requests tab reads every queue three times. Keyed as
+    #: `walked` is, so a copy by `replace` shares it.
+    queued: dict[datetime, list[lending.Queue]] = field(default_factory=dict, compare=False, repr=False)
 
 
 def _for_the_reader(ask: _Ask, shelf: Shelf) -> Shelf:
@@ -1022,6 +1053,187 @@ _REQUEST_MEASURES: Final = (
     tallies.Measure.DECISION_MINUTES,
     *(measure for _, measure in _REQUEST_PARTS),
 )
+
+
+def _pickups_filed(ask: _Ask) -> Reading:
+    """REQ2: copies put aside in the period, by the door that filed them (`PickupSource`)."""
+    return _by_detail(ask, tallies.Measure.PICKUP_FILED)
+
+
+def _pickup_outcomes(ask: _Ask) -> Reading:
+    """REQ3: pickups closed in the period, by how; the screen draws each as a share of the whole.
+
+    A lapse counts in the month a write first stores it (`lending.store_lapses`),
+    so a ready copy past its date that nobody has touched yet is not in it,
+    and one stored late counts late. **A count of pickups closed, not a
+    funnel from REQ2**: a pickup passed on counts `not_found` and its
+    successor's outcome too, while the request was filed once.
+    """
+    counted, whole = _tallied(ask, *(measure for _, measure in _OUTCOME_PARTS))
+    parts = tuple((part, counted[measure]) for part, measure in _OUTCOME_PARTS)
+    return Reading(sum(value for _, value in parts), parts, complete=whole)
+
+
+_OUTCOME_PARTS: Final = (
+    ("collected", tallies.Measure.PICKUP_COLLECTED),
+    ("cancelled", tallies.Measure.PICKUP_CANCELLED),
+    ("lapsed", tallies.Measure.PICKUP_LAPSED),
+    ("not_found", tallies.Measure.PICKUP_NOT_FOUND),
+)
+
+#: REQ4's part: the mean minutes a collected copy stood on the counter.
+COLLECT_MINUTES: Final = "collect_minutes"
+
+
+def _pickup_times(ask: _Ask) -> Reading:
+    """REQ4: the mean whole minutes from filing to the counter, beside the mean on the counter.
+
+    Means rather than the design's median and p90, as REQ1's wait: the
+    tallies sum the minutes. Each mean is over its own count, so a copy lent
+    before it reached the counter adds no wait there.
+    """
+    counted, whole = _tallied(ask, *_TIME_MEASURES)
+    ready = counted[tallies.Measure.PICKUP_READY]
+    collected = counted[tallies.Measure.COLLECTED_FROM_COUNTER]
+    parts = (
+        ("ready", ready),
+        (COLLECT_MINUTES, _mean(counted[tallies.Measure.COLLECT_MINUTES], collected)),
+        ("collected_from_counter", collected),
+    )
+    return Reading(_mean(counted[tallies.Measure.FETCH_MINUTES], ready), parts, complete=whole)
+
+
+_TIME_MEASURES: Final = (
+    tallies.Measure.PICKUP_READY,
+    tallies.Measure.FETCH_MINUTES,
+    tallies.Measure.COLLECTED_FROM_COUNTER,
+    tallies.Measure.COLLECT_MINUTES,
+)
+
+
+def _mean(total: int, over: int) -> int:
+    """`total` over `over`, rounded down to a whole unit; 0 over nothing."""
+    return total // over if over else 0
+
+
+def _put_back(ask: _Ask) -> Reading:
+    """REQ5: copies that reached the counter, were not collected and wait to go back to the shelf, now.
+
+    Beside them the fetch inbox's other two lists, read as the inbox reads
+    them, over the copies this reader may count.
+    """
+    counts = lending.inbox_counts(_library(ask), ask.now)
+    parts = (("to_fetch", counts[InboxTab.TO_FETCH]), ("on_the_counter", counts[InboxTab.ON_THE_COUNTER]))
+    return Reading(counts[InboxTab.TO_PUT_BACK], parts)
+
+
+def _holds(ask: _Ask) -> Reading:
+    """REQ6: holds placed in the period, beside how many filled, were cancelled and expired in it, and
+    the mean whole days a filled one waited.
+
+    **Filled and its wait are net of the holds returned to the queue**
+    (`lending.release_hold`), which count again when they fill again. Net
+    never below zero: a return in the period whose fill fell before it reads
+    as no fill rather than a negative.
+    """
+    counted, whole = _tallied(ask, *_HOLD_MEASURES)
+    filled = _net(counted, tallies.Measure.HOLD_FILLED, tallies.Measure.HOLD_RETURNED)
+    waited = _net(counted, tallies.Measure.WAIT_DAYS, tallies.Measure.RETURNED_WAIT_DAYS)
+    parts = (
+        ("filled", filled),
+        *((part, counted[measure]) for part, measure in _HOLD_PARTS),
+        (WAIT_DAYS, _mean(waited, filled)),
+    )
+    return Reading(counted[tallies.Measure.HOLD_PLACED], parts, complete=whole)
+
+
+def _net(counted: Counter[str], measure: tallies.Measure, less: tallies.Measure) -> int:
+    """`measure` less `less`, never below zero."""
+    return max(0, counted[measure] - counted[less])
+
+
+#: REQ6's part: the mean whole days a hold filled in the period waited.
+WAIT_DAYS: Final = "wait_days"
+_HOLD_PARTS: Final = (
+    ("cancelled", tallies.Measure.HOLD_CANCELLED),
+    ("expired", tallies.Measure.HOLD_EXPIRED),
+)
+_HOLD_MEASURES: Final = (
+    tallies.Measure.HOLD_PLACED,
+    tallies.Measure.HOLD_FILLED,
+    tallies.Measure.HOLD_RETURNED,
+    tallies.Measure.WAIT_DAYS,
+    tallies.Measure.RETURNED_WAIT_DAYS,
+    *(measure for _, measure in _HOLD_PARTS),
+)
+
+
+def _request_limit_hits(ask: _Ask) -> Reading:
+    """REQ8: requests refused at a patron's limit of open requests, by door (`HoldSource`)."""
+    return _by_detail(ask, tallies.Measure.REQUEST_LIMIT_HIT)
+
+
+# ── Queues now (design REQ7, USE9, ACQ8) ──────────────────────────────────────
+#
+# Counts per title, never per patron: a title's queue is an item figure, as
+# a copy's loans are (owner, Q216: "loan counts per copy carry no patron and
+# need no threshold"), and the book page already shows a member each queue
+# whole. Only titles a hold can bind are listed: public copies off the
+# restricted shelves (`lending.holdable_copies`), so a member reads them too.
+
+#: Waiting holds per lendable copy at which a title is a buy signal (ACQ8):
+#: Koha's default hold ratio.
+BUY_RATIO: Final = 3
+
+#: The most titles the queue table lists, the longest queues first.
+QUEUES_MAX: Final = 100
+
+
+@dataclass(frozen=True)
+class Queues:
+    """The queue table: titles somebody waits for now, the longest first, and how many there are."""
+
+    total: int
+    titles: tuple[lending.Queue, ...]
+
+
+def queues(db: Session, now: datetime) -> Queues:
+    """REQ7's table: at most `QUEUES_MAX` titles with waiting holds now, the longest queue first."""
+    found = lending.queues(db, now)
+    return Queues(len(found), tuple(found[:QUEUES_MAX]))
+
+
+def buy_signal(queue: lending.Queue) -> bool:
+    """Whether a title's waiting holds reach `BUY_RATIO` per copy that could fill them (ACQ8)."""
+    return queue.waiting >= BUY_RATIO * queue.copies
+
+
+def _hold_queues(ask: _Ask) -> Reading:
+    """REQ7: holds waiting now, beside the titles they wait for and the longest queue."""
+    found = _queues(ask)
+    longest = found[0].waiting if found else 0
+    return Reading(sum(queue.waiting for queue in found), (("titles", len(found)), ("longest", longest)))
+
+
+def _demand_pressure(ask: _Ask) -> Reading:
+    """USE9: holds waiting now per copy that could fill them, in hundredths, over the titles waited for."""
+    found = _queues(ask)
+    waiting = sum(queue.waiting for queue in found)
+    copies = sum(queue.copies for queue in found)
+    return Reading(_mean(waiting * 100, copies), (("waiting", waiting), ("copies", copies)))
+
+
+def _buy_signals(ask: _Ask) -> Reading:
+    """ACQ8: titles whose waiting holds reach `BUY_RATIO` per lendable copy, beside every title waited for."""
+    found = _queues(ask)
+    return Reading(sum(1 for queue in found if buy_signal(queue)), (("titles", len(found)),))
+
+
+def _queues(ask: _Ask) -> list[lending.Queue]:
+    """`lending.queues` at the ask's `now`, read once per request (`_Ask.queued`)."""
+    if ask.now not in ask.queued:
+        ask.queued[ask.now] = lending.queues(ask.db, ask.now)
+    return ask.queued[ask.now]
 
 
 def _backlog_steps() -> tuple[tuple[str, ColumnElement[bool]], ...]:
@@ -1995,9 +2207,14 @@ def _loan_time(ask: _Ask) -> Reading:
 
 
 def _renewals_refused(ask: _Ask) -> Reading:
-    """CIR12: renewals refused, by reason, over the whole months of the period.
+    """CIR12: renewals refused, by reason, over the whole months of the period."""
+    return _by_detail(ask, tallies.Measure.RENEW_REFUSED)
 
-    The reason is a month row's detail alone (`tallies`, Q214 B), so a period
+
+def _by_detail(ask: _Ask, measure: tallies.Measure) -> Reading:
+    """`measure` over the whole months of the period, its parts by the detail it was counted under.
+
+    The detail is a month row's alone (`tallies`, Q214 B), so a period
     cutting a month reads the months wholly inside it and says it is partial.
     """
     months = _whole_months(ask.span)
@@ -2006,7 +2223,7 @@ def _renewals_refused(ask: _Ask) -> Reading:
         index = TallyMonth.year * 12 + TallyMonth.month - 1
         rows = (
             ask.db.query(TallyMonth.detail, func.sum(TallyMonth.value))
-            .filter(TallyMonth.measure == tallies.Measure.RENEW_REFUSED.value, index.between(*months))
+            .filter(TallyMonth.measure == measure.value, index.between(*months))
             .filter(_tally_reader(ask, TallyMonth.restricted))
             .group_by(TallyMonth.detail)
             .order_by(TallyMonth.detail)
@@ -2903,6 +3120,15 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.REACHABLE: _reachable,
         StatisticsMetric.FEE_EXEMPT: _fee_exempt,
         StatisticsMetric.APPROVAL_REQUESTS: _approval_requests,
+        StatisticsMetric.PICKUPS_FILED: _pickups_filed,
+        StatisticsMetric.PICKUP_OUTCOMES: _pickup_outcomes,
+        StatisticsMetric.PICKUP_TIMES: _pickup_times,
+        StatisticsMetric.PUT_BACK: _put_back,
+        StatisticsMetric.HOLDS: _holds,
+        StatisticsMetric.HOLD_QUEUES: _hold_queues,
+        StatisticsMetric.REQUEST_LIMIT_HITS: _request_limit_hits,
+        StatisticsMetric.DEMAND_PRESSURE: _demand_pressure,
+        StatisticsMetric.BUY_SIGNALS: _buy_signals,
         StatisticsMetric.PROCESSING_BACKLOG: _processing_backlog,
         StatisticsMetric.MISSING_FIELDS: _missing_fields,
         StatisticsMetric.RECORD_ORIGIN: _record_origin,

@@ -466,6 +466,18 @@ export const de: Messages = {
   "loans.refused.claimed":
     "Diese Ausleihe ist schon als zurückgegeben gemeldet.",
   "loans.refused.notClaimed": "Für diese Ausleihe liegt keine Meldung vor.",
+  "loans.refused.feesNotInForce":
+    "Berechnet wird nur eine Ausleihe an Benutzer:innen, und nur solange Gebühren gelten.",
+  "loans.replacement": "Ersatz in {currency}",
+  "loans.replacementFromPrice": "Aus dem Kaufpreis des Exemplars.",
+  "loans.replacementFromDefault": "Der Standardersatz der Bibliothek.",
+  "loans.replacementNone":
+    "Von selbst wird nichts berechnet: Das Exemplar hat keinen Preis in dieser Währung und die Bibliothek keinen Standardersatz, oder die Benutzer:in zahlt keine Gebühren. Ein eingegebener Betrag wird berechnet.",
+  "loans.replacementTyped": "Berechnet wie eingegeben.",
+  "loans.replacementCleared": "Es wird kein Ersatz berechnet.",
+  "loans.processingBeside": "Dazu eine Bearbeitungsgebühr von {amount}.",
+  "loans.replacementUnread":
+    "Der Betrag konnte nicht gelesen werden; berechnet wird der ermittelte Betrag.",
   "loans.lossFailed": "Die Ausleihe konnte nicht geändert werden.",
   "loans.lentPastLimit": "Von {by} über das Ausleihlimit hinaus verliehen",
   "loans.markReturned": "Als zurück markieren",
@@ -782,6 +794,15 @@ export const de: Messages = {
   "libraryStats.metric.reachable": "Gültige Ausweise mit E-Mail-Adresse",
   "libraryStats.metric.feeExempt": "Gebührenbefreite gültige Ausweise",
   "libraryStats.metric.approvalRequests": "Gestellte Freigabeanfragen",
+  "libraryStats.metric.pickupsFiled": "Zurückgelegte Exemplare",
+  "libraryStats.metric.pickupOutcomes": "Abgeschlossene Abholungen",
+  "libraryStats.metric.pickupTimes": "Mittlere Zeit bis zur Ausleihtheke",
+  "libraryStats.metric.putBack": "Zurückzustellende Exemplare",
+  "libraryStats.metric.holds": "Gestellte Vormerkungen",
+  "libraryStats.metric.holdQueues": "Wartende Vormerkungen",
+  "libraryStats.metric.requestLimitHits": "Am Limit abgelehnte Anfragen",
+  "libraryStats.metric.demandPressure": "Wartende Vormerkungen je Exemplar",
+  "libraryStats.metric.buySignals": "Titel für ein weiteres Exemplar",
   "libraryStats.metric.feesCharged": "Berechnete Gebühren",
   "libraryStats.metric.feesSettled": "Beglichene Gebühren",
   "libraryStats.metric.feesOutstanding": "Offene Gebühren",
@@ -842,6 +863,25 @@ export const de: Messages = {
   "libraryStats.part.cancelled": "Zurückgezogen",
   "libraryStats.part.decisionMinutes":
     "Mittlere Wartezeit auf eine Entscheidung",
+  "libraryStats.part.doorDesk": "An der Ausleihe",
+  "libraryStats.part.doorPatron": "Von der Person selbst",
+  "libraryStats.part.doorLectern": "Am Lesepult",
+  "libraryStats.part.doorApproval": "Freigegebene Anfrage",
+  "libraryStats.part.doorHold": "Für eine Vormerkung",
+  "libraryStats.part.collected": "Abgeholt",
+  "libraryStats.part.pickupCancelled": "Storniert",
+  "libraryStats.part.lapsed": "Nicht rechtzeitig abgeholt",
+  "libraryStats.part.notFound": "Nicht im Regal gefunden",
+  "libraryStats.part.ready": "An die Ausleihtheke gelegt",
+  "libraryStats.part.collectMinutes": "Mittlere Zeit an der Ausleihtheke",
+  "libraryStats.part.collectedFromCounter": "Von der Ausleihtheke abgeholt",
+  "libraryStats.part.toFetch": "Zu holen",
+  "libraryStats.part.onTheCounter": "An der Ausleihtheke",
+  "libraryStats.part.filled": "Erfüllt",
+  "libraryStats.part.expired": "Abgelaufen",
+  "libraryStats.part.waitDays": "Mittlere Wartezeit bis zur Erfüllung",
+  "libraryStats.part.longest": "Längste Warteschlange",
+  "libraryStats.part.waiting": "Wartende Vormerkungen",
   "libraryStats.part.feeOverdue": "Überziehung",
   "libraryStats.part.feeManual": "Von Hand berechnet",
   "libraryStats.part.feeCard": "Ausweisgebühr",
@@ -868,6 +908,15 @@ export const de: Messages = {
   "libraryStats.mostLent.none": "Im Zeitraum wurde nichts ausgeliehen.",
   "libraryStats.mostLent.book": "Titel",
   "libraryStats.mostLent.loans": "Ausleihen",
+  "libraryStats.queues.title": "Titel mit Warteschlange",
+  "libraryStats.queues.none": "Auf keinen Titel wird gewartet.",
+  "libraryStats.queues.firstOf":
+    "Die {shown} längsten von {total} Warteschlangen.",
+  "libraryStats.queues.book": "Titel",
+  "libraryStats.queues.waiting": "Wartend",
+  "libraryStats.queues.copies": "Exemplare",
+  "libraryStats.queues.buy": "Kaufsignal",
+  "libraryStats.queues.buyYes": "{ratio} oder mehr je Exemplar",
   "libraryStats.weeding.title": "Aussonderungsliste",
   "libraryStats.weeding.horizon": "Nicht ausgeliehen seit",
   "libraryStats.weeding.months": "{count} Monaten",
@@ -1570,6 +1619,29 @@ export const de: Messages = {
   "lectern.stillThere": "Noch da?",
   "lectern.stillThereText": "Die Anmeldung endet in {seconds} Sekunden.",
   "lectern.stillHere": "Weiter angemeldet bleiben",
+  "lectern.ask.open": "Diesen Titel bestellen",
+  "lectern.ask.cardLabel": "Ausweisnummer",
+  "lectern.ask.send": "Senden",
+  "lectern.ask.sending": "Wird gesendet...",
+  "lectern.ask.sent":
+    "Danke. Wer den Ausweis besitzt, erfährt per Mail, was aus der Bestellung wurde.",
+  "lectern.ask.mistyped":
+    "Das ist keine Ausweisnummer. Bitte die Nummer prüfen.",
+  "lectern.ask.tooMany":
+    "Dieses Lesepult nimmt gerade keine Bestellungen an. Bitte an der Ausleihe fragen.",
+  "lectern.ask.failed":
+    "Die Bestellung ist nicht angekommen. Bitte an der Ausleihe fragen.",
+  "refusedRequests.line": "{date}: {why}",
+  "refusedRequests.card_expired": "der Ausweis war abgelaufen",
+  "refusedRequests.fee_blocked": "auf dem Ausweis waren Gebühren offen",
+  "refusedRequests.request_limit":
+    "die Grenze offener Bestellungen war erreicht",
+  "refusedRequests.already_requested": "der Titel war schon bestellt",
+  "refusedRequests.already_has_it":
+    "der Titel war auf diesen Ausweis schon ausgeliehen",
+  "refusedRequests.not_holdable": "der Titel wird nicht verliehen",
+  "refusedRequests.no_copy_in": "kein Exemplar konnte zurückgelegt werden",
+  "refusedRequests.unseen": "Ein nicht sichtbarer Titel",
   "catalogueFilters.label": "Katalog eingrenzen",
   "catalogueFilters.anyTag": "Alle Schlagwörter",
   "catalogueFilters.anyFormat": "Alle Formate",
@@ -2270,6 +2342,9 @@ export const de: Messages = {
     "Diese Ausleihe steht nicht mehr auf der Karte. Vielleicht wurde sie schon zurückgegeben.",
   "patron.loans.refused.other":
     "Die Verlängerung ist nicht gelungen. Bitte an der Theke fragen.",
+  "patron.refused.title": "Nicht angenommen",
+  "patron.refused.hint":
+    "Bestellungen mit diesem Ausweis an einem Lesepult, die nicht angenommen werden konnten.",
   "patron.history.title": "Frühere Ausleihen",
   "patron.history.none": "Noch nichts zurückgegeben.",
   "patron.history.forgotten":
@@ -2374,6 +2449,7 @@ export const de: Messages = {
   "patronRecord.unseenCopy": "Ein nicht sichtbares Exemplar",
   "patronRecord.due": "Fällig am {date}",
   "patronRecord.overdue": "Überfällig",
+  "patronRecord.refusedRequests": "Am Lesepult bestellt, nicht angenommen",
   "patronRecord.history": "Beendete Ausleihen",
   "patronRecord.noHistory": "Es sind keine beendeten Ausleihen gespeichert.",
   "patronRecord.returned": "Ausgeliehen {out}, zurück {back}",
@@ -3830,6 +3906,10 @@ export const de: Messages = {
   "desk.mode.return": "Rückgabe",
   "desk.mode.renew": "Verlängern",
   "desk.mode.checkout": "Ausleihen",
+  "desk.mode.lost": "Als verloren melden",
+  "desk.lostTitle": "Die Ausleihe von {code} als verloren melden?",
+  "desk.lostExplain":
+    "Die Ausleihe dieses Exemplars wird als verloren geschlossen, und das Exemplar fehlt im Regal, bis es gefunden wird. Wo Gebühren gelten, wird die Ausleihe an Benutzer:innen mit dem Ersatz berechnet, den die Bibliothek festlegt; einen anderen Betrag setzen Admins stattdessen in der Ausleihliste oder in der Akte der Benutzer:in.",
   "desk.code": "Zugangsnummer oder ISBN",
   "desk.card": "Ausweisnummer",
   "desk.cardHeld": "Ausweis mit Endung {last}",
@@ -4249,7 +4329,20 @@ export const de: Messages = {
   "fees.blockAtHint":
     "Offene Gebühren ab diesem Betrag halten eine Ausleihe an der Theke an, bis jemand sie bestätigt. Leer für keine Grenze.",
   "fees.blockAtNeedsCurrency":
-    "Zuerst eine Währung speichern: Die Ausleihgrenze ist ein Betrag in dieser Währung.",
+    "Zuerst eine Währung speichern: Die Ausleihgrenze und die Gebühren für verlorene Exemplare sind Beträge in dieser Währung.",
+  "fees.lost.title": "Verlorene Exemplare",
+  "fees.lost.replacement": "Standardersatz in {currency}",
+  "fees.lost.replacementHint":
+    "Berechnet für ein verlorenes Exemplar ohne Kaufpreis in dieser Währung. Leer berechnet nichts.",
+  "fees.lost.processing": "Bearbeitungsgebühr in {currency}",
+  "fees.lost.processingHint":
+    "Berechnet zu jedem Ersatz und nie erstattet. Leer für keine.",
+  "fees.lost.after":
+    "Als verloren erklären nach so vielen Tagen Überfälligkeit",
+  "fees.lost.afterHint":
+    "Eine Ausleihe an Benutzer:innen, die so viele Tage überfällig ist, wird als verloren erklärt und wie oben berechnet. Leer für nie.",
+  "fees.lost.unreadableDays":
+    "Erlaubt ist eine ganze Zahl von Tagen von 1 bis {max}, oder ein leeres Feld.",
   "fees.unreadableAmount":
     "Dieser Betrag ist nicht lesbar. Erlaubt sind Ziffern, {separator} vor den Nachkommastellen und nicht mehr Nachkommastellen, als die Währung hat.",
   "fees.refused.settings":

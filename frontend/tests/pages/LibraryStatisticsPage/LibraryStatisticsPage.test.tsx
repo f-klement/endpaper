@@ -1034,3 +1034,119 @@ describe("LibraryStatisticsPage, the system tab", () => {
     expect(restored.nextElementSibling).toHaveTextContent("Nie");
   });
 });
+
+/** A tile whose reading carries these parts. */
+function withParts(
+  metric: StatisticsMetric,
+  value: number,
+  parts: ReturnType<typeof part>[],
+): StatisticsTileOut {
+  return tile(metric, value, {
+    reading: { value, complete: true, hidden: false, parts },
+  });
+}
+
+describe("LibraryStatisticsPage pickup and hold figures", () => {
+  it("writes the pickup times in minutes and their counts as counts", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.pickup_times, 25, [
+          part("ready", 2),
+          part("collect_minutes", 90),
+          part("collected_from_counter", 3),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("25 minutes")).toBeInTheDocument();
+    expect(screen.getByText("90 minutes")).toBeInTheDocument();
+    expect(screen.getByText("Collected from the counter")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+  });
+
+  it("writes a hold's mean wait in days beside how the holds ended", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.holds, 5, [
+          part("filled", 2),
+          part("cancelled", 1),
+          part("wait_days", 4),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("4 days")).toBeInTheDocument();
+    expect(screen.getByText("Filled")).toBeInTheDocument();
+    expect(screen.getByText("Cancelled")).toBeInTheDocument();
+  });
+
+  it("writes the holds per copy from hundredths, its parts as plain counts", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.demand_pressure, 150, [
+          part("waiting", 3),
+          part("copies", 2),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("1.50")).toBeInTheDocument();
+    expect(screen.getByText("Holds waiting")).toBeInTheDocument();
+    expect(screen.getByText("2")).toBeInTheDocument();
+  });
+
+  it("names the door each copy put aside came through", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.pickups_filed, 3, [
+          part("hold", 1),
+          part("patron", 2),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Filling a hold")).toBeInTheDocument();
+    expect(screen.getByText("Asked by the patron")).toBeInTheDocument();
+  });
+
+  it("names the door of a request refused at the limit in German", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.request_limit_hits, 2, [part("lectern", 2)]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(await screen.findByText("Am Lesepult")).toBeInTheDocument();
+  });
+
+  it("draws the queues on the requests tab", async () => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.requests],
+      ),
+    });
+    api.on("/api/statistics/tabs/requests", {
+      body: overview([tile(StatisticsMetric.holds, 1)]),
+    });
+    api.on("/api/statistics/queues", {
+      body: {
+        total: 1,
+        buy_ratio: 3,
+        titles: [
+          {
+            instance_id: 1,
+            title: "Wanted",
+            waiting: 4,
+            copies: 1,
+            buy_signal: true,
+          },
+        ],
+      },
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(await screen.findByRole("tab", { name: "Requests" }));
+    expect(await screen.findByText("Wanted")).toBeInTheDocument();
+  });
+});

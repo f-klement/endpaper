@@ -40,6 +40,7 @@ export { default as LoanRowSkeleton } from "./LoanRowSkeleton";
 export { default as LocationField } from "./LocationField";
 export { Page, PageHeader, PageCount } from "./Page";
 export { default as PatronForm } from "./PatronForm";
+export { default as RefusedRequests } from "./RefusedRequests";
 export {
   default as ScanModes,
   ALL_MODES,

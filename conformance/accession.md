@@ -11,12 +11,12 @@ shape it has is in `backend/accession.py`.
 ## What a case is
 
 The ISBN shape: one operation, one input, one literal answer, and a `why`. `mint`
-takes a row id, the two others a string.
+takes a row id, every other a string.
 
 | field | what |
 |---|---|
 | `id` | Lowercase and hyphens, unique in the file. It is what a failure is named after. |
-| `op` | `mint`, `is-accession` or `classify`. Each runner maps it onto its own naming in an explicit table. |
+| `op` | `mint`, `is-accession`, `classify`, `typed-code`, `existing-number` or `is-mistyped-card`. Each runner maps it onto its own naming in an explicit table. |
 | `input` | A row id for `mint`, a string otherwise. |
 | `expect` | What every implementation must answer. |
 | `why` | Why the case is here. A measurement or a rule, never an opinion. |
@@ -60,3 +60,6 @@ Dropping each guard in turn, derived from the two implementations as written:
 | an existing number's card shape, whatever its check | `existing-number-refuses-a-mistyped-card` |
 | an existing number's ISBN shape, whatever its check | `existing-number-refuses-a-mistyped-isbn-13`, `existing-number-refuses-a-mistyped-hyphenated-isbn-10` |
 | the Bookland prefix in that ISBN shape | `existing-number-takes-thirteen-digits-outside-bookland` |
+| a mistyped card's check digit | `is-mistyped-card-passes-an-issued-card` |
+| a mistyped card's shape | `is-mistyped-card-passes-a-legacy-number`, `is-mistyped-card-passes-another-lead-digit`, `is-mistyped-card-passes-ten-digits` |
+| the strip before a mistyped card | `is-mistyped-card-strips-a-wedges-newline` |

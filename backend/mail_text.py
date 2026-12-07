@@ -176,6 +176,33 @@ ENGLISH: Final[Mapping[str, str]] = {
         "the most it sends; no more go until the hour is out. "
         "Somebody may be asking for resets over many names."
     ),
+    "lecternRequest.subject": "A request made with your library card",
+    "lecternRequest.filed": (
+        "{title} was asked for with your library card at a Lectern in the library. "
+        "The library will tell you when it is ready to collect."
+    ),
+    "lecternRequest.queued": (
+        "{title} was asked for with your library card at a Lectern in the library. "
+        "Every copy is out, so you are now in its queue, and the library will tell you "
+        "when one is ready to collect."
+    ),
+    "lecternRequest.refused": (
+        "{title} was asked for with your library card at a Lectern in the library, "
+        "and the request could not be filed. Your library account shows why."
+    ),
+    "lecternRequest.notYou": "If this was not you, please tell the desk.",
+    "page.lecternUnknownCards.subject": "A Lectern refused unknown card numbers",
+    "page.lecternUnknownCards.text": (
+        "A Lectern was given {count} card numbers no patron carries within an hour, "
+        "so it takes no typed card number for the next hour. "
+        "Somebody may be guessing card numbers there."
+    ),
+    "page.lecternFilings.subject": "A Lectern reached its typed card requests for the day",
+    "page.lecternFilings.text": (
+        "A Lectern took {count} requests by typed card numbers within a day, "
+        "so it takes no typed card number until midnight. "
+        "Somebody may be asking for titles in other people's names there."
+    ),
 }
 
 GERMAN: Final[Mapping[str, str]] = {
@@ -331,6 +358,34 @@ GERMAN: Final[Mapping[str, str]] = {
         "ist, geht keine weitere hinaus. Möglicherweise werden Rücksetzungen für viele "
         "Namen angefragt."
     ),
+    "lecternRequest.subject": "Bestellung am Lesepult",
+    "lecternRequest.filed": (
+        "{title} wurde an einem Lesepult in der Bibliothek mit diesem Bibliotheksausweis "
+        "bestellt. Die Bibliothek gibt Bescheid, sobald es zur Abholung bereitliegt."
+    ),
+    "lecternRequest.queued": (
+        "{title} wurde an einem Lesepult in der Bibliothek mit diesem Bibliotheksausweis "
+        "bestellt. Alle Exemplare sind ausgeliehen, daher steht die Bestellung nun auf der "
+        "Warteliste; die Bibliothek gibt Bescheid, sobald eines bereitliegt."
+    ),
+    "lecternRequest.refused": (
+        "{title} wurde an einem Lesepult in der Bibliothek mit diesem Bibliotheksausweis "
+        "bestellt, die Bestellung konnte aber nicht angenommen werden. Den Grund zeigt "
+        "der Bibliothekszugang."
+    ),
+    "lecternRequest.notYou": "Wer diese Bestellung nicht aufgegeben hat, gibt bitte der Ausleihe Bescheid.",
+    "page.lecternUnknownCards.subject": "Ein Lesepult hat unbekannte Ausweisnummern abgewiesen",
+    "page.lecternUnknownCards.text": (
+        "An einem Lesepult wurden innerhalb einer Stunde {count} Ausweisnummern "
+        "eingegeben, die niemand trägt; eine Stunde lang nimmt es keine "
+        "eingetippte Ausweisnummer an. Möglicherweise werden dort Nummern erraten."
+    ),
+    "page.lecternFilings.subject": "Ein Lesepult hat seine Bestellungen für heute erreicht",
+    "page.lecternFilings.text": (
+        "An einem Lesepult wurden innerhalb eines Tages {count} Bestellungen mit "
+        "eingetippten Ausweisnummern aufgegeben; bis Mitternacht nimmt es keine "
+        "eingetippte Ausweisnummer mehr an. Möglicherweise wird dort im Namen anderer bestellt."
+    ),
 }
 
 #: One catalogue per language the app speaks. Refused at import when a `Locale`
@@ -475,6 +530,22 @@ MESSAGES: Final[Mapping[str, Message]] = {
     ),
     "patronSignIn": _page("patronSignIn"),
     "patronResets": _page("patronResets"),
+    # A card typed at a Lectern, to its holder (Q131): filed, queued or refused.
+    "lecternRequest": Message(
+        keys=frozenset(
+            {
+                "lecternRequest.subject",
+                "lecternRequest.filed",
+                "lecternRequest.queued",
+                "lecternRequest.refused",
+                "lecternRequest.notYou",
+            }
+        ),
+        shared=_GREETING,
+        channels=_MAIL,
+    ),
+    "lecternUnknownCards": _page("lecternUnknownCards"),
+    "lecternFilings": _page("lecternFilings"),
 }
 
 

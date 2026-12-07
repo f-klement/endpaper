@@ -431,6 +431,7 @@ describe("PatronsPage", () => {
         blocks_lending: false,
         open_fees: [],
         notes: [],
+        refused_requests: [],
       },
     });
     renderWithProviders(<PatronsPage isAdmin />);

@@ -24,6 +24,9 @@ import FeeRuleGrid from "./FeeRuleGrid";
 /** Match `PatronCategoryIn.name` in the backend's schemas/fees.py. */
 const CATEGORY_NAME_MAX = 40;
 
+/** Match `LOST_AFTER_DAYS_MAX` in the backend's schemas/fees.py. */
+const LOST_AFTER_DAYS_MAX = 3650;
+
 /**
  * The library's overdue fees: the switch and what it needs, the patron
  * categories, and the rules, in the order an admin sets them up.
@@ -68,22 +71,95 @@ interface SettingsDraft {
   enabled: boolean;
   currency: string;
   blockAt: string;
+  /** The lost copy settings (ticket 844): two amounts and a delay in days. */
+  replacement: string;
+  processing: string;
+  lostAfterDays: string;
 }
 
-/** The body the settings are written as, or `undefined` for an unreadable limit. */
+/** A box the draft could not be read from: an amount, or the delay. */
+type Unreadable = "amount" | "days";
+
+/** The body the settings are written as, or which kind of box was unreadable. */
 function settingsBody(
   draft: SettingsDraft,
   exponent: number | null,
   locale: Locale,
-): FeeSettingsIn | undefined {
-  const blockAt =
-    exponent === null ? null : parseFee(draft.blockAt, exponent, locale);
-  if (blockAt === undefined) return undefined;
+): FeeSettingsIn | Unreadable {
+  const amounts = amountsOf(draft, exponent, locale);
+  if (amounts === undefined) return "amount";
+  const days = daysOf(draft.lostAfterDays);
+  if (days === undefined) return "days";
   return {
     enabled: draft.enabled,
     currency: draft.currency.trim().toUpperCase() || null,
-    block_at_minor: blockAt,
+    ...amounts,
+    lost_after_days: days,
   };
+}
+
+type Amounts = Pick<
+  FeeSettingsIn,
+  "block_at_minor" | "lost_replacement_minor" | "lost_processing_minor"
+>;
+
+/**
+ * The limit and the two lost amounts at the stored decimals, or `undefined`
+ * where one cannot be read. **All three are cleared where they are not
+ * offered**, a currency typed and not saved: an amount kept in the old
+ * currency would be read in the new one, and the server refuses the change
+ * while one stands (`currency_in_use`). This form sends both lost amounts
+ * every time, so a change of currency clears them with the limit; the server
+ * keeps one a write leaves out (owner, Q255), which this form never does.
+ */
+function amountsOf(
+  draft: SettingsDraft,
+  exponent: number | null,
+  locale: Locale,
+): Amounts | undefined {
+  if (exponent === null) {
+    return {
+      block_at_minor: null,
+      lost_replacement_minor: null,
+      lost_processing_minor: null,
+    };
+  }
+  const [block, replacement, processing] = [
+    draft.blockAt,
+    draft.replacement,
+    draft.processing,
+  ].map((raw) => parseFee(raw, exponent, locale));
+  if (block === undefined || replacement === undefined) return undefined;
+  if (processing === undefined) return undefined;
+  return {
+    block_at_minor: block,
+    lost_replacement_minor: replacement,
+    lost_processing_minor: processing,
+  };
+}
+
+/**
+ * The delay before an automatic declare lost: null for never, `undefined`
+ * for anything but a whole number from 1 to `LOST_AFTER_DAYS_MAX`.
+ */
+function daysOf(raw: string): number | null | undefined {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const days = Number(trimmed);
+  return days >= 1 && days <= LOST_AFTER_DAYS_MAX ? days : undefined;
+}
+
+/** What the screen says of a box it could not read. */
+function unreadableText(
+  unreadable: Unreadable,
+  t: Translate,
+  locale: Locale,
+): string {
+  if (unreadable === "days") {
+    return t("fees.lost.unreadableDays", { max: LOST_AFTER_DAYS_MAX });
+  }
+  return t("fees.unreadableAmount", { separator: decimalSeparator(locale) });
 }
 
 /**
@@ -115,12 +191,8 @@ function SettingsForm({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const body = settingsBody(draft, limitExponent, locale);
-    if (body === undefined) {
-      setRefusal(
-        new Error(
-          t("fees.unreadableAmount", { separator: decimalSeparator(locale) }),
-        ),
-      );
+    if (typeof body === "string") {
+      setRefusal(new Error(unreadableText(body, t, locale)));
       return;
     }
     setRefusal(null);
@@ -163,6 +235,12 @@ function SettingsForm({
         value={draft.blockAt}
         onChange={(blockAt) => setDraft({ ...draft, blockAt })}
       />
+      <LostSettings
+        offered={limitExponent !== null}
+        currency={settings.currency}
+        draft={draft}
+        onChange={setDraft}
+      />
       {refusal != null && (
         <ErrorState error={feeRefusal(refusal, t, "fees.refused.settings")} />
       )}
@@ -182,13 +260,15 @@ function openingDraft(
   exponent: number | null,
   locale: Locale,
 ): SettingsDraft {
+  const amount = (minor: number | null) =>
+    exponent === null ? "" : feeForInput(minor, exponent, locale);
   return {
     enabled: settings.enabled,
     currency: settings.currency ?? "",
-    blockAt:
-      exponent === null
-        ? ""
-        : feeForInput(settings.block_at_minor, exponent, locale),
+    blockAt: amount(settings.block_at_minor),
+    replacement: amount(settings.lost_replacement_minor),
+    processing: amount(settings.lost_processing_minor),
+    lostAfterDays: settings.lost_after_days?.toString() ?? "",
   };
 }
 
@@ -236,6 +316,59 @@ function LimitBox({
   );
 }
 
+/**
+ * What a lost copy is charged, and after how long a loan is declared lost
+ * on its own (ticket 844). The two amounts are offered only where the limit
+ * is, in the stored currency; the delay always, since an automatic declare
+ * closes the loan whether or not anything is charged.
+ */
+function LostSettings({
+  offered,
+  currency,
+  draft,
+  onChange,
+}: {
+  offered: boolean;
+  currency: string | null;
+  draft: SettingsDraft;
+  onChange: (draft: SettingsDraft) => void;
+}) {
+  const { t } = useTranslation();
+  const code = currency ?? "";
+  return (
+    <fieldset className="space-y-3">
+      <legend className="text-sm font-medium text-paper-800 dark:text-paper-200">
+        {t("fees.lost.title")}
+      </legend>
+      {offered && (
+        <>
+          <TextBox
+            label={t("fees.lost.replacement", { currency: code })}
+            hint={t("fees.lost.replacementHint")}
+            value={draft.replacement}
+            inputMode="decimal"
+            onChange={(replacement) => onChange({ ...draft, replacement })}
+          />
+          <TextBox
+            label={t("fees.lost.processing", { currency: code })}
+            hint={t("fees.lost.processingHint")}
+            value={draft.processing}
+            inputMode="decimal"
+            onChange={(processing) => onChange({ ...draft, processing })}
+          />
+        </>
+      )}
+      <TextBox
+        label={t("fees.lost.after")}
+        hint={t("fees.lost.afterHint")}
+        value={draft.lostAfterDays}
+        inputMode="numeric"
+        onChange={(lostAfterDays) => onChange({ ...draft, lostAfterDays })}
+      />
+    </fieldset>
+  );
+}
+
 /** One labelled box with its hint under it. */
 function TextBox({
   label,
@@ -249,7 +382,7 @@ function TextBox({
   hint: string;
   value: string;
   maxLength?: number;
-  inputMode?: "decimal";
+  inputMode?: "decimal" | "numeric";
   onChange: (value: string) => void;
 }) {
   return (
