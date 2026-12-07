@@ -112,7 +112,7 @@ shown. `.env.example` in the repository root is a commented sample file to start
 | `ALLOW_REGISTRATION` | `true` | `false` refuses new signups. Read on every request, so it takes effect without a restart |
 | `SERVE_FRONTEND` | `true` | `false` runs the API without the web client, for a host nobody browses. Every path outside the API then answers a plain 404, because there are no client routes to serve the page for |
 | `CORS_ORIGINS` | empty | A comma separated list of browser origins allowed to make signed in calls. Needed only when the web client is served from a different origin than the API, which the image never does |
-| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the automatic declare of long overdue loans as lost, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, and the month end snapshots of the library's statistics: [Reminders](#reminders) |
+| `ENABLE_OVERDUE_TICKER` | `true` | `false` stops the hourly overdue digest, the scheduled deletion of returned loans past their retention period, the automatic declare of long overdue loans as lost, the purge of spent patron codes, ended patron sessions and quiet sign in failure counts, the month end snapshots of the library's statistics, and the [LCP licence poll](#a-licence-ends-with-its-loan): [Reminders](#reminders) |
 | `ENABLE_READWISE_TICKER` | `true` | `false` stops the daily Readwise pull. Members can still pull from their account page. A pull needs outbound HTTPS to `readwise.io` |
 | `ALLOW_TYPED_CATALOGUES` | `false` | `true` lets an admin add a catalogue this build does not ship, in library mode, by typing its SRU address (a typed Z39.50 catalogue waits on a measured probe). Such a catalogue is asked only by ISBN, after every other catalogue missed, through a door that refuses a non public address, a redirect and most privileged ports: [security](security.md#typed-catalogues) |
 | `WEB_CONCURRENCY` | empty | Read by uvicorn: how many server processes to start, one when empty. Leave it unset or at 1. The tickers and an admin's open access run each live in one process's memory, so a second process runs its own and a poll may reach the wrong one. Above 1, the server logs a warning at startup: [Free online copies](#free-online-copies) |
@@ -525,7 +525,32 @@ The borrower also keeps the marked download of the clear file beside the licence
 When the License Server cannot issue a licence, the borrower reads a fixed sentence and the
 log records `lcp_licence.not_issued` with the loan's id; *Test the servers* says what the
 server did. A surplus licence the server would not revoke is logged as
-`lcp_licence.surplus_kept` with its licence id, for an admin to revoke on the server.
+`lcp_licence.surplus_kept` with its licence id, and kept for the poll below to revoke.
+
+### A licence ends with its loan
+
+**Experimental, like the rest of LCP.** **A file loan does not renew**, so turn renewal off
+at the License Status Server: on a v1 server, `renew: false` under `license_status` in its
+configuration; on a v2 server, keep `renew_max_days` under `status`, which bounds a renewal,
+as low as it accepts, and keep `allow_renew_on_expired_licenses` false, since an expired
+licence is never asked about again. A reader renewing anyway does not move the loan's end,
+and the licence is revoked once the loan ends.
+
+- **An early return revokes the licence first.** Where the server does not revoke it, or LCP
+  is no longer configured, the return is refused with `lcp_not_revoked` and the loan stays
+  open, holding its place, so a licence still open never runs beside a free copy. A revoke
+  the server refuses for a licence its reader already returned, or one it no longer opens,
+  ends the loan as a revoke would.
+- **Once an hour Endpaper reads the status of every licence not yet known closed.** A licence
+  the reader returned, or the library revoked or cancelled at the server, ends its loan and
+  frees the place. A licence still open after its loan ended, run out, given back or ended
+  with its Book or file, is revoked. A licence read closed is never asked about again.
+- The poll runs on the hourly ticker (`ENABLE_OVERDUE_TICKER`), and its last run is recorded
+  beside the other chores' as `lcp_licences`. A licence the server answered badly is logged
+  as `lcp_licence.poll_failed` with the loan's id, marks the run failed, and is asked again
+  the next hour. A server that does not answer at all stops the run at the first licence it
+  does not answer for, logged once as `lcp_licence.poll_stopped` with how many were left
+  unread, so a server gone dark does not hold up the hourly reminders.
 
 ## Behind a reverse proxy
 

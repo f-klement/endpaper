@@ -1055,7 +1055,9 @@ export const getReturnDigitalLoanUrl = (loanId: number) => {
  * End this loan now. The borrower's own, or any for an admin.
  *
  * **404** for a loan the caller may not read; **409** for one already
- * returned or run out.
+ * returned or run out. A loan holding a Readium LCP licence (experimental)
+ * has it revoked at the library's server first; **502** with
+ * `lcp_not_revoked` where that fails, and the loan stays open.
  * @summary Return Digital Loan
  */
 export const returnDigitalLoan = async (
@@ -1120,7 +1122,9 @@ export type ReturnDigitalLoanMutationVariables = { loanId: number };
  * End this loan now. The borrower's own, or any for an admin.
  *
  * **404** for a loan the caller may not read; **409** for one already
- * returned or run out.
+ * returned or run out. A loan holding a Readium LCP licence (experimental)
+ * has it revoked at the library's server first; **502** with
+ * `lcp_not_revoked` where that fails, and the loan stays open.
  * @summary Return Digital Loan
  */
 export const useReturnDigitalLoan = <

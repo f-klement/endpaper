@@ -1344,7 +1344,11 @@ two requests cannot both take the last (`ck_digital_loans_downloads` keeps it no
 `lcp_licence_id` and `lcp_licence` are the Readium LCP licence issued for the loan
 (experimental), its id, unique, and the document as the License Server signed it. Written
 together at the first fetch by one conditional `UPDATE`, where the loan holds none and is
-active, so a loan keeps one licence whatever races.
+active, so a loan keeps one licence whatever races. `lcp_licence_closed_at` is when the
+licence was known closed at the server, revoked by Endpaper or read there as returned,
+revoked, cancelled, expired or unknown; until then the hourly poll reads its status, and
+after, never. A file loan does not renew: a licence open past its loan's end is revoked, and
+one given up at the server ends its active loan.
 
 * How many active loans a file holds at once is its basis's concurrency, above, and one
   member holds at most one of it. The borrow counts after its own insert under the Book's
@@ -1358,6 +1362,10 @@ active, so a loan keeps one licence whatever races.
 * The returned loans retention (`loan_retention`, above) deletes the file loans that ended
   before its cutoff in the same prune, and counts them in the figure the admin confirms. They
   add nothing to `circulation_months`.
+
+**`lcp_surplus_licences`.** A Readium LCP licence issued for a loan that kept another, whose
+revoke failed (experimental): `digital_loan_id` and the `licence_id`, unique. The hourly poll
+revokes it and deletes the row; the row goes with its loan too.
 
 **`oai_tombstones`.** A Book that an OAI-PMH harvester could once see and no longer can:
 its `book_id` and the `datestamp` it left at, and nothing else, so a deleted header carries

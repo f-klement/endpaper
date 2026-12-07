@@ -342,9 +342,10 @@ class TestTheOverdueTicker:
         handed: list[object] = []
         self.handed = handed
 
-        async def fake_ticker(*purges) -> None:
+        async def fake_ticker(*purges, chores=()) -> None:
             started.append("started")
             handed.extend(purges)
+            handed.extend(chores)
             # Long enough that the lifespan's cancel is what ends it, which is
             # the half of the wiring a started-only assertion would miss.
             await asyncio.sleep(3600)
@@ -360,16 +361,17 @@ class TestTheOverdueTicker:
     async def test_it_starts_a_ticker(self, monkeypatch):
         assert await self._run_lifespan(monkeypatch, enabled="true") == ["started"]
 
-    async def test_it_hands_the_ticker_the_purge_and_the_snapshots(self, monkeypatch):
+    async def test_it_hands_the_ticker_the_purge_the_snapshots_and_the_lcp_poll(self, monkeypatch):
         """`notifications` cannot import `patron_access` or `snapshots` (an
         import cycle each), so without this hand over nothing purges and no
-        month end is taken on the ticker's beat."""
+        month end is taken on the ticker's beat; nor is any LCP licence polled."""
+        import lcp_licences
         import patron_access
         import snapshots
 
         await self._run_lifespan(monkeypatch, enabled="true")
 
-        assert self.handed == [patron_access.purge, snapshots.catch_up]
+        assert self.handed == [patron_access.purge, snapshots.catch_up, lcp_licences.poll]
 
     async def test_every_chore_handed_over_beats_under_a_ticker_name(self, monkeypatch):
         """A purge beats under its module's name, and `notifications._beat`

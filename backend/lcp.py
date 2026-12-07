@@ -47,6 +47,19 @@ class Unreachable(LcpError):
     """No answer: refused at the address, timed out, too large, or a server error."""
 
 
+class Unanswered(Unreachable):
+    """No reply at all: refused at the address, or timed out.
+
+    Apart from a server error or a reply the client refuses, which come back at
+    once, because a caller asking many questions in a row stops at this one
+    rather than wait it out again.
+    """
+
+
+#: What `HttpTransport` reads as no reply: a wait run out, or a host not reached.
+_NO_REPLY: Final = (httpx.TimeoutException, fetch.DeadlineExceeded, httpx.NetworkError, fetch.AddressRefused)
+
+
 class Refused(LcpError):
     """The server turned down the credentials (401 or 403)."""
 
@@ -118,6 +131,12 @@ def servers(db: Session) -> Servers | None:
         password=password,
         provider=provider,
     )
+
+
+def configured_client(db: Session) -> Client | None:
+    """A client of the servers in force, or None where `servers` answers None."""
+    found = servers(db)
+    return None if found is None else Client(found)
 
 
 # ── The seam ──────────────────────────────────────────────────────────────────
@@ -194,9 +213,12 @@ class HttpTransport:
                     credential=login,
                     limit=MAX_REPLY_BYTES,
                 )
+        except _NO_REPLY as failure:
+            raise Unanswered(f"{type(failure).__name__} from {_shown(request.url)}") from None
         except httpx.HTTPError as failure:
-            # Every refusal of `fetch.py`'s is an `httpx.HTTPError`, the cap and
-            # the address policy among them.
+            # Every other refusal of `fetch.py`'s is an `httpx.HTTPError`, the cap
+            # and an unrequested encoding among them. Those came back at once, so
+            # one licence's oversized status must not stop every pass at itself.
             raise Unreachable(f"{type(failure).__name__} from {_shown(request.url)}") from None
         return Reply(answer.status_code, answer.content)
 

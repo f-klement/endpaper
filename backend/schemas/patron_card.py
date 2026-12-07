@@ -24,6 +24,12 @@ class PatronCardLoanOut(BaseModel):
     period; null on a loan that is back. `in_building` marks a loan lent
     for the day in the reading room (ticket 848), which is never renewed: what
     the loan was, not where the copy stands.
+
+    `lost_at` is set on a loan closed as lost, at the instant `returned_at`
+    carries, so the card says lost and never back. `claimed_returned_at` is set
+    on an open loan the patron told the desk came back (ticket 844). **The
+    dates alone, never who declared or recorded either, nor where a
+    replacement charge's figure came from** (844 design section 8).
     """
 
     id: int
@@ -35,6 +41,8 @@ class PatronCardLoanOut(BaseModel):
     overdue: bool
     renewals_left: int | None
     in_building: bool
+    lost_at: UtcDateTime | None = None
+    claimed_returned_at: UtcDateTime | None = None
 
 
 class PatronCardOut(BaseModel):

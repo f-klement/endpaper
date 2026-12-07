@@ -1201,14 +1201,15 @@ repeat the argument.
 | An approval shelf (2026-11-29) | [An approval shelf hides nothing and gates the loan](decisions.md#an-approval-shelf-hides-nothing-and-gates-the-loan) | 66 |
 | An approval shelf (2026-11-29) | [A member's lend of an approval copy is a request](decisions.md#a-members-lend-of-an-approval-copy-is-a-request) | 363 |
 | An approval shelf (2026-11-29) | [Filing into a marked collection is an admin's at every door (2026-12-03)](decisions.md#filing-into-a-marked-collection-is-an-admins-at-every-door-2026-12-03) | 188 |
-|  | [Lending a file (2026-11-30)](decisions.md#lending-a-file-2026-11-30) | 1,488 |
+|  | [Lending a file (2026-11-30)](decisions.md#lending-a-file-2026-11-30) | 1,789 |
 | Lending a file (2026-11-30) | [A lendable file and its rights basis](decisions.md#a-lendable-file-and-its-rights-basis) | 175 |
 | Lending a file (2026-11-30) | [A loan of a file](decisions.md#a-loan-of-a-file) | 202 |
 | Lending a file (2026-11-30) | [Delivering a lent file with its marks (phase 3)](decisions.md#delivering-a-lent-file-with-its-marks-phase-3) | 168 |
 | Lending a file (2026-11-30) | [Lending a PDF (phase 3, PDF)](decisions.md#lending-a-pdf-phase-3-pdf) | 230 |
 | Lending a file (2026-11-30) | [Readium LCP settings and the link to a file (ticket 842 L1 and L2, 2026-12-01)](decisions.md#readium-lcp-settings-and-the-link-to-a-file-ticket-842-l1-and-l2-2026-12-01) | 177 |
 | Lending a file (2026-11-30) | [The reader apps' feed (ticket 842 phase 4, 2026-12-01)](decisions.md#the-reader-apps-feed-ticket-842-phase-4-2026-12-01) | 121 |
-| Lending a file (2026-11-30) | [The LCP licence per loan (ticket 842 L3, 2026-12-06)](decisions.md#the-lcp-licence-per-loan-ticket-842-l3-2026-12-06) | 315 |
+| Lending a file (2026-11-30) | [The LCP licence per loan (ticket 842 L3, 2026-12-06)](decisions.md#the-lcp-licence-per-loan-ticket-842-l3-2026-12-06) | 312 |
+| Lending a file (2026-11-30) | [The LCP licence ends with its loan (ticket 842 L4, 2026-12-06)](decisions.md#the-lcp-licence-ends-with-its-loan-ticket-842-l4-2026-12-06) | 292 |
 |  | [The library card number (2026-11-27)](decisions.md#the-library-card-number-2026-11-27) | 871 |
 | The library card number (2026-11-27) | [A library card number is issued, eleven digits](decisions.md#a-library-card-number-is-issued-eleven-digits) | 86 |
 | The library card number (2026-11-27) | [A replaced card's number is withdrawn for good](decisions.md#a-replaced-cards-number-is-withdrawn-for-good) | 106 |
@@ -1283,7 +1284,7 @@ repeat the argument.
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron waits for a title from the patron door (2026-12-03)](decisions.md#a-patron-waits-for-a-title-from-the-patron-door-2026-12-03) | 234 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [A patron pauses a hold and sets when it stops being wanted (2026-12-04)](decisions.md#a-patron-pauses-a-hold-and-sets-when-it-stops-being-wanted-2026-12-04) | 290 |
 | The circulation desk: loan rule, renewals and retention (2026-11-23) | [The desk counts reach the reminder channels (2026-12-05)](decisions.md#the-desk-counts-reach-the-reminder-channels-2026-12-05) | 126 |
-|  | [Loan statistics outlive the loans they count (2026-11-23)](decisions.md#loan-statistics-outlive-the-loans-they-count-2026-11-23) | 2,942 |
+|  | [Loan statistics outlive the loans they count (2026-11-23)](decisions.md#loan-statistics-outlive-the-loans-they-count-2026-11-23) | 3,011 |
 | Loan statistics outlive the loans they count (2026-11-23) | [The library's statistics (2026-12-01)](decisions.md#the-librarys-statistics-2026-12-01) | 124 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Library events are counted as they happen (2026-12-01)](decisions.md#library-events-are-counted-as-they-happen-2026-12-01) | 576 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Month end snapshots (2026-12-02)](decisions.md#month-end-snapshots-2026-12-02) | 145 |
@@ -1293,7 +1294,7 @@ repeat the argument.
 | Loan statistics outlive the loans they count (2026-11-23) | [The money tab and the cash up (2026-12-03)](decisions.md#the-money-tab-and-the-cash-up-2026-12-03) | 301 |
 | Loan statistics outlive the loans they count (2026-11-23) | [The catalogue tiles and the system tab (2026-12-06)](decisions.md#the-catalogue-tiles-and-the-system-tab-2026-12-06) | 222 |
 | Loan statistics outlive the loans they count (2026-11-23) | [Visits counted at the door, and the counter's token (ticket 906 A8, 2026-12-06)](decisions.md#visits-counted-at-the-door-and-the-counters-token-ticket-906-a8-2026-12-06) | 229 |
-| Loan statistics outlive the loans they count (2026-11-23) | [Lost and claimed at the desk and on the record (ticket 844 phase 5, 2026-12-06)](decisions.md#lost-and-claimed-at-the-desk-and-on-the-record-ticket-844-phase-5-2026-12-06) | 216 |
+| Loan statistics outlive the loans they count (2026-11-23) | [Lost and claimed at the desk and on the record (ticket 844 phase 5, 2026-12-06)](decisions.md#lost-and-claimed-at-the-desk-and-on-the-record-ticket-844-phase-5-2026-12-06) | 285 |
 |  | [A joined scanning station (2026-11-23)](decisions.md#a-joined-scanning-station-2026-11-23) | 1,438 |
 | A joined scanning station (2026-11-23) | [A joined station runs the desk, and lends as its member could (2026-11-26)](decisions.md#a-joined-station-runs-the-desk-and-lends-as-its-member-could-2026-11-26) | 202 |
 | A joined scanning station (2026-11-23) | [A joined station reads its member's private Books as absent (2026-11-27)](decisions.md#a-joined-station-reads-its-members-private-books-as-absent-2026-11-27) | 445 |

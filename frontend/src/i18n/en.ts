@@ -2237,6 +2237,9 @@ export const en = {
   "patronFees.addCharge": "Add a charge",
   "patronFees.receipts": "Receipts",
   "patronFees.receiptLine": "No. {id}, {date}: {total}, {method}",
+  // At a Lectern, for a receipt that paid a fee touched by a refund, whose
+  // total would show the refund (ticket 844).
+  "patronFees.receiptLineAtLectern": "No. {id}, {date}: {method}",
   "patronFees.voided": "voided",
   "patronFees.print": "Print",
   "patronFees.void": "Void",
@@ -2262,9 +2265,13 @@ export const en = {
   "patronFees.couldNotPay": "Could not take the payment.",
   "patronFees.couldNotSave": "Could not save.",
   "patronFees.dueBack": "{amount} due back",
+  // On My card, at home and at a Lectern alike; the figure stays on its fee
+  // line at home and never reaches a Lectern's public screen (ticket 844).
+  "patronFees.refundDue": "A refund is due to you. Please see the desk.",
   "patronFees.giveRefund": "Give refund",
   "patronFees.refunds": "Refunds",
   "patronFees.refundLine": "{date}: {amount} given back, {method}",
+  "patronFees.refundLineAtLectern": "{date}: a refund given, {method}",
   "patronFees.refundTitle": "Give a refund to {name}",
   "patronFees.refundedAs": "Given back as",
   "patronFees.refunding": "Giving back…",
@@ -2389,6 +2396,8 @@ export const en = {
     "There are fees to settle on your card. Please see the desk.",
   "patron.fees.manual": "A charge from the desk",
   "patron.fees.charged": "Charged on {date}: {amount}",
+  // At a Lectern, on a fee with money due back: no figure (ticket 844).
+  "patron.fees.chargedOn": "Charged on {date}",
   "patron.fees.paid": "{amount} paid",
   "patron.fees.waived": "{amount} waived",
   "patron.fees.left": "{amount} left",
@@ -2413,6 +2422,7 @@ export const en = {
   "patron.loans.noDue": "No due date",
   "patron.loans.overdue": "Overdue",
   "patron.loans.renewalsLeft": "Renewals left: {count}",
+  "patron.loans.claimed": "You told us you returned this on {date}.",
   "patron.loans.renew": "Renew",
   "patron.loans.renewing": "Renewing...",
   "patron.loans.renewTitle": "Renew {title}",
@@ -2432,11 +2442,14 @@ export const en = {
   "patron.loans.refused.gone":
     "This loan is no longer on the card. It may have come back.",
   "patron.loans.refused.other": "Could not renew. Please ask at the desk.",
-  "patron.history.title": "Returned",
+  "patron.history.title": "Past loans",
   "patron.history.none": "Nothing returned yet.",
   "patron.history.forgotten":
     "Returned loans are forgotten when they come back.",
   "patron.history.dates": "Borrowed {loaned}, returned {returned}",
+  // A loan declared lost closes at that instant (ticket 844), so it says lost
+  // where a returned one says returned, never both.
+  "patron.history.lost": "Borrowed {loaned}, lost {lost}",
   "patron.history.kept": "The library keeps returned loans for {count} days.",
   "patron.history.more": "The latest {shown} of {total}.",
   "patron.forget.label": "Forget my returned loans",

@@ -114,6 +114,7 @@ from models import (
     HoursMonth,
     Instance,
     KosyncDocument,
+    LcpSurplusLicence,
     Loan,
     LoanRequest,
     LoanRule,
@@ -408,6 +409,10 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # against the clock, so a restored loan past its end is expired with
         # nothing to run. Absent from `_REQUIRED_TABLES` for the reason `quotes` is.
         ("digital_loans", DigitalLoan),
+        # After the loans it names, so the poll still revokes a surplus LCP
+        # licence after a restore. Absent from `_REQUIRED_TABLES` for the reason
+        # `quotes` is.
+        ("lcp_surplus_licences", LcpSurplusLicence),
         # Beside the file references, which it hangs off the same parent as and
         # sits in the same position relative to: `books` is long since inserted
         # by here. A different claim about the same Book: a reference says where

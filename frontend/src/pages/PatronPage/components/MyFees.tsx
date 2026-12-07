@@ -57,8 +57,21 @@ function hasAnything(fees: PatronOwnFeesOut): boolean {
  * **Never who took a payment or waived a fee, and never a category's name**
  * (Q144): the server sends neither, and nothing here asks for them. Drawn by
  * nothing when fees were never in use.
+ *
+ * **A refund, due or given, is told at a Lectern without its figure** (844
+ * design section 8): the note asks the patron to see the desk, and a fee
+ * touched by a refund shows no amount at all, nor does a receipt that paid it,
+ * since what was paid on a found replacement is the refund (`hiddenFeeIds`).
+ * Each refund given shows its date and method alone. At home every amount is
+ * drawn.
  */
-export default function MyFees({ signedIn }: { signedIn: boolean }) {
+export default function MyFees({
+  signedIn,
+  atLectern = false,
+}: {
+  signedIn: boolean;
+  atLectern?: boolean;
+}) {
   const { t, locale } = useTranslation();
   const { fees, error } = usePatronOwnFees(signedIn);
 
@@ -71,16 +84,36 @@ export default function MyFees({ signedIn }: { signedIn: boolean }) {
   }
   if (!hasAnything(fees)) return null;
   const money = moneyOf(fees, locale);
+  const hidden = hiddenFeeIds(fees, atLectern);
   return (
     <section className="space-y-3">
       <h3 className={HEADING}>{t("patronFees.title")}</h3>
       <Balance fees={fees} money={money} />
-      <FeeList fees={fees.fees} money={money} />
+      <RefundDue fees={fees.fees} />
+      <FeeList fees={fees.fees} money={money} hidden={hidden} />
       <LateLoans late={fees.late} money={money} currency={fees.currency} />
-      <Receipts receipts={fees.receipts} money={money} />
-      <Refunds refunds={fees.refunds} money={money} />
+      <Receipts receipts={fees.receipts} money={money} hidden={hidden} />
+      <Refunds refunds={fees.refunds} money={money} atLectern={atLectern} />
     </section>
   );
+}
+
+/**
+ * The fees whose amounts this screen leaves out: at a Lectern, every fee with
+ * money due back or with a refund given, voided or not; at home, none.
+ * Leaving out the refunds given would let a fee refunded in full show its paid
+ * part, which is the refund.
+ */
+function hiddenFeeIds(
+  fees: PatronOwnFeesOut,
+  atLectern: boolean,
+): ReadonlySet<number> {
+  if (!atLectern) return new Set();
+  const due = fees.fees.filter((fee) => fee.refund_due_minor > 0);
+  return new Set([
+    ...due.map((fee) => fee.id),
+    ...fees.refunds.map((refund) => refund.fee_id),
+  ]);
 }
 
 function Balance({ fees, money }: { fees: PatronOwnFeesOut; money: Money }) {
@@ -100,6 +133,17 @@ function Balance({ fees, money }: { fees: PatronOwnFeesOut; money: Money }) {
         </p>
       )}
     </>
+  );
+}
+
+/** "A refund is due to you", while any fee has money due back, with no figure. */
+function RefundDue({ fees }: { fees: PatronFeeOut[] }) {
+  const { t } = useTranslation();
+  if (!fees.some((fee) => fee.refund_due_minor > 0)) return null;
+  return (
+    <p className="text-sm font-medium text-paper-900 dark:text-paper-100">
+      {t("patronFees.refundDue")}
+    </p>
   );
 }
 
@@ -131,29 +175,53 @@ function feeWhat(fee: PatronFeeOut, t: Translate): string {
     : t(words.untitled);
 }
 
-function FeeList({ fees, money }: { fees: PatronFeeOut[]; money: Money }) {
+function FeeList({
+  fees,
+  money,
+  hidden,
+}: {
+  fees: PatronFeeOut[];
+  money: Money;
+  hidden: ReadonlySet<number>;
+}) {
   if (fees.length === 0) return null;
   return (
     <ul className="space-y-3">
       {fees.map((fee) => (
-        <Fee key={fee.id} fee={fee} money={money} />
+        <Fee
+          key={fee.id}
+          fee={fee}
+          money={money}
+          figures={!hidden.has(fee.id)}
+        />
       ))}
     </ul>
   );
 }
 
-function Fee({ fee, money }: { fee: PatronFeeOut; money: Money }) {
+function Fee({
+  fee,
+  money,
+  figures,
+}: {
+  fee: PatronFeeOut;
+  money: Money;
+  figures: boolean;
+}) {
   const { t, locale } = useTranslation();
+  const date = longMonthDate(fee.charged_at, locale);
   return (
     <li className="space-y-0.5">
       <p className="text-sm font-semibold text-paper-900 dark:text-paper-100">
         {feeWhat(fee, t)}
       </p>
       <p className={QUIET}>
-        {t("patron.fees.charged", {
-          date: longMonthDate(fee.charged_at, locale),
-          amount: money(fee.amount_minor, fee.currency),
-        })}
+        {figures
+          ? t("patron.fees.charged", {
+              date,
+              amount: money(fee.amount_minor, fee.currency),
+            })
+          : t("patron.fees.chargedOn", { date })}
       </p>
       {fee.late_days !== null && (
         <p className={QUIET}>
@@ -163,13 +231,23 @@ function Fee({ fee, money }: { fee: PatronFeeOut; money: Money }) {
           })}
         </p>
       )}
-      <p className={QUIET}>{settledText(fee, money, t)}</p>
+      <p className={QUIET}>{settledText(fee, money, figures, t)}</p>
     </li>
   );
 }
 
-/** "0.50 EUR paid, 1.00 EUR waived, 1.00 EUR left", naming only what is not 0. */
-function settledText(fee: PatronFeeOut, money: Money, t: Translate): string {
+/**
+ * "0.50 EUR paid, 1.00 EUR waived, 1.00 EUR left", naming only what is not 0.
+ * Without `figures`, a fee touched by a refund at a Lectern (`hiddenFeeIds`),
+ * it names no amount: the paid part would show the refund all the same.
+ */
+function settledText(
+  fee: PatronFeeOut,
+  money: Money,
+  figures: boolean,
+  t: Translate,
+): string {
+  if (!figures) return t("patron.fees.settled");
   const parts: [number, MessageKey][] = [
     [fee.paid_minor, "patron.fees.paid"],
     [fee.forgiven_minor, "patron.fees.waived"],
@@ -255,9 +333,11 @@ const METHOD: Record<PatronReceiptOut["method"], MessageKey> = {
 function Receipts({
   receipts,
   money,
+  hidden,
 }: {
   receipts: PatronReceiptOut[];
   money: Money;
+  hidden: ReadonlySet<number>;
 }) {
   const { t, locale } = useTranslation();
   if (receipts.length === 0) return null;
@@ -267,12 +347,7 @@ function Receipts({
       <ul>
         {receipts.map((receipt) => (
           <li key={receipt.id} className={QUIET}>
-            {t("patronFees.receiptLine", {
-              id: receipt.id,
-              date: longMonthDate(receipt.taken_at, locale),
-              total: money(receipt.total_minor, receipt.currency),
-              method: t(METHOD[receipt.method]),
-            })}
+            {receiptText(receipt, money, hidden, t, locale)}
             <Voided at={receipt.voided_at} />
           </li>
         ))}
@@ -281,12 +356,39 @@ function Receipts({
   );
 }
 
+/**
+ * A receipt, its total left out where any line paid a fee in `hidden`: the
+ * total of a receipt that paid a found replacement alone is the refund, and
+ * one paying it among others gives it away less the others' paid parts.
+ */
+function receiptText(
+  receipt: PatronReceiptOut,
+  money: Money,
+  hidden: ReadonlySet<number>,
+  t: Translate,
+  locale: Locale,
+): string {
+  const words = {
+    id: receipt.id,
+    date: longMonthDate(receipt.taken_at, locale),
+    method: t(METHOD[receipt.method]),
+  };
+  return receipt.lines.some((line) => hidden.has(line.fee_id))
+    ? t("patronFees.receiptLineAtLectern", words)
+    : t("patronFees.receiptLine", {
+        ...words,
+        total: money(receipt.total_minor, receipt.currency),
+      });
+}
+
 function Refunds({
   refunds,
   money,
+  atLectern,
 }: {
   refunds: PatronRefundOut[];
   money: Money;
+  atLectern: boolean;
 }) {
   const { t, locale } = useTranslation();
   if (refunds.length === 0) return null;
@@ -296,17 +398,32 @@ function Refunds({
       <ul>
         {refunds.map((refund) => (
           <li key={refund.id} className={QUIET}>
-            {t("patronFees.refundLine", {
-              date: longMonthDate(refund.given_at, locale),
-              amount: money(refund.amount_minor, refund.currency),
-              method: t(METHOD[refund.method]),
-            })}
+            {refundText(refund, money, atLectern, t, locale)}
             <Voided at={refund.voided_at} />
           </li>
         ))}
       </ul>
     </div>
   );
+}
+
+/** A refund given, its amount left out at a Lectern (`MyFees`). */
+function refundText(
+  refund: PatronRefundOut,
+  money: Money,
+  atLectern: boolean,
+  t: Translate,
+  locale: Locale,
+): string {
+  const date = longMonthDate(refund.given_at, locale);
+  const method = t(METHOD[refund.method]);
+  return atLectern
+    ? t("patronFees.refundLineAtLectern", { date, method })
+    : t("patronFees.refundLine", {
+        date,
+        amount: money(refund.amount_minor, refund.currency),
+        method,
+      });
 }
 
 function Voided({ at }: { at: string | null }) {

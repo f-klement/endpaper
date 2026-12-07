@@ -5,6 +5,7 @@ The lending rules themselves are `tests/test_digital_loans.py`.
 """
 
 import io
+import json
 import tempfile
 import zipfile
 from datetime import datetime, timedelta
@@ -13,11 +14,15 @@ from pathlib import Path
 import pytest
 from pypdf import PdfReader
 
+import lcp
 import marking
+import routers.digital_loans as digital_loans_router
 import settings_store
 from enums import RightsBasis, SettingKey
+from main import app
 from models import Book, DigitalCopy, DigitalLoan, User
 from tests.helpers import declaring, epub_bytes, pdf_bytes
+from tests.test_lcp import V1, Replay, exchange
 
 
 @pytest.fixture
@@ -143,6 +148,85 @@ class TestGivingBack:
         client.put(f"/api/digital-loans/{loan}/return", headers=member["headers"])
         res = client.put(f"/api/digital-loans/{loan}/return", headers=member["headers"])
         assert res.status_code == 409
+
+
+#: The licence the recorded v1 revoke names.
+REVOKED_LICENCE = exchange(V1, "status_revoked")["response"]["body"]["id"]
+
+
+@pytest.fixture
+def lcp_server():
+    """Answers the return route's LCP client with the transport handed in."""
+
+    def install(transport) -> None:
+        app.dependency_overrides[digital_loans_router.lcp_client] = lambda: lcp.Client(V1, transport)
+
+    yield install
+    app.dependency_overrides.pop(digital_loans_router.lcp_client, None)
+
+
+def with_licence(db, loan_id: int) -> None:
+    """The loan holding the licence the recorded revoke names, as a first fetch stores it."""
+    db.get(DigitalLoan, loan_id).lcp_licence_id = REVOKED_LICENCE
+    db.commit()
+
+
+class _Failing:
+    async def send(self, request: lcp.Request) -> lcp.Reply:
+        return lcp.Reply(500, b"")
+
+
+class _ReturnedAtTheServer:
+    """A Status Server refusing to revoke a licence its reader already returned."""
+
+    async def send(self, request: lcp.Request) -> lcp.Reply:
+        if request.method == "PATCH":
+            return lcp.Reply(400, b"")
+        return lcp.Reply(200, json.dumps({"id": REVOKED_LICENCE, "status": "returned"}).encode())
+
+
+@pytest.mark.usefixtures("library_mode")
+class TestGivingBackALoanHoldingAnLcpLicence:
+    def test_its_licence_is_revoked_and_the_copy_is_free(
+        self, client, db, member, other_user, lendable, lcp_server
+    ):
+        loan = borrow(client, member, lendable).json()["id"]
+        with_licence(db, loan)
+        replay = Replay(V1, "revoke")
+        lcp_server(replay)
+        res = client.put(f"/api/digital-loans/{loan}/return", headers=member["headers"])
+        assert res.json()["status"] == "returned"
+        assert replay.exchanges == []
+        assert borrow(client, other_user, lendable).status_code == 201
+
+    def test_a_revoke_that_fails_leaves_the_loan_open(
+        self, client, db, member, other_user, lendable, lcp_server
+    ):
+        loan = borrow(client, member, lendable).json()["id"]
+        with_licence(db, loan)
+        lcp_server(_Failing())
+        res = client.put(f"/api/digital-loans/{loan}/return", headers=member["headers"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (502, "lcp_not_revoked")
+        assert borrow(client, other_user, lendable).status_code == 409
+
+    def test_a_licence_returned_at_the_server_whose_revoke_is_refused_ends_the_loan(
+        self, client, db, member, other_user, lendable, lcp_server
+    ):
+        """Otherwise the borrower who returned it in the reading app reads 502 until the hourly poll."""
+        loan = borrow(client, member, lendable).json()["id"]
+        with_licence(db, loan)
+        lcp_server(_ReturnedAtTheServer())
+        res = client.put(f"/api/digital-loans/{loan}/return", headers=member["headers"])
+        assert res.json()["status"] == "returned"
+        assert borrow(client, other_user, lendable).status_code == 201
+
+    def test_with_lcp_no_longer_configured_the_loan_stays_open(self, client, db, member, lendable):
+        loan = borrow(client, member, lendable).json()["id"]
+        with_licence(db, loan)
+        res = client.put(f"/api/digital-loans/{loan}/return", headers=member["headers"])
+        assert res.status_code == 502
+        db.expire_all()
+        assert db.get(DigitalLoan, loan).given_back_at is None
 
 
 @pytest.fixture

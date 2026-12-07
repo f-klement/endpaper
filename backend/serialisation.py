@@ -268,6 +268,8 @@ def patron_card_loan(loan: Loan, now: datetime, renewals_left: int) -> PatronCar
         overdue=is_overdue(loan, now),
         renewals_left=None if back else renewals_left,
         in_building=loan.in_building,
+        lost_at=loan.lost_at,
+        claimed_returned_at=loan.claimed_returned_at,
     )
 
 

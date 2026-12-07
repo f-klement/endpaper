@@ -29079,7 +29079,8 @@ Experimental, API only: no page sets the passphrase or offers the licence yet.
   and document, because neither server version re-serves a licence; one conditional UPDATE
   (`lcp_licence_id IS NULL`) claims it, so one licence exists per loan whatever races, and a
   losing fetch revokes its own. A licence the loan cannot store is revoked before the refusal.
-  A failed revoke is logged as `lcp_licence.surplus_kept` with the licence id.
+  A failed revoke is logged as `lcp_licence.surplus_kept` with the licence id and kept in
+  `lcp_surplus_licences`, which the hourly poll (L4) revokes.
 - **The member is named by a random `users.lcp_member_id`** drawn at the first passphrase, never
   an account id or a card number. The user key is the stored SHA 256 of the member's passphrase
   (Q166), unsalted by the protocol, so a licence file lets its holder test guesses: a common
@@ -29093,9 +29094,33 @@ Experimental, API only: no page sets the passphrase or offers the licence yet.
 - **A borrower of a file linked to LCP keeps the clear marked download beside the licence**
   (owner, Q288, keep both): the download route does not refuse a linked file, though the clear
   copy defeats the point of linking for that borrower.
-- **Changing the passphrase leaves issued licences alone.** Under owner Q295 a file loan
-  does not renew, so L4 has no renew that refreshes `lcp_licence`; the stored licence keeps its
-  end until the loan closes.
+- **Changing the passphrase leaves issued licences alone.** File loans do not renew (Q295),
+  so the stored licence's end is the loan's.
+
+### The LCP licence ends with its loan (ticket 842 L4, 2026-12-06)
+
+Experimental. File loans do not renew (owner, Q295): the loan end never moves, and the admin
+turns renewal off at the License Status Server.
+
+- **An early return revokes first and stays open on failure** (502 `lcp_not_revoked`), so a
+  licence still open never runs beside a free copy. A revoke the server refuses is settled by
+  reading the status: a licence no longer live counts as closed; a live one keeps the 502. No
+  fixture records what a server answers to revoking a closed licence, so the read is the rule.
+- **An hourly chore (`lcp_licences.poll`, `Ticker.LCP_LICENCES`) reads every licence until
+  `lcp_licence_closed_at`**: a returned, revoked or cancelled licence ends its active loan; one
+  ready or active past its loan's end is revoked, whatever end the status document shows; any
+  other state closes. Surplus licences kept in `lcp_surplus_licences` are revoked there too.
+- **A status document naming another licence is not acted on**: a broken server or proxy could
+  otherwise free a place its reader still reads (Q151).
+- **A server that does not answer at all (`lcp.Unanswered`) stops the pass**, logged once with
+  the count unread, because each request waits out the 10 s timeout and the next digest waits
+  on the pass. A server error answers at once and leaves the rest polled.
+- **A chore answers whether it succeeded**, so an already logged failure beats false without an
+  hourly traceback.
+- Accepted as built: a read transaction spans each HTTP call; the retention prune and a
+  permanent delete drop an unclosed licence's row, bounded by the licence's own end with
+  renewal off; an admin has no escape from the 502, bounded by `DIGITAL_LOAN_DAYS`; the return
+  route is async over a sync session and reads the LCP settings on every return.
 
 ## The library card number (2026-11-27)
 
@@ -30434,6 +30459,10 @@ Owners Q221 B and Q289.
   offers the loss verbs to admins only, and the Overdue page offers none.
 - **The desk's refund line names no amount and no giver**: any joined station gives a refund
   too (Q187, Q233). A station's Declare lost waits for phase 6.
+- **At a Lectern a fee touched by a refund, due or given, shows no amount, nor does a receipt
+  that paid it** (ticket 844 phase 7), departing from design section 8's paid and waived column
+  for those fees only: what was paid on a found replacement is the refund, and a receipt's total
+  gives it away. A fee and a receipt untouched by a refund keep their amounts.
 
 ## A joined scanning station (2026-11-23)
 

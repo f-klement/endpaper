@@ -239,6 +239,8 @@
 - Staff can declare a loan lost, record that a borrower claims it came back, and withdraw the claim, from the loans list and a patron's record; a copy with no loan can be marked lost and found again from the book page and a stocktake's lists; the desk says when a refund is due on a found copy whose replacement was paid.
 - When an admin changes a patron's email, phone or address, the patron is mailed which details changed and when, never the new values, at the old and the new address.
 - An inbox list longer than the page shows says it holds the first of how many.
+- Experimental Readium LCP: a file loan's licence is revoked on an early return and once the loan ends, and a licence returned, revoked or cancelled at the server ends its loan; an hourly check reads every open licence, stops at a server that does not answer, and configuration.md names the renewal setting to turn off.
+- A patron's own card says when a loan was lost and when they told the desk a loan came back, and asks them to see the desk while a refund is due; the history heading "Returned" is now "Past loans". A Lectern shows that note, and the fees, refunds and receipts it concerns, without any amount.
 
 ## v0.22.0
 

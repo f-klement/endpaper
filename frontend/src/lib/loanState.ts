@@ -86,8 +86,7 @@ export function loanState(
 }
 
 /**
- * The lost stamp, where this kind of loan carries one: a patron's own card
- * does not yet (ticket 844 phase 7), and reads as never lost.
+ * The lost stamp, where this kind of loan carries one.
  */
 function lostStamp(loan: Parameters<typeof loanState>[0]): string | null {
   return ("lost_at" in loan && loan.lost_at) || null;

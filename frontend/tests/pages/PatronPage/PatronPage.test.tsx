@@ -451,6 +451,67 @@ describe("PatronPage, the patron's own loans", () => {
     expect(screen.queryByRole("button", { name: /^Renew/ })).toBeNull();
   });
 
+  it("says a lost loan was lost on its day and never that it came back", async () => {
+    const lost = {
+      ...BACK,
+      returned_at: "2026-10-02T10:00:00Z",
+      lost_at: "2026-10-02T10:00:00Z",
+    };
+    api.on(LOANS, { body: { ...ANNAS_CARD, history: [lost] } }, "GET");
+    await openCard();
+
+    expect(
+      screen.getByText("Borrowed September 1, 2026, lost October 2, 2026"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/returned October 2/)).toBeNull();
+  });
+
+  it("says a lost loan in German", async () => {
+    const lost = {
+      ...BACK,
+      returned_at: "2026-10-02T10:00:00Z",
+      lost_at: "2026-10-02T10:00:00Z",
+    };
+    api.on(LOANS, { body: { ...ANNAS_CARD, history: [lost] } }, "GET");
+    await openCard(Locale.de);
+
+    expect(
+      screen.getByText(
+        "Ausgeliehen am 1. September 2026, verloren am 2. Oktober 2026",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says a loan out was reported returned on its day", async () => {
+    const claimed = {
+      ...OUT,
+      overdue: false,
+      claimed_returned_at: "2026-11-30T10:00:00Z",
+    };
+    api.on(LOANS, { body: { ...ANNAS_CARD, open: [claimed] } }, "GET");
+    await openCard();
+
+    expect(
+      screen.getByText("You told us you returned this on November 30, 2026."),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of a report on a loan out that carries none", async () => {
+    await openCard();
+
+    expect(screen.queryByText(/You told us/)).toBeNull();
+  });
+
+  it("says a loan out reported returned in German", async () => {
+    const claimed = { ...OUT, claimed_returned_at: "2026-11-30T10:00:00Z" };
+    api.on(LOANS, { body: { ...ANNAS_CARD, open: [claimed] } }, "GET");
+    await openCard(Locale.de);
+
+    expect(
+      screen.getByText("Am 30. November 2026 als zurückgegeben gemeldet."),
+    ).toBeInTheDocument();
+  });
+
   it("offers no renewal of a loan with none left", async () => {
     api.on(
       LOANS,
@@ -1277,6 +1338,41 @@ describe("PatronPage, the patron's own fees", () => {
       screen.getByText("EUR 3.00 paid, EUR 3.00 due back"),
     ).toBeInTheDocument();
     expect(screen.getByText("Nothing owed")).toBeInTheDocument();
+  });
+
+  it("asks the patron to see the desk while a refund is due", async () => {
+    const paidBack = {
+      ...ANNAS_FEES.fees[0],
+      kind: "replacement",
+      paid_minor: 300,
+      owed_minor: 0,
+      refund_due_minor: 300,
+    };
+    api.on(FEES, { body: { ...ANNAS_FEES, fees: [paidBack] } });
+    await openCard();
+
+    expect(
+      await screen.findByText("A refund is due to you. Please see the desk."),
+    ).toBeInTheDocument();
+  });
+
+  it("says no refund is due where none is", async () => {
+    await openCard();
+
+    await screen.findByText("Late return of Krabat");
+    expect(screen.queryByText(/A refund is due/)).toBeNull();
+  });
+
+  it("asks the patron to see the desk for a refund in German", async () => {
+    const paidBack = { ...ANNAS_FEES.fees[0], refund_due_minor: 300 };
+    api.on(FEES, { body: { ...ANNAS_FEES, fees: [paidBack] } });
+    await openCard(Locale.de);
+
+    expect(
+      await screen.findByText(
+        "Eine Erstattung steht aus. Bitte an der Theke fragen.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("writes the balance in the screen's own language", async () => {

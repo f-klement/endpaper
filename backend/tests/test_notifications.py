@@ -674,7 +674,7 @@ async def test_a_failed_tick_on_the_database_logs_no_row(monkeypatch, caplog):
     assert "TICKER-DETAIL-MARKER" not in caplog.text
 
 
-async def _ticks(monkeypatch, *purges, digest_fails: bool = False, passes: int = 1) -> None:
+async def _ticks(monkeypatch, *purges, digest_fails: bool = False, passes: int = 1, chores=()) -> None:
     """`passes` whole ticks, ended by the next one's digest cancelling the loop."""
     ticks: list[int] = []
 
@@ -688,7 +688,7 @@ async def _ticks(monkeypatch, *purges, digest_fails: bool = False, passes: int =
     monkeypatch.setattr(notifications, "TICK_SECONDS", 0)
     monkeypatch.setattr(notifications, "run_digest", run)
     with pytest.raises(asyncio.CancelledError):
-        await notifications.ticker(*purges)
+        await notifications.ticker(*purges, chores=chores)
 
 
 async def test_a_tick_beats_for_the_digest_and_the_prune(db, monkeypatch):
@@ -740,6 +740,46 @@ async def test_a_purge_beats_under_its_modules_name(db, monkeypatch):
     await _ticks(monkeypatch, purge)
     db.expire_all()
     assert settings_store.heartbeats(db)[Ticker.SNAPSHOTS].ok is False
+
+
+async def test_a_chore_is_awaited_on_the_tick_and_beats_under_its_modules_name(db, monkeypatch):
+    ran: list[str] = []
+
+    async def chore(_db, _now) -> bool:
+        await asyncio.sleep(0)
+        ran.append("ran")
+        return True
+
+    chore.__module__ = "lcp_licences"
+    await _ticks(monkeypatch, chores=[chore])
+    db.expire_all()
+    assert ran == ["ran"]
+    assert settings_store.heartbeats(db)[Ticker.LCP_LICENCES].ok is True
+
+
+async def test_a_failed_chore_beats_as_failed_and_leaves_the_tick_running(db, monkeypatch):
+    async def chore(_db, _now) -> None:
+        raise RuntimeError("the chore broke")
+
+    chore.__module__ = "lcp_licences"
+    await _ticks(monkeypatch, chores=[chore], passes=2)
+    db.expire_all()
+    beats = settings_store.heartbeats(db)
+    assert (beats[Ticker.LCP_LICENCES].ok, beats[Ticker.OVERDUE].ok) == (False, True)
+
+
+async def test_a_chore_answering_it_failed_beats_as_failed_and_logs_no_traceback(db, monkeypatch, caplog):
+    """The chore logged its own failure; a traceback every hour would bury a real one."""
+
+    async def chore(_db, _now) -> bool:
+        return False
+
+    chore.__module__ = "lcp_licences"
+    with caplog.at_level(logging.DEBUG):
+        await _ticks(monkeypatch, chores=[chore])
+    db.expire_all()
+    assert settings_store.heartbeats(db)[Ticker.LCP_LICENCES].ok is False
+    assert [r for r in caplog.records if r.exc_info] == []
 
 
 async def test_a_failed_tick_is_recorded_under_the_passs_job(db, monkeypatch):

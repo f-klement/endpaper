@@ -10,6 +10,7 @@ downloads through its signed link to its borrower alone; `digital_loans.py`
 says what closes the link.
 """
 
+import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any, Final
 
@@ -19,6 +20,9 @@ from sqlalchemy.orm import Query, Session
 
 import digital_loans
 import downloads
+import lcp
+import lcp_licences
+import logs
 import marking
 import settings_store
 from auth import get_current_user, require_admin
@@ -30,6 +34,8 @@ from refusals import refuses
 from routers.auth import post_mail
 from schemas.common import Page
 from schemas.digital_loan import DigitalLoanOut, DigitalLoanRule
+
+logger = logging.getLogger("endpaper.digital_loans")
 
 
 @refuses(status.HTTP_404_NOT_FOUND)
@@ -223,16 +229,33 @@ def serve(delivery: digital_loans.Delivery) -> StreamingResponse:
     return StreamingResponse(delivery.chunks, media_type=delivery.media_type, headers=headers)
 
 
+def lcp_client(db: DbSession) -> lcp.Client | None:
+    """The LCP client an early return revokes through, or None while LCP is not
+    configured. The seam a test replaces with a recorded transport."""
+    return lcp.configured_client(db)
+
+
 @router.put("/{loan_id}/return", response_model=DigitalLoanOut)
 @refuses(status.HTTP_404_NOT_FOUND)
-def return_digital_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> DigitalLoanOut:
+async def return_digital_loan(
+    loan_id: RowId,
+    db: DbSession,
+    current_user: CurrentUser,
+    client: Annotated[lcp.Client | None, Depends(lcp_client)],
+) -> DigitalLoanOut:
     """End this loan now. The borrower's own, or any for an admin.
 
     **404** for a loan the caller may not read; **409** for one already
-    returned or run out.
+    returned or run out. A loan holding a Readium LCP licence (experimental)
+    has it revoked at the library's server first; **502** with
+    `lcp_not_revoked` where that fails, and the loan stays open.
     """
     loan = _reloaded(db, current_user, loan_id)
     now = _now()
+    try:
+        await lcp_licences.withdraw(db, client, loan, now)
+    except lcp.LcpError:
+        raise _not_revoked(loan.id) from None
     try:
         digital_loans.give_back(loan, now)
     except digital_loans.AlreadyEnded:
@@ -241,6 +264,23 @@ def return_digital_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser
         ) from None
     db.commit()
     return _out(_reloaded(db, current_user, loan_id), current_user, now)
+
+
+def _not_revoked(loan_id: int) -> HTTPException:
+    """The 502 an early return answers where the loan's LCP licence was not revoked.
+
+    Logged with the loan's id alone, for the admin, whose probe of the LCP
+    settings says what the server did.
+    """
+    logger.warning(
+        "An early return left its loan open: its LCP licence was not revoked",
+        extra=logs.event("lcp_licence.not_revoked", digital_loan_id=loan_id),
+    )
+    detail = {
+        "message": "The library's License Server did not revoke this loan's licence, so the loan stays open.",
+        "code": "lcp_not_revoked",
+    }
+    return HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
 
 
 def _reloaded(db: Session, viewer: User, loan_id: int) -> DigitalLoan:

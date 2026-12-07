@@ -1789,7 +1789,7 @@ borrow mails the borrower the Book's page, never the link.
 | GET | `/api/digital-loans` | **Admin.** One page of every member's loans on Books the admin may see |
 | POST | `/api/digital-loans/books/{book_id}` | Record the caller's loan of the Book's file for the loan period. **409**, writing nothing, with `code`: `not_lendable`, `withdrawn`, `lost`, `restricted`, `reading_room`, `already_borrowed`, `all_copies_out` or `cannot_be_marked` |
 | GET | `/api/digital-loans/download/{token}` | The marked file, counted as one download. **404** for another member's link; **410** with `code` `loan_ended` (also a forged signature), `link_expired` or `downloads_used`; **409** with `file_unavailable` or `cannot_be_marked`. Nothing is counted on a refusal |
-| PUT | `/api/digital-loans/{loan_id}/return` | End the loan now: the borrower's own, or any for an admin. **404** for a loan the caller may not read, **409** for one already ended |
+| PUT | `/api/digital-loans/{loan_id}/return` | End the loan now: the borrower's own, or any for an admin. A loan holding a Readium LCP licence (experimental) has it revoked at the server first. **404** for a loan the caller may not read, **409** for one already ended, **502** with `lcp_not_revoked` where the licence was not revoked or LCP is no longer configured, the loan left open |
 
 ### Fees
 

@@ -533,7 +533,15 @@ async def get_lcp_licence(
 
 
 def _licence_refused(reason: lcp_licences.Refusal) -> HTTPException:
-    """The 410 an ended loan answers, and the 409 a borrower with no passphrase does."""
+    """The 410 an ended loan answers, the 409 a borrower with no passphrase does,
+    and for a file whose LCP link an admin removed meanwhile, the very 404 the
+    route answers a file never linked, so neither tells the two apart.
+
+    Each status is written at its own `HTTPException`, never looked up, so the
+    refusal walker (`tests/test_refusals.py`) reads it.
+    """
+    if reason is lcp_licences.Refusal.NO_CONTENT:
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan not found")
     detail = {"message": _NOT_SERVED[reason], "code": reason.value}
     if reason is lcp_licences.Refusal.LOAN_ENDED:
         return HTTPException(status_code=status.HTTP_410_GONE, detail=detail)

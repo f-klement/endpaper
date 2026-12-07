@@ -2074,6 +2074,7 @@ export const de: Messages = {
   "patronFees.addCharge": "Gebühr hinzufügen",
   "patronFees.receipts": "Quittungen",
   "patronFees.receiptLine": "Nr. {id}, {date}: {total}, {method}",
+  "patronFees.receiptLineAtLectern": "Nr. {id}, {date}: {method}",
   "patronFees.voided": "storniert",
   "patronFees.print": "Drucken",
   "patronFees.void": "Stornieren",
@@ -2099,9 +2100,12 @@ export const de: Messages = {
   "patronFees.couldNotPay": "Die Zahlung konnte nicht angenommen werden.",
   "patronFees.couldNotSave": "Konnte nicht gespeichert werden.",
   "patronFees.dueBack": "{amount} zurückzuzahlen",
+  "patronFees.refundDue":
+    "Eine Erstattung steht aus. Bitte an der Theke fragen.",
   "patronFees.giveRefund": "Erstatten",
   "patronFees.refunds": "Erstattungen",
   "patronFees.refundLine": "{date}: {amount} erstattet, {method}",
+  "patronFees.refundLineAtLectern": "{date}: erstattet, {method}",
   "patronFees.refundTitle": "Erstattung an {name}",
   "patronFees.refundedAs": "Erstattet als",
   "patronFees.refunding": "Wird erstattet…",
@@ -2222,6 +2226,7 @@ export const de: Messages = {
     "Auf dem Ausweis sind Gebühren offen. Bitte an der Theke fragen.",
   "patron.fees.manual": "Eine Gebühr von der Theke",
   "patron.fees.charged": "Berechnet am {date}: {amount}",
+  "patron.fees.chargedOn": "Berechnet am {date}",
   "patron.fees.paid": "{amount} bezahlt",
   "patron.fees.waived": "{amount} erlassen",
   "patron.fees.left": "{amount} offen",
@@ -2243,6 +2248,7 @@ export const de: Messages = {
   "patron.loans.noDue": "Ohne Fälligkeitsdatum",
   "patron.loans.overdue": "Überfällig",
   "patron.loans.renewalsLeft": "Verbleibende Verlängerungen: {count}",
+  "patron.loans.claimed": "Am {date} als zurückgegeben gemeldet.",
   "patron.loans.renew": "Verlängern",
   "patron.loans.renewing": "Wird verlängert...",
   "patron.loans.renewTitle": "{title} verlängern",
@@ -2264,12 +2270,13 @@ export const de: Messages = {
     "Diese Ausleihe steht nicht mehr auf der Karte. Vielleicht wurde sie schon zurückgegeben.",
   "patron.loans.refused.other":
     "Die Verlängerung ist nicht gelungen. Bitte an der Theke fragen.",
-  "patron.history.title": "Zurückgegeben",
+  "patron.history.title": "Frühere Ausleihen",
   "patron.history.none": "Noch nichts zurückgegeben.",
   "patron.history.forgotten":
     "Zurückgegebene Ausleihen werden bei der Rückgabe vergessen.",
   "patron.history.dates":
     "Ausgeliehen am {loaned}, zurückgegeben am {returned}",
+  "patron.history.lost": "Ausgeliehen am {loaned}, verloren am {lost}",
   "patron.history.kept":
     "Die Bibliothek bewahrt zurückgegebene Ausleihen {count} Tage auf.",
   "patron.history.more": "Die letzten {shown} von {total}.",

@@ -59,7 +59,7 @@ export default function PatronCard({
             </p>
           )}
           <MyLoans signedIn={patron.signedIn} />
-          <MyFees signedIn={patron.signedIn} />
+          <MyFees signedIn={patron.signedIn} atLectern={atLectern} />
         </>
       )}
       <p className="text-xs text-paper-600 dark:text-paper-400">

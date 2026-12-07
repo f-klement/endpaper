@@ -27,6 +27,7 @@ from starlette.types import Scope
 
 import book_columns
 import kosync as kosync_protocol
+import lcp_licences
 import logs
 import metadata
 import notifications
@@ -415,7 +416,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     `notifications` importing `patron_access` is an import cycle
     (`notifications.ticker` says which), and `snapshots.catch_up`, the month
     end snapshots, for the same reason: `snapshots` reaches `notifications`
-    through `fees`.
+    through `fees`. The LCP licence poll is handed in as a chore, awaited on
+    the loop, since it asks the library's Status Server (`lcp_licences.poll`).
 
     Cancelled on shutdown and awaited. Without the await the interpreter can
     exit while the task is between statements, which surfaces as a
@@ -436,7 +438,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _warn_of_several_workers()
     tasks: list[asyncio.Task[None]] = []
     if overdue_ticker_enabled():
-        tasks.append(asyncio.create_task(notifications.ticker(patron_access.purge, snapshots.catch_up)))
+        chores = (lcp_licences.poll,)
+        ticker = notifications.ticker(patron_access.purge, snapshots.catch_up, chores=chores)
+        tasks.append(asyncio.create_task(ticker))
         logger.info("Overdue reminder ticker started", extra=logs.event("ticker.started", ticker="overdue"))
     if readwise_ticker_enabled():
         tasks.append(asyncio.create_task(readwise_pull.ticker()))

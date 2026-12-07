@@ -5202,9 +5202,32 @@ class DigitalLoan(Base):
         String(LCP_LICENCE_ID_MAX), nullable=True, unique=True, index=True
     )
     lcp_licence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # When the licence was last known closed at the server: revoked by Endpaper,
+    # or read there as returned, revoked, cancelled, expired or unknown. Until
+    # then the hourly poll reads its status (`lcp_licences.poll`); after, never.
+    lcp_licence_closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     book: Mapped[Book] = relationship("Book", back_populates="digital_loans")
     borrower: Mapped[User] = relationship("User")
+
+
+class LcpSurplusLicence(Base):
+    """An LCP licence issued for a loan that kept another, whose revoke failed.
+
+    Two fetches of one loan racing each get a licence and one is kept
+    (`lcp_licences.licence`); the other is revoked at once. **Where that revoke
+    fails the id is kept here**, so the hourly poll revokes it rather than the
+    server holding two licences for one loan until the loan ends. A row goes
+    once its licence is revoked, and with its loan.
+    """
+
+    __tablename__ = "lcp_surplus_licences"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    digital_loan_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("digital_loans.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    licence_id: Mapped[str] = mapped_column(String(LCP_LICENCE_ID_MAX), nullable=False, unique=True)
 
 
 #: A classification number, as text. `005.133` and `QA76.73.P98 V53 2021` are

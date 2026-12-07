@@ -17,6 +17,7 @@ import pathlib
 from datetime import UTC, datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit
 
+import httpx
 import pytest
 import respx
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -265,11 +266,21 @@ class TestTheHttpTransport:
         assert reply.status == 302
         assert elsewhere.call_count == 0
 
-    def test_an_answer_past_the_cap_is_unreachable(self):
+    def test_a_reply_over_the_cap_is_unreachable_but_not_unanswered(self):
+        """It came back at once, so the licence poll goes on past it."""
         transport = lcp.HttpTransport("endpaper", "secret")
         with respx.mock() as mock:
             mock.get("http://10.0.0.5:8989/licensecount").respond(content=b"x" * (lcp.MAX_REPLY_BYTES + 1))
-            with pytest.raises(lcp.Unreachable):
+            with pytest.raises(lcp.Unreachable) as raised:
+                run(transport.send(lcp.Request("GET", "http://10.0.0.5:8989/licensecount")))
+        assert not isinstance(raised.value, lcp.Unanswered)
+
+    def test_a_request_that_timed_out_is_unanswered(self):
+        """Apart from a server error: the licence poll stops its pass at this one alone."""
+        transport = lcp.HttpTransport("endpaper", "secret")
+        with respx.mock() as mock:
+            mock.get("http://10.0.0.5:8989/licensecount").mock(side_effect=httpx.ConnectTimeout("slow"))
+            with pytest.raises(lcp.Unanswered):
                 run(transport.send(lcp.Request("GET", "http://10.0.0.5:8989/licensecount")))
 
     @pytest.mark.parametrize(

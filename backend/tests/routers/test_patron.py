@@ -850,8 +850,13 @@ FORGETTING = "/api/patron/forgetting"
 
 #: What a patron's own card may never say, of them or of a copy: contact
 #: details, the card number, the fee category (ticket 841), where a copy stands, and who
-#: charged, took, waived, gave back or voided money, or why (ticket 831, owner Q144).
+#: charged, took, waived, gave back or voided money, or why (ticket 831, owner Q144);
+#: who declared a loan lost or recorded its claim, and where a replacement's
+#: figure came from (ticket 844 design section 8).
 NEVER_ON_A_CARD = {
+    "lost_by_user_id",
+    "claimed_by_user_id",
+    "replacement_source",
     "email",
     "phone",
     "street",
@@ -2186,6 +2191,109 @@ class TestMyFees:
 
         assert (res.status_code, res.json()["detail"]["code"]) == (409, "fee_blocked")
         assert _waiting(db) == []
+
+
+def _declare_lost(client, admin, loan_id: int, amount_minor: int | None = None) -> None:
+    """Declared lost at the desk by the admin, typing the replacement when `amount_minor` is given."""
+    body = None if amount_minor is None else {"amount_minor": amount_minor}
+    res = client.post(f"/api/loans/{loan_id}/lost", json=body, headers=admin["headers"])
+    assert res.status_code == 200, res.text
+
+
+def _claim(client, admin, loan_id: int) -> None:
+    res = client.post(f"/api/loans/{loan_id}/claim", headers=admin["headers"])
+    assert res.status_code == 200, res.text
+
+
+class TestLostAndClaimedOnMyCard:
+    """A loan declared lost or claimed returned, as its patron reads it (ticket 844 phase 7)."""
+
+    def test_a_lost_loan_shows_under_history_as_lost_on_its_patrons_card_alone(self, client, admin, db, two):
+        loan = _lend(db, admin["user"]["id"], two[0], "Gone")
+        _declare_lost(client, admin, loan)
+
+        annas = client.get(CARD, headers=_session(client, "anna.k")).json()
+        bens = client.get(CARD, headers=_session(client, "ben.o")).json()
+
+        (row,) = annas["history"]
+        assert (row["title"], row["lost_at"] is not None, row["lost_at"] == row["returned_at"]) == (
+            "Gone",
+            True,
+            True,
+        )
+        assert (annas["open"], bens["open"], bens["history"]) == ([], [], [])
+
+    def test_a_loan_back_on_the_shelf_carries_no_lost_date(self, client, admin, db, two):
+        _lend(db, admin["user"]["id"], two[0], "Back", back_days_ago=2)
+
+        card = client.get(CARD, headers=_session(client, "anna.k")).json()
+
+        assert [row["lost_at"] for row in card["history"]] == [None]
+
+    def test_a_claimed_loan_stays_out_with_its_claim_date_and_is_no_longer_overdue(
+        self, client, admin, db, two
+    ):
+        loan = _lend(db, admin["user"]["id"], two[0], "Said back")
+        db.get(Loan, loan).due_at = now() - timedelta(days=3)
+        db.commit()
+        _claim(client, admin, loan)
+
+        card = client.get(CARD, headers=_session(client, "anna.k")).json()
+
+        (row,) = card["open"]
+        assert (row["title"], row["claimed_returned_at"] is not None, row["overdue"]) == (
+            "Said back",
+            True,
+            False,
+        )
+
+    def test_a_lost_private_copy_shows_its_title_to_its_borrower_and_never_its_location(
+        self, client, admin, db, two
+    ):
+        loan = _lend(db, admin["user"]["id"], two[0], "Diary", is_private=True, location="Hall B")
+        _declare_lost(client, admin, loan)
+
+        res = client.get(CARD, headers=_session(client, "anna.k"))
+
+        assert _titles(res.json(), "history") == ["Diary"]
+        assert "Hall B" not in res.text
+
+    def test_no_card_or_fees_answer_names_who_declared_or_claimed_or_where_a_charge_came_from(
+        self, client, admin, db, two, charging
+    ):
+        lost = _lend(db, admin["user"]["id"], two[0], "Gone")
+        claimed = _lend(db, admin["user"]["id"], two[0], "Said back")
+        _declare_lost(client, admin, lost, amount_minor=900)
+        _claim(client, admin, claimed)
+        headers = _session(client, "anna.k")
+
+        card = client.get(CARD, headers=headers)
+        fees_answer = client.get(FEES, headers=headers)
+
+        # The lost loan, its claimed sibling and the typed charge are all in the
+        # answers, so an absence below is the fields' and not an empty answer's.
+        assert (_titles(card.json(), "history"), _titles(card.json(), "open")) == (["Gone"], ["Said back"])
+        assert [(fee["kind"], fee["amount_minor"]) for fee in fees_answer.json()["fees"]] == [
+            ("replacement", 900)
+        ]
+        named = (admin["user"]["username"], "typed", "lost_by", "claimed_by", "replacement_source")
+        assert [value for value in named if value in card.text + fees_answer.text] == []
+
+    def test_a_forgetting_patrons_lost_loan_keeps_its_title_on_an_unsettled_charge(
+        self, client, admin, db, two, charging
+    ):
+        headers = _session(client, "anna.k")
+        client.put(FORGETTING, json={"forgets_returned_loans": True}, headers=headers)
+        loan = _lend(db, admin["user"]["id"], two[0], "Gone")
+        _declare_lost(client, admin, loan, amount_minor=900)
+
+        card = client.get(CARD, headers=headers).json()
+        body = client.get(FEES, headers=headers).json()
+
+        assert card["history"] == []
+        assert [(fee["kind"], fee["title"], fee["owed_minor"]) for fee in body["fees"]] == [
+            ("replacement", "Gone", 900)
+        ]
 
 
 class TestValidUntil:

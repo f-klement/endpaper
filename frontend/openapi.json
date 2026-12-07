@@ -12700,7 +12700,7 @@
         "type": "object"
       },
       "PatronCardLoanOut": {
-        "description": "One loan on a patron's card, open or back.\n\n`title` and `author` are null for a copy since removed from the catalogue,\nwhich the card names \"a removed item\" with its dates. `renewals_left` is\nwhat the loan rule still allows on this loan, 0 when it gives no loan\nperiod; null on a loan that is back. `in_building` marks a loan lent\nfor the day in the reading room (ticket 848), which is never renewed: what\nthe loan was, not where the copy stands.",
+        "description": "One loan on a patron's card, open or back.\n\n`title` and `author` are null for a copy since removed from the catalogue,\nwhich the card names \"a removed item\" with its dates. `renewals_left` is\nwhat the loan rule still allows on this loan, 0 when it gives no loan\nperiod; null on a loan that is back. `in_building` marks a loan lent\nfor the day in the reading room (ticket 848), which is never renewed: what\nthe loan was, not where the copy stands.\n\n`lost_at` is set on a loan closed as lost, at the instant `returned_at`\ncarries, so the card says lost and never back. `claimed_returned_at` is set\non an open loan the patron told the desk came back (ticket 844). **The\ndates alone, never who declared or recorded either, nor where a\nreplacement charge's figure came from** (844 design section 8).",
         "properties": {
           "author": {
             "anyOf": [
@@ -12712,6 +12712,18 @@
               }
             ],
             "title": "Author"
+          },
+          "claimed_returned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claimed Returned At"
           },
           "due_at": {
             "anyOf": [
@@ -12737,6 +12749,18 @@
             "format": "date-time",
             "title": "Loaned At",
             "type": "string"
+          },
+          "lost_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lost At"
           },
           "overdue": {
             "title": "Overdue",
@@ -21595,7 +21619,8 @@
           "prune",
           "patron_access",
           "snapshots",
-          "lost"
+          "lost",
+          "lcp_licences"
         ],
         "title": "Ticker",
         "type": "string"
@@ -32174,7 +32199,7 @@
     },
     "/api/digital-loans/{loan_id}/return": {
       "put": {
-        "description": "End this loan now. The borrower's own, or any for an admin.\n\n**404** for a loan the caller may not read; **409** for one already\nreturned or run out.",
+        "description": "End this loan now. The borrower's own, or any for an admin.\n\n**404** for a loan the caller may not read; **409** for one already\nreturned or run out. A loan holding a Readium LCP licence (experimental)\nhas it revoked at the library's server first; **502** with\n`lcp_not_revoked` where that fails, and the loan stays open.",
         "operationId": "return_digital_loan",
         "parameters": [
           {

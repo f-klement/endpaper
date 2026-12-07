@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from fastapi.testclient import TestClient
 
 import lcp
+import lcp_licences
 import routers.lcp as lcp_router
 import settings_store
 from enums import RightsBasis, SettingKey
@@ -612,6 +613,19 @@ class TestTheLicence:
         monkeypatch.setattr(lcp_router, "_now", lambda: ENDS)
         res = _licence(client, member, loan)
         assert (res.status_code, res.json()["detail"]["code"]) == (410, "loan_ended")
+
+    def test_a_file_unlinked_while_its_licence_is_asked_for_is_answered_as_never_linked(
+        self, client, member, lcp_loan, monkeypatch, settings
+    ):
+        """An admin removing the link between the route's check and the request reads as never linked."""
+
+        async def unlinked(*_):
+            raise lcp_licences.Refused(lcp_licences.Refusal.NO_CONTENT)
+
+        monkeypatch.setattr(lcp_licences, "licence", unlinked)
+        _set_passphrase(client, member)
+        res = _licence(client, member, lcp_loan(member))
+        assert (res.status_code, res.json()) == (404, {"detail": "Loan not found"})
 
     def test_content_the_server_no_longer_holds_is_a_409(
         self, client, db, member, lcp_loan, replay, settings

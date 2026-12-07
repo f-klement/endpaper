@@ -9,17 +9,19 @@ are `tests/routers/test_lcp.py`. Nothing here touches the network.
 """
 
 import asyncio
+import dataclasses
 import json
 import uuid
 from datetime import datetime
 
 import pytest
-from sqlalchemy import update
+import respx
+from sqlalchemy import select, update
 
 import lcp
 import lcp_licences
 from enums import RightsBasis
-from models import DigitalCopy, DigitalLoan, User
+from models import DigitalCopy, DigitalLoan, LcpSurplusLicence, User
 from tests.helpers import rendered_records
 from tests.test_lcp import V1, Replay, exchange
 
@@ -152,29 +154,31 @@ class TestALicencePerLoan:
 
     def test_a_surplus_licence_the_server_keeps_is_logged_and_the_kept_one_served(self, db, member, loan):
         with_passphrase(db, member)
-        replay = Replay(V1, "issue_third")
-        answer = replay.send
-
-        async def raced(request: lcp.Request) -> lcp.Reply:
-            if request.method != "POST":
-                raise lcp.Unreachable("from the test")
-            db.execute(
-                update(DigitalLoan)
-                .where(DigitalLoan.id == loan.id)
-                .values(lcp_licence_id="kept", lcp_licence="{}")
-            )
-            db.commit()
-            return await answer(request)
-
-        replay.send = raced  # type: ignore[method-assign]
         with rendered_records() as records:
-            assert run(lcp_licences.licence(db, lcp.Client(V1, replay), loan, NOW)) == "{}"
+            assert run(lcp_licences.licence(db, _lost_race_unrevoked(db, loan), loan, NOW)) == "{}"
         kept = [
             (r["digital_loan_id"], r["lcp_licence_id"])
             for r in records
             if r.get("event") == "lcp_licence.surplus_kept"
         ]
         assert kept == [(loan.id, recorded("issue_third")["id"])]
+
+    def test_a_surplus_licence_the_server_keeps_is_kept_for_the_poll_to_revoke(self, db, member, loan):
+        with_passphrase(db, member)
+        run(lcp_licences.licence(db, _lost_race_unrevoked(db, loan), loan, NOW))
+        kept = db.scalars(select(LcpSurplusLicence)).all()
+        assert [(row.digital_loan_id, row.licence_id) for row in kept] == [
+            (loan.id, recorded("issue_third")["id"])
+        ]
+
+    def test_a_file_whose_lcp_link_was_removed_is_refused_as_unlinked(self, db, member, loan):
+        """Not as a missing passphrase, which would send the borrower to set one."""
+        with_passphrase(db, member)
+        loan.book.digital_copy.lcp_content_id = None
+        db.commit()
+        with pytest.raises(lcp_licences.Refused) as refused:
+            run(lcp_licences.licence(db, lcp.Client(V1, Replay(V1)), loan, NOW))
+        assert refused.value.reason is lcp_licences.Refusal.NO_CONTENT
 
     def test_a_licence_too_long_to_store_is_revoked_and_nothing_stored(self, db, member, loan):
         """Q151: otherwise every retry would leave the server one more licence for the loan."""
@@ -214,3 +218,330 @@ def test_no_log_line_carries_the_licence_the_digest_or_the_member_id(db, member,
     written = json.dumps(records)
     for secret in (PASSPHRASE, digest, MEMBER_ID, recorded("issue")["encryption"]["user_key"]["key_check"]):
         assert secret not in written
+
+
+def _lost_race_unrevoked(db, loan) -> lcp.Client:
+    """A License Server issuing `issue_third` while another fetch stores its licence.
+
+    Every revoke fails, so the surplus is the server's to keep.
+    """
+    replay = Replay(V1, "issue_third")
+    answer = replay.send
+
+    async def raced(request: lcp.Request) -> lcp.Reply:
+        if request.method != "POST":
+            raise lcp.Unreachable("from the test")
+        db.execute(
+            update(DigitalLoan)
+            .where(DigitalLoan.id == loan.id)
+            .values(lcp_licence_id="kept", lcp_licence="{}")
+        )
+        db.commit()
+        return await answer(request)
+
+    replay.send = raced  # type: ignore[method-assign]
+    return lcp.Client(V1, replay)
+
+
+# ── A licence ending with its loan ────────────────────────────────────────────
+
+#: The licence ids the recorded status and revoke exchanges name.
+RETURNED_OR_READY = recorded("status_returned")["id"]
+CANCELLED = recorded("status_cancelled")["id"]
+REVOKED = recorded("status_revoked")["id"]
+
+
+def holding(db, loan, licence_id: str) -> DigitalLoan:
+    """`loan`, holding the licence `licence_id` as a first fetch would have stored it."""
+    loan.lcp_licence_id = licence_id
+    loan.lcp_licence = "{}"
+    db.commit()
+    return loan
+
+
+def reread(db, loan) -> DigitalLoan:
+    db.expire_all()
+    return db.get(DigitalLoan, loan.id)
+
+
+class _Server:
+    """A Status Server answering each licence's status from `states`, and revoking any it holds.
+
+    A licence in `failing` is answered with a 500, for both questions. One in
+    `refusing` has its revoke refused with a 400, and reads the state it maps
+    to after. `document` is added to every status document, `id` included.
+    """
+
+    def __init__(
+        self,
+        states: dict[str, str],
+        failing: frozenset[str] = frozenset(),
+        refusing: dict[str, str] | None = None,
+        document: dict | None = None,
+    ) -> None:
+        self.states = states
+        self.failing = failing
+        self.refusing = refusing or {}
+        self.document = document or {}
+        self.revoked: list[str] = []
+
+    async def send(self, request: lcp.Request) -> lcp.Reply:
+        licence_id = request.url.split("/licenses/")[1].split("/")[0]
+        if licence_id in self.failing:
+            return lcp.Reply(500, b"")
+        if licence_id not in self.states:
+            return lcp.Reply(404, b"")
+        if request.method == "PATCH":
+            return self._revoke(licence_id)
+        status = {"id": licence_id, "status": self.states[licence_id]} | self.document
+        return lcp.Reply(200, json.dumps(status).encode())
+
+    def _revoke(self, licence_id: str) -> lcp.Reply:
+        if licence_id in self.refusing:
+            self.states[licence_id] = self.refusing[licence_id]
+            return lcp.Reply(400, b"")
+        self.revoked.append(licence_id)
+        self.states[licence_id] = "revoked"
+        return lcp.Reply(200, b"")
+
+
+class _Dark:
+    """A Status Server that never answers, as the transport reports a timeout."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    async def send(self, request: lcp.Request) -> lcp.Reply:
+        self.asked += 1
+        raise lcp.Unanswered("ConnectTimeout from the test")
+
+
+def lending(db, loan, borrower: dict, licence_id: str) -> DigitalLoan:
+    """A second loan of `loan`'s Book, to `borrower`, holding `licence_id`."""
+    other = DigitalLoan(
+        book_id=loan.book_id,
+        borrower_user_id=borrower["user"]["id"],
+        started_at=loan.started_at,
+        ends_at=loan.ends_at,
+        lcp_licence_id=licence_id,
+        lcp_licence="{}",
+    )
+    db.add(other)
+    db.commit()
+    return other
+
+
+def closed_states(records) -> list[str]:
+    return [r["state"] for r in records if r.get("event") == "lcp_licence.closed"]
+
+
+class TestThePoll:
+    @pytest.mark.parametrize(
+        ("exchange_name", "licence_id"),
+        [
+            ("status_returned", RETURNED_OR_READY),
+            ("status_cancelled", CANCELLED),
+            ("status_revoked", REVOKED),
+        ],
+        ids=["returned", "cancelled", "revoked"],
+    )
+    def test_a_licence_given_up_at_the_server_ends_its_loan(self, db, loan, exchange_name, licence_id):
+        holding(db, loan, licence_id)
+        replay = Replay(V1, exchange_name)
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, replay)))
+        polled = reread(db, loan)
+        assert (polled.given_back_at, polled.lcp_licence_closed_at) == (NOW, NOW)
+        assert replay.exchanges == []
+
+    def test_an_active_licence_of_an_active_loan_is_left_as_it_is(self, db, loan):
+        holding(db, loan, RETURNED_OR_READY)
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, Replay(V1, "status_active"))))
+        polled = reread(db, loan)
+        assert (polled.given_back_at, polled.lcp_licence_closed_at) == (None, None)
+
+    def test_a_licence_still_open_after_its_loan_ran_out_is_revoked(self, db, loan):
+        holding(db, loan, RETURNED_OR_READY)
+        server = _Server({RETURNED_OR_READY: "active"})
+        run(lcp_licences.poll(db, ENDS, lcp.Client(V1, server)))
+        assert server.revoked == [RETURNED_OR_READY]
+        assert reread(db, loan).lcp_licence_closed_at == ENDS
+
+    def test_a_licence_renewed_at_the_server_is_revoked_at_its_loans_end_which_stays(self, db, loan):
+        """Q295: file loans do not renew, whatever end the status document now shows."""
+        holding(db, loan, RETURNED_OR_READY)
+        renewed = {
+            "updated": {"license": "2026-12-20T09:00:00Z", "status": "2026-12-20T09:00:00Z"},
+            "potential_rights": {"end": "2027-02-19T14:09:58Z"},
+            "events": [{"type": "renew", "timestamp": "2026-12-20T09:00:00Z", "id": "device-1"}],
+        }
+        server = _Server({RETURNED_OR_READY: "active"}, document=renewed)
+        after = datetime(2026, 12, 21, 15, 0)
+        run(lcp_licences.poll(db, after, lcp.Client(V1, server)))
+        polled = reread(db, loan)
+        assert server.revoked == [RETURNED_OR_READY]
+        assert (polled.ends_at, polled.lcp_licence_closed_at) == (ENDS, after)
+
+    def test_a_licence_still_open_after_its_loan_was_given_back_is_revoked(self, db, loan):
+        """As `digital_loans.end_all` leaves one, when a Book or its file leaves lending."""
+        holding(db, loan, RETURNED_OR_READY)
+        loan.given_back_at = NOW
+        db.commit()
+        server = _Server({RETURNED_OR_READY: "ready"})
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, server)))
+        assert server.revoked == [RETURNED_OR_READY]
+
+    def test_an_ended_loans_licence_whose_revoke_is_refused_but_reads_returned_is_closed(self, db, loan):
+        """Otherwise the poll would retry the revoke every hour until the loan is pruned."""
+        holding(db, loan, RETURNED_OR_READY)
+        server = _Server({RETURNED_OR_READY: "active"}, refusing={RETURNED_OR_READY: "returned"})
+        with rendered_records() as records:
+            assert run(lcp_licences.poll(db, ENDS, lcp.Client(V1, server))) is True
+        assert reread(db, loan).lcp_licence_closed_at == ENDS
+        assert closed_states(records) == ["returned"]
+
+    def test_an_ended_loans_licence_whose_revoke_is_refused_and_still_opens_is_asked_again(self, db, loan):
+        holding(db, loan, RETURNED_OR_READY)
+        server = _Server({RETURNED_OR_READY: "active"}, refusing={RETURNED_OR_READY: "active"})
+        assert run(lcp_licences.poll(db, ENDS, lcp.Client(V1, server))) is False
+        assert reread(db, loan).lcp_licence_closed_at is None
+
+    def test_an_expired_licence_of_an_ended_loan_is_closed_and_not_revoked(self, db, loan):
+        holding(db, loan, RETURNED_OR_READY)
+        server = _Server({RETURNED_OR_READY: "expired"})
+        run(lcp_licences.poll(db, ENDS, lcp.Client(V1, server)))
+        assert server.revoked == []
+        assert reread(db, loan).lcp_licence_closed_at == ENDS
+
+    def test_a_closed_licence_is_never_asked_after(self, db, loan):
+        holding(db, loan, RETURNED_OR_READY)
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, Replay(V1, "status_returned"))))
+        silent = Replay(V1)
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, silent)))
+        assert silent.exchanges == []
+
+    def test_a_status_naming_another_licence_is_not_acted_on(self, db, loan):
+        """Q151: ending the loan would free its place while its reader still holds a working licence."""
+        holding(db, loan, RETURNED_OR_READY)
+        server = _Server({RETURNED_OR_READY: "returned"}, document={"id": CANCELLED})
+        assert run(lcp_licences.poll(db, NOW, lcp.Client(V1, server))) is False
+        polled = reread(db, loan)
+        assert (polled.given_back_at, polled.lcp_licence_closed_at) == (None, None)
+
+    def test_one_licence_the_server_fails_leaves_the_rest_polled_and_fails_the_pass(
+        self, db, loan, other_user
+    ):
+        """The pass's failure is what makes the chore's heartbeat say so."""
+        holding(db, loan, RETURNED_OR_READY)
+        other = lending(db, loan, other_user, CANCELLED)
+        server = _Server({CANCELLED: "cancelled"}, failing=frozenset({RETURNED_OR_READY}))
+        assert run(lcp_licences.poll(db, NOW, lcp.Client(V1, server))) is False
+        assert reread(db, other).given_back_at == NOW
+        assert reread(db, loan).lcp_licence_closed_at is None
+
+    def test_a_status_over_the_cap_leaves_the_rest_polled(self, db, loan, other_user):
+        """Through the real transport: the cap is refused at once, so it is not a dark server."""
+        holding(db, loan, RETURNED_OR_READY)
+        other = lending(db, loan, other_user, CANCELLED)
+        servers = dataclasses.replace(V1, status_url="http://10.0.0.5:8990")
+        with respx.mock() as mock:
+            mock.get(f"http://10.0.0.5:8990/licenses/{RETURNED_OR_READY}/status").respond(
+                content=b"x" * (lcp.MAX_REPLY_BYTES + 1)
+            )
+            mock.get(f"http://10.0.0.5:8990/licenses/{CANCELLED}/status").respond(
+                json={"id": CANCELLED, "status": "cancelled"}
+            )
+            assert run(lcp_licences.poll(db, NOW, lcp.Client(servers))) is False
+        assert reread(db, other).given_back_at == NOW
+        assert reread(db, loan).lcp_licence_closed_at is None
+
+    def test_an_unanswered_server_is_asked_once_a_pass(self, db, loan, other_user):
+        """Each unanswered request waits out the timeout, and the ticker's next digest waits on the pass."""
+        holding(db, loan, RETURNED_OR_READY)
+        lending(db, loan, other_user, CANCELLED)
+        db.add(LcpSurplusLicence(digital_loan_id=loan.id, licence_id=REVOKED))
+        db.commit()
+        dark = _Dark()
+        with rendered_records() as records:
+            assert run(lcp_licences.poll(db, NOW, lcp.Client(V1, dark))) is False
+        assert dark.asked == 1
+        assert [r["unread"] for r in records if r.get("event") == "lcp_licence.poll_stopped"] == [3]
+
+    def test_an_unanswered_server_is_asked_once_for_kept_surplus_licences(self, db, loan):
+        db.add_all(
+            [
+                LcpSurplusLicence(digital_loan_id=loan.id, licence_id=licence)
+                for licence in (REVOKED, CANCELLED)
+            ]
+        )
+        db.commit()
+        dark = _Dark()
+        assert run(lcp_licences.poll(db, NOW, lcp.Client(V1, dark))) is False
+        assert dark.asked == 1
+
+    def test_nothing_is_asked_while_lcp_is_not_configured(self, db, loan):
+        holding(db, loan, RETURNED_OR_READY)
+        run(lcp_licences.poll(db, NOW))
+        assert reread(db, loan).lcp_licence_closed_at is None
+
+    def test_a_kept_surplus_licence_is_revoked_and_forgotten(self, db, loan):
+        db.add(LcpSurplusLicence(digital_loan_id=loan.id, licence_id=REVOKED))
+        db.commit()
+        replay = Replay(V1, "revoke")
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, replay)))
+        assert replay.exchanges == []
+        assert db.scalars(select(LcpSurplusLicence)).all() == []
+
+    def test_a_surplus_licence_the_server_still_fails_is_kept_for_the_next_pass(self, db, loan):
+        db.add(LcpSurplusLicence(digital_loan_id=loan.id, licence_id=REVOKED))
+        db.commit()
+        server = _Server({}, failing=frozenset({REVOKED}))
+        assert run(lcp_licences.poll(db, NOW, lcp.Client(V1, server))) is False
+        assert [row.licence_id for row in db.scalars(select(LcpSurplusLicence))] == [REVOKED]
+
+    def test_a_surplus_licence_whose_revoke_is_refused_but_reads_cancelled_is_forgotten(self, db, loan):
+        db.add(LcpSurplusLicence(digital_loan_id=loan.id, licence_id=REVOKED))
+        db.commit()
+        server = _Server({REVOKED: "cancelled"}, refusing={REVOKED: "cancelled"})
+        assert run(lcp_licences.poll(db, NOW, lcp.Client(V1, server))) is True
+        assert db.scalars(select(LcpSurplusLicence)).all() == []
+
+
+class TestAnEarlyReturnWithdrawsTheLicence:
+    def test_the_open_licence_is_revoked_and_closed(self, db, loan):
+        holding(db, loan, REVOKED)
+        replay = Replay(V1, "revoke")
+        run(lcp_licences.withdraw(db, lcp.Client(V1, replay), loan, NOW))
+        db.commit()
+        assert replay.exchanges == []
+        assert reread(db, loan).lcp_licence_closed_at == NOW
+
+    def test_a_licence_the_server_no_longer_holds_needs_no_revoke(self, db, loan):
+        holding(db, loan, REVOKED)
+        run(lcp_licences.withdraw(db, lcp.Client(V1, _Server({})), loan, NOW))
+        db.commit()
+        assert reread(db, loan).lcp_licence_closed_at == NOW
+
+    def test_a_licence_the_server_no_longer_holds_is_logged_as_unknown(self, db, loan):
+        """Not as revoked by Endpaper: no revoke happened."""
+        holding(db, loan, REVOKED)
+        with rendered_records() as records:
+            run(lcp_licences.withdraw(db, lcp.Client(V1, _Server({})), loan, NOW))
+            db.commit()
+        assert closed_states(records) == ["unknown"]
+
+    def test_a_licence_returned_at_the_server_whose_revoke_is_refused_is_closed(self, db, loan):
+        """Otherwise the borrower's return would answer 502 until the hourly poll."""
+        holding(db, loan, REVOKED)
+        server = _Server({REVOKED: "returned"}, refusing={REVOKED: "returned"})
+        run(lcp_licences.withdraw(db, lcp.Client(V1, server), loan, NOW))
+        db.commit()
+        assert reread(db, loan).lcp_licence_closed_at == NOW
+
+    def test_a_licence_is_not_withdrawn_while_lcp_is_not_configured(self, db, loan):
+        holding(db, loan, REVOKED)
+        with pytest.raises(lcp.LcpError):
+            run(lcp_licences.withdraw(db, None, loan, NOW))
+
+    def test_a_loan_holding_no_licence_asks_nothing(self, db, loan):
+        run(lcp_licences.withdraw(db, None, loan, NOW))
+        assert reread(db, loan).lcp_licence_closed_at is None

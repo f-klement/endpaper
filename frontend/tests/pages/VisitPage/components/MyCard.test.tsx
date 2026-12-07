@@ -293,7 +293,212 @@ describe("My card at a Lectern", () => {
       screen.getByText("Passwort vergessen? Bitte an der Theke fragen."),
     ).toBeInTheDocument();
   });
+
+  it("asks the patron to see the desk for a refund due and never shows its figure", async () => {
+    api.on(FEES, {
+      body: {
+        blocked: false,
+        currency: "EUR",
+        currency_exponent: 2,
+        fees: [
+          {
+            id: 11,
+            kind: "replacement",
+            title: "Krabat",
+            charged_at: "2026-09-20T10:00:00Z",
+            amount_minor: 1234,
+            currency: "EUR",
+            late_days: null,
+            charged_days: null,
+            paid_minor: 1234,
+            forgiven_minor: 0,
+            owed_minor: 0,
+            refund_due_minor: 1234,
+          },
+        ],
+        late: [],
+        owed_minor: 0,
+        receipts: [],
+        refunds: [],
+      },
+    });
+    renderCard();
+
+    signIn();
+
+    expect(
+      await screen.findByText("A refund is due to you. Please see the desk."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Charged on September 20, 2026"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("12.34");
+  });
+
+  it("lists a refund given without its amount", async () => {
+    api.on(FEES, {
+      body: {
+        blocked: false,
+        currency: "EUR",
+        currency_exponent: 2,
+        fees: [],
+        late: [],
+        owed_minor: 0,
+        receipts: [],
+        refunds: [
+          {
+            id: 2,
+            fee_id: 11,
+            given_at: "2026-10-01T10:00:00Z",
+            amount_minor: 1234,
+            currency: "EUR",
+            method: "transfer",
+            voided_at: null,
+          },
+        ],
+      },
+    });
+    renderCard();
+
+    signIn();
+
+    expect(
+      await screen.findByText("October 1, 2026: a refund given, Bank transfer"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("12.34");
+  });
+
+  it("lists a receipt that paid a fee with money due back without its total", async () => {
+    answerFees({
+      fees: [replacement({ refund_due_minor: 1234 })],
+      receipts: [receipt(4, 1234, 11)],
+    });
+    renderCard();
+
+    signIn();
+
+    expect(
+      await screen.findByText("No. 4, September 21, 2026: Cash"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("12.34");
+  });
+
+  it("shows no amount on a fee whose refund was given in full", async () => {
+    answerFees({
+      fees: [replacement({ refund_due_minor: 0 })],
+      refunds: [
+        {
+          id: 2,
+          fee_id: 11,
+          given_at: "2026-10-01T10:00:00Z",
+          amount_minor: 1234,
+          currency: "EUR",
+          method: "transfer",
+          voided_at: null,
+        },
+      ],
+    });
+    renderCard();
+
+    signIn();
+
+    expect(
+      await screen.findByText("Charged on September 20, 2026"),
+    ).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("12.34");
+  });
+
+  it("shows the amount of a fee with nothing due back", async () => {
+    answerFees({ fees: [overdue()] });
+    renderCard();
+
+    signIn();
+
+    expect(
+      await screen.findByText("Charged on September 20, 2026: EUR 2.50"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the total of a receipt that paid only a fee with nothing due back", async () => {
+    answerFees({ fees: [overdue()], receipts: [receipt(5, 250, 12)] });
+    renderCard();
+
+    signIn();
+
+    expect(
+      await screen.findByText("No. 5, September 21, 2026: EUR 2.50, Cash"),
+    ).toBeInTheDocument();
+  });
 });
+
+/** The patron's fees in EUR, answering the card's fees request. */
+function answerFees(parts: {
+  fees: object[];
+  receipts?: object[];
+  refunds?: object[];
+}) {
+  api.on(FEES, {
+    body: {
+      blocked: false,
+      currency: "EUR",
+      currency_exponent: 2,
+      late: [],
+      owed_minor: 0,
+      receipts: [],
+      refunds: [],
+      ...parts,
+    },
+  });
+}
+
+/** Fee 11: a replacement of 12.34, paid in full, for a copy later found. */
+function replacement(rest: { refund_due_minor: number }) {
+  return {
+    id: 11,
+    kind: "replacement",
+    title: "Krabat",
+    charged_at: "2026-09-20T10:00:00Z",
+    amount_minor: 1234,
+    currency: "EUR",
+    late_days: null,
+    charged_days: null,
+    paid_minor: 1234,
+    forgiven_minor: 0,
+    owed_minor: 0,
+    ...rest,
+  };
+}
+
+/** Fee 12: an overdue fee of 2.50, paid in full, with nothing due back. */
+function overdue() {
+  return {
+    id: 12,
+    kind: "overdue",
+    title: "Momo",
+    charged_at: "2026-09-20T10:00:00Z",
+    amount_minor: 250,
+    currency: "EUR",
+    late_days: 5,
+    charged_days: 5,
+    paid_minor: 250,
+    forgiven_minor: 0,
+    owed_minor: 0,
+    refund_due_minor: 0,
+  };
+}
+
+/** A cash receipt of `total` in EUR, its one line paying fee `feeId`. */
+function receipt(id: number, total: number, feeId: number) {
+  return {
+    id,
+    taken_at: "2026-09-21T10:00:00Z",
+    total_minor: total,
+    currency: "EUR",
+    method: "cash",
+    voided_at: null,
+    lines: [{ fee_id: feeId, amount_minor: total }],
+  };
+}
 
 /** Sign in on a fake clock, so the idle and the cap run on it from the sign in. */
 async function signedInOnAFakeClock(queryClient?: QueryClient) {

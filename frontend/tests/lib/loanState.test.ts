@@ -89,12 +89,13 @@ describe("a loan's return state", () => {
     );
   });
 
-  it("reads a patron's own card, which carries no lost stamp, as never lost", () => {
+  it("reads a lost stamp on a patron's own card", () => {
     const card = {
       returned_at: "2026-03-01T09:00:00Z",
+      lost_at: "2026-03-01T09:00:00Z",
     } as unknown as PatronCardLoanOut;
 
-    expect(loanState(card).lostOn).toBeNull();
+    expect(loanState(card).lostOn).toBe("2026-03-01T09:00:00Z");
   });
 
   it("never answers open and returned at once", () => {

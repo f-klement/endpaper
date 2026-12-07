@@ -51,6 +51,7 @@ from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import case, or_, update
+from sqlalchemy.exc import DBAPIError, PendingRollbackError
 from sqlalchemy.orm import InstrumentedAttribute, Query, Session, joinedload
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -2524,12 +2525,18 @@ def _last_day(expires_at: datetime | None, zone: tzinfo) -> date:
 #: answering a count (`circulation.declare_overdue_lost`) runs as one too.
 Purge = Callable[[Session, datetime], object]
 
+#: A chore the ticker awaits on its beat, after the purges: one that asks a
+#: server, so it waits on the loop rather than holding it (`lcp_licences.poll`).
+#: The ticker commits after it as after a purge. It answers whether it
+#: succeeded, so a failure it already logged beats as one without a traceback.
+Chore = Callable[[Session, datetime], Awaitable[bool]]
 
-async def ticker(*purges: Purge) -> None:
+
+async def ticker(*purges: Purge, chores: Sequence[Chore] = ()) -> None:
     """Run the digest, the automatic declare lost and the patron notices once an
-    hour, forever, and each of `purges` after them.
+    hour, forever, then each of `purges`, then each of `chores`.
 
-    **The purges are handed in by `main.lifespan`, never imported here.**
+    **The purges and chores are handed in by `main.lifespan`, never imported here.**
     `patron_access.purge` is one, and `patron_access` imports `accounts`,
     which reaches this module through `fees` and `lending`; an import here
     closes that ring, and the process dies at import with a partially
@@ -2560,7 +2567,7 @@ async def ticker(*purges: Purge) -> None:
 
     **Each chore leaves a heartbeat** (`_beat`), success or failure, so the
     statistics page can tell a ticker that stopped from one that fails (SYS3).
-    A purge beats under its module's name, a `Ticker` member.
+    A purge or a chore beats under its module's name, a `Ticker` member.
 
     **The automatic declare lost runs after the digest** (ticket 844), as a
     purge does, in its own session and its own try, so neither stops the
@@ -2579,6 +2586,8 @@ async def ticker(*purges: Purge) -> None:
             _beat(Ticker.PRUNE.value, _prune_loan_history())
             for purge in purges:
                 _beat(purge.__module__, _run_purge(purge))
+            for chore in chores:
+                _beat(chore.__module__, await _run_chore(chore))
 
 
 async def _digest_once() -> bool:
@@ -2711,19 +2720,48 @@ def _run_purge(purge: Purge) -> bool:
             purge(db, datetime.now(UTC).replace(tzinfo=None))
             db.commit()
     except errors.DATABASE_ERRORS as error:
-        logger.error(
-            "The purge %s failed a run: %s\n%s",
-            name,
-            errors.database_error_summary(error),
-            errors.frames(error),
-            extra=logs.event("purge.failed", purge=name, error_type=type(error).__name__),
-        )
-        return False
+        return _database_failed(name, error)
     except Exception as error:
-        logger.exception(
-            "The purge %s failed a run",
-            name,
-            extra=logs.event("purge.failed", purge=name, error_type=type(error).__name__),
-        )
+        logger.exception("The purge %s failed a run", name, extra=_purge_failed(name, error))
         return False
     return True
+
+
+async def _run_chore(chore: Chore) -> bool:
+    """Run one chore on the ticker's beat, awaited, and say whether it succeeded.
+
+    Its own session and its own try, for `_run_purge`'s reason. A chore
+    answering False logged its own failure, so only an exception is logged here.
+    """
+    name = f"{chore.__module__}.{chore.__qualname__}"
+    try:
+        with SessionLocal() as db:
+            succeeded = await chore(db, datetime.now(UTC).replace(tzinfo=None))
+            db.commit()
+    except errors.DATABASE_ERRORS as error:
+        return _database_failed(name, error)
+    except Exception as error:
+        logger.exception("The purge %s failed a run", name, extra=_purge_failed(name, error))
+        return False
+    return succeeded
+
+
+def _database_failed(name: str, error: DBAPIError | PendingRollbackError) -> bool:
+    """Log a purge or a chore a database error stopped, and answer False for its beat.
+
+    The type, the constraint and the frames, never the driver's message, which
+    on Postgres can quote the row (`errors.database_error_summary`).
+    """
+    logger.error(
+        "The purge %s failed a run: %s\n%s",
+        name,
+        errors.database_error_summary(error),
+        errors.frames(error),
+        extra=_purge_failed(name, error),
+    )
+    return False
+
+
+def _purge_failed(name: str, error: Exception) -> dict[str, object]:
+    """The event a purge or a chore that raised is logged under."""
+    return logs.event("purge.failed", purge=name, error_type=type(error).__name__)

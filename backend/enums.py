@@ -2690,3 +2690,5 @@ class Ticker(StrEnum):
     SNAPSHOTS = "snapshots"
     #: `circulation.declare_overdue_lost`, the automatic declare (ticket 844).
     LOST = "lost"
+    #: `lcp_licences.poll`, the LCP licence status poll (ticket 842, experimental).
+    LCP_LICENCES = "lcp_licences"

@@ -137,6 +137,7 @@ function OpenLoan({
     <li className="space-y-1">
       <Titled title={title} author={loan.author} />
       <DueLine loan={loan} />
+      <Claimed loan={loan} />
       <RenewalsLeft loan={loan} />
       {renewable(loan) && <RenewButton card={card} loan={loan} title={title} />}
       {refused !== null && (
@@ -184,6 +185,23 @@ function dueText(
   return loan.due_at
     ? t("patron.loans.due", { date: longMonthDate(loan.due_at, locale) })
     : t("patron.loans.noDue");
+}
+
+/**
+ * The day the patron told the desk this loan came back, while nobody has found
+ * it (ticket 844): the loan stays out and is no longer chased. Never who wrote
+ * the claim down, which the server does not send.
+ */
+function Claimed({ loan }: { loan: PatronCardLoanOut }) {
+  const { t, locale } = useTranslation();
+  if (!loan.claimed_returned_at) return null;
+  return (
+    <p className={QUIET}>
+      {t("patron.loans.claimed", {
+        date: longMonthDate(loan.claimed_returned_at, locale),
+      })}
+    </p>
+  );
 }
 
 /** Dropped for a reading room loan, which is never renewed and says so on its due line. */
@@ -384,14 +402,32 @@ function ReturnedLoan({ loan }: { loan: PatronCardLoanOut }) {
         title={loan.title ?? t("patron.loans.removed")}
         author={loan.author}
       />
-      <p className={QUIET}>
-        {t("patron.history.dates", {
-          loaned: longMonthDate(loan.loaned_at, locale),
-          returned: longMonthDate(loanState(loan).returnedOn, locale),
-        })}
-      </p>
+      <p className={QUIET}>{endedText(loan, locale, t)}</p>
     </li>
   );
+}
+
+/**
+ * How a loan ended: lost where the desk declared it lost (ticket 844), which
+ * closes it with a return stamp at the same instant, else returned.
+ */
+function endedText(
+  loan: PatronCardLoanOut,
+  locale: Locale,
+  t: Translate,
+): string {
+  const loaned = longMonthDate(loan.loaned_at, locale);
+  const { returnedOn, lostOn } = loanState(loan);
+  if (lostOn) {
+    return t("patron.history.lost", {
+      loaned,
+      lost: longMonthDate(lostOn, locale),
+    });
+  }
+  return t("patron.history.dates", {
+    loaned,
+    returned: longMonthDate(returnedOn, locale),
+  });
 }
 
 function Forgetting({
