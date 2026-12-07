@@ -244,7 +244,15 @@ class TestSigningIn:
 
         assert res.status_code == 200
         assert res.json()["first_name"] == "Anna"
-        assert set(res.json()) == {"first_name", "password_set_at", "password_set_via", "valid_until"}
+        assert set(res.json()) == {
+            "first_name",
+            "surname",
+            "given_names",
+            "card_last_four",
+            "password_set_at",
+            "password_set_via",
+            "valid_until",
+        }
 
     def test_an_unknown_name_a_wrong_password_and_an_invited_patron_get_one_answer(
         self, client, admin, db, joined
@@ -1190,6 +1198,8 @@ class TestMyCard:
         loan = _lend(db, admin["user"]["id"], two[0], "Out", location="Hall B")
         # The category's own terms, so the card's limits are read through it.
         circulation.set_rule(db, _limits(7, 2), category_id=_category_of(db, two[0]))
+        # Longer than its last four, which `/me` serves (825 phase 26): the whole never.
+        db.get(Patron, two[0]).card_number = "LIB2026X1"
         db.commit()
         headers = _session(client, "anna.k")
         bodies = [
@@ -1199,7 +1209,16 @@ class TestMyCard:
             client.put(FORGETTING, json={"forgets_returned_loans": False}, headers=headers).text,
         ]
 
-        values = ("c1@example.org", "+43 664", "Lindengasse", "A-1070", "Wien", '"C1"', "Staff", "Hall B")
+        values = (
+            "c1@example.org",
+            "+43 664",
+            "Lindengasse",
+            "A-1070",
+            "Wien",
+            "LIB2026X1",
+            "Staff",
+            "Hall B",
+        )
         assert [value for value in values if any(value in body for body in bodies)] == []
         assert _fields_served_under_a_session() & NEVER_ON_A_CARD == set()
 
@@ -1237,12 +1256,18 @@ def _category_of(db, patron_id: int) -> int:
 
 
 def _fields_served_under_a_session() -> set[str]:
-    """Every field name of every model a session route answers with, nested models included."""
+    """Every field name of every model a session route answers with, nested models included.
+
+    Less the contact routes', which exist to serve a patron their own contact at
+    home and are pinned by `TestMyContact`.
+    """
     seen: set[str] = set()
     pending = [
         route.response_model
         for route in routers.patron.session_router.routes
-        if isinstance(route, APIRoute) and route.response_model is not None
+        if isinstance(route, APIRoute)
+        and route.response_model is not None
+        and not route.path.startswith(CONTACT)
     ]
     assert len(pending) >= 3
     while pending:
@@ -2358,3 +2383,280 @@ class TestMyCardListsARefusedTypedCardRequest:
         db.commit()
 
         assert client.get(CARD, headers=_session(client)).json()["refused_requests"] == []
+
+
+CONTACT = "/api/patron/contact"
+EMAIL = f"{CONTACT}/email"
+CONFIRM = f"{EMAIL}/confirm"
+
+
+@pytest.fixture
+def anna(db, joined) -> int:
+    """`anna.k`'s record with every contact detail on it; the patron's id."""
+    patron = db.get(Patron, joined)
+    patron.email, patron.phone, patron.city = "anna@example.org", "+43 664 1", "Wien"
+    db.commit()
+    return joined
+
+
+def _code_mailed(body: str) -> str:
+    return body.split("Your code is: ")[1].split()[0]
+
+
+def _ask_for(client, headers, address="new@example.org", password=GOOD):
+    return client.post(EMAIL, json={"email": address, "password": password}, headers=headers)
+
+
+def _contact_routes() -> list[tuple[str, str]]:
+    return [(method, path) for method, path in _session_routes() if path.startswith(CONTACT)]
+
+
+@pytest.mark.usefixtures("anna")
+class TestMyContact:
+    def test_a_patron_at_home_reads_their_own_contact(self, client):
+        res = client.get(CONTACT, headers=_session(client))
+
+        assert res.status_code == 200, res.text
+        assert res.json() == {
+            "email": "anna@example.org",
+            "phone": "+43 664 1",
+            "street": None,
+            "house_number": None,
+            "postcode": None,
+            "city": "Wien",
+            "pending_email": None,
+            "email_by_code": False,
+        }
+
+    def test_every_contact_route_is_a_403_to_a_session_opened_at_a_lectern(self, client, admin):
+        hall = _lectern_token(client, admin)
+        headers = _bearer(_sign_in_at(client, hall)) | _at(hall)
+        bodies = {
+            "PATCH": {"phone": "+1"},
+            "POST": {"email": "x@example.org", "password": GOOD, "code": "AAAA"},
+        }
+
+        answers = {
+            client.request(method, path, json=bodies.get(method), headers=headers).status_code
+            for method, path in _contact_routes()
+        }
+
+        assert answers == {403}
+        assert _contact_routes()
+
+    def test_the_me_answer_names_the_patron_and_the_cards_last_four_and_no_contact(self, client, db, anna):
+        db.get(Patron, anna).card_number = "LIB04711"
+        db.commit()
+
+        res = client.get(ME, headers=_session(client))
+
+        body = res.json()
+        assert (body["surname"], body["given_names"], body["card_last_four"]) == ("Anna Kern", None, "4711")
+        assert "anna@example.org" not in res.text
+        assert "LIB0" not in res.text
+
+    @pytest.mark.parametrize("card", ["C1", "LIB2026"])
+    def test_the_me_answer_sends_no_last_four_of_a_card_under_eight_characters(self, client, db, anna, card):
+        db.get(Patron, anna).card_number = card
+        db.commit()
+
+        res = client.get(ME, headers=_session(client))
+
+        assert res.json()["card_last_four"] is None
+
+    def test_a_patron_sets_their_phone_and_address(self, client, db, anna, mail):
+        res = client.patch(
+            CONTACT,
+            json={"phone": "+43 1 234", "street": "Lindengasse", "city": None},
+            headers=_session(client),
+        )
+
+        assert res.status_code == 200, res.text
+        patron = db.get(Patron, anna)
+        db.refresh(patron)
+        assert (patron.phone, patron.street, patron.city, patron.email) == (
+            "+43 1 234",
+            "Lindengasse",
+            None,
+            "anna@example.org",
+        )
+
+    def test_the_address_on_file_is_told_which_fields_changed_and_never_their_values(
+        self, client, anna, mail
+    ):
+        client.patch(CONTACT, json={"phone": "+43 1 234", "street": "Lindengasse"}, headers=_session(client))
+
+        [(to, _subject, body)] = mail
+        assert to.recipients == ("anna@example.org",)
+        named = ("phone number" in body, "postal address" in body, "email address" in body)
+        assert named == (True, True, False)
+        assert ("+43 1 234" in body, "Lindengasse" in body) == (False, False)
+
+    @pytest.mark.parametrize("column", patron_access.OWN_CONTACT_COLUMNS)
+    def test_every_contact_column_but_the_email_is_the_patrons_to_set(self, client, db, anna, column):
+        res = client.patch(CONTACT, json={column: "1010"}, headers=_session(client))
+
+        db.expire_all()
+        assert (res.status_code, getattr(db.get(Patron, anna), column)) == (200, "1010")
+
+    @pytest.mark.parametrize("field", ["email", "surname", "card_number", "category_id"])
+    def test_any_field_but_phone_and_address_is_a_422_and_changes_nothing(self, client, db, anna, field):
+        res = client.patch(CONTACT, json={"phone": "+1", field: "x"}, headers=_session(client))
+
+        db.expire_all()
+        assert (res.status_code, db.get(Patron, anna).phone) == (422, "+43 664 1")
+
+    def test_an_email_change_mails_a_code_to_the_new_address_alone_and_keeps_the_old(
+        self, client, db, anna, mail
+    ):
+        headers = _session(client)
+
+        res = _ask_for(client, headers)
+
+        db.expire_all()
+        assert res.status_code == 202, res.text
+        assert [config.recipients for config, _s, _b in mail] == [("new@example.org",)]
+        assert db.get(Patron, anna).email == "anna@example.org"
+        shown = client.get(CONTACT, headers=headers).json()
+        assert (shown["email"], shown["pending_email"]) == ("anna@example.org", "new@example.org")
+
+    @pytest.mark.usefixtures("cheap")
+    def test_an_email_change_asked_with_a_wrong_password_mails_nothing_and_counts(
+        self, client, db, anna, mail
+    ):
+        headers = _session(client)
+
+        answers = [_ask_for(client, headers, password="wrong-guess") for _ in range(10)]
+        _forget_the_process_limiter()
+
+        assert {(res.status_code, res.json()["detail"]["code"]) for res in answers} == {
+            (400, "wrong_password")
+        }
+        assert mail == []
+        assert client.get(CONTACT, headers=headers).json()["pending_email"] is None
+        assert _sign_in(client).status_code == 429
+
+    def test_the_code_makes_the_address_theirs_and_the_old_one_is_told_without_the_new(
+        self, client, db, anna, mail
+    ):
+        headers = _session(client)
+        _ask_for(client, headers)
+
+        res = client.post(CONFIRM, json={"code": _code_mailed(mail[0][2])}, headers=headers)
+
+        db.expire_all()
+        assert (res.status_code, res.json()["email"], res.json()["pending_email"]) == (
+            200,
+            "new@example.org",
+            None,
+        )
+        assert db.get(Patron, anna).email == "new@example.org"
+        (to, subject, body) = mail[1]
+        assert (to.recipients, subject) == (
+            ("anna@example.org",),
+            "Your email address at the library was changed",
+        )
+        assert "new@example.org" not in body
+
+    def test_a_wrong_code_is_a_400_and_the_old_address_stays(self, client, db, anna, mail):
+        headers = _session(client)
+        _ask_for(client, headers)
+
+        res = client.post(CONFIRM, json={"code": "AAAA-BBBB-CCCC"}, headers=headers)
+
+        db.expire_all()
+        assert (res.status_code, db.get(Patron, anna).email) == (400, "anna@example.org")
+        assert len(mail) == 1
+
+    def test_a_code_an_hour_old_confirms_nothing(self, client, db, anna, mail, clock):
+        headers = _session(client)
+        _ask_for(client, headers)
+        clock[0] += patron_access.EMAIL_CODE_TTL
+
+        res = client.post(CONFIRM, json={"code": _code_mailed(mail[0][2])}, headers=_session(client))
+
+        db.expire_all()
+        assert (res.status_code, db.get(Patron, anna).email) == (400, "anna@example.org")
+
+    def test_a_second_ask_ends_the_first_code(self, client, db, anna, mail):
+        headers = _session(client)
+        _ask_for(client, headers, "first@example.org")
+        _ask_for(client, headers, "second@example.org")
+
+        first = client.post(CONFIRM, json={"code": _code_mailed(mail[0][2])}, headers=headers)
+        second = client.post(CONFIRM, json={"code": _code_mailed(mail[1][2])}, headers=headers)
+
+        assert (first.status_code, second.status_code, second.json()["email"]) == (
+            400,
+            200,
+            "second@example.org",
+        )
+
+    def test_an_admins_email_edit_ends_the_patrons_waiting_code(self, client, db, admin, anna, mail):
+        headers = _session(client)
+        _ask_for(client, headers)
+        desk = client.patch(
+            f"/api/patrons/{anna}", json={"email": "desk@example.org"}, headers=admin["headers"] | HTTPS
+        )
+
+        res = client.post(CONFIRM, json={"code": _code_mailed(mail[0][2])}, headers=headers)
+
+        db.expire_all()
+        assert (desk.status_code, res.status_code, db.get(Patron, anna).email) == (
+            200,
+            400,
+            "desk@example.org",
+        )
+
+    def test_a_confirmed_email_change_ends_a_reset_code_mailed_to_the_old_address(self, client, anna, mail):
+        _forgot(client, "anna.k")
+        reset_code = _code_in(mail[0][2])
+        headers = _session(client)
+        _ask_for(client, headers)
+        client.post(CONFIRM, json={"code": _code_mailed(mail[1][2])}, headers=headers)
+
+        assert _reset(client, reset_code).status_code == 403
+
+    def test_an_admins_email_edit_ends_a_reset_code_mailed_to_the_old_address(
+        self, client, admin, anna, mail
+    ):
+        _forgot(client, "anna.k")
+        reset_code = _code_in(mail[0][2])
+        client.patch(
+            f"/api/patrons/{anna}", json={"email": "desk@example.org"}, headers=admin["headers"] | HTTPS
+        )
+
+        assert _reset(client, reset_code).status_code == 403
+
+    def test_a_code_confirms_once(self, client, anna, mail):
+        headers = _session(client)
+        _ask_for(client, headers)
+        code = _code_mailed(mail[0][2])
+        client.post(CONFIRM, json={"code": code}, headers=headers)
+
+        assert client.post(CONFIRM, json={"code": code}, headers=headers).status_code == 400
+
+    def test_without_a_mail_server_the_address_is_read_only_to_the_patron(self, client, db, anna):
+        headers = _session(client)
+
+        res = _ask_for(client, headers)
+
+        db.expire_all()
+        assert (res.status_code, db.get(Patron, anna).email) == (409, "anna@example.org")
+        assert client.get(CONTACT, headers=headers).json()["email_by_code"] is False
+
+    def test_a_patron_with_no_address_before_is_mailed_only_the_code(self, client, db, anna, mail):
+        db.get(Patron, anna).email = None
+        db.commit()
+        headers = _session(client)
+        _ask_for(client, headers)
+
+        client.post(CONFIRM, json={"code": _code_mailed(mail[0][2])}, headers=headers)
+
+        assert [config.recipients for config, _s, _b in mail] == [("new@example.org",)]
+
+    def test_the_eleventh_ask_in_an_hour_is_a_429(self, client, anna, mail):
+        headers = _session(client)
+        answers = [_ask_for(client, headers).status_code for _ in range(11)]
+
+        assert answers == [202] * 10 + [429]

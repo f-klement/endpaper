@@ -1324,6 +1324,19 @@ export const en = {
   "account.email.directoryRefused":
     "That address is the directory's to set, so it was not changed here.",
   "account.email.couldNotSave": "The address could not be saved.",
+  "account.reports.title": "Report mail",
+  "account.reports.hint":
+    "Reports of the library's figures, mailed to your address above as this library knows it: confirmed, or taken as given where accounts need no confirming or a directory owns the address. Each counts people and never names one.",
+  "account.reports.monthly": "Monthly report",
+  "account.reports.monthlyHint":
+    "From the 1st: the month closed beside the month before and a year ago, overdue loans, fees, the titles lent most and the system's state.",
+  "account.reports.weekly": "Weekly report",
+  "account.reports.weeklyHint":
+    "From Monday: the week's loans and returns, and the pickups ready, holds waiting and loans overdue now.",
+  "account.reports.yearly": "Yearly report",
+  "account.reports.yearlyHint":
+    "From 2 January: the year closed beside the year before, with a spreadsheet file attached.",
+  "account.reports.couldNotSave": "The report mail could not be saved.",
   "account.members.title": "Member addresses",
   "account.members.hint":
     "So you can find the empty one, or the typo, when somebody's reminders go nowhere.",
@@ -2453,6 +2466,36 @@ export const en = {
   "patron.passwordSetSelf": "Password changed on {date}.",
   "patron.validUntil": "Card valid until {date}.",
   "patron.couldNotLoad": "Could not load the account.",
+  "patron.recordName": "Name on the record: {name}",
+  "patron.cardEnding": "Card ending {digits}",
+
+  // ── A patron's own contact details, at home only ────────────────────────
+  "patron.contact.title": "Contact details",
+  "patron.contact.email": "Email: {email}",
+  "patron.contact.phone": "Phone",
+  "patron.contact.street": "Street",
+  "patron.contact.houseNumber": "House number",
+  "patron.contact.postcode": "Postcode",
+  "patron.contact.city": "City",
+  "patron.contact.none": "none",
+  "patron.contact.edit": "Change phone and address",
+  "patron.contact.couldNotLoad": "Could not load the contact details.",
+  "patron.contact.couldNotSave": "Could not save. Please try again.",
+  "patron.contact.emailAtDesk":
+    "The library cannot send mail, so the desk changes the email address.",
+  "patron.contact.newEmail": "New email address",
+  "patron.contact.password": "Current password",
+  "patron.contact.sendCode": "Send a code",
+  "patron.contact.waiting":
+    "A code was sent to {email}. The address changes once the code is entered.",
+  "patron.contact.code": "Code",
+  "patron.contact.confirm": "Confirm",
+  "patron.contact.wrongPassword": "The current password is not right.",
+  "patron.contact.addressRefused":
+    "The library's mail server does not take that address.",
+  "patron.contact.wrongCode":
+    "That code does not confirm an address. Ask for a new one.",
+  "patron.contact.tooMany": "Too many attempts. Try again later.",
   "patron.idle": "This page signs out after {count} minutes without use.",
   "patron.signOut": "Sign out",
   "patron.signingOut": "Signing out...",

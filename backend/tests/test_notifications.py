@@ -1175,6 +1175,16 @@ class TestMailSender:
         assert "Kim" in body
 
     @pytest.mark.asyncio
+    async def test_attachments_reach_the_transport_beside_the_text(self, mail_on, monkeypatch):
+        handed: list[tuple] = []
+        monkeypatch.setattr(mailer, "send", lambda *args: handed.append(args[3:]))
+        attached = (mailer.Attachment("report.csv", b"a,b\r\n"),)
+
+        await notifications.send_mail(mail_on, Said("s"), Said("t"), to="a@example.org", attachments=attached)
+
+        assert handed == [(attached,)]
+
+    @pytest.mark.asyncio
     async def test_a_private_book_never_reaches_the_mailbox(self, mail_on, lend, sent_mail):
         lend(title="Public")
         lend(title="Secret", private=True)

@@ -171,6 +171,13 @@ LECTERN_UNKNOWN_CARD_LIMIT = RateLimit(max_attempts=10, window_seconds=3600)
 # aside. Counted at the door and given back for a number nobody carries, as the
 # one above.
 LECTERN_TYPED_FILING_LIMIT = RateLimit(max_attempts=20, window_seconds=86400)
+# A signed in patron changing their own email address (825 phase 26): each ask
+# mails a code to an address the patron typed, so this bounds how often the
+# library's own server can be made to mail a stranger, and each confirm
+# bounds guesses at the code. **Keyed on the patron**, `ask:<id>` and
+# `confirm:<id>`, for the join's reason. Ten an hour leaves a patron who
+# mistyped the address, or the code, room to try again.
+PATRON_EMAIL_LIMIT = RateLimit(max_attempts=10, window_seconds=3600)
 
 # An import parses a whole file and writes thousands of rows inside one
 # transaction, which holds the single SQLite writer for its duration. Nobody
@@ -760,6 +767,8 @@ typed_card_limiter = SlidingWindowLimiter(TYPED_CARD_LIMIT)
 lectern_unknown_card_limiter = SlidingWindowLimiter(LECTERN_UNKNOWN_CARD_LIMIT)
 # A Lectern's typed card filings, keyed `lectern:<id>`; a number nobody carries is refunded.
 lectern_typed_filing_limiter = SlidingWindowLimiter(LECTERN_TYPED_FILING_LIMIT)
+# A signed in patron's email change, keyed `ask:<id>` and `confirm:<id>`.
+patron_email_limiter = SlidingWindowLimiter(PATRON_EMAIL_LIMIT)
 # The patron validation door's checks, keyed `caller:<id>`.
 patron_validation_limiter = SlidingWindowLimiter(PATRON_VALIDATION_LIMIT)
 # The same checks per patron's address, keyed `caller:<id>:<address or /64>`.

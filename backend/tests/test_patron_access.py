@@ -244,7 +244,7 @@ class TestNoResponseCarriesASecret:
         carriers = {
             name
             for name, schema in _our_response_schemas().items()
-            if _names(schema) & {"code_digest", "password_hash", "secret_hash"}
+            if _names(schema) & {"code_digest", "password_hash", "secret_hash", "pending_email_digest"}
         }
         assert carriers == set()
 
@@ -797,6 +797,50 @@ class TestThePurge:
         db.commit()
 
         assert _left(db, PatronSession) == {sessions["ended just now"].id, sessions["live"].id}
+
+    def test_it_forgets_an_address_whose_code_has_lapsed_and_keeps_a_live_one(self, db, patron, account):
+        at = now()
+        other = Patron(card_number="C2", surname="Ben Roe")
+        db.add(other)
+        db.flush()
+        live = PatronAccount(
+            patron_id=other.id,
+            username="ben.r",
+            password_hash="unused",
+            password_set_at=at,
+            password_set_via=PasswordSetVia.INVITE.value,
+            created_at=at,
+        )
+        db.add(live)
+        patron_access.ask_email_change(db, account, "lapsed@example.org", at - patron_access.EMAIL_CODE_TTL)
+        patron_access.ask_email_change(db, live, "live@example.org", at - timedelta(minutes=5))
+        db.commit()
+
+        patron_access.purge(db, at)
+        db.commit()
+        db.expire_all()
+
+        assert [(row.pending_email, row.pending_email_digest is None) for row in (account, live)] == [
+            (None, True),
+            ("live@example.org", False),
+        ]
+
+
+class TestTheOwnContactEdit:
+    @pytest.mark.parametrize("column", ["email", "surname", "card_number"])
+    def test_a_column_but_phone_and_address_is_refused_and_nothing_is_set(self, db, patron, column):
+        with pytest.raises(ValueError, match=column):
+            patron_access.edit_own_contact(db, patron, {"phone": "+1", column: "x"})
+
+        assert patron.phone is None
+
+    def test_it_names_only_the_columns_whose_value_moved(self, db, patron):
+        patron.phone = "+1"
+        db.commit()
+
+        changed = patron_access.edit_own_contact(db, patron, {"phone": "+1", "city": "Wien", "street": None})
+
+        assert changed == ["city"]
 
 
 class TestAResetCode:

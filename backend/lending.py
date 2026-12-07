@@ -2834,6 +2834,15 @@ def count_fillable(db: Session, now: datetime, *, library_today: date) -> int:
     return len(_fillable_titles(db, now, library_today))
 
 
+def count_waiting(db: Session, now: datetime) -> int:
+    """How many holds hold their place at `now`, on any title: the weekly report's figure (ticket 908).
+
+    A count of patrons' places, naming no title and no patron, so it reads no
+    shelf: a hold is on an instance a patron could find in the catalogue.
+    """
+    return db.scalar(select(func.count(Hold.id)).where(_waiting(now))) or 0
+
+
 def _fillable_titles(db: Session, now: datetime, library_today: date) -> dict[int, Book]:
     """The copy in of each title a hold capture may take waits for, the first `INBOX_MAX` of them.
 

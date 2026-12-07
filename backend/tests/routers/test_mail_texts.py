@@ -318,7 +318,7 @@ class TestPreviewing:
     ):
         body = _preview(client, admin, "contactChanged", locale="de").json()["body"].splitlines()
 
-        assert (body[1:4], "am 28. März 2026 um 14:05 Uhr UTC" in body[0]) == (
+        assert (body[1:4], "Am 28. März 2026 um 14:05 Uhr UTC" in body[0]) == (
             ["E-Mail-Adresse", "Telefonnummer", "Postanschrift"],
             True,
         )

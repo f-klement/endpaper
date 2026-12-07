@@ -1926,11 +1926,11 @@ class TestTheContactNotice:
 
     def test_the_notice_is_logged_by_the_patrons_id_and_never_an_address(self, client, admin, mail, caplog):
         created = _register(client, admin)
-        caplog.set_level(logging.INFO, logger="endpaper.patrons")
+        caplog.set_level(logging.INFO, logger="endpaper.auth")
 
         self._edit(client, admin, created["id"], email="lee@example.net")
 
-        [record] = [r for r in caplog.records if r.name == "endpaper.patrons"]
+        [record] = [r for r in caplog.records if getattr(r, "event", None) == "patron.contact_notice"]
         assert (record.fields, "example" in record.getMessage()) == (
             {"patron_id": created["id"], "notice": "sent"},
             False,

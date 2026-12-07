@@ -1019,6 +1019,16 @@ class User(Base):
     appearance_mode: Mapped[str | None] = mapped_column(String(10), nullable=True)
     appearance_wallpaper: Mapped[str | None] = mapped_column(String(30), nullable=True)
 
+    # ── Scheduled reports ─────────────────────────────────────────────────
+    # Which report mails this account opted in to, one per `ReportKind`
+    # (ticket 908). Off until the admin turns one on (owner, Q222): a report is
+    # mail nobody asked for until they ask. Columns for the appearance
+    # columns' reason. Read for admins alone (`reports.recipients`), so an
+    # account that stops being an admin keeps its switches and gets nothing.
+    report_monthly: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    report_weekly: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    report_yearly: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+
     # ── Verification ──────────────────────────────────────────────────────
     # That **an** address on this account was shown to belong to whoever holds
     # it, and who said so. Read on the sign in path, which is why the settled
@@ -2703,6 +2713,15 @@ class PatronAccount(Base):
     password_set_via: Mapped[str] = mapped_column(String(8), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     last_sign_in_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: An email address the patron asked to change to, waiting for the code
+    #: mailed to it (`patron_access.ask_email_change`). Here and not on
+    #: `patron_codes`, whose every reader would otherwise have to skip it: the
+    #: desk's Account box and the reset mail's quiet among them. All three null
+    #: while no change waits; `patron_access.purge` clears a lapsed one.
+    pending_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    #: `patron_access.code_digest` of the code, never the code.
+    pending_email_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pending_email_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class PatronCode(Base):

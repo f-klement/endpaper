@@ -1,8 +1,8 @@
 /**
  * Data for a patron's own page at home: signing in and out, who is signed in,
- * the idle that ends it (ticket 826, phase 2), their own loans (phase 4), and
- * the queues they wait in (ticket 843, phase 5), and their own fees (ticket
- * 831, phase 7).
+ * the idle that ends it (ticket 826, phase 2), their own loans (phase 4), the
+ * queues they wait in (ticket 843, phase 5), their own fees (ticket 831,
+ * phase 7), and their own contact details (ticket 825, phase 26).
  *
  * **The token is never here.** `api/mutator.ts` holds it, in the tab's
  * `sessionStorage` at home and in memory alone at a Lectern, and attaches it
@@ -15,10 +15,15 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 
 import {
+  getPatronContactQueryKey,
   getPatronFeesQueryKey,
   getPatronHoldsQueryKey,
   getPatronLoansQueryKey,
+  usePatronAskEmailChange,
   usePatronCancelHold,
+  usePatronConfirmEmailChange,
+  usePatronContact,
+  usePatronEditContact,
   usePatronFees,
   usePatronHolds,
   usePatronLoans,
@@ -31,6 +36,8 @@ import {
 } from "../../api/generated/endpoints/patron/patron";
 import type {
   PatronCardOut,
+  PatronContactIn,
+  PatronContactOut,
   PatronHoldDates,
   PatronHoldOut,
   PatronMeOut,
@@ -433,4 +440,110 @@ export function usePatronOwnFees(signedIn: boolean): UsePatronOwnFeesResult {
     query: { enabled: signedIn, retry: false, refetchOnMount: "always" },
   });
   return { fees: signedIn ? fees.data : undefined, error: fees.error };
+}
+
+/**
+ * Why an email change was refused: no mail server to carry the code, a
+ * wrong current password, an address the mail server will not take, a code
+ * that confirms nothing, too many tries (the hour's, or the name resting), or
+ * anything else.
+ */
+export type EmailRefusal =
+  | "noMail"
+  | "wrongPassword"
+  | "addressRefused"
+  | "wrongCode"
+  | "tooMany"
+  | "other";
+
+/** By status, past a `wrong_password`: each route answers each status for one reason. */
+const EMAIL_REFUSAL_BY_STATUS: Partial<Record<number, EmailRefusal>> = {
+  409: "noMail",
+  429: "tooMany",
+};
+
+function emailRefusalOf(error: unknown, on400: EmailRefusal): EmailRefusal {
+  if (!(error instanceof ApiError)) return "other";
+  if (error.code === "wrong_password") return "wrongPassword";
+  if (error.status === 400) return on400;
+  return EMAIL_REFUSAL_BY_STATUS[error.status] ?? "other";
+}
+
+export interface UsePatronMyContactResult {
+  contact: PatronContactOut | undefined;
+  error: unknown;
+  /** Phone and postal address as sent, null clearing one; the server answers the contact. */
+  edit: (body: PatronContactIn, onDone: () => void) => void;
+  isEditing: boolean;
+  editFailed: boolean;
+  /** Mail a code to `email`, given the current password; the record keeps the old address until it comes back. */
+  askEmail: (email: string, password: string, onDone: () => void) => void;
+  isAsking: boolean;
+  askRefusal: EmailRefusal | null;
+  /** Type the code back; the server answers the contact with the new address. */
+  confirmEmail: (code: string, onDone: () => void) => void;
+  isConfirming: boolean;
+  confirmRefusal: EmailRefusal | null;
+}
+
+/**
+ * The signed in patron's own contact details, **at home only**: the server
+ * refuses them to a session opened at a Lectern, and the Lectern's panel
+ * never draws the component that asks. Under `/api/patron/`, so
+ * `forgetPatronAnswers` drops them at sign out.
+ */
+export function usePatronMyContact(
+  signedIn: boolean,
+): UsePatronMyContactResult {
+  const queryClient = useQueryClient();
+  const contact = usePatronContact({
+    query: { enabled: signedIn, retry: false },
+  });
+  const answered = {
+    mutation: {
+      onSuccess: (out: PatronContactOut) =>
+        queryClient.setQueryData(getPatronContactQueryKey(), out),
+    },
+  };
+  const editing = usePatronEditContact(answered);
+  const confirming = usePatronConfirmEmailChange(answered);
+  // The answer is empty: asked again, so the address waiting for its code shows.
+  // `gcTime: 0` and the reset, as at sign in: the call's variables hold the password.
+  const asking = usePatronAskEmailChange({
+    mutation: {
+      gcTime: 0,
+      onSuccess: () =>
+        void queryClient.invalidateQueries({
+          queryKey: getPatronContactQueryKey(),
+        }),
+    },
+  });
+  return {
+    contact: signedIn ? contact.data : undefined,
+    error: contact.error,
+    edit: (body, onDone) =>
+      editing.mutate({ data: body }, { onSuccess: onDone }),
+    isEditing: editing.isPending,
+    editFailed: editing.isError,
+    askEmail: (email, password, onDone) =>
+      asking.mutate(
+        { data: { email, password } },
+        {
+          onSuccess: () => {
+            onDone();
+            asking.reset();
+          },
+        },
+      ),
+    isAsking: asking.isPending,
+    askRefusal: asking.isError
+      ? emailRefusalOf(asking.error, "addressRefused")
+      : null,
+    confirmEmail: (code, onDone) =>
+      confirming.mutate({ data: { code } }, { onSuccess: onDone }),
+    isConfirming: confirming.isPending,
+    confirmRefusal: confirming.isError
+      ? emailRefusalOf(confirming.error, "wrongCode")
+      : null,
+  };
 }

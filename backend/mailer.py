@@ -167,6 +167,18 @@ class MailConfig:
     recipients: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Attachment:
+    """One CSV file a mail carries after its text: the scheduled reports' (ticket 908).
+
+    `filename` is the server's own, never a value somebody typed: it is a
+    header parameter, and the header rule above holds for it too.
+    """
+
+    filename: str
+    content: bytes
+
+
 def _addresses(raw: str) -> tuple[str, ...]:
     """Split a comma separated setting into addresses, refusing anything odd."""
     parts = [part.strip() for part in raw.split(",") if part.strip()]
@@ -183,11 +195,11 @@ def _addresses(raw: str) -> tuple[str, ...]:
 def checked_config(db: Session, *, recipients: tuple[str, ...] | None = None) -> MailConfig:
     """The mail configuration in force, or a refusal naming what is wrong.
 
-    **`recipients` overrides the household address, and only two kinds of mail
-    pass it.** `overdue_mail_to` is where a reminder about the library goes; a
-    verification code goes to the one person being verified, and a patron's own
-    overdue notice to that patron, and there is no other address either could
-    be sent to. Passing the recipient in keeps that a
+    **`recipients` overrides the household address, and only mail to one person
+    passes it.** `overdue_mail_to` is where a reminder about the library goes; a
+    verification code goes to the one person being verified, a patron's own
+    notice to that patron, and a scheduled report to the admin who opted in, and
+    there is no other address any of them could be sent to. Passing the recipient in keeps that a
     decision the caller makes and states, rather than this function growing a
     second source of addresses: everything else about the transport, including
     the refusals, is unchanged and shared.
@@ -300,8 +312,10 @@ def _recipients(db: Session, recipients: tuple[str, ...] | None) -> tuple[str, .
     return _addresses(",".join(recipients))
 
 
-def _build(config: MailConfig, subject: str, body: str) -> EmailMessage:
-    """One plain text message.
+def _build(
+    config: MailConfig, subject: str, body: str, attachments: tuple[Attachment, ...] = ()
+) -> EmailMessage:
+    """One plain text message, with each of `attachments` after it.
 
     `set_content` with a `str` picks the transfer encoding itself, so a title
     with an umlaut or a CJK character arrives intact rather than as mojibake.
@@ -320,11 +334,21 @@ def _build(config: MailConfig, subject: str, body: str) -> EmailMessage:
     message["Date"] = formatdate(localtime=False)
     message["Message-ID"] = make_msgid()
     message.set_content(body)
+    # The charset is named because text with none is US ASCII (RFC 2046), and
+    # a reader honouring that garbles every umlaut in a German report.
+    for attachment in attachments:
+        message.add_attachment(
+            attachment.content,
+            maintype="text",
+            subtype="csv",
+            filename=attachment.filename,
+            params={"charset": "utf-8"},
+        )
     return message
 
 
-def send(config: MailConfig, subject: Said, body: Said) -> None:
-    """Deliver one message, or raise.
+def send(config: MailConfig, subject: Said, body: Said, attachments: tuple[Attachment, ...] = ()) -> None:
+    """Deliver one message, with any attachments, or raise.
 
     **Blocking. Call it on a worker thread.** See the module docstring.
 
@@ -342,7 +366,7 @@ def send(config: MailConfig, subject: Said, body: Said) -> None:
     three addresses as delivered is what would let `run_digest` stamp
     `notified_at` on a reminder somebody never got.
     """
-    message = _build(config, subject, body)
+    message = _build(config, subject, body, attachments)
     context = ssl.create_default_context()
 
     if config.use_ssl:

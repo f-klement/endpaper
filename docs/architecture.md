@@ -274,6 +274,7 @@ listed.
 | Protocols and notifications | [`opds.py`](../backend/opds.py) | One reader for the self hosted OPDS servers, and it runs here rather than in the browser. |
 | Protocols and notifications | [`reader_feed.py`](../backend/reader_feed.py) | The OPDS 2.0 feed a member's reader app reads: their file loans, and the files they may borrow, each with its availability. |
 | Protocols and notifications | [`readwise.py`](../backend/readwise.py) | Pulling a member's Readwise highlights into `highlights`, and nothing back. |
+| Protocols and notifications | [`reports.py`](../backend/reports.py) | The scheduled report mail: three reports an admin opts in to, sent on the hourly ticker. |
 | Protocols and notifications | [`sip2.py`](../backend/sip2.py) | SIP2, the validation subset: login, patron status and patron information, as pure functions over one line. |
 | Protocols and notifications | [`sip2_listener.py`](../backend/sip2_listener.py) | The SIP2 listener: TLS on its own port, one `sip2.Session` a connection, and every bound on them. |
 | Protocols and notifications | [`sru.py`](../backend/sru.py) | SRU, served rather than consumed, which is the other direction from `targets.py`. |
@@ -382,7 +383,7 @@ flowchart TB
   routers["Routers, 34 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
-  protocols["Protocols and notifications, 14 modules"]
+  protocols["Protocols and notifications, 15 modules"]
   files["Imports and files, 8 modules"]
   domain["Domain, 38 modules"]
   settings["Settings, 2 modules"]
@@ -1073,12 +1074,13 @@ The key comes from the deployment and is never a default.
 
 ## Outbound work
 
-Four things leave the container without a member waiting on the answer.
+Five things leave the container without a member waiting on the answer.
 
 | Work | Started by | Module | What leaves |
 |---|---|---|---|
 | The overdue digest | a ticker, hourly, and an admin's "Send now" | `notifications.py` | one digest per enabled channel: mail, Telegram, a webhook. Private Books are left out of every channel that pushes |
 | A page to the admins | the hundredth failed patron sign in or invite code in an hour | `notifications.py` | one message on each channel the digest pushes on, from a thread of its own, since a route that raises drops its `BackgroundTasks`. It names nobody |
+| The report mail | the overdue ticker, on its first run after the month, the week or (from 2 January) the year closed, in the library's zone | `reports.py` | a monthly, weekly or yearly report to each admin who switched it on and has a verified address, by mail alone; a failed send retried the same day; the yearly carries a CSV. Counts and public titles only, never a patron |
 | The Readwise pull | a ticker, hourly, pulling each member at most daily | `readwise.py` | the member's own token and Readwise's own cursor. No passage, note or Book goes back |
 | Cover fetch | adding a Book, a lookup, or a member's cover backfill | `covers.py` | a request to the image hosts `covers.py` names, checked before a cover is stored |
 
@@ -1094,6 +1096,8 @@ above; but a deployment that switches the ticker off calls `POST /api/loans/circ
 which runs both, from outside as well, or nothing is pruned. The same tick takes the month end
 snapshots, `snapshots.catch_up`, and such a deployment in library mode calls
 `POST /api/statistics/snapshots` for them, or no month is recorded.
+Last, the tick sends the report mail that is due, `reports.tick`, handed in by `main.lifespan`
+as a chore; such a deployment calls `POST /api/statistics/reports` for it.
 
 ## Development runs as two processes
 

@@ -17,6 +17,7 @@ from typing import Annotated, Self
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
 
 import accession
+import mailer
 import patrons
 from accession import TYPED_CODE_PATTERN
 from enums import ContactNotice
@@ -30,8 +31,8 @@ from models import (
     PATRON_STREET_MAX,
 )
 from schemas.common import MAX_ROW_ID, RowIdField, UtcDateTime, one_line_without_invisible_characters
-from schemas.patron_account import PatronAccountOut, PatronCodeStateOut
-from schemas.user import AddressField
+from schemas.patron_account import CODE_MAX, PatronAccountOut, PatronCodeStateOut
+from schemas.user import MAX_PASSWORD_BYTES, AddressField
 
 #: What a card number may look like: `accession.TYPED_CODE_PATTERN`, the shape
 #: of every code a person types, a copy's existing number too.
@@ -337,6 +338,70 @@ class PatronOut(BaseModel):
     #: server configured. False offers the printed slip alone.
     invite_by_mail: bool = False
     model_config = {"from_attributes": True}
+
+
+class PatronContactOut(BaseModel):
+    """A signed in patron's own contact details, at home and never at a Lectern (825 phase 26).
+
+    Served by `routers/patron.py` to the patron the session names and nobody
+    else, so the patron's column of the record and not the admin's.
+    """
+
+    email: str | None = None
+    phone: str | None = None
+    street: str | None = None
+    house_number: str | None = None
+    postcode: str | None = None
+    city: str | None = None
+    #: The address waiting for its code, or null. Not yet the patron's: every
+    #: mail still goes to `email`.
+    pending_email: str | None = None
+    #: Whether the patron may change their address here: a mail server is
+    #: configured to carry the code. False makes the address read only.
+    email_by_code: bool
+
+
+class PatronContactIn(BaseModel):
+    """The contact details a patron sets themselves: phone and postal address.
+
+    A field left out is left alone; null clears it. **No email field, and any
+    other refused**, so an address can only change by its code
+    (`PatronEmailChangeIn`), and a name, a card or a category never by the
+    patron.
+    """
+
+    phone: Phone = None
+    street: Street = None
+    house_number: HouseNumber = None
+    postcode: Postcode = None
+    city: City = None
+    model_config = {"extra": "forbid"}
+
+
+def _an_address(value: str) -> str:
+    """`value` trimmed, refused unless it reads as an address."""
+    stripped = value.strip()
+    if not mailer.looks_like_address(stripped):
+        raise ValueError("That is not an address.")
+    return stripped
+
+
+class PatronEmailChangeIn(BaseModel):
+    """The address a patron asks to have their mail sent to, before its code comes back.
+
+    With the current password (owner, Q298): a session left open elsewhere
+    cannot move the account's mail, and the reset codes with it, to another
+    address.
+    """
+
+    email: Annotated[str, Field(min_length=1, max_length=mailer.MAX_ADDRESS), AfterValidator(_an_address)]
+    password: Annotated[str, Field(min_length=1, max_length=MAX_PASSWORD_BYTES)]
+
+
+class PatronEmailCodeIn(BaseModel):
+    """The code mailed to the new address, typed back by the patron."""
+
+    code: Annotated[str, Field(min_length=1, max_length=CODE_MAX)]
 
 
 class PatronUpdatedOut(PatronOut):

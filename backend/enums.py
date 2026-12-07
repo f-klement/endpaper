@@ -1383,6 +1383,12 @@ class SettingKey(StrEnum):
     # issued it (`auth.issue_counter_token`, owner Q289). `{}` is none in force.
     # Never a preference, so no field in `SettingsUpdate`.
     VISIT_COUNTER = "visit_counter"
+    # The period each scheduled report was last claimed for, as one JSON object
+    # keyed by `ReportKind`: the period's first day, the day it was claimed and
+    # the admins put back after a failed send (`reports`, which spells the
+    # shape), so the hourly ticker sends each admin each period once (ticket
+    # 908). Written by `reports.run` before it sends; never a preference.
+    REPORT_MAIL_SENT = "report_mail_sent"
 
     # The provider list: which catalogues are asked, and in what order. One
     # JSON object rather than a row per source, for the reason SENDER_HEALTH is
@@ -2727,3 +2733,16 @@ class Ticker(StrEnum):
     LOST = "lost"
     #: `lcp_licences.poll`, the LCP licence status poll (ticket 842, experimental).
     LCP_LICENCES = "lcp_licences"
+    #: `reports.run`, the scheduled report mail (ticket 908).
+    REPORTS = "reports"
+
+
+class ReportKind(StrEnum):
+    """One scheduled report an admin may opt in to (ticket 908, owner Q222 and Q294)."""
+
+    #: The 1st, for the month closed.
+    MONTHLY = "monthly"
+    #: Monday, for the week closed.
+    WEEKLY = "weekly"
+    #: 2 January, for the year closed.
+    YEARLY = "yearly"

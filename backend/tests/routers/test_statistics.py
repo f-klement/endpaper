@@ -102,6 +102,19 @@ def test_a_second_take_in_one_month_adds_no_month(client, admin, library_mode):
     assert len(client.post(SNAPSHOTS, headers=admin["headers"]).json()["months"]) == 1
 
 
+REPORTS = "/api/statistics/reports"
+
+
+def test_a_member_may_not_send_the_reports(client, member, library_mode):
+    assert client.post(REPORTS, headers=member["headers"]).status_code == 403
+
+
+def test_sending_the_reports_beats_as_a_tick_would(client, admin, library_mode):
+    assert client.post(REPORTS, headers=admin["headers"]).status_code == 204
+    body = client.get(SNAPSHOTS, headers=admin["headers"]).json()
+    assert [(beat["ticker"], beat["ok"]) for beat in body["tickers"]] == [("reports", True)]
+
+
 def test_the_overview_names_the_tabs_the_reader_may_open(client, member, library_mode):
     tabs = client.get(OVERVIEW, headers=member["headers"]).json()["tabs"]
     assert ("stocktake" in tabs, "system" in tabs) == (True, False)

@@ -14,12 +14,15 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import {
   getGetMyEmailQueryKey,
+  getGetMyReportsQueryKey,
   getListEmailsQueryKey,
   useGetMyEmail,
+  useGetMyReports,
   useGetMySecurity,
   useListEmails,
   useSetMemberEmail,
   useSetMyEmail,
+  useSetMyReports,
 } from "../../../api/generated/endpoints/users/users";
 import {
   getGetKosyncAccountQueryKey,
@@ -42,6 +45,7 @@ import type {
   MySecurityOut,
   ReadwiseAccountOut,
   ReadwiseSyncOut,
+  ReportSwitchesOut,
 } from "../../../api/generated/model";
 import { ApiError } from "../../../api/mutator";
 
@@ -313,5 +317,46 @@ export function useReadwiseAccount(): UseReadwiseAccountResult {
     isSyncing: sync.isPending,
     saveError: save.error ?? remove.error,
     syncError: sync.error,
+  };
+}
+
+export interface UseReportMailResult {
+  /** Whether the section is shown: the reports go to admins alone. */
+  isOffered: boolean;
+  switches: ReportSwitchesOut | undefined;
+  isLoading: boolean;
+  error: unknown;
+  /** Replace all three switches; the server takes them whole. */
+  save: (switches: ReportSwitchesOut) => void;
+  isSaving: boolean;
+  saveError: unknown;
+}
+
+/**
+ * The admin's own scheduled report mails, one switch each.
+ *
+ * Asked for an admin alone, for `useMemberEmails`'s reason: a member is
+ * refused, and a refusal per page load is noise in both logs.
+ */
+export function useReportMail(isAdmin: boolean): UseReportMailResult {
+  const queryClient = useQueryClient();
+  const query = useGetMyReports({ query: { retry: false, enabled: isAdmin } });
+
+  const mutation = useSetMyReports({
+    mutation: {
+      onSuccess: (updated: ReportSwitchesOut) => {
+        queryClient.setQueryData(getGetMyReportsQueryKey(), updated);
+      },
+    },
+  });
+
+  return {
+    isOffered: isAdmin,
+    switches: query.data,
+    isLoading: isAdmin && query.isLoading,
+    error: query.error,
+    save: (switches: ReportSwitchesOut) => mutation.mutate({ data: switches }),
+    isSaving: mutation.isPending,
+    saveError: mutation.error,
   };
 }

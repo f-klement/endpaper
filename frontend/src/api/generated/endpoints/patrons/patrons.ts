@@ -1956,7 +1956,9 @@ export const getUpdatePatronUrl = (patronId: number) => {
  *
  * A change to a contact detail mails the patron the names of those changed,
  * never the values (Q134); `contact_notice` in the answer says whether it
- * went. The edit saves either way.
+ * went. The edit saves either way. A new email ends any change of address
+ * the patron has waiting for its code, so a later confirm cannot undo the
+ * desk's.
  * @summary Update Patron
  */
 export const updatePatron = async (
@@ -2036,7 +2038,9 @@ export type UpdatePatronMutationVariables = {
  *
  * A change to a contact detail mails the patron the names of those changed,
  * never the values (Q134); `contact_notice` in the answer says whether it
- * went. The edit saves either way.
+ * went. The edit saves either way. A new email ends any change of address
+ * the patron has waiting for its code, so a later confirm cannot undo the
+ * desk's.
  * @summary Update Patron
  */
 export const useUpdatePatron = <

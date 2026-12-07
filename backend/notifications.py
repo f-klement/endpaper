@@ -688,13 +688,23 @@ async def send_telegram(db: Session, text: mail_text.Said) -> None:
 
 
 async def send_mail(
-    db: Session, subject: mail_text.Said, text: mail_text.Said, *, to: str | None = None
+    db: Session,
+    subject: mail_text.Said,
+    text: mail_text.Said,
+    *,
+    to: str | None = None,
+    attachments: tuple[mailer.Attachment, ...] = (),
 ) -> None:
     """Send the digest to the household mailbox, or to `to` alone, or raise.
 
-    `to` is one patron's own address, for the patron notice. Through
-    `checked_config`'s `recipients`, so it meets the same refusals the household
-    address does and the household address is never added beside it.
+    `to` is one patron's own address, for the patron notice, or one admin's,
+    for a scheduled report (`reports`). Through `checked_config`'s
+    `recipients`, so it meets the same refusals the household address does and
+    the household address is never added beside it.
+
+    **`attachments` reach `mailer.send` only when there are some**, so a
+    stand in for it taking the three arguments every other message hands it
+    keeps working.
 
     **On a worker thread.** `smtplib` is blocking and every FastAPI handler that
     reaches here is `async def`, so calling it inline would stop the event loop
@@ -707,7 +717,10 @@ async def send_mail(
     """
     config = mailer.checked_config(db, recipients=None if to is None else (to,))
     async with asyncio.timeout(MAIL_DEADLINE_SECONDS):
-        await asyncio.to_thread(mailer.send, config, subject, text)
+        if attachments:
+            await asyncio.to_thread(mailer.send, config, subject, text, attachments)
+        else:
+            await asyncio.to_thread(mailer.send, config, subject, text)
 
 
 #: The webhook event a page to the admins carries, beside the digest's.

@@ -176,6 +176,12 @@ class Measure(StrEnum):
     #: the detail, a `HoldSource`:
     #: `lending.count_limit_hit`.
     REQUEST_LIMIT_HIT = "request_limit_hit"
+    #: A scheduled report mailed to one admin, its `ReportKind` as the detail:
+    #: `reports`. A measure of its own, so a sum of the notices per channel
+    #: never counts a report as an overdue notice.
+    REPORT_SENT = "report_sent"
+    #: A scheduled report whose send to one admin failed.
+    REPORT_FAILED = "report_failed"
 
 
 #: The measures also counted by weekday and hour: the desk's load (WRK1), loans,

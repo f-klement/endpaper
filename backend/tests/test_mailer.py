@@ -321,6 +321,21 @@ class TestSend:
         mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"))
         assert smtp.made[0].messages[0]["To"] == "a@example.org, b@example.org"
 
+    def test_an_attachment_arrives_as_a_named_csv_after_the_text(self, configured, smtp):
+        attached = mailer.Attachment("library-report-2026.csv", "\ufeffFigure;2026\r\n".encode())
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"), (attached,))
+        message = smtp.made[0].messages[0]
+        (part,) = message.iter_attachments()
+        assert message.get_body().get_content().strip() == "body"
+        assert (part.get_content_type(), part.get_filename()) == ("text/csv", "library-report-2026.csv")
+        assert part.get_payload(decode=True) == attached.content
+
+    def test_an_attachment_names_its_charset_so_a_reader_does_not_take_it_as_ascii(self, configured, smtp):
+        attached = mailer.Attachment("library-report-2026.csv", "Gebühren\r\n".encode())
+        mailer.send(mailer.checked_config(configured), Said("subject"), Said("body"), (attached,))
+        (part,) = smtp.made[0].messages[0].iter_attachments()
+        assert part.get_content_charset() == "utf-8"
+
 
 class TestTheEnvironmentTable:
     def test_mail_debug_is_not_honoured(self, monkeypatch):

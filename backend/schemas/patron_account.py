@@ -156,18 +156,25 @@ class PatronSignedInOut(BaseModel):
 
 
 class PatronMeOut(BaseModel):
-    """What a signed in patron is told about themselves.
+    """What a signed in patron is told about themselves: the patron's column of the record.
 
-    **The first name and nothing of the contact details**, not even their own: a
-    Lectern stands in a public room, and the home page is the same component.
-    When and how the password was last set, so a reset the patron did not ask for
-    is visible to them.
+    **Their names, the card's last four, and nothing of the contact details**:
+    a Lectern stands in a public room, and the home page is the same
+    component, so contact is on `PatronContactOut`, which a Lectern never
+    reaches. When and how the password was last set, so a reset the patron
+    did not ask for is visible to them. Never the category's name, the fee
+    mark or a staff note, which are the desk's column.
 
     `valid_until` is the registration's end, only where the library prints it on
     cards (owner, Q57) and the registration has one; null otherwise.
     """
 
     first_name: str
+    surname: str
+    given_names: str | None = None
+    #: The card number's last four, as the desk reads it (Q107); never the whole,
+    #: so null on a card too short for four to leave most of it unsaid.
+    card_last_four: str | None = None
     password_set_at: UtcDateTime
     password_set_via: PasswordSetVia
     valid_until: date | None

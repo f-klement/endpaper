@@ -22,10 +22,12 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
 import accounts
+import analytics
 import digital_loans
 import mail_text
 import notifications
 import patron_access
+import reports
 import settings_store
 from auth import require_admin
 from database import log_on_commit
@@ -66,7 +68,8 @@ SAMPLE_ADDRESS: Final = "https://library.example.org"
 SAMPLE_CODE: Final = "1O1O-1O1O-1O1O"
 SAMPLE_DAY: Final = date(2026, 3, 14)
 SAMPLE_HOUR: Final = datetime(2026, 3, 28, 14, 5, tzinfo=UTC)
-SAMPLE_FEE: Final = {"minor": 250, "currency": "EUR"}
+SAMPLE_CURRENCY: Final = "EUR"
+SAMPLE_FEE: Final = {"minor": 250, "currency": SAMPLE_CURRENCY}
 
 Written = tuple[mail_text.Said, mail_text.Said]
 #: A message written with the sample values in a voice; `linked` says the library
@@ -111,6 +114,54 @@ def _loan(title: str, borrower: str | None, *, days: int, reading_room: bool) ->
     }
 
 
+def _sample_figures(compared: int) -> tuple[reports.Figure, ...]:
+    """Every tile at a sample figure, a period figure beside `compared` samples, the last one partial."""
+    return tuple(
+        reports.Figure(
+            metric,
+            analytics.Reading(120 + index, complete=index < len(reports.TILES) - 1),
+            tuple(analytics.Reading(100 + index) for _ in range(compared))
+            if analytics.reads_the_period(metric)
+            else (),
+        )
+        for index, metric in enumerate(reports.TILES)
+    )
+
+
+def _monthly_preview(voice: mail_text.Voice, _linked: bool) -> Written:
+    bands = (*(key for key, _ in analytics.OVERDUE_BANDS), analytics.OVER_90)
+    sample = reports.Monthly(
+        month=SAMPLE_DAY.replace(day=1),
+        figures=_sample_figures(2),
+        currency=SAMPLE_CURRENCY,
+        overdue=analytics.Reading(10, tuple((key, 4 - index) for index, key in enumerate(bands))),
+        charged=analytics.Reading(4250),
+        settled=analytics.Reading(3100),
+        top=((SAMPLE_TITLES[0], 7), (SAMPLE_TITLES[1], 5), ("", 2)),
+        archived_at=SAMPLE_HOUR.replace(tzinfo=None),
+        failing=("snapshots",),
+        storage_bytes=48_000_000,
+    )
+    return reports.monthly_mail_text(voice, sample)
+
+
+def _weekly_preview(voice: mail_text.Voice, _linked: bool) -> Written:
+    sample = reports.Weekly(
+        start=SAMPLE_DAY - timedelta(days=SAMPLE_DAY.weekday()),
+        issues=analytics.Reading(42),
+        returns=analytics.Reading(39, complete=False),
+        ready=3,
+        holds=5,
+        overdue=2,
+    )
+    return reports.weekly_mail_text(voice, sample)
+
+
+def _yearly_preview(voice: mail_text.Voice, _linked: bool) -> Written:
+    sample = reports.Yearly(SAMPLE_DAY.year - 1, _sample_figures(1), SAMPLE_CURRENCY, SAMPLE_DAY)
+    return reports.yearly_mail_text(voice, sample)
+
+
 def _notice_preview(keys: str) -> Preview:
     books = [(SAMPLE_TITLES[0], SAMPLE_DAY), (SAMPLE_TITLES[1], SAMPLE_DAY)]
     return lambda voice, _linked: notifications.notice_mail_text(voice, keys, SAMPLE_NAME, books)
@@ -144,6 +195,8 @@ _PREVIEWS: Final[Mapping[str, Preview]] = {
         link=mail_text.link(f"{SAMPLE_ADDRESS}{digital_loans.BOOK_PATH}/1"),
         ends=SAMPLE_HOUR,
     ),
+    "emailCode": lambda voice, _linked: patron_access.email_code_text(voice, mail_text.datum(SAMPLE_CODE)),
+    "emailChanged": lambda voice, _linked: patron_access.email_changed_text(voice, SAMPLE_HOUR),
     "contactChanged": lambda voice, _linked: patron_access.contact_notice_text(
         voice, patron_access.CONTACT_NAMES, SAMPLE_HOUR
     ),
@@ -158,6 +211,9 @@ _PREVIEWS: Final[Mapping[str, Preview]] = {
     "lecternFilings": lambda voice, _linked: patron_access.typed_filings_page_text(
         voice, LECTERN_TYPED_FILING_LIMIT.max_attempts
     ),
+    "monthlyReport": _monthly_preview,
+    "weeklyReport": _weekly_preview,
+    "yearlyReport": _yearly_preview,
 }
 
 # Refused at import: a message the screen lists and cannot preview.

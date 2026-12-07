@@ -1,4 +1,4 @@
-/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans and the titles they wait for, and signs out. */
+/** Tests for src/pages/PatronPage: a patron signs in at home, sees their first name, their own loans, the titles they wait for and their contact details, changes those, and signs out. */
 
 import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -28,6 +28,21 @@ const TOKEN_KEY = "endpaper.patron-token";
 const LOANS = "/api/patron/loans";
 const FORGETTING = "/api/patron/forgetting";
 const FEES = "/api/patron/fees";
+const CONTACT = "/api/patron/contact";
+const EMAIL = "/api/patron/contact/email";
+const CONFIRM = "/api/patron/contact/email/confirm";
+
+/** Anna's contact as the server answers it, a mail server configured. */
+const ANNAS_CONTACT = {
+  email: "anna@example.org",
+  phone: "+43 664 1",
+  street: null,
+  house_number: null,
+  postcode: null,
+  city: "Wien",
+  pending_email: null,
+  email_by_code: true,
+};
 
 /** What a patron of a library that never charged reads: nothing is drawn. */
 const NO_FEES = {
@@ -54,6 +69,9 @@ const NOTHING_OUT = {
 
 const ANNA = {
   first_name: "Anna",
+  surname: "Kern",
+  given_names: "Anna Maria",
+  card_last_four: "4711",
   password_set_at: "2026-11-20T10:00:00Z",
   password_set_via: "desk",
 };
@@ -68,6 +86,7 @@ beforeEach(() => {
     .on(LOANS, { body: NOTHING_OUT }, "GET")
     .on("/api/patron/holds", { body: { waiting: [] } }, "GET")
     .on(FEES, { body: NO_FEES }, "GET")
+    .on(CONTACT, { body: ANNAS_CONTACT }, "GET")
     .on(SIGN_OUT, { status: 204 }, "POST");
 });
 
@@ -1516,5 +1535,198 @@ describe("PatronPage, until when the card is valid", () => {
 
     await screen.findByRole("heading", { name: "Hello, Anna" });
     expect(screen.queryByText(/valid until/)).toBeNull();
+  });
+});
+
+/** Signed in from a kept token, Anna's contact drawn. */
+async function signedIn() {
+  sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+  renderPage();
+  await screen.findByText("+43 664 1");
+}
+
+describe("PatronPage, the patron's own contact details", () => {
+  it("shows the names on the record and the card's last four", async () => {
+    await signedIn();
+
+    expect(
+      screen.getByText("Name on the record: Anna Maria Kern"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Card ending 4711")).toBeInTheDocument();
+  });
+
+  it("says nothing of a card whose last four the answer leaves out", async () => {
+    api.on(ME, { body: { ...ANNA, card_last_four: null } });
+    await signedIn();
+
+    expect(screen.queryByText(/Card ending/)).toBeNull();
+  });
+
+  it("shows the patron's email, phone and address", async () => {
+    await signedIn();
+
+    expect(screen.getByText("Email: anna@example.org")).toBeInTheDocument();
+    expect(screen.getByText("Wien")).toBeInTheDocument();
+  });
+
+  it("sends phone and address as they stand, an emptied one as none, and shows the answer", async () => {
+    api.on(
+      CONTACT,
+      { body: { ...ANNAS_CONTACT, phone: null, street: "Lindengasse" } },
+      "PATCH",
+    );
+    const user = userEvent.setup();
+    await signedIn();
+
+    await user.click(
+      screen.getByRole("button", { name: "Change phone and address" }),
+    );
+    await user.clear(screen.getByLabelText("Phone"));
+    await user.type(screen.getByLabelText("Street"), "Lindengasse");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Lindengasse")).toBeInTheDocument();
+    expect(api.lastCall(CONTACT, "PATCH")?.body).toEqual({
+      phone: null,
+      street: "Lindengasse",
+      house_number: null,
+      postcode: null,
+      city: "Wien",
+    });
+  });
+
+  it("asks for a code with the new address and the current password, then shows the address waiting", async () => {
+    api.on(EMAIL, { status: 202 }, "POST");
+    const user = userEvent.setup();
+    await signedIn();
+    api.on(
+      CONTACT,
+      { body: { ...ANNAS_CONTACT, pending_email: "new@example.org" } },
+      "GET",
+    );
+
+    await user.type(
+      screen.getByLabelText("New email address"),
+      "new@example.org",
+    );
+    await user.type(
+      screen.getByLabelText("Current password"),
+      "a long passphrase",
+    );
+    await user.click(screen.getByRole("button", { name: "Send a code" }));
+
+    expect(
+      await screen.findByText(/A code was sent to new@example.org/),
+    ).toBeInTheDocument();
+    expect(api.lastCall(EMAIL, "POST")?.body).toEqual({
+      email: "new@example.org",
+      password: "a long passphrase",
+    });
+  });
+
+  it("words a wrong current password and empties the field", async () => {
+    api.on(
+      EMAIL,
+      {
+        status: 400,
+        body: {
+          detail: {
+            message: "The current password is not right.",
+            code: "wrong_password",
+          },
+        },
+      },
+      "POST",
+    );
+    const user = userEvent.setup();
+    await signedIn();
+
+    await user.type(
+      screen.getByLabelText("New email address"),
+      "new@example.org",
+    );
+    await user.type(screen.getByLabelText("Current password"), "wrong");
+    await user.click(screen.getByRole("button", { name: "Send a code" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The current password is not right.",
+    );
+    expect(screen.getByLabelText("Current password")).toHaveValue("");
+  });
+
+  it("confirms the code and shows the new address", async () => {
+    api
+      .on(
+        CONTACT,
+        { body: { ...ANNAS_CONTACT, pending_email: "new@example.org" } },
+        "GET",
+      )
+      .on(
+        CONFIRM,
+        { body: { ...ANNAS_CONTACT, email: "new@example.org" } },
+        "POST",
+      );
+    const user = userEvent.setup();
+    await signedIn();
+
+    await user.type(screen.getByLabelText("Code"), "ABCD-EFGH");
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(
+      await screen.findByText("Email: new@example.org"),
+    ).toBeInTheDocument();
+    expect(api.lastCall(CONFIRM, "POST")?.body).toEqual({ code: "ABCD-EFGH" });
+  });
+
+  it("words a code that confirms nothing", async () => {
+    api
+      .on(
+        CONTACT,
+        { body: { ...ANNAS_CONTACT, pending_email: "new@example.org" } },
+        "GET",
+      )
+      .on(
+        CONFIRM,
+        {
+          status: 400,
+          body: { detail: "That code does not confirm an address." },
+        },
+        "POST",
+      );
+    const user = userEvent.setup();
+    await signedIn();
+
+    await user.type(screen.getByLabelText("Code"), "ABCD-EFGH");
+    await user.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That code does not confirm an address. Ask for a new one.",
+    );
+  });
+
+  it("offers no email change where the library cannot send mail", async () => {
+    api.on(
+      CONTACT,
+      { body: { ...ANNAS_CONTACT, email_by_code: false } },
+      "GET",
+    );
+    await signedIn();
+
+    expect(
+      screen.getByText(
+        "The library cannot send mail, so the desk changes the email address.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("New email address")).toBeNull();
+  });
+
+  it("words the contact details in German", async () => {
+    sessionStorage.setItem(TOKEN_KEY, "kept-jwt");
+    renderPage(Locale.de);
+
+    expect(await screen.findByText("Kontaktdaten")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Ausweis endet auf 4711"),
+    ).toBeInTheDocument();
   });
 });

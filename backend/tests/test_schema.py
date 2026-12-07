@@ -4685,14 +4685,6 @@ class TestEveryTextCeilingIsInstalledWithItsByteArm:
                 for row in connection.execute(text("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL"))
             )
 
-    @staticmethod
-    def _only_row(result: Any) -> int:
-        """The id an insert just wrote. `inserted_primary_key` is optional to
-        the type checker and never None for a single-row insert here."""
-        key = result.inserted_primary_key
-        assert key is not None
-        return int(key[0])
-
     @classmethod
     def _installed_check(cls, name: str) -> str:
         """One named CHECK's expression, as the database holds it.
@@ -4779,15 +4771,22 @@ class TestEveryTextCeilingIsInstalledWithItsByteArm:
         at_revision(self.PREVIOUS)
         tables = Base.metadata.tables
         with engine.connect() as connection:
-            # `users` and `quotes` through the `Table` objects rather than raw
-            # SQL, so the models' own column defaults apply: `users` has NOT NULL
-            # columns whose value a hand written INSERT has to know, and neither
-            # table has changed since. `books` by hand, because b02c2708987e
-            # moved its title to `instances` and today's model describes that.
+            # `quotes` through its `Table`, so the model's own column defaults
+            # apply, and it has not changed since. `books` and `users` by hand,
+            # because today's models describe columns this revision lacks:
+            # b02c2708987e moved the title to `instances`, and the report mail
+            # switches came later, so the `Table` would insert into a column
+            # that is not there yet. The three `users` columns named are its NOT
+            # NULL ones the model fills.
             book = connection.execute(
                 text("INSERT INTO books (title, ownership) VALUES ('A book', 'owned') RETURNING id")
             ).scalar_one()
-            member = self._only_row(connection.execute(tables["users"].insert().values(username="a-member")))
+            member = connection.execute(
+                text(
+                    "INSERT INTO users (username, is_admin, auth_source, is_test_account)"
+                    " VALUES ('a-member', 0, 'local', 0) RETURNING id"
+                )
+            ).scalar_one()
             connection.execute(
                 tables["quotes"].insert().values(book_id=book, user_id=member, text="a\x00" + "x" * 10_000)
             )

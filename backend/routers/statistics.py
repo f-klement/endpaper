@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 import analytics
 import auth
 import fees
+import reports
 import settings_store
 import snapshots
 import visits
@@ -338,6 +339,21 @@ def take_snapshots(db: DbSession) -> StatisticsSnapshotsOut:
     except IntegrityError:
         db.rollback()
     return _snapshots(db)
+
+
+@router.post("/reports", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_admin)])
+async def send_reports(db: DbSession) -> None:
+    """Send each report mail due now, as a tick does (`reports.run`; ticket 908).
+
+    The endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`
+    turns the hourly ticker off, so it beats as a tick would. A report goes
+    out only on its own day and once per period, so a cron calling this every
+    hour sends each one once.
+    """
+    now = _now()
+    await reports.run(db, now)
+    settings_store.record_beat(db, Ticker.REPORTS, now, ok=True)
+    db.commit()
 
 
 def _cash_line(line: analytics.CashLine) -> StatisticsCashLineOut:

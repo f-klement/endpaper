@@ -723,3 +723,34 @@ class TestAnAddressIsNotOnTheMemberList:
         body = client.get("/api/books", headers=member["headers"]).text
 
         assert "kim@example.org" not in body
+
+
+REPORTS = "/api/users/me/reports"
+
+
+class TestReportSwitches:
+    def test_every_report_is_off_for_a_new_admin(self, client, admin):
+        res = client.get(REPORTS, headers=admin["headers"])
+        assert res.json() == {"monthly": False, "weekly": False, "yearly": False}
+
+    @pytest.mark.parametrize("method", ["get", "put"])
+    def test_a_member_is_refused(self, client, admin, member, method):
+        body = {"json": {"monthly": True, "weekly": True, "yearly": True}} if method == "put" else {}
+        res = getattr(client, method)(REPORTS, headers=member["headers"], **body)
+        assert res.status_code == 403
+
+    def test_an_admin_switches_their_own_reports(self, client, admin, db):
+        body = {"monthly": True, "weekly": False, "yearly": True}
+        res = client.put(REPORTS, json=body, headers=admin["headers"])
+        assert res.json() == {"monthly": True, "weekly": False, "yearly": True}
+
+        stored = db.query(User).filter(User.username == "admin").one()
+        assert (stored.report_monthly, stored.report_weekly, stored.report_yearly) == (True, False, True)
+
+    def test_a_switch_is_logged_by_the_admins_id(self, client, admin):
+        with rendered_records() as records:
+            body = {"monthly": True, "weekly": False, "yearly": False}
+            client.put(REPORTS, json=body, headers=admin["headers"])
+
+        (switched,) = [record for record in records if record["event"] == "report_mail.switched"]
+        assert (switched["user_id"], switched["monthly"]) == (admin["user"]["id"], True)

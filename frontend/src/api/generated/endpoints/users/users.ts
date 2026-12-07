@@ -30,6 +30,8 @@ import type {
   MemberVerificationOut,
   MySecurityOut,
   Refusal,
+  ReportSwitchesOut,
+  ReportSwitchesUpdate,
   ResetCodeOut,
   ResetRequestOut,
   UserCreate,
@@ -1010,6 +1012,265 @@ export const useSetMyEmail = <
   TContext
 > => {
   return useMutation(getSetMyEmailMutationOptions(options), queryClient);
+};
+export const getGetMyReportsUrl = () => {
+  return `/api/users/me/reports`;
+};
+
+/**
+ * Which scheduled reports the calling admin receives by mail.
+ *
+ * **Admins alone**: a report carries money and patron counts no member reads
+ * on the page, so a member has no switch to see (`reports.recipients`).
+ * @summary Get My Reports
+ */
+export const getMyReports = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ReportSwitchesOut> => {
+  return customFetch<ReportSwitchesOut>(getGetMyReportsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetMyReportsQueryKey = () => {
+  return [`/api/users/me/reports`] as const;
+};
+
+export const getGetMyReportsQueryOptions = <
+  TData = Awaited<ReturnType<typeof getMyReports>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof getMyReports>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetMyReportsQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof getMyReports>>> = ({
+    signal,
+  }) => getMyReports({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getMyReports>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type GetMyReportsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getMyReports>>
+>;
+export type GetMyReportsQueryError = Refusal;
+
+/**
+ * Which scheduled reports the calling admin receives by mail.
+ *
+ * **Admins alone**: a report carries money and patron counts no member reads
+ * on the page, so a member has no switch to see (`reports.recipients`).
+ * @summary Get My Reports
+ */
+export function useGetMyReports<
+  TData = Awaited<ReturnType<typeof getMyReports>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getMyReports>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMyReports>>,
+          TError,
+          Awaited<ReturnType<typeof getMyReports>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Which scheduled reports the calling admin receives by mail.
+ *
+ * **Admins alone**: a report carries money and patron counts no member reads
+ * on the page, so a member has no switch to see (`reports.recipients`).
+ * @summary Get My Reports
+ */
+export function useGetMyReports<
+  TData = Awaited<ReturnType<typeof getMyReports>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getMyReports>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMyReports>>,
+          TError,
+          Awaited<ReturnType<typeof getMyReports>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Which scheduled reports the calling admin receives by mail.
+ *
+ * **Admins alone**: a report carries money and patron counts no member reads
+ * on the page, so a member has no switch to see (`reports.recipients`).
+ * @summary Get My Reports
+ */
+export function useGetMyReports<
+  TData = Awaited<ReturnType<typeof getMyReports>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getMyReports>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Which scheduled reports the calling admin receives by mail.
+ *
+ * **Admins alone**: a report carries money and patron counts no member reads
+ * on the page, so a member has no switch to see (`reports.recipients`).
+ * @summary Get My Reports
+ */
+export function useGetMyReports<
+  TData = Awaited<ReturnType<typeof getMyReports>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof getMyReports>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getGetMyReportsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getSetMyReportsUrl = () => {
+  return `/api/users/me/reports`;
+};
+
+/**
+ * Replace the calling admin's three report switches.
+ * @summary Set My Reports
+ */
+export const setMyReports = async (
+  reportSwitchesUpdate: ReportSwitchesUpdate,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<ReportSwitchesOut> => {
+  return customFetch<ReportSwitchesOut>(getSetMyReportsUrl(), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(reportSwitchesUpdate),
+  });
+};
+
+export const getSetMyReportsMutationKey = () => ["setMyReports"] as const;
+
+export const getSetMyReportsMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof setMyReports>>,
+    TError,
+    SetMyReportsMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof setMyReports>>,
+  TError,
+  SetMyReportsMutationVariables,
+  TContext
+> => {
+  const mutationKey = getSetMyReportsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof setMyReports>>,
+    SetMyReportsMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return setMyReports(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SetMyReportsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof setMyReports>>
+>;
+export type SetMyReportsMutationBody = ReportSwitchesUpdate;
+export type SetMyReportsMutationError = Refusal | HTTPValidationError;
+export type SetMyReportsMutationVariables = { data: ReportSwitchesUpdate };
+
+/**
+ * Replace the calling admin's three report switches.
+ * @summary Set My Reports
+ */
+export const useSetMyReports = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof setMyReports>>,
+      TError,
+      SetMyReportsMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof setMyReports>>,
+  TError,
+  SetMyReportsMutationVariables,
+  TContext
+> => {
+  return useMutation(getSetMyReportsMutationOptions(options), queryClient);
 };
 export const getGetMySecurityUrl = () => {
   return `/api/users/me/security`;

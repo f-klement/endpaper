@@ -23,6 +23,8 @@ from schemas import (
     MemberEmailOut,
     MemberVerificationOut,
     MySecurityOut,
+    ReportSwitchesOut,
+    ReportSwitchesUpdate,
     ResetCodeOut,
     ResetRequestOut,
     UserCreate,
@@ -169,6 +171,47 @@ def set_my_appearance(payload: AppearanceUpdate, current_user: CurrentUser, db: 
     db.commit()
     db.refresh(current_user)
     return _appearance(current_user)
+
+
+# ── Report mail ───────────────────────────────────────────────────────────────
+
+
+def _report_switches(user: User) -> ReportSwitchesOut:
+    return ReportSwitchesOut(
+        monthly=user.report_monthly, weekly=user.report_weekly, yearly=user.report_yearly
+    )
+
+
+@router.get("/me/reports", response_model=ReportSwitchesOut)
+def get_my_reports(current_user: Annotated[User, Depends(require_admin)]) -> ReportSwitchesOut:
+    """Which scheduled reports the calling admin receives by mail.
+
+    **Admins alone**: a report carries money and patron counts no member reads
+    on the page, so a member has no switch to see (`reports.recipients`).
+    """
+    return _report_switches(current_user)
+
+
+@router.put("/me/reports", response_model=ReportSwitchesOut)
+def set_my_reports(
+    payload: ReportSwitchesUpdate, db: DbSession, current_user: Annotated[User, Depends(require_admin)]
+) -> ReportSwitchesOut:
+    """Replace the calling admin's three report switches."""
+    current_user.report_monthly = payload.monthly
+    current_user.report_weekly = payload.weekly
+    current_user.report_yearly = payload.yearly
+    db.commit()
+    logger.info(
+        "An admin set their report mail",
+        extra=logs.event(
+            "report_mail.switched",
+            user_id=current_user.id,
+            monthly=payload.monthly,
+            weekly=payload.weekly,
+            yearly=payload.yearly,
+        ),
+    )
+    return _report_switches(current_user)
 
 
 # ── Addresses ─────────────────────────────────────────────────────────────────

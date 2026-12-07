@@ -2013,4 +2013,53 @@ class TestTheQueueFigures:
         longest = _queue(db, lender, waiting=2)
         _queue(db, lender, waiting=1)
         found = analytics.queues(db, NOW)
+
         assert (found.total, [row.instance_id for row in found.titles]) == (2, [longest])
+
+
+class TestTheMostLentTitles:
+    def test_they_are_the_public_titles_lent_most_with_their_loans(self, db, lender):
+        once, thrice = _copy(db, lender, title="Once"), _copy(db, lender, title="Thrice")
+        _lend(db, once, lender, at=datetime(2026, 11, 3), returned=datetime(2026, 11, 4))
+        for day in (3, 5, 7):
+            _lend(db, thrice, lender, at=datetime(2026, 11, day), returned=datetime(2026, 11, day + 1))
+
+        assert analytics.most_lent_titles(db, MONTH, NOW, 10) == (("Thrice", 3), ("Once", 1))
+
+    def test_every_copy_of_an_edition_counts_together(self, db, lender):
+        first = _copy(db, lender, title="Shared")
+        second = _copy(db, lender, instance=first.instance)
+        _lend(db, first, lender, at=datetime(2026, 11, 3), returned=datetime(2026, 11, 4))
+        _lend(db, second, lender, at=datetime(2026, 11, 3), returned=datetime(2026, 11, 4))
+
+        assert analytics.most_lent_titles(db, MONTH, NOW, 10) == (("Shared", 2),)
+
+    def test_a_title_whose_loans_in_the_month_were_pruned_still_lists(self, db, lender):
+        _gone_month(db, _copy(db, lender, title="Pruned"), 2026, 11, issued=4)
+
+        assert analytics.most_lent_titles(db, MONTH, NOW, 10) == (("Pruned", 4),)
+
+    def test_a_copy_the_public_catalogue_hides_is_left_out(self, db, lender):
+        hidden = (
+            _copy(db, lender, title="Private", is_private=True),
+            _copy(db, lender, title="Archived", collection_id=_restricted(db).id),
+        )
+        for book in hidden:
+            _gone_month(db, book, 2026, 11, issued=5)
+        _gone_month(db, _copy(db, lender, title="Shown"), 2026, 11)
+
+        assert analytics.most_lent_titles(db, MONTH, NOW, 10) == (("Shown", 1),)
+
+    def test_a_loan_outside_the_period_is_not_counted(self, db, lender):
+        book = _copy(db, lender, title="Earlier")
+        _lend(db, book, lender, at=datetime(2026, 10, 31), returned=datetime(2026, 11, 1))
+        _gone_month(db, book, 2026, 10, issued=3)
+        _lend(db, book, lender, at=datetime(2026, 11, 2), returned=datetime(2026, 11, 3))
+
+        assert analytics.most_lent_titles(db, MONTH, NOW, 10) == (("Earlier", 1),)
+
+    def test_no_more_titles_than_asked_are_listed(self, db, lender):
+        for title in ("A", "B", "C"):
+            _gone_month(db, _copy(db, lender, title=title), 2026, 11)
+
+        assert analytics.most_lent_titles(db, MONTH, NOW, 2) == (("A", 1), ("B", 1))

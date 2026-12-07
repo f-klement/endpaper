@@ -1341,7 +1341,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 2,253 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 2,819 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1355,4 +1355,7 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [A typed catalogue's record names it, by key, and shows its label](decisions.md#a-typed-catalogues-record-names-it-by-key-and-shows-its-label) | 133 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A login sealed before the origin binding is no longer opened](decisions.md#a-login-sealed-before-the-origin-binding-is-no-longer-opened) | 244 |
 | A library forks and types its own catalogue sources (2026-11-25) | [An admin's edit to a patron's contact details tells the patron which, never the values (2026-12-06)](decisions.md#an-admins-edit-to-a-patrons-contact-details-tells-the-patron-which-never-the-values-2026-12-06) | 96 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A patron's own email change waits on the account row, and its mail has no install wide ceiling (2026-12-07)](decisions.md#a-patrons-own-email-change-waits-on-the-account-row-and-its-mail-has-no-install-wide-ceiling-2026-12-07) | 230 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Scheduled report mail catches up, goes to a vouched address, and mails through `send_mail` (2026-12-07)](decisions.md#scheduled-report-mail-catches-up-goes-to-a-vouched-address-and-mails-through-send_mail-2026-12-07) | 185 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The frontend suite groups its files by environment and retires a worker after ten (2026-12-07)](decisions.md#the-frontend-suite-groups-its-files-by-environment-and-retires-a-worker-after-ten-2026-12-07) | 99 |
 <!-- index: end -->

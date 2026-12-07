@@ -243,6 +243,9 @@
 - A patron's own card says when a loan was lost and when they told the desk a loan came back, and asks them to see the desk while a refund is due; the history heading "Returned" is now "Past loans". A Lectern shows that note, and the fees, refunds and receipts it concerns, without any amount.
 - A visitor at a Lectern can ask for a title by typing a library card number; the holder hears by mail, a refused request is listed on their account and the staff record, and a Lectern stops taking typed numbers for an hour after ten unknown ones, and until midnight after twenty requests in a day, paging the admins.
 - Admins can change or clear a lost copy's replacement when declaring it lost, and see where the amount comes from and the processing fee beside it; Settings, Library, Fees sets the default replacement, the processing fee and after how many days a loan is declared lost; the desk, a station's included, can declare a scanned copy's loan lost, naming the copy as it asks.
+- Admins can opt in to a monthly, weekly and yearly report by mail, under Account settings; a report missed on its day goes out on the next run, and the yearly one carries its figures as a CSV.
+- Patrons can see their contact details at home, change their phone and address, and change their email address with their password and a code sent to the new one; the old address is told.
+- A patron who changes their own phone number or postal address is now mailed which details changed, never the new ones; changing the email address also ends any reset code mailed to the old one.
 - The library statistics show pickups and holds: filed, outcomes, fetch and counter times, the put back backlog, holds and their wait, the longest queues, demand per copy, buy signals and requests refused at the limit, and the titles with a queue now.
 
 ## v0.22.0

@@ -36,6 +36,7 @@ import patron_access
 import readwise as readwise_pull
 import refusals
 import registry
+import reports
 import settings_store
 import sip2_listener
 import snapshots
@@ -418,6 +419,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     end snapshots, for the same reason: `snapshots` reaches `notifications`
     through `fees`. The LCP licence poll is handed in as a chore, awaited on
     the loop, since it asks the library's Status Server (`lcp_licences.poll`).
+    The scheduled reports (`reports.tick`) are a chore too, since they send, handed in
+    for the same reason: `reports` reads `analytics`, which imports `notifications`.
 
     Cancelled on shutdown and awaited. Without the await the interpreter can
     exit while the task is between statements, which surfaces as a
@@ -438,7 +441,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _warn_of_several_workers()
     tasks: list[asyncio.Task[None]] = []
     if overdue_ticker_enabled():
-        chores = (lcp_licences.poll,)
+        chores = (lcp_licences.poll, reports.tick)
         ticker = notifications.ticker(patron_access.purge, snapshots.catch_up, chores=chores)
         tasks.append(asyncio.create_task(ticker))
         logger.info("Overdue reminder ticker started", extra=logs.event("ticker.started", ticker="overdue"))

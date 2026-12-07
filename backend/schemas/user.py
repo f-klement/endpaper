@@ -246,6 +246,22 @@ class AppearanceUpdate(BaseModel):
     wallpaper: str | None = Field(default=None, pattern=APPEARANCE_ID)
 
 
+class ReportSwitchesOut(BaseModel):
+    """Which scheduled reports an admin receives by mail (ticket 908). Each is off until switched on."""
+
+    monthly: bool
+    weekly: bool
+    yearly: bool
+
+
+class ReportSwitchesUpdate(BaseModel):
+    """All three switches, replaced."""
+
+    monthly: bool
+    weekly: bool
+    yearly: bool
+
+
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"  # noqa: S105  the OAuth token type, not a secret

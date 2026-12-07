@@ -257,6 +257,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   // reach no patron's cache, so `usePatronOwnFees` reads it afresh on every
   // mount rather than wait on any of them.
   patronFees: patron.getPatronFeesQueryKey(),
+  // The signed in patron's own contact details, at home only. Under
+  // `/api/patron`, so a catalogue write leaves it. `usePatronMyContact` writes
+  // the answer of an edit or a confirmed code into it and asks it again after
+  // an email ask; `usePatron` removes it with `patronMe` when the token goes.
+  patronContact: patron.getPatronContactQueryKey(),
   // The label sheets and the printer profiles. No write to the library can
   // make either stale; the admin's two saves write their answers into these
   // keys themselves (`useLabelSetup`).
@@ -351,6 +356,7 @@ const KEYS: Record<string, readonly unknown[]> = {
   listUsers: users.getListUsersQueryKey(),
   getMyAppearance: users.getGetMyAppearanceQueryKey(),
   getMyEmail: users.getGetMyEmailQueryKey(),
+  getMyReports: users.getGetMyReportsQueryKey(),
   listEmails: users.getListEmailsQueryKey(),
   listTestAccounts: users.getListTestAccountsQueryKey(),
   getMySecurity: users.getGetMySecurityQueryKey(),
@@ -764,6 +770,9 @@ describe("the catalogue is everything derived from the books table", () => {
       // the grouping is decided by the query's **path**, so a key joins or
       // misses a group by its URL rather than by anything about its name.
       "getMyEmail",
+      // An admin's own report mail switches: per account data on
+      // `/api/users`, written only by its own route, which sets its own key.
+      "getMyReports",
       "listEmails",
       "listTestAccounts",
       "searchPatrons",
@@ -775,6 +784,7 @@ describe("the catalogue is everything derived from the books table", () => {
       "patronMe",
       "patronLoans",
       "patronFees",
+      "patronContact",
       "authConfig",
       "me",
       "healthz",

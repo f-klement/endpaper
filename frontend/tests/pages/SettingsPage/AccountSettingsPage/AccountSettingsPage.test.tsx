@@ -52,6 +52,9 @@ beforeEach(() => {
   });
   api.on("/api/kosync/inbox", { body: [] });
   api.on("/api/readwise/account", { body: READWISE_NONE });
+  api.on("/api/users/me/reports", {
+    body: { monthly: false, weekly: false, yearly: false },
+  });
 });
 
 const READWISE_NONE = {
@@ -446,6 +449,44 @@ describe("AccountSettingsPage", () => {
 /** A field of an answer, or `undefined` for one that is not an object. */
 const field = (body: unknown, key: string) =>
   (body as Record<string, unknown> | undefined)?.[key];
+
+describe("AccountSettingsPage report mail", () => {
+  const OFF = { monthly: false, weekly: false, yearly: false };
+
+  it("shows a member no report mail and asks for none", async () => {
+    render();
+    await screen.findByLabelText("Your address");
+
+    expect(screen.queryByText("Report mail")).not.toBeInTheDocument();
+    expect(
+      api.calls.filter((call) => call.url.includes("/api/users/me/reports")),
+    ).toEqual([]);
+  });
+
+  it("offers an admin a switch for each report, all off", async () => {
+    render(true);
+    await screen.findByLabelText("Monthly report");
+
+    for (const name of ["Monthly report", "Weekly report", "Yearly report"]) {
+      expect(screen.getByLabelText(name)).not.toBeChecked();
+    }
+  });
+
+  it("sends all three switches with the one turned on", async () => {
+    api.on("/api/users/me/reports", { body: { ...OFF, monthly: true } });
+    render(true);
+
+    await userEvent.click(await screen.findByLabelText("Weekly report"));
+
+    await waitFor(() => {
+      expect(api.lastCall("/api/users/me/reports", "PUT")?.body).toEqual({
+        monthly: true,
+        weekly: true,
+        yearly: false,
+      });
+    });
+  });
+});
 
 describe("AccountSettingsPage over any answer the schema permits", () => {
   // What the page's hooks are handed is drawn from `openapi.json`, per

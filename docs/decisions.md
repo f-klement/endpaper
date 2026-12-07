@@ -31427,3 +31427,49 @@ no notice went, rather than failing the edit.
 
 **`time.short` is a shared word:** the file loan mail and the contact notice both read it, so a
 change to it moves both.
+
+### A patron's own email change waits on the account row, and its mail has no install wide ceiling (2026-12-07)
+
+**The address waiting for its code lives on the account row, not in `patron_codes`.** That table's
+readers (the desk's Account box, the reset mail's quiet, redeem ending the rest) would each have
+to skip it. The change asks for the current password, counted against the name as a password
+change's old one is (owner, Q298), so a session left open elsewhere cannot move the account's
+mail. A wrong password is a 400 `wrong_password`, nothing is mailed, and the failure counts.
+
+**The email code mail has no install wide ceiling, unlike the reset mail.** It is bounded per
+account and behind the password. Accounts are desk invited, so the bound is ten an hour for each
+account the desk made and can end, where the reset form is anonymous and any address may ask.
+
+**A patron's own phone or address edit sends the same notice** to the address on file (owner,
+Q299): a session left open elsewhere could otherwise change them unnoticed. The email is not among
+them; its own change tells the old address. **The notice on a patron's own edit has no limit.** It
+goes only to the account's own address, with fixed text naming the fields and never their values,
+and needs a home session of an account the desk made and can end; a limit that refused the edit or
+skipped the mail would weaken Q299 itself.
+
+### Scheduled report mail catches up, goes to a vouched address, and mails through `send_mail` (2026-12-07)
+
+**A report goes out on the first run of the period after the one it closes**, not only on its day
+(owner, Q296). An admin whose send failed is retried by later runs the same day and not after.
+Each admin is claimed per period before the send, so a crash loses that admin's copy rather than
+doubling it. An unclaimed period is claimed even with no recipient, so a late opt in waits for
+the next period.
+
+**Reports go to an admin whose `email_verified_at` is set, read as the install vouching for the
+address** (owner, Q301): confirmed by code, stamped as not required while verification is off, or
+stamped as a directory's where one owns it. The stamp is per account, not per address, so
+changing the address does not clear it. The report needs no stricter rule than sign in;
+narrowing it would leave directory installs with no reports at all.
+
+**Reports mail through `notifications.send_mail`**, which forwards attachments only when there
+are some. The scheduled run is a chore of the ticker, handed in by `main.lifespan` because
+`reports` reads `analytics`, which imports `notifications`.
+
+### The frontend suite groups its files by environment and retires a worker after ten (2026-12-07)
+
+**The frontend suite runs its files grouped by environment (`scripts/environmentOrder.ts`), and a
+worker retires after ten files through the forks pool's `canReuse` hook**, since vitest retires by
+memory only in its vm pools. Grouping alone halved the run but raised the pod's anonymous memory
+from 1864 to 2588 MiB at two workers; at ten files it read 1792 and 1874. The four worker run
+reached 3007 MiB anonymous in a 3Gi pod, at its limit. CI's 4Gi limit leaves a margin of about
+0.8 to 1 GiB, from one run; confirm it on the first CI pipeline after merge.

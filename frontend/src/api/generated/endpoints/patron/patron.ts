@@ -25,6 +25,10 @@ import type {
   HTTPValidationError,
   PatronCardLoanOut,
   PatronCardOut,
+  PatronContactIn,
+  PatronContactOut,
+  PatronEmailChangeIn,
+  PatronEmailCodeIn,
   PatronForgetting,
   PatronHoldDates,
   PatronHoldsOut,
@@ -94,6 +98,493 @@ const withQueryKey = <T extends object, K>(
   return result;
 };
 
+export const getPatronContactUrl = () => {
+  return `/api/patron/contact`;
+};
+
+/**
+ * The signed in patron's own contact details, and the address waiting for its code. 403 at a Lectern.
+ * @summary Patron Contact
+ */
+export const patronContact = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronContactOut> => {
+  return customFetch<PatronContactOut>(getPatronContactUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getPatronContactQueryKey = () => {
+  return [`/api/patron/contact`] as const;
+};
+
+export const getPatronContactQueryOptions = <
+  TData = Awaited<ReturnType<typeof patronContact>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<Awaited<ReturnType<typeof patronContact>>, TError, TData>
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getPatronContactQueryKey();
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof patronContact>>> = ({
+    signal,
+  }) => patronContact({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof patronContact>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type PatronContactQueryResult = NonNullable<
+  Awaited<ReturnType<typeof patronContact>>
+>;
+export type PatronContactQueryError = Refusal;
+
+/**
+ * The signed in patron's own contact details, and the address waiting for its code. 403 at a Lectern.
+ * @summary Patron Contact
+ */
+export function usePatronContact<
+  TData = Awaited<ReturnType<typeof patronContact>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronContact>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronContact>>,
+          TError,
+          Awaited<ReturnType<typeof patronContact>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The signed in patron's own contact details, and the address waiting for its code. 403 at a Lectern.
+ * @summary Patron Contact
+ */
+export function usePatronContact<
+  TData = Awaited<ReturnType<typeof patronContact>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronContact>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof patronContact>>,
+          TError,
+          Awaited<ReturnType<typeof patronContact>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The signed in patron's own contact details, and the address waiting for its code. 403 at a Lectern.
+ * @summary Patron Contact
+ */
+export function usePatronContact<
+  TData = Awaited<ReturnType<typeof patronContact>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronContact>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The signed in patron's own contact details, and the address waiting for its code. 403 at a Lectern.
+ * @summary Patron Contact
+ */
+export function usePatronContact<
+  TData = Awaited<ReturnType<typeof patronContact>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof patronContact>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getPatronContactQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getPatronEditContactUrl = () => {
+  return `/api/patron/contact`;
+};
+
+/**
+ * Change the phone and postal address sent; null clears one. 403 at a Lectern.
+ *
+ * **The address on file is told** which of them changed and when, never the
+ * values (owner, Q299), as an admin's edit tells it: a session left open
+ * elsewhere could otherwise change them unnoticed. An email field, or any
+ * other, is refused with a 422.
+ * @summary Patron Edit Contact
+ */
+export const patronEditContact = async (
+  patronContactIn: PatronContactIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronContactOut> => {
+  return customFetch<PatronContactOut>(getPatronEditContactUrl(), {
+    ...options,
+    method: "PATCH",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronContactIn),
+  });
+};
+
+export const getPatronEditContactMutationKey = () =>
+  ["patronEditContact"] as const;
+
+export const getPatronEditContactMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronEditContact>>,
+    TError,
+    PatronEditContactMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronEditContact>>,
+  TError,
+  PatronEditContactMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronEditContactMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronEditContact>>,
+    PatronEditContactMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return patronEditContact(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronEditContactMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronEditContact>>
+>;
+export type PatronEditContactMutationBody = PatronContactIn;
+export type PatronEditContactMutationError = Refusal | HTTPValidationError;
+export type PatronEditContactMutationVariables = { data: PatronContactIn };
+
+/**
+ * Change the phone and postal address sent; null clears one. 403 at a Lectern.
+ *
+ * **The address on file is told** which of them changed and when, never the
+ * values (owner, Q299), as an admin's edit tells it: a session left open
+ * elsewhere could otherwise change them unnoticed. An email field, or any
+ * other, is refused with a 422.
+ * @summary Patron Edit Contact
+ */
+export const usePatronEditContact = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronEditContact>>,
+      TError,
+      PatronEditContactMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronEditContact>>,
+  TError,
+  PatronEditContactMutationVariables,
+  TContext
+> => {
+  return useMutation(getPatronEditContactMutationOptions(options), queryClient);
+};
+export const getPatronAskEmailChangeUrl = () => {
+  return `/api/patron/contact/email`;
+};
+
+/**
+ * Mail a code to the address asked for; the record keeps the old one until it comes back.
+ *
+ * 409 without a mail server, where the address is changed at the desk; 400
+ * for an address the mail server will not take; 429 past
+ * `ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern. A new ask replaces the
+ * one waiting.
+ *
+ * **The current password first** (owner, Q298), counted against the name as
+ * `patron_change_password`'s old one is, with its answers: 400 `wrong_password`
+ * mails nothing, 429 while the name rests or is held.
+ * @summary Patron Ask Email Change
+ */
+export const patronAskEmailChange = async (
+  patronEmailChangeIn: PatronEmailChangeIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getPatronAskEmailChangeUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronEmailChangeIn),
+  });
+};
+
+export const getPatronAskEmailChangeMutationKey = () =>
+  ["patronAskEmailChange"] as const;
+
+export const getPatronAskEmailChangeMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronAskEmailChange>>,
+    TError,
+    PatronAskEmailChangeMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronAskEmailChange>>,
+  TError,
+  PatronAskEmailChangeMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronAskEmailChangeMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronAskEmailChange>>,
+    PatronAskEmailChangeMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return patronAskEmailChange(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronAskEmailChangeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronAskEmailChange>>
+>;
+export type PatronAskEmailChangeMutationBody = PatronEmailChangeIn;
+export type PatronAskEmailChangeMutationError = Refusal | HTTPValidationError;
+export type PatronAskEmailChangeMutationVariables = {
+  data: PatronEmailChangeIn;
+};
+
+/**
+ * Mail a code to the address asked for; the record keeps the old one until it comes back.
+ *
+ * 409 without a mail server, where the address is changed at the desk; 400
+ * for an address the mail server will not take; 429 past
+ * `ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern. A new ask replaces the
+ * one waiting.
+ *
+ * **The current password first** (owner, Q298), counted against the name as
+ * `patron_change_password`'s old one is, with its answers: 400 `wrong_password`
+ * mails nothing, 429 while the name rests or is held.
+ * @summary Patron Ask Email Change
+ */
+export const usePatronAskEmailChange = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronAskEmailChange>>,
+      TError,
+      PatronAskEmailChangeMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronAskEmailChange>>,
+  TError,
+  PatronAskEmailChangeMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getPatronAskEmailChangeMutationOptions(options),
+    queryClient,
+  );
+};
+export const getPatronConfirmEmailChangeUrl = () => {
+  return `/api/patron/contact/email/confirm`;
+};
+
+/**
+ * Make the waiting address the patron's own, given its code, and tell the address it replaces.
+ *
+ * The old address is told when and never what to (owner, Q134's rule), off
+ * the request path. 400 for a code that confirms nothing, one sentence for
+ * every reason; 429 past `ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern.
+ * @summary Patron Confirm Email Change
+ */
+export const patronConfirmEmailChange = async (
+  patronEmailCodeIn: PatronEmailCodeIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<PatronContactOut> => {
+  return customFetch<PatronContactOut>(getPatronConfirmEmailChangeUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(patronEmailCodeIn),
+  });
+};
+
+export const getPatronConfirmEmailChangeMutationKey = () =>
+  ["patronConfirmEmailChange"] as const;
+
+export const getPatronConfirmEmailChangeMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof patronConfirmEmailChange>>,
+    TError,
+    PatronConfirmEmailChangeMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof patronConfirmEmailChange>>,
+  TError,
+  PatronConfirmEmailChangeMutationVariables,
+  TContext
+> => {
+  const mutationKey = getPatronConfirmEmailChangeMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof patronConfirmEmailChange>>,
+    PatronConfirmEmailChangeMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return patronConfirmEmailChange(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type PatronConfirmEmailChangeMutationResult = NonNullable<
+  Awaited<ReturnType<typeof patronConfirmEmailChange>>
+>;
+export type PatronConfirmEmailChangeMutationBody = PatronEmailCodeIn;
+export type PatronConfirmEmailChangeMutationError =
+  | Refusal
+  | HTTPValidationError;
+export type PatronConfirmEmailChangeMutationVariables = {
+  data: PatronEmailCodeIn;
+};
+
+/**
+ * Make the waiting address the patron's own, given its code, and tell the address it replaces.
+ *
+ * The old address is told when and never what to (owner, Q134's rule), off
+ * the request path. 400 for a code that confirms nothing, one sentence for
+ * every reason; 429 past `ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern.
+ * @summary Patron Confirm Email Change
+ */
+export const usePatronConfirmEmailChange = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof patronConfirmEmailChange>>,
+      TError,
+      PatronConfirmEmailChangeMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof patronConfirmEmailChange>>,
+  TError,
+  PatronConfirmEmailChangeMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getPatronConfirmEmailChangeMutationOptions(options),
+    queryClient,
+  );
+};
 export const getPatronFeesUrl = () => {
   return `/api/patron/fees`;
 };
@@ -1198,8 +1689,9 @@ export const getPatronMeUrl = () => {
 };
 
 /**
- * The signed in patron's first name, when and how their password was last
- * set, and the registration's end where the library prints it on cards (Q57).
+ * The signed in patron's names, their card's last four on a card long
+ * enough to hide the rest, when and how their password was last set, and the
+ * registration's end where the library prints it on cards (Q57).
  * @summary Patron Me
  */
 export const patronMe = async (
@@ -1245,8 +1737,9 @@ export type PatronMeQueryResult = NonNullable<
 export type PatronMeQueryError = Refusal;
 
 /**
- * The signed in patron's first name, when and how their password was last
- * set, and the registration's end where the library prints it on cards (Q57).
+ * The signed in patron's names, their card's last four on a card long
+ * enough to hide the rest, when and how their password was last set, and the
+ * registration's end where the library prints it on cards (Q57).
  * @summary Patron Me
  */
 export function usePatronMe<
@@ -1272,8 +1765,9 @@ export function usePatronMe<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The signed in patron's first name, when and how their password was last
- * set, and the registration's end where the library prints it on cards (Q57).
+ * The signed in patron's names, their card's last four on a card long
+ * enough to hide the rest, when and how their password was last set, and the
+ * registration's end where the library prints it on cards (Q57).
  * @summary Patron Me
  */
 export function usePatronMe<
@@ -1299,8 +1793,9 @@ export function usePatronMe<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The signed in patron's first name, when and how their password was last
- * set, and the registration's end where the library prints it on cards (Q57).
+ * The signed in patron's names, their card's last four on a card long
+ * enough to hide the rest, when and how their password was last set, and the
+ * registration's end where the library prints it on cards (Q57).
  * @summary Patron Me
  */
 export function usePatronMe<
@@ -1318,8 +1813,9 @@ export function usePatronMe<
   queryKey: DataTag<QueryKey, TData, TError>;
 };
 /**
- * The signed in patron's first name, when and how their password was last
- * set, and the registration's end where the library prints it on cards (Q57).
+ * The signed in patron's names, their card's last four on a card long
+ * enough to hide the rest, when and how their password was last set, and the
+ * registration's end where the library prints it on cards (Q57).
  * @summary Patron Me
  */
 export function usePatronMe<

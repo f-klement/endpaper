@@ -5139,13 +5139,15 @@ class TestTheShelfIsTheOnlyWayIn:
         # copies with no member viewer. A caller handed an id from a path or a
         # body would read another patron's loans.
         assert len(calls["lent_to_patron"]) == 4, calls
-        # **Two: `analytics._library`, which takes the restricted copies off for
-        # a member, and `snapshots._take_stock`**,
+        # **Three: `analytics._library`, which takes the restricted copies off for
+        # a member, `snapshots._take_stock`**,
         # which writes no reader's figure and marks each cell `restricted` so a
-        # member's reading can leave it out. Counts out: the shelf refuses
-        # every method handing out a Book (`TestTheLibrarysShelf`), so another
-        # caller is a reader skipping the member's narrowing.
-        assert len(calls["of_the_library"]) == 2, calls
+        # member's reading can leave it out, **and `reports.weekly`**, whose
+        # pickups ready count is a whole library total mailed to admins alone
+        # (Q240, Q297). Counts out: the shelf refuses every method handing out
+        # a Book (`TestTheLibrarysShelf`), so another caller is a reader
+        # skipping the member's narrowing.
+        assert len(calls["of_the_library"]) == 3, calls
         assert len(calls["trashed_of_the_library"]) == 1, calls
         # **One: the admin's export of a patron in `routers/patrons.py`** (owner,
         # Q234), which titles the patron's own loans whoever owns the copy. A

@@ -176,6 +176,8 @@ DEFAULTS: Final[dict[SettingKey, str]] = {
     # An empty JSON object: no desk line has gone out yet.
     SettingKey.DESK_LINE_SENT: "{}",
     SettingKey.VISIT_COUNTER: "{}",
+    # An empty JSON object: no scheduled report has gone out yet.
+    SettingKey.REPORT_MAIL_SENT: "{}",
     # The provider list. An empty object rather than every source spelled out,
     # because `sources.parse` already answers "absent means the defaults"
     # and writing them twice is two places for the default order to drift.
@@ -440,6 +442,7 @@ _BOOKKEEPING: Final = frozenset(
         SettingKey.TICKER_HEARTBEAT,
         SettingKey.SENDER_HEALTH,
         SettingKey.DESK_LINE_SENT,
+        SettingKey.REPORT_MAIL_SENT,
         SettingKey.BACKUP_RECORD,
     }
 )

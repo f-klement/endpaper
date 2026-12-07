@@ -153,12 +153,28 @@ ENGLISH: Final[Mapping[str, str]] = {
         "If that was you, there is nothing to do. If it was not, ask at the library's desk "
         "for a reset straight away."
     ),
+    "emailCode.subject": "Confirm your new email address",
+    "emailCode.body": (
+        "You asked the library to send its mail to this address from now on.\n\n"
+        "Your code is: {code}\n\n"
+        "Type it on your page at the library's website. It stops working {ends}. "
+        "Until then your old address stays on your record. If you did not ask for this, "
+        "you can ignore it."
+    ),
+    "emailChanged.subject": "Your email address at the library was changed",
+    "emailChanged.body": (
+        "The email address on your library record was changed to another one on {date} at "
+        "{time}, with a code sent to the new address. The library mails this address no more.\n\n"
+        "This mail never names the new address. If you did not make the change, tell the "
+        "library's desk straight away."
+    ),
+    "emailChanged.closing": "",
     "contactChanged.subject": "Your contact details at the library were changed",
     "contactChanged.body": (
-        "The library changed these contact details on your record on {date} at {time}:\n"
+        "These contact details on your library record were changed on {date} at {time}:\n"
         "{fields}\n\n"
-        "This mail names what changed and never the new details. If you did not ask for the "
-        "change, tell the library's desk."
+        "This mail names what changed and never the new details. If you did not make or ask "
+        "for the change, tell the library's desk."
     ),
     "contactChanged.email": "email address",
     "contactChanged.phone": "phone number",
@@ -203,6 +219,57 @@ ENGLISH: Final[Mapping[str, str]] = {
         "so it takes no typed card number until midnight. "
         "Somebody may be asking for titles in other people's names there."
     ),
+    "report.figure": "{tile}: {value}",
+    "report.partial": "{value} (partial)",
+    "report.withheld": "withheld",
+    "report.tile.copies_held": "Copies held",
+    "report.tile.titles_held": "Titles held",
+    "report.tile.issues": "Loans issued",
+    "report.tile.overdue_now": "Overdue now",
+    "report.tile.valid_cards": "Valid library cards",
+    "report.tile.processing_backlog": "Copies waiting to be processed",
+    "report.tile.fees_outstanding": "Fees outstanding",
+    "report.tile.visits": "Visits",
+    "report.monthly.subject": "Library report for {month}",
+    "report.monthly.month": "{month} {year}",
+    "report.monthly.intro": (
+        "The library's figures for {month}, beside the month before and the same month a year ago. "
+        "A figure of the state now has nothing beside it."
+    ),
+    "report.monthly.compared": "{tile}: {value} (the month before {previous}, a year ago {year_ago})",
+    "report.monthly.overdue": (
+        "Overdue now, by days late: 1 to 7: {days_1_7}; 8 to 30: {days_8_30}; "
+        "31 to 90: {days_31_90}; over 90: {days_over_90}."
+    ),
+    "report.monthly.fees": "Fees charged in the month: {charged}. Settled in the month: {settled}.",
+    "report.monthly.topTitles": "The titles lent most in the month:",
+    "report.monthly.topEntry": "{title}: {loans}",
+    "report.monthly.noTopTitles": "No title the public catalogue shows was lent in the month.",
+    "report.monthly.archive": "Last archive: {date}.",
+    "report.monthly.noArchive": "No archive has been made.",
+    "report.monthly.failing": "Chores whose last run failed: {chores}.",
+    "report.monthly.storage": "The database and the covers take {megabytes} MB.",
+    "report.weekly.subject": "Library week from {start}",
+    "report.weekly.body": (
+        "The week from {start} to {last}:\n"
+        "Loans issued: {issues}\n"
+        "Returns: {returns}\n\n"
+        "Now:\n"
+        "Pickups ready on the counter: {ready}\n"
+        "Holds waiting: {holds}\n"
+        "Overdue: {overdue}"
+    ),
+    "report.yearly.subject": "Library report for {year}",
+    "report.yearly.intro": (
+        "The library's figures for {year}, beside {before}. A figure of the state now has nothing "
+        "beside it. The same figures are attached as a spreadsheet."
+    ),
+    "report.yearly.compared": "{tile}: {value} ({before_year}: {before})",
+    "report.yearly.csvFigure": "Figure",
+    "report.yearly.csvCurrency": "Currency",
+    "report.yearly.csvNote": "Note",
+    "report.yearly.csvPartial": "partial",
+    "report.yearly.csvNow": "now, on {date}",
 }
 
 GERMAN: Final[Mapping[str, str]] = {
@@ -333,9 +400,26 @@ GERMAN: Final[Mapping[str, str]] = {
         "War das eine eigene Änderung, ist nichts weiter zu tun. Andernfalls bitte sofort "
         "an der Ausleihtheke ein neues Passwort erfragen."
     ),
+    "emailCode.subject": "Die neue E-Mail-Adresse bestätigen",
+    "emailCode.body": (
+        "Die Bibliothek soll ihre Mails ab jetzt an diese Adresse schicken.\n\n"
+        "Der Code lautet: {code}\n\n"
+        "Bitte auf der eigenen Seite auf der Website der Bibliothek eingeben. Er läuft "
+        "{ends} ab. Bis dahin bleibt die alte Adresse im Datensatz. War das kein eigener "
+        "Wunsch, kann diese Mail ignoriert werden."
+    ),
+    "emailChanged.subject": "Die E-Mail-Adresse bei der Bibliothek wurde geändert",
+    "emailChanged.body": (
+        "Die E-Mail-Adresse im Datensatz bei der Bibliothek wurde am {date} um {time} durch "
+        "eine andere ersetzt, mit einem Code an die neue Adresse. Die Bibliothek schreibt "
+        "an diese Adresse nicht mehr.\n\n"
+        "Diese Mail nennt die neue Adresse nie. War die Änderung nicht gewünscht, bitte "
+        "sofort an der Ausleihtheke Bescheid geben."
+    ),
+    "emailChanged.closing": "",
     "contactChanged.subject": "Die Kontaktdaten bei der Bibliothek wurden geändert",
     "contactChanged.body": (
-        "Die Bibliothek hat am {date} um {time} diese Kontaktdaten im Datensatz geändert:\n"
+        "Am {date} um {time} wurden diese Kontaktdaten im Datensatz bei der Bibliothek geändert:\n"
         "{fields}\n\n"
         "Diese Mail nennt, was sich geändert hat, nie die neuen Angaben. War die Änderung "
         "nicht gewünscht, bitte an der Ausleihtheke Bescheid geben."
@@ -386,6 +470,57 @@ GERMAN: Final[Mapping[str, str]] = {
         "eingetippten Ausweisnummern aufgegeben; bis Mitternacht nimmt es keine "
         "eingetippte Ausweisnummer mehr an. Möglicherweise wird dort im Namen anderer bestellt."
     ),
+    "report.figure": "{tile}: {value}",
+    "report.partial": "{value} (unvollständig)",
+    "report.withheld": "zurückgehalten",
+    "report.tile.copies_held": "Exemplare im Bestand",
+    "report.tile.titles_held": "Titel im Bestand",
+    "report.tile.issues": "Ausleihen",
+    "report.tile.overdue_now": "Jetzt überfällig",
+    "report.tile.valid_cards": "Gültige Ausweise",
+    "report.tile.processing_backlog": "Exemplare in der Bearbeitung",
+    "report.tile.fees_outstanding": "Offene Gebühren",
+    "report.tile.visits": "Besuche",
+    "report.monthly.subject": "Bericht der Bibliothek für {month}",
+    "report.monthly.month": "{month} {year}",
+    "report.monthly.intro": (
+        "Die Zahlen der Bibliothek für {month}, neben dem Vormonat und demselben Monat vor einem Jahr. "
+        "Eine Zahl zum jetzigen Stand steht allein."
+    ),
+    "report.monthly.compared": "{tile}: {value} (Vormonat {previous}, vor einem Jahr {year_ago})",
+    "report.monthly.overdue": (
+        "Jetzt überfällig, nach Tagen: 1 bis 7: {days_1_7}; 8 bis 30: {days_8_30}; "
+        "31 bis 90: {days_31_90}; über 90: {days_over_90}."
+    ),
+    "report.monthly.fees": "Im Monat berechnete Gebühren: {charged}. Im Monat beglichen: {settled}.",
+    "report.monthly.topTitles": "Die im Monat meistgeliehenen Titel:",
+    "report.monthly.topEntry": "{title}: {loans}",
+    "report.monthly.noTopTitles": "Kein im öffentlichen Katalog sichtbarer Titel wurde im Monat ausgeliehen.",
+    "report.monthly.archive": "Letzte Sicherung: {date}.",
+    "report.monthly.noArchive": "Es wurde noch keine Sicherung erstellt.",
+    "report.monthly.failing": "Aufgaben, deren letzter Lauf gescheitert ist: {chores}.",
+    "report.monthly.storage": "Datenbank und Cover belegen {megabytes} MB.",
+    "report.weekly.subject": "Woche der Bibliothek ab {start}",
+    "report.weekly.body": (
+        "Die Woche vom {start} bis {last}:\n"
+        "Ausleihen: {issues}\n"
+        "Rückgaben: {returns}\n\n"
+        "Jetzt:\n"
+        "Abholbereit an der Theke: {ready}\n"
+        "Wartende Vormerkungen: {holds}\n"
+        "Überfällig: {overdue}"
+    ),
+    "report.yearly.subject": "Bericht der Bibliothek für {year}",
+    "report.yearly.intro": (
+        "Die Zahlen der Bibliothek für {year}, neben {before}. Eine Zahl zum jetzigen Stand steht "
+        "allein. Dieselben Zahlen liegen als Tabelle bei."
+    ),
+    "report.yearly.compared": "{tile}: {value} ({before_year}: {before})",
+    "report.yearly.csvFigure": "Kennzahl",
+    "report.yearly.csvCurrency": "Währung",
+    "report.yearly.csvNote": "Hinweis",
+    "report.yearly.csvPartial": "unvollständig",
+    "report.yearly.csvNow": "jetzt, am {date}",
 }
 
 #: One catalogue per language the app speaks. Refused at import when a `Locale`
@@ -432,6 +567,28 @@ _PAGED: Final = frozenset(Channel)
 _GREETING: Final = frozenset({"patron.greeting", "patron.greetingUnnamed"})
 _DATE: Final = frozenset({"date.long", *(f"month.{month}" for month in range(1, 13))})
 _ENDS: Final = frozenset({"code.endsInAnHour", "code.endsOn"})
+#: What the monthly and the yearly report both read: how a figure is written and each
+#: overview tile's name, keyed by its `StatisticsMetric` (`reports` refuses a tile it lacks).
+_REPORT_FIGURES: Final = frozenset(
+    {
+        "report.figure",
+        *(
+            f"report.tile.{tile}"
+            for tile in (
+                "copies_held",
+                "titles_held",
+                "issues",
+                "overdue_now",
+                "valid_cards",
+                "processing_backlog",
+                "fees_outstanding",
+                "visits",
+            )
+        ),
+    }
+)
+#: How every report writes a figure it holds back or cannot give whole.
+_REPORT_VALUES: Final = frozenset({"report.partial", "report.withheld"})
 
 #: The keys more than one message reads.
 SHARED: Final[frozenset[str]] = frozenset(
@@ -444,6 +601,8 @@ SHARED: Final[frozenset[str]] = frozenset(
         *_pair("overdue.days"),
         "ready.entry",
         "overdue.inbox",
+        *_REPORT_FIGURES,
+        *_REPORT_VALUES,
     }
 )
 
@@ -513,7 +672,22 @@ MESSAGES: Final[Mapping[str, Message]] = {
         channels=_MAIL,
         security=True,
     ),
-    # Names the fields an admin changed, never their values (owner, Q134).
+    # The code a patron's new address must send back before it is theirs (825 phase 26).
+    "emailCode": Message(
+        keys=frozenset({"emailCode.subject", "emailCode.body"}),
+        shared=frozenset({"code.endsInAnHour"}),
+        channels=_MAIL,
+        security=True,
+    ),
+    # Tells the address a patron's own change replaced, never the new one (Q134's rule).
+    "emailChanged": Message(
+        keys=frozenset({"emailChanged.subject", "emailChanged.body", "emailChanged.closing"}),
+        shared=_DATE | {"time.short"},
+        channels=_MAIL,
+        security=True,
+    ),
+    # Names the contact fields an admin or the patron changed, never their values
+    # (owner, Q134 and Q299).
     "contactChanged": Message(
         keys=frozenset(
             {
@@ -546,6 +720,48 @@ MESSAGES: Final[Mapping[str, Message]] = {
     ),
     "lecternUnknownCards": _page("lecternUnknownCards"),
     "lecternFilings": _page("lecternFilings"),
+    "monthlyReport": Message(
+        keys=frozenset(
+            {
+                "report.monthly.subject",
+                "report.monthly.month",
+                "report.monthly.intro",
+                "report.monthly.compared",
+                "report.monthly.overdue",
+                "report.monthly.fees",
+                "report.monthly.topTitles",
+                "report.monthly.topEntry",
+                "report.monthly.noTopTitles",
+                "report.monthly.archive",
+                "report.monthly.noArchive",
+                "report.monthly.failing",
+                "report.monthly.storage",
+            }
+        ),
+        shared=_DATE | _REPORT_FIGURES | _REPORT_VALUES | {"overdue.untitled"},
+        channels=_MAIL,
+    ),
+    "weeklyReport": Message(
+        keys=frozenset({"report.weekly.subject", "report.weekly.body"}),
+        shared=_DATE | _REPORT_VALUES,
+        channels=_MAIL,
+    ),
+    "yearlyReport": Message(
+        keys=frozenset(
+            {
+                "report.yearly.subject",
+                "report.yearly.intro",
+                "report.yearly.compared",
+                "report.yearly.csvFigure",
+                "report.yearly.csvCurrency",
+                "report.yearly.csvNote",
+                "report.yearly.csvPartial",
+                "report.yearly.csvNow",
+            }
+        ),
+        shared=_DATE | _REPORT_FIGURES | _REPORT_VALUES,
+        channels=_MAIL,
+    ),
 }
 
 
@@ -739,6 +955,11 @@ Datum = NewType("Datum", str)
 Link = NewType("Link", str)
 
 
+#: A value a report fills in: a number, an amount or a count of a record, or a text this module wrote
+#: where the figure is withheld or partial. It may hold a text, so none repeats in a message.
+ReportValue = Datum | Said | int
+
+
 class Fields(TypedDict, total=False):
     """Every field a text takes, and what a send fills it with.
 
@@ -751,11 +972,19 @@ class Fields(TypedDict, total=False):
     """
 
     amount: Datum
+    before: ReportValue
+    before_year: int
     borrower: Datum | Said
+    charged: ReportValue
+    chores: Datum
     ceiling: int
     code: Datum
     count: int
     date: Said
+    days_1_7: int
+    days_31_90: int
+    days_8_30: int
+    days_over_90: int
     day: int
     days: Said
     downloads: int
@@ -763,23 +992,37 @@ class Fields(TypedDict, total=False):
     ends: Said
     fields: Said
     hold_after: int
+    holds: int
     hour: Datum
     hours: int
+    issues: ReportValue
+    last: Said
+    loans: int
+    megabytes: int
     library: Datum
     link: Link
     minute: Datum
     month: Said
     name: Datum
+    overdue: int
     page_after: int
+    previous: ReportValue
+    ready: int
     rest_after: int
+    returns: ReportValue
+    settled: ReportValue
+    start: Said
     time: Said
+    tile: Said
     title: Datum | Said
     to_fetch: int
     to_fill: int
     until: Said
     username: Datum
+    value: ReportValue
     where: Said
     year: int
+    year_ago: ReportValue
 
 
 def _holds_a_text(hint: object) -> bool:

@@ -8,19 +8,24 @@
 import type { PasswordSetVia } from "./passwordSetVia.ts";
 
 /**
- * What a signed in patron is told about themselves.
+ * What a signed in patron is told about themselves: the patron's column of the record.
  *
- * **The first name and nothing of the contact details**, not even their own: a
- * Lectern stands in a public room, and the home page is the same component.
- * When and how the password was last set, so a reset the patron did not ask for
- * is visible to them.
+ * **Their names, the card's last four, and nothing of the contact details**:
+ * a Lectern stands in a public room, and the home page is the same
+ * component, so contact is on `PatronContactOut`, which a Lectern never
+ * reaches. When and how the password was last set, so a reset the patron
+ * did not ask for is visible to them. Never the category's name, the fee
+ * mark or a staff note, which are the desk's column.
  *
  * `valid_until` is the registration's end, only where the library prints it on
  * cards (owner, Q57) and the registration has one; null otherwise.
  */
 export interface PatronMeOut {
+  card_last_four?: string | null;
   first_name: string;
+  given_names?: string | null;
   password_set_at: string;
   password_set_via: PasswordSetVia;
+  surname: string;
   valid_until: string | null;
 }

@@ -1228,6 +1228,100 @@ export function useReadQueues<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getSendReportsUrl = () => {
+  return `/api/statistics/reports`;
+};
+
+/**
+ * Send each report mail due now, as a tick does (`reports.run`; ticket 908).
+ *
+ * The endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`
+ * turns the hourly ticker off, so it beats as a tick would. A report goes
+ * out only on its own day and once per period, so a cron calling this every
+ * hour sends each one once.
+ * @summary Send Reports
+ */
+export const sendReports = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getSendReportsUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getSendReportsMutationKey = () => ["sendReports"] as const;
+
+export const getSendReportsMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof sendReports>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof sendReports>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getSendReportsMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof sendReports>>,
+    void
+  > = () => {
+    return sendReports(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SendReportsMutationResult = NonNullable<
+  Awaited<ReturnType<typeof sendReports>>
+>;
+
+export type SendReportsMutationError = Refusal;
+
+/**
+ * Send each report mail due now, as a tick does (`reports.run`; ticket 908).
+ *
+ * The endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`
+ * turns the hourly ticker off, so it beats as a tick would. A report goes
+ * out only on its own day and once per period, so a cron calling this every
+ * hour sends each one once.
+ * @summary Send Reports
+ */
+export const useSendReports = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof sendReports>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof sendReports>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getSendReportsMutationOptions(options), queryClient);
+};
 export const getReadSnapshotsUrl = () => {
   return `/api/statistics/snapshots`;
 };

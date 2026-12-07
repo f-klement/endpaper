@@ -60,7 +60,7 @@ import tallies
 from accounts import RESET_CODE_TTL, generate_code, normalise_code, spend_a_comparison
 from auth import hash_password, verify_password
 from config import auth_mode, secret_key
-from database import SessionLocal
+from database import SessionLocal, log_on_commit
 from enums import AuthMode, CodeDelivery, ContactNotice, PasswordSetVia, PatronCodePurpose, SettingKey
 from models import (
     Book,
@@ -582,7 +582,10 @@ def contact_of(patron: Patron) -> dict[str, str | None]:
 def contact_notice(
     db: Session, patron: Patron, before: Mapping[str, str | None], at: datetime
 ) -> tuple[ContactNotice | None, list[MailParts]]:
-    """Tell the patron which contact details an admin changed, or None where none did (Q134).
+    """Tell the patron which contact details changed, or None where none did (Q134, Q299).
+
+    After an admin's edit, and after the patron's own phone or address edit,
+    which a session left open elsewhere could otherwise make unnoticed.
 
     **The names of the fields and the time, never a value**: the mail goes
     to the address before and the address after, and either may be a mailbox
@@ -593,10 +596,27 @@ def contact_notice(
     names = [name for name in CONTACT_NAMES if name in _changed(before, patron)]
     if not names:
         return None, []
+    notice, mails = _notice_mails(db, patron, before["email"], names, at)
+    # Ids and the outcome, never an address: the mail itself names no value either.
+    log_on_commit(
+        db,
+        logger,
+        "A contact edit and its notice",
+        "patron.contact_notice",
+        patron_id=patron.id,
+        notice=notice,
+    )
+    return notice, mails
+
+
+def _notice_mails(
+    db: Session, patron: Patron, before: str | None, names: Sequence[str], at: datetime
+) -> tuple[ContactNotice, list[MailParts]]:
+    """The notice's outcome and its mails, one to each of the address `before` and the one on file."""
     if not mail_ready(db):
         return ContactNotice.NO_MAIL, []
     subject, body = contact_notice_text(mail_text.voice(db), names, at)
-    addresses = dict.fromkeys(address for address in (before["email"], patron.email) if address)
+    addresses = dict.fromkeys(address for address in (before, patron.email) if address)
     mails = [(config, subject, body) for address in addresses if (config := _mail_at(db, patron.id, address))]
     return (ContactNotice.SENT if mails else ContactNotice.NO_ADDRESS), mails
 
@@ -829,6 +849,217 @@ def mail_ready(db: Session) -> bool:
     return True
 
 
+# ── The patron's own contact details ──────────────────────────────────────────
+#
+# At home, never at a Lectern, which stands in a public room (825 design 2,
+# section 5): the routes refuse a session opened at one. Phone and address the
+# patron sets at once. **An email address takes effect only when the code
+# mailed to it comes back**, so a typo or a stranger's address never becomes
+# the one every notice and reset goes to; and the address it replaces is told,
+# naming no value, as an admin's edit is (owner, Q134).
+
+#: The contact columns a patron sets themselves. The email is not among them:
+#: it changes only by `confirm_email_change`.
+OWN_CONTACT_COLUMNS: Final = tuple(column for column in CONTACT_COLUMNS if column != "email")
+
+#: How long the code mailed to a new address works: the patron is at home,
+#: waiting for it, as for a reset they asked for.
+EMAIL_CODE_TTL: Final = RESET_CODE_TTL
+
+
+@dataclass(frozen=True)
+class EmailChanged:
+    """A confirmed change of address, with the address it replaced, or None where there was none."""
+
+    before: str | None
+
+
+def edit_own_contact(db: Session, patron: Patron, changes: Mapping[str, str | None]) -> list[str]:
+    """Set the patron's phone and address from `changes`; the columns that changed. Flushes.
+
+    **Raises `ValueError` for any other column**, the email included: the
+    request body refuses them first, and this is the wall behind it. Logged on
+    the commit with the column names, never a value.
+    """
+    foreign = set(changes) - set(OWN_CONTACT_COLUMNS)
+    if foreign:
+        raise ValueError(f"A patron does not set {sorted(foreign)} themselves.")
+    changed = [
+        column
+        for column in OWN_CONTACT_COLUMNS
+        if column in changes and changes[column] != getattr(patron, column)
+    ]
+    for column in changed:
+        setattr(patron, column, changes[column])
+    db.flush()
+    if changed:
+        log_on_commit(
+            db,
+            logger,
+            "A patron changed their own contact details",
+            "patron.contact_edited",
+            patron_id=patron.id,
+            columns=changed,
+        )
+    return changed
+
+
+def ask_email_change(db: Session, account: PatronAccount, address: str, now: datetime) -> str:
+    """Hold `address` for the account until its code comes back; the code, once. Flushes.
+
+    **A new ask replaces the one waiting**, so only the last code mailed works.
+    The address on the record is untouched until `confirm_email_change`.
+    """
+    code = generate_code()
+    account.pending_email = address
+    account.pending_email_digest = code_digest(code)
+    account.pending_email_expires_at = now + EMAIL_CODE_TTL
+    db.flush()
+    log_on_commit(
+        db,
+        logger,
+        "A patron asked to change their email address",
+        "patron_email.asked",
+        patron_id=account.patron_id,
+    )
+    return code
+
+
+def confirm_email_change(
+    db: Session, account: PatronAccount, patron: Patron, code: str, now: datetime
+) -> EmailChanged | Refused:
+    """Make the waiting address the patron's own, given its code; or `Refused("code")`. Flushes.
+
+    One refusal for no change waiting, a lapsed code and a wrong one, so the
+    route is no oracle for which. Compared in constant time. The waiting
+    address is cleared on success and kept on a refusal, so a typo in the code
+    costs nothing.
+    """
+    waiting = account.pending_email
+    digest = account.pending_email_digest
+    expires = account.pending_email_expires_at
+    if waiting is None or digest is None or expires is None or expires <= now:
+        return Refused("code")
+    if not hmac.compare_digest(digest, code_digest(code)):
+        return Refused("code")
+    before = patron.email
+    patron.email = waiting
+    _clear_pending_email(account)
+    _end_mailed_resets(db, patron.id, now)
+    db.flush()
+    log_on_commit(
+        db,
+        logger,
+        "A patron changed their email address by its code",
+        "patron_email.changed",
+        patron_id=patron.id,
+    )
+    return EmailChanged(before)
+
+
+def waiting_email(account: PatronAccount, now: datetime) -> str | None:
+    """The address waiting for its code, or None for none or a lapsed one the purge has not cleared."""
+    expires = account.pending_email_expires_at
+    return account.pending_email if expires is not None and expires > now else None
+
+
+def end_waiting_email(db: Session, patron_id: int, now: datetime) -> None:
+    """End any email change waiting for its code, because the desk has set the address.
+
+    Called by an admin's edit of the email: a later confirm would otherwise
+    undo the desk's address, which may be the desk mending a mailbox somebody
+    else now reads. A reset code mailed to the old address ends too.
+    """
+    _end_mailed_resets(db, patron_id, now)
+    ended = db.execute(
+        update(PatronAccount)
+        .where(PatronAccount.patron_id == patron_id, PatronAccount.pending_email.is_not(None))
+        .values(pending_email=None, pending_email_digest=None, pending_email_expires_at=None)
+        .execution_options(synchronize_session=False)
+    )
+    if cast(CursorResult[Any], ended).rowcount:
+        log_on_commit(
+            db,
+            logger,
+            "The desk set an address a patron's change waited on",
+            "patron_email.ended",
+            patron_id=patron_id,
+        )
+
+
+def _end_mailed_resets(db: Session, patron_id: int, now: datetime) -> None:
+    # A reset code mailed to an address the patron no longer holds would let
+    # that mailbox, which may be why the address changed, set the password for
+    # the rest of its hour. Marked used, as `redeem_reset` ends the rest, so
+    # its quiet still holds. A desk slip never went to the mailbox and stays.
+    db.execute(
+        update(PatronCode)
+        .where(
+            PatronCode.patron_id == patron_id,
+            PatronCode.used_at.is_(None),
+            PatronCode.purpose == PatronCodePurpose.RESET.value,
+            PatronCode.delivery == CodeDelivery.MAIL.value,
+        )
+        .values(used_at=now)
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _clear_pending_email(account: PatronAccount) -> None:
+    account.pending_email = None
+    account.pending_email_digest = None
+    account.pending_email_expires_at = None
+
+
+def email_code_mail(db: Session, patron_id: int, address: str, code: str) -> MailParts | None:
+    """The mail carrying the code to the address asked for, or None where the server refuses it.
+
+    **To the new address alone**: reaching it is the proof the code exists for.
+    """
+    config = _mail_at(db, patron_id, address)
+    if config is None:
+        return None
+    subject, body = email_code_text(mail_text.voice(db), mail_text.datum(code))
+    return config, subject, body
+
+
+def email_code_text(voice: mail_text.Voice, code: mail_text.Datum) -> tuple[mail_text.Said, mail_text.Said]:
+    """The email code mail's subject and body in `voice`."""
+    body = mail_text.say(voice, "emailCode.body", code=code, ends=mail_text.say(voice, "code.endsInAnHour"))
+    return mail_text.say(voice, "emailCode.subject"), body
+
+
+def email_changed_notice(
+    db: Session, patron: Patron, changed: EmailChanged, at: datetime
+) -> MailParts | None:
+    """Tell the address a change replaced that it was replaced, or None where there is none or it cannot go.
+
+    **The time and never the new address** (owner, Q134's rule for an
+    admin's edit): the old mailbox may be somebody else's now. None too for
+    an address confirmed over itself, which replaced nothing.
+    """
+    before = changed.before
+    if before is None or before == patron.email:
+        return None
+    config = _mail_at(db, patron.id, before)
+    if config is None:
+        return None
+    subject, body = email_changed_text(mail_text.voice(db), at)
+    return config, subject, body
+
+
+def email_changed_text(voice: mail_text.Voice, at: datetime) -> tuple[mail_text.Said, mail_text.Said]:
+    """The replaced address's notice, subject and body in `voice`, with when, in UTC."""
+    body = mail_text.say(
+        voice,
+        "emailChanged.body",
+        date=mail_text.long_date(voice, at.date()),
+        time=mail_text.short_time(voice, at),
+    )
+    closed = mail_text.lines([body, *mail_text.closing(voice, "emailChanged")])
+    return mail_text.say(voice, "emailChanged.subject"), closed
+
+
 # ── Signing in ────────────────────────────────────────────────────────────────
 #
 # Patron sign in faces the internet (Q26), so the bounds assume an attacker who
@@ -993,23 +1224,16 @@ def change_password(
 ) -> SignInRefused | Refused | None:
     """Set a new password, given the old one; ends every other session. Commits.
 
-    **The old password is guessed against the name's own counts**, counted
-    before it is compared as a sign in's is, so a stolen session cannot try
-    passwords faster than the sign in form allows, and a resting or held name
-    cannot change it either. The right old password forgets the counts, as a
-    sign in does. A new password meets the join's rules (`password_refusal`).
+    **The old password is guessed against the name's own counts**
+    (`check_own_password`). A new password meets the join's rules (`password_refusal`).
     """
     account = db.get(PatronAccount, session.account_id)
     patron = db.get(Patron, account.patron_id) if account is not None else None
     if account is None or patron is None:
         return SignInRefused("unrecognised")
-    key = _name_key(account.username)
-    standing = _claim(db, key, now)
-    if standing is not None:
-        return SignInRefused(standing)
-    if not verify_password(old, account.password_hash):
-        return _failed(db, now, session.device_id)
-    db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
+    wrong = check_own_password(db, account, old, now, session.device_id)
+    if wrong is not None:
+        return wrong
     refusal = password_refusal(new, account.username, patron.card_number)
     if refusal is not None:
         return Refused(refusal)
@@ -1032,6 +1256,28 @@ def change_password(
         account.id,
         extra=logs.event("patron_password.changed", patron_account_id=account.id),
     )
+    return None
+
+
+def check_own_password(
+    db: Session, account: PatronAccount, password: str, now: datetime, device: int | None = None
+) -> SignInRefused | None:
+    """None when `password` is the account's own; else why not. Commits.
+
+    **Guessed against the name's own counts**, counted before it is compared
+    as a sign in's is, so a stolen session tries passwords no faster than the
+    sign in form allows, and a resting or held name is refused outright. The
+    right password forgets the counts, as a sign in does. A password change
+    and an email change both ask through here (owner, Q298).
+    """
+    key = _name_key(account.username)
+    standing = _claim(db, key, now)
+    if standing is not None:
+        return SignInRefused(standing)
+    if not verify_password(password, account.password_hash):
+        return _failed(db, now, device)
+    db.execute(delete(PatronSignInFailure).where(PatronSignInFailure.key == key))
+    db.commit()
     return None
 
 
@@ -1581,7 +1827,8 @@ def purge(db: Session, now: datetime) -> None:
     the day its longest rest ends (`DOOR_REST_CAP`). Sessions ended
     `KEPT_FOR` ago, and those past the cap by as long that nothing ended,
     since a session idle or capped is marked ended only when its token is
-    next shown.
+    next shown. An email address waiting for a lapsed code, which is a
+    person's address kept for nothing.
     """
     stale = now - KEPT_FOR
     failure = PatronSignInFailure
@@ -1608,6 +1855,12 @@ def purge(db: Session, now: datetime) -> None:
     db.execute(
         delete(PatronSession)
         .where(or_(PatronSession.ended_at <= stale, PatronSession.started_at <= stale - HOME_CAP))
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(
+        update(PatronAccount)
+        .where(PatronAccount.pending_email_expires_at <= now)
+        .values(pending_email=None, pending_email_digest=None, pending_email_expires_at=None)
         .execution_options(synchronize_session=False)
     )
     db.flush()

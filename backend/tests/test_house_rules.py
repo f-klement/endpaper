@@ -4615,6 +4615,8 @@ class TestAnAddressIsServedOnlyWhereItIsNamed:
         "PatronUpdate": "the body that router changes a patron with",
         "PatronUpdatedOut": "a patron's record as that router answers the change, with its contact notice",
         "PatronExportOut": "the admin's export of one patron, for a right of access request (Q133)",
+        "PatronContactOut": "a signed in patron's own contact, at home, routers/patron.py (825 phase 26)",
+        "PatronEmailChangeIn": "the address a signed in patron asks to change to, before its code",
     }
 
     #: The modules allowed to read `.email`, and why each must.
@@ -4674,6 +4676,16 @@ class TestAnAddressIsServedOnlyWhereItIsNamed:
         # `accounts.py` sends a confirmation code. Off the one local, `member`,
         # in `link_mail`: an address read off any other receiver is reported.
         "digital_loans.py": ({"member"}, "a borrower's file loan mail goes to their own address"),
+        # The address a signed in patron asks to change to, off the request
+        # body, handed to `patron_access` to hold and to mail its code to; and
+        # their own address off `own`, `_contact_out`'s name for the row the
+        # session names, served back to them alone at home (825 phase 26). Not
+        # `patron`, which most session routes use: a dict built on one of those
+        # reading `patron.email` is reported.
+        "routers/patron.py": (
+            {"payload", "own"},
+            "a patron's code goes to the address they asked for, and their own is shown to them",
+        ),
         # The month end register counts patrons who have an address, off the
         # column, `Patron`, inside an aggregate: the address is never selected,
         # only whether it is present.
@@ -4681,6 +4693,11 @@ class TestAnAddressIsServedOnlyWhereItIsNamed:
         # PAT9 counts the valid cards with an address the same way, inside an
         # aggregate, never selecting it.
         "analytics.py": ({"Patron"}, "the statistics count the valid cards with an address"),
+        # The scheduled report mail goes to each opted in admin's own verified
+        # address (owner, Q297), off the column, `User`, in `recipients`, and is
+        # handed to `notifications.send_mail` as the one recipient, as
+        # `digital_loans.py` sends a file loan mail. Never served.
+        "reports.py": ({"User"}, "a scheduled report goes to the admin's own verified address"),
     }
 
     #: The name an address goes by on the wire.
@@ -6856,6 +6873,7 @@ class TestAOneTimeCodeIsServedOnlyWhereItIsNamed:
         "DeviceCode": "the body an admin looks a waiting device up by",
         "DeviceApprove": "the body an admin approves a waiting device with",
         "PatronReset": "the body a patron spends a reset code with",
+        "PatronEmailCodeIn": "the body a patron confirms a new address with",
     }
 
     CODE_FIELD = "code"

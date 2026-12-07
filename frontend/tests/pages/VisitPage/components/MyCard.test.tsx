@@ -45,6 +45,8 @@ const FEES = "/api/patron/fees";
 
 const ANNA = {
   first_name: "Anna",
+  surname: "Kern",
+  card_last_four: "4711",
   password_set_at: "2026-11-20T10:00:00Z",
   password_set_via: "desk",
 };
@@ -190,6 +192,17 @@ describe("My card at a Lectern", () => {
     const headers = me[1]!.headers as Headers;
     expect(headers.get("Authorization")).toBe("Bearer patron-jwt");
     expect(headers.get("X-Lectern-Token")).toBe("lectern");
+  });
+
+  it("shows the card's last four and never asks for the contact details", async () => {
+    renderCard();
+
+    signIn();
+
+    // Drawn in the same render as the card, so a contact query would be out by now.
+    expect(await screen.findByText("Card ending 4711")).toBeInTheDocument();
+    expect(screen.queryByText("Contact details")).toBeNull();
+    expect(api.calls.some((call) => call.url.includes("/contact"))).toBe(false);
   });
 
   it("writes nothing of the patron to either storage, from sign in to sign out", async () => {

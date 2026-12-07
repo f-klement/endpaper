@@ -7,6 +7,7 @@ import AddressField from "./components/AddressField";
 import KosyncAccount from "./components/KosyncAccount";
 import MemberAddresses from "./components/MemberAddresses";
 import ReadwiseAccount from "./components/ReadwiseAccount";
+import ReportMail from "./components/ReportMail";
 import SecurityRecord from "./components/SecurityRecord";
 import {
   useKosyncAccount,
@@ -14,6 +15,7 @@ import {
   useMyEmail,
   useMySecurity,
   useReadwiseAccount,
+  useReportMail,
   type UseMyEmailResult,
 } from "./hooks";
 
@@ -39,10 +41,10 @@ interface AccountSettingsPageProps {
  * is admin only, so a member would not reach their own address there. The issue
  * this ships called it "the account page" for the same reason.
  *
- * **Nothing sends to this address yet.** The mail reminder still goes to the
+ * **The overdue reminder does not send to this address.** It still goes to the
  * household mailbox, so the hint says what the field is for rather than
- * implying a reminder will arrive. Saying nothing would leave a field with no
- * visible effect, which reads as broken.
+ * implying a reminder will arrive. An admin's report mail, the section below
+ * it, does send here.
  */
 export default function AccountSettingsPage({
   currentUser,
@@ -53,6 +55,7 @@ export default function AccountSettingsPage({
   const security = useMySecurity();
   const kosync = useKosyncAccount();
   const readwise = useReadwiseAccount();
+  const reportMail = useReportMail(currentUser.is_admin);
 
   return (
     <SettingsSubPage icon="user" title={t("settings.account.title")}>
@@ -79,6 +82,8 @@ export default function AccountSettingsPage({
 
         <SaveOutcome mine={mine} />
       </SettingsSection>
+
+      <ReportMail state={reportMail} />
 
       <SettingsSection title={t("account.security.title")} icon="user">
         <SecurityRecord

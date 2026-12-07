@@ -24,4 +24,5 @@ export const Ticker = {
   snapshots: "snapshots",
   lost: "lost",
   lcp_licences: "lcp_licences",
+  reports: "reports",
 } as const;

@@ -21,6 +21,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import EnvironmentOrder, { recycledForks } from "./scripts/environmentOrder";
 import { bundleRecorder } from "./scripts/notices";
 
 /**
@@ -363,6 +364,14 @@ export default defineConfig({
       ),
     },
     isolate: false,
+    // **A worker is retired after this many files**, so it does not carry its
+    // heap and coverage data through a whole environment group; `recycledForks`
+    // says why. Measured at two workers on one node, by the pod's anonymous
+    // memory at its highest: 1864 MiB in vitest's own order, 2588 grouped with
+    // no cap, 2193 at 30 files, 2345 at 15 and 1792 at 10. Only 10 came back to
+    // the order before, and runs of one setting differ by a few hundred MiB, so
+    // raising it is a measurement at four workers first: CI runs four.
+    pool: recycledForks(10),
     globals: true,
     // Bounded, not one per core. vitest left alone forks per CPU: measured on a
     // four core CI host it sustained 3.2 of them for the whole run, which is
@@ -439,7 +448,10 @@ export default defineConfig({
     // rather than changing it. That is the point: it turns a silent breakage on
     // a future default change, or on somebody setting `list` for an unrelated
     // reason, into an explicit decision at this line.
-    sequence: { hooks: "stack" },
+    //
+    // The sequencer runs one environment's files together, so `isolate: false`
+    // keeps a worker rather than restarting it; its module says why.
+    sequence: { hooks: "stack", sequencer: EnvironmentOrder },
     // Not `false`, which is the usual answer for a suite that asserts on the
     // DOM rather than on paint. Under `false` Vite replaces every CSS module
     // with an empty string, `?raw` included, and `tests/theme/palettes.test.ts`

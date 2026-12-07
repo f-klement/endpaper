@@ -13052,6 +13052,165 @@
         "title": "PatronCodeStateOut",
         "type": "object"
       },
+      "PatronContactIn": {
+        "additionalProperties": false,
+        "description": "The contact details a patron sets themselves: phone and postal address.\n\nA field left out is left alone; null clears it. **No email field, and any\nother refused**, so an address can only change by its code\n(`PatronEmailChangeIn`), and a name, a card or a category never by the\npatron.",
+        "properties": {
+          "city": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "house_number": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "House Number"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "postcode": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postcode"
+          },
+          "street": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Street"
+          }
+        },
+        "title": "PatronContactIn",
+        "type": "object"
+      },
+      "PatronContactOut": {
+        "description": "A signed in patron's own contact details, at home and never at a Lectern (825 phase 26).\n\nServed by `routers/patron.py` to the patron the session names and nobody\nelse, so the patron's column of the record and not the admin's.",
+        "properties": {
+          "city": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "email_by_code": {
+            "title": "Email By Code",
+            "type": "boolean"
+          },
+          "house_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "House Number"
+          },
+          "pending_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Email"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "postcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postcode"
+          },
+          "street": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Street"
+          }
+        },
+        "required": [
+          "email_by_code"
+        ],
+        "title": "PatronContactOut",
+        "type": "object"
+      },
       "PatronCreate": {
         "description": "A patron registered by an admin: the desk's registration and the fee terms.",
         "properties": {
@@ -13198,6 +13357,45 @@
           "surname"
         ],
         "title": "PatronCreate",
+        "type": "object"
+      },
+      "PatronEmailChangeIn": {
+        "description": "The address a patron asks to have their mail sent to, before its code comes back.\n\nWith the current password (owner, Q298): a session left open elsewhere\ncannot move the account's mail, and the reset codes with it, to another\naddress.",
+        "properties": {
+          "email": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Email",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 72,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "title": "PatronEmailChangeIn",
+        "type": "object"
+      },
+      "PatronEmailCodeIn": {
+        "description": "The code mailed to the new address, typed back by the patron.",
+        "properties": {
+          "code": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "PatronEmailCodeIn",
         "type": "object"
       },
       "PatronExportOut": {
@@ -13929,11 +14127,33 @@
         "type": "object"
       },
       "PatronMeOut": {
-        "description": "What a signed in patron is told about themselves.\n\n**The first name and nothing of the contact details**, not even their own: a\nLectern stands in a public room, and the home page is the same component.\nWhen and how the password was last set, so a reset the patron did not ask for\nis visible to them.\n\n`valid_until` is the registration's end, only where the library prints it on\ncards (owner, Q57) and the registration has one; null otherwise.",
+        "description": "What a signed in patron is told about themselves: the patron's column of the record.\n\n**Their names, the card's last four, and nothing of the contact details**:\na Lectern stands in a public room, and the home page is the same\ncomponent, so contact is on `PatronContactOut`, which a Lectern never\nreaches. When and how the password was last set, so a reset the patron\ndid not ask for is visible to them. Never the category's name, the fee\nmark or a staff note, which are the desk's column.\n\n`valid_until` is the registration's end, only where the library prints it on\ncards (owner, Q57) and the registration has one; null otherwise.",
         "properties": {
+          "card_last_four": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Card Last Four"
+          },
           "first_name": {
             "title": "First Name",
             "type": "string"
+          },
+          "given_names": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Given Names"
           },
           "password_set_at": {
             "format": "date-time",
@@ -13942,6 +14162,10 @@
           },
           "password_set_via": {
             "$ref": "#/components/schemas/PasswordSetVia"
+          },
+          "surname": {
+            "title": "Surname",
+            "type": "string"
           },
           "valid_until": {
             "anyOf": [
@@ -13958,6 +14182,7 @@
         },
         "required": [
           "first_name",
+          "surname",
           "password_set_at",
           "password_set_via",
           "valid_until"
@@ -17425,6 +17650,54 @@
         ],
         "title": "ReplacementSource",
         "type": "string"
+      },
+      "ReportSwitchesOut": {
+        "description": "Which scheduled reports an admin receives by mail (ticket 908). Each is off until switched on.",
+        "properties": {
+          "monthly": {
+            "title": "Monthly",
+            "type": "boolean"
+          },
+          "weekly": {
+            "title": "Weekly",
+            "type": "boolean"
+          },
+          "yearly": {
+            "title": "Yearly",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "monthly",
+          "weekly",
+          "yearly"
+        ],
+        "title": "ReportSwitchesOut",
+        "type": "object"
+      },
+      "ReportSwitchesUpdate": {
+        "description": "All three switches, replaced.",
+        "properties": {
+          "monthly": {
+            "title": "Monthly",
+            "type": "boolean"
+          },
+          "weekly": {
+            "title": "Weekly",
+            "type": "boolean"
+          },
+          "yearly": {
+            "title": "Yearly",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "monthly",
+          "weekly",
+          "yearly"
+        ],
+        "title": "ReportSwitchesUpdate",
+        "type": "object"
       },
       "ResetCodeOut": {
         "description": "The one time code an approval produced, shown once and never again.\n\n**The only model in the application carrying a `code`**, which is not an\nincidental fact: it is stored as a bcrypt hash, so there is no second route\nthat could serve it even by accident, and\n`tests/test_house_rules.py::TestAOneTimeCodeIsServedOnlyWhereItIsNamed`\nfails if another model grows the field.",
@@ -21786,7 +22059,8 @@
           "patron_access",
           "snapshots",
           "lost",
-          "lcp_licences"
+          "lcp_licences",
+          "reports"
         ],
         "title": "Ticker",
         "type": "string"
@@ -41239,6 +41513,285 @@
         ]
       }
     },
+    "/api/patron/contact": {
+      "get": {
+        "description": "The signed in patron's own contact details, and the address waiting for its code. 403 at a Lectern.",
+        "operationId": "patron_contact",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronContactOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Contact",
+        "tags": [
+          "patron"
+        ]
+      },
+      "patch": {
+        "description": "Change the phone and postal address sent; null clears one. 403 at a Lectern.\n\n**The address on file is told** which of them changed and when, never the\nvalues (owner, Q299), as an admin's edit tells it: a session left open\nelsewhere could otherwise change them unnoticed. An email field, or any\nother, is refused with a 422.",
+        "operationId": "patron_edit_contact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronContactIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronContactOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Edit Contact",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
+    "/api/patron/contact/email": {
+      "post": {
+        "description": "Mail a code to the address asked for; the record keeps the old one until it comes back.\n\n409 without a mail server, where the address is changed at the desk; 400\nfor an address the mail server will not take; 429 past\n`ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern. A new ask replaces the\none waiting.\n\n**The current password first** (owner, Q298), counted against the name as\n`patron_change_password`'s old one is, with its answers: 400 `wrong_password`\nmails nothing, 429 while the name rests or is held.",
+        "operationId": "patron_ask_email_change",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronEmailChangeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Ask Email Change",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
+    "/api/patron/contact/email/confirm": {
+      "post": {
+        "description": "Make the waiting address the patron's own, given its code, and tell the address it replaces.\n\nThe old address is told when and never what to (owner, Q134's rule), off\nthe request path. 400 for a code that confirms nothing, one sentence for\nevery reason; 429 past `ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern.",
+        "operationId": "patron_confirm_email_change",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatronEmailCodeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatronContactOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Patron Confirm Email Change",
+        "tags": [
+          "patron"
+        ]
+      }
+    },
     "/api/patron/fees": {
       "get": {
         "description": "The signed in patron's own money with the library: what is left, each\nfee with what was paid and forgiven on it, each late loan's estimate and\nits terms, and their receipts and refunds (ticket 831, design section 8).\n\n**Their own and nobody else's**: the fees, receipts and refunds name the\nsession's patron, and a fee's title comes off `Shelf.charged_to_patron`,\nso a private copy they borrowed is named to them and never where it\nstands. **No category, no rule key, and nobody who charged, took, waived\nor voided** (owner, Q144), nor a hand charge's reason or the fee log.\nEmpty outside library mode, where the door is 404 anyway.",
@@ -41722,7 +42275,7 @@
     },
     "/api/patron/me": {
       "get": {
-        "description": "The signed in patron's first name, when and how their password was last\nset, and the registration's end where the library prints it on cards (Q57).",
+        "description": "The signed in patron's names, their card's last four on a card long\nenough to hide the rest, when and how their password was last set, and the\nregistration's end where the library prints it on cards (Q57).",
         "operationId": "patron_me",
         "responses": {
           "200": {
@@ -42583,7 +43136,7 @@
         ]
       },
       "patch": {
-        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.\n\nA change to a contact detail mails the patron the names of those changed,\nnever the values (Q134); `contact_notice` in the answer says whether it\nwent. The edit saves either way.",
+        "description": "Change the fields sent; null clears an optional one.\n\nA new card number is refused as at registration, and **withdraws the old\none for good**, as a replacement does. The patron's own number sent back\nunchanged is asked nothing, so a form that sends every field edits a name.\nTurning on \"forgets returned loans\" takes the patron off every loan already\nback, at once, as it does from the patron's own card.\n\nA change to a contact detail mails the patron the names of those changed,\nnever the values (Q134); `contact_notice` in the answer says whether it\nwent. The edit saves either way. A new email ends any change of address\nthe patron has waiting for its code, so a later confirm cannot undo the\ndesk's.",
         "operationId": "update_patron",
         "parameters": [
           {
@@ -47748,6 +48301,56 @@
         ]
       }
     },
+    "/api/statistics/reports": {
+      "post": {
+        "description": "Send each report mail due now, as a tick does (`reports.run`; ticket 908).\n\nThe endpoint an external cron calls where `ENABLE_OVERDUE_TICKER=false`\nturns the hourly ticker off, so it beats as a tick would. A report goes\nout only on its own day and once per period, so a cron calling this every\nhour sends each one once.",
+        "operationId": "send_reports",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Send Reports",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
     "/api/statistics/snapshots": {
       "get": {
         "description": "Which month ends were snapshotted, and when each ticker chore last ran.\n\nAdmin only: the system figures are not among the tabs a member reads\n(owner, Q218).",
@@ -49832,6 +50435,118 @@
           }
         ],
         "summary": "Set My Email",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/api/users/me/reports": {
+      "get": {
+        "description": "Which scheduled reports the calling admin receives by mail.\n\n**Admins alone**: a report carries money and patron counts no member reads\non the page, so a member has no switch to see (`reports.recipients`).",
+        "operationId": "get_my_reports",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportSwitchesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Get My Reports",
+        "tags": [
+          "users"
+        ]
+      },
+      "put": {
+        "description": "Replace the calling admin's three report switches.",
+        "operationId": "set_my_reports",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportSwitchesUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportSwitchesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set My Reports",
         "tags": [
           "users"
         ]

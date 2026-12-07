@@ -24,6 +24,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from enum import Enum, StrEnum
+from itertools import batched
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
@@ -1976,6 +1977,32 @@ def _loans_per_copy(ask: _Ask, shelf: Shelf) -> Counter[int]:
     return lent
 
 
+#: How many copy ids one `IN` list carries: well under SQLite's bound on bound parameters.
+_IDS_PER_QUERY: Final = 500
+
+
+def most_lent_titles(db: Session, span: Period, now: datetime, limit: int) -> tuple[tuple[str, int], ...]:
+    """The `limit` titles the public catalogue shows lent most in `span`, with their loans.
+
+    The monthly report's list (`reports`).
+
+    **Through `Shelf.seen_by_the_public`**, so a private copy, a restricted
+    shelf's and a trashed one count nowhere here: the mail would otherwise
+    name a title the catalogue hides. **Counted by `_loans_per_copy`**, so a
+    loan retention deleted still counts by its month: a library keeping loans
+    a day would otherwise get an empty list. By edition, every copy together.
+    """
+    shelf = Shelf.seen_by_the_public(db)
+    lent = _loans_per_copy(_Ask(db, span, now, admin=True), shelf)
+    editions: Counter[tuple[int, str]] = Counter()
+    for ids in batched(sorted(copy for copy, loans in lent.items() if loans), _IDS_PER_QUERY, strict=False):
+        rows = shelf.select(Book.id, Book.instance_id, Book.title).filter(Book.id.in_(ids)).all()
+        for copy, instance, title in rows:
+            editions[(instance, title or "")] += lent[copy]
+    ranked = sorted(editions.items(), key=lambda item: (-item[1], item[0][1], item[0][0]))
+    return tuple((title, loans) for (_, title), loans in ranked[:limit])
+
+
 def _per_copy_complete(ask: _Ask) -> bool:
     """Whether per copy loan counts over the period are whole: kept loans reach it, or it is whole months."""
     kept_since = _kept_since(ask.db, ask.now)
@@ -3238,6 +3265,18 @@ def overview(
     asked = _Ask(db, chosen, now, admin)
     tiles = tuple(_tile(asked, metric, comparison) for metric in OVERVIEW if readable_by(metric, admin=admin))
     return Overview(chosen, comparison, tiles)
+
+
+def readings(
+    db: Session, chosen: Period, now: datetime, metrics: tuple[StatisticsMetric, ...]
+) -> dict[StatisticsMetric, Reading]:
+    """These figures over `chosen`, as an admin reads them: the scheduled reports' (ticket 908).
+
+    An admin's because a report goes to admins alone. Thresholded as a screen
+    is (`_reader`), so a mail shows no group the page hides.
+    """
+    asked = _Ask(db, chosen, now, admin=True)
+    return {metric: _reader(metric)(asked) for metric in metrics}
 
 
 def _tile(asked: _Ask, metric: StatisticsMetric, comparison: Period | None) -> Tile:

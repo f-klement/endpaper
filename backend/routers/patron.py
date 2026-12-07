@@ -35,6 +35,7 @@ import mail_text
 import mailer
 import notifications
 import patron_access
+import patrons
 import serialisation
 import settings_store
 from accounts import now
@@ -57,6 +58,7 @@ from ratelimit import (
     login_key,
     login_limiter,
     patron_code_limiter,
+    patron_email_limiter,
     patron_request_limiter,
     patron_reset_request_limiter,
     patron_sign_in_failure_limiter,
@@ -66,6 +68,10 @@ from routers.auth import post_mail
 from schemas import (
     PatronCardLoanOut,
     PatronCardOut,
+    PatronContactIn,
+    PatronContactOut,
+    PatronEmailChangeIn,
+    PatronEmailCodeIn,
     PatronFeeOut,
     PatronFeeTermsOut,
     PatronForgetting,
@@ -358,15 +364,25 @@ def _signed_in(session: SignedInPatron, db: DbSession) -> tuple[PatronAccount, P
 
 SignedInAs = Annotated[tuple[PatronAccount, Patron], Depends(_signed_in)]
 
+#: The shortest card whose last four `/me` sends. On a shorter one the four are
+#: most of the number, and on one of four or fewer the whole, which a session
+#: left open would hand to anybody at the screen.
+_CARD_SHOWN_FROM: Final = 8
+
 
 @session_router.get("/me", response_model=PatronMeOut)
 def patron_me(signed_in: SignedInAs, db: DbSession) -> PatronMeOut:
-    """The signed in patron's first name, when and how their password was last
-    set, and the registration's end where the library prints it on cards (Q57)."""
+    """The signed in patron's names, their card's last four on a card long
+    enough to hide the rest, when and how their password was last set, and the
+    registration's end where the library prints it on cards (Q57)."""
     account, patron = signed_in
     dated = settings_store.get_bool(db, SettingKey.CARD_SHOWS_VALID_UNTIL)
+    card = patron.card_number
     return PatronMeOut(
         first_name=_first_name(patron),
+        surname=patron.surname,
+        given_names=patron.given_names,
+        card_last_four=card[-patrons.CARD_TAIL :] if len(card) >= _CARD_SHOWN_FROM else None,
         password_set_at=account.password_set_at,
         password_set_via=PasswordSetVia(account.password_set_via),
         valid_until=patron.expires_on if dated else None,
@@ -419,6 +435,141 @@ def _refuse_change(db: Session, result: patron_access.SignInRefused | patron_acc
             detail={"message": "The current password is not right.", "code": "wrong_password"},
         )
     raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_STANDING[result.reason])
+
+
+# ── The patron's own contact details (825 phase 26) ───────────────────────────
+
+#: A plain string for `_NO_ACCOUNT`'s reason.
+_NOT_AT_A_LECTERN: Final = "Contact details are shown at home, never at a Lectern."
+
+
+@refuses(status.HTTP_403_FORBIDDEN)
+def _at_home(session: SignedInPatron) -> None:
+    """403 for a session opened at a Lectern, which stands in a public room (825 design 2, section 5).
+
+    **Read off the session and never off the request**: the session row keeps
+    the Lectern it was opened at, so a token carried home from one stays
+    refused here.
+    """
+    if session.device_id is not None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_NOT_AT_A_LECTERN)
+
+
+#: What a refused email code says, as `_NO_ACCOUNT` does for an invite: one
+#: sentence for no change waiting, a lapsed code and a wrong one.
+_NO_EMAIL_CODE = "That code does not confirm an address. Ask for a new one."
+
+
+@session_router.get("/contact", response_model=PatronContactOut, dependencies=[Depends(_at_home)])
+def patron_contact(signed_in: SignedInAs, db: DbSession) -> PatronContactOut:
+    """The signed in patron's own contact details, and the address waiting for its code. 403 at a Lectern."""
+    account, patron = signed_in
+    return _contact_out(db, account, patron)
+
+
+def _contact_out(db: Session, account: PatronAccount, own: Patron) -> PatronContactOut:
+    """The patron's contact as the patron reads it, from the row and never from the request."""
+    # Built outright: `model_validate(patron)` fails on `email_by_code`, which
+    # the row has no attribute for, and every contact route would answer 500.
+    return PatronContactOut(
+        email=own.email,
+        phone=own.phone,
+        street=own.street,
+        house_number=own.house_number,
+        postcode=own.postcode,
+        city=own.city,
+        pending_email=patron_access.waiting_email(account, now()),
+        email_by_code=patron_access.mail_ready(db),
+    )
+
+
+@session_router.patch("/contact", response_model=PatronContactOut, dependencies=[Depends(_at_home)])
+def patron_edit_contact(
+    payload: PatronContactIn, signed_in: SignedInAs, db: DbSession, background: BackgroundTasks
+) -> PatronContactOut:
+    """Change the phone and postal address sent; null clears one. 403 at a Lectern.
+
+    **The address on file is told** which of them changed and when, never the
+    values (owner, Q299), as an admin's edit tells it: a session left open
+    elsewhere could otherwise change them unnoticed. An email field, or any
+    other, is refused with a 422.
+    """
+    account, patron = signed_in
+    before = patron_access.contact_of(patron)
+    patron_access.edit_own_contact(db, patron, payload.model_dump(exclude_unset=True))
+    _notice, mails = patron_access.contact_notice(db, patron, before, now())
+    db.commit()
+    for parts in mails:
+        post_mail(background, parts)
+    return _contact_out(db, account, patron)
+
+
+# `response_class` for `patron_reset_request`'s reason: no body.
+@session_router.post(
+    "/contact/email",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
+    dependencies=[Depends(_at_home)],
+)
+def patron_ask_email_change(
+    payload: PatronEmailChangeIn, signed_in: SignedInAs, db: DbSession, background: BackgroundTasks
+) -> Response:
+    """Mail a code to the address asked for; the record keeps the old one until it comes back.
+
+    409 without a mail server, where the address is changed at the desk; 400
+    for an address the mail server will not take; 429 past
+    `ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern. A new ask replaces the
+    one waiting.
+
+    **The current password first** (owner, Q298), counted against the name as
+    `patron_change_password`'s old one is, with its answers: 400 `wrong_password`
+    mails nothing, 429 while the name rests or is held.
+    """
+    account, patron = signed_in
+    patron_email_limiter.check(f"ask:{patron.id}")
+    if not patron_access.mail_ready(db):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The library cannot send mail, so the desk changes an email address.",
+        )
+    wrong = patron_access.check_own_password(db, account, payload.password, now())
+    if wrong is not None:
+        _refuse_change(db, wrong)
+    code = patron_access.ask_email_change(db, account, payload.email, now())
+    mail = patron_access.email_code_mail(db, patron.id, payload.email, code)
+    if mail is None:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The library's mail server does not take that address.",
+        )
+    db.commit()
+    post_mail(background, mail)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@session_router.post(
+    "/contact/email/confirm", response_model=PatronContactOut, dependencies=[Depends(_at_home)]
+)
+def patron_confirm_email_change(
+    payload: PatronEmailCodeIn, signed_in: SignedInAs, db: DbSession, background: BackgroundTasks
+) -> PatronContactOut:
+    """Make the waiting address the patron's own, given its code, and tell the address it replaces.
+
+    The old address is told when and never what to (owner, Q134's rule), off
+    the request path. 400 for a code that confirms nothing, one sentence for
+    every reason; 429 past `ratelimit.PATRON_EMAIL_LIMIT`. 403 at a Lectern.
+    """
+    account, patron = signed_in
+    patron_email_limiter.check(f"confirm:{patron.id}")
+    at = now()
+    changed = patron_access.confirm_email_change(db, account, patron, payload.code, at)
+    if isinstance(changed, patron_access.Refused):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_NO_EMAIL_CODE)
+    notice = patron_access.email_changed_notice(db, patron, changed, at)
+    db.commit()
+    post_mail(background, notice)
+    return _contact_out(db, account, patron)
 
 
 #: The most loans one card lists of each kind. Retention bounds the history in

@@ -280,8 +280,8 @@ UNAUTHENTICATED: dict[str, str] = {
         "is one 403 and it answers no Book data"
     ),
     "GET /api/patron/me": (
-        "the signed in patron's first name, password date and, where cards print it, their "
-        "registration's end, 401 without a session"
+        "the signed in patron's names, their card's last four, password date and, where cards "
+        "print it, their registration's end, 401 without a session"
     ),
     "POST /api/patron/sign-out": "ending the caller's own patron session, 401 without one",
     "POST /api/patron/password": (
@@ -321,6 +321,22 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "PUT /api/patron/forgetting": (
         "the signed in patron's own switch to forget their returned loans, 401 without a session"
+    ),
+    "GET /api/patron/contact": (
+        "the signed in patron's own contact details and the address waiting for its code, at "
+        "home only (403 to a Lectern's session), 401 without a session"
+    ),
+    "PATCH /api/patron/contact": (
+        "the signed in patron setting their own phone and postal address, never an email, at "
+        "home only, 401 without a session"
+    ),
+    "POST /api/patron/contact/email": (
+        "the signed in patron asking, with their current password, for a code mailed to a new "
+        "address; no body back, at home only, 401 without a session"
+    ),
+    "POST /api/patron/contact/email/confirm": (
+        "the signed in patron typing back that code to make the address their own, at home "
+        "only, 401 without a session"
     ),
     "POST /api/statistics/visits/import": (
         "a door counter posting its file with its own token, which opens this route alone (Q289); "

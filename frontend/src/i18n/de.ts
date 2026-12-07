@@ -1222,6 +1222,20 @@ export const de: Messages = {
   "account.email.directoryRefused":
     "Diese Adresse gehört dem Verzeichnis und wurde hier nicht geändert.",
   "account.email.couldNotSave": "Die Adresse konnte nicht gespeichert werden.",
+  "account.reports.title": "Berichte per Mail",
+  "account.reports.hint":
+    "Berichte über die Kennzahlen der Bibliothek, an die Adresse oben, so wie die Bibliothek sie kennt: bestätigt, oder so übernommen, wo Konten keine Bestätigung brauchen oder ein Verzeichnis die Adresse liefert. Gezählt werden Personen, genannt wird keine.",
+  "account.reports.monthly": "Monatsbericht",
+  "account.reports.monthlyHint":
+    "Ab dem 1.: der abgeschlossene Monat neben dem Vormonat und dem Vorjahr, überfällige Ausleihen, Gebühren, die meistgeliehenen Titel und der Zustand des Systems.",
+  "account.reports.weekly": "Wochenbericht",
+  "account.reports.weeklyHint":
+    "Ab Montag: Ausleihen und Rückgaben der Woche sowie die jetzt bereitliegenden Abholungen, wartenden Vormerkungen und überfälligen Ausleihen.",
+  "account.reports.yearly": "Jahresbericht",
+  "account.reports.yearlyHint":
+    "Ab dem 2. Januar: das abgeschlossene Jahr neben dem Vorjahr, mit einer Tabellendatei im Anhang.",
+  "account.reports.couldNotSave":
+    "Die Berichte konnten nicht gespeichert werden.",
   "account.members.title": "Adressen der Mitglieder",
   "account.members.hint":
     "Damit sich die fehlende oder falsch getippte Adresse finden lässt, wenn Erinnerungen nirgends ankommen.",
@@ -2289,6 +2303,38 @@ export const de: Messages = {
   "patron.passwordSetSelf": "Passwort geändert am {date}.",
   "patron.validUntil": "Ausweis gültig bis {date}.",
   "patron.couldNotLoad": "Der Zugang konnte nicht geladen werden.",
+  "patron.recordName": "Name im Datensatz: {name}",
+  "patron.cardEnding": "Ausweis endet auf {digits}",
+
+  // ── Die eigenen Kontaktdaten, nur zu Hause ──────────────────────────────
+  "patron.contact.title": "Kontaktdaten",
+  "patron.contact.email": "E-Mail: {email}",
+  "patron.contact.phone": "Telefon",
+  "patron.contact.street": "Straße",
+  "patron.contact.houseNumber": "Hausnummer",
+  "patron.contact.postcode": "Postleitzahl",
+  "patron.contact.city": "Ort",
+  "patron.contact.none": "keine",
+  "patron.contact.edit": "Telefon und Adresse ändern",
+  "patron.contact.couldNotLoad":
+    "Die Kontaktdaten konnten nicht geladen werden.",
+  "patron.contact.couldNotSave":
+    "Speichern fehlgeschlagen. Bitte erneut versuchen.",
+  "patron.contact.emailAtDesk":
+    "Die Bibliothek kann keine E-Mails senden, daher ändert die Theke die E-Mail-Adresse.",
+  "patron.contact.newEmail": "Neue E-Mail-Adresse",
+  "patron.contact.password": "Aktuelles Passwort",
+  "patron.contact.sendCode": "Code senden",
+  "patron.contact.waiting":
+    "Ein Code ging an {email}. Die Adresse ändert sich, sobald der Code eingegeben ist.",
+  "patron.contact.code": "Code",
+  "patron.contact.confirm": "Bestätigen",
+  "patron.contact.wrongPassword": "Das aktuelle Passwort stimmt nicht.",
+  "patron.contact.addressRefused":
+    "Der Mailserver der Bibliothek nimmt diese Adresse nicht an.",
+  "patron.contact.wrongCode":
+    "Dieser Code bestätigt keine Adresse. Bitte einen neuen anfordern.",
+  "patron.contact.tooMany": "Zu viele Versuche. Bitte später erneut versuchen.",
   "patron.idle": "Diese Seite meldet nach {count} Minuten ohne Nutzung ab.",
   "patron.signOut": "Abmelden",
   "patron.signingOut": "Wird abgemeldet...",

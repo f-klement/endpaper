@@ -1,5 +1,5 @@
 import { ErrorState, Spinner } from "../../../components";
-import type { PasswordSetVia } from "../../../api/generated/model";
+import type { PasswordSetVia, PatronMeOut } from "../../../api/generated/model";
 import { useTranslation, type MessageKey } from "../../../i18n";
 import { longMonthDate } from "../../../lib/date";
 import {
@@ -7,6 +7,7 @@ import {
   LECTERN_PATRON_IDLE_MS,
 } from "../../../lib/visit";
 import { PATRON_HOME_IDLE_MS, type UsePatronResult } from "../hooks";
+import MyContact from "./MyContact";
 import MyFees from "./MyFees";
 import MyLoans from "./MyLoans";
 
@@ -19,11 +20,12 @@ const SET_VIA_TEXT: Record<PasswordSetVia, MessageKey> = {
 };
 
 /**
- * A signed in patron: their first name, when their password was last set, until
- * when their card is valid where the library says so, their own loans and fees,
- * and Sign out. **Nothing of their contact details**, which
- * `/api/patron/me` does not send either: the Lectern's panel draws the same,
- * saying its own idle (`atLectern`).
+ * A signed in patron: their first name, their names on the record and their
+ * card's last four, when their password was last set, until when their card is
+ * valid where the library says so, their own loans and fees, and Sign out.
+ * The Lectern's panel draws the same, saying its own idle (`atLectern`),
+ * **except the contact details**, which stand at home alone (`MyContact`):
+ * a Lectern stands in a public room, and the server refuses them there too.
  */
 export default function PatronCard({
   patron,
@@ -47,6 +49,14 @@ export default function PatronCard({
               : t("patron.hello", { name: me.first_name })}
           </h2>
           <p className="text-sm text-paper-700 dark:text-paper-300">
+            {t("patron.recordName", { name: recordName(me) })}
+          </p>
+          {me.card_last_four != null && (
+            <p className="text-sm text-paper-700 dark:text-paper-300">
+              {t("patron.cardEnding", { digits: me.card_last_four })}
+            </p>
+          )}
+          <p className="text-sm text-paper-700 dark:text-paper-300">
             {t(SET_VIA_TEXT[me.password_set_via], {
               date: longMonthDate(me.password_set_at, locale),
             })}
@@ -60,6 +70,7 @@ export default function PatronCard({
           )}
           <MyLoans signedIn={patron.signedIn} />
           <MyFees signedIn={patron.signedIn} atLectern={atLectern} />
+          {!atLectern && <MyContact signedIn={patron.signedIn} />}
         </>
       )}
       <p className="text-xs text-paper-600 dark:text-paper-400">
@@ -80,6 +91,11 @@ export default function PatronCard({
       </button>
     </div>
   );
+}
+
+/** The names on the record, given names first where the record has them. */
+function recordName(me: PatronMeOut): string {
+  return [me.given_names, me.surname].filter(Boolean).join(" ");
 }
 
 /** While `/api/patron/me` is out, or what it said when it failed short of a 401. */
