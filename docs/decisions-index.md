@@ -1037,6 +1037,7 @@ repeat the argument.
 |  | [A running suite pod gives way to a CI job (2026-11-30)](decisions.md#a-running-suite-pod-gives-way-to-a-ci-job-2026-11-30) | 764 |
 |  | [A red `main` pages on its second failed pipeline (2026-12-04)](decisions.md#a-red-main-pages-on-its-second-failed-pipeline-2026-12-04) | 167 |
 |  | [The whole suite jobs share one pinned node, sized for four workers (2026-12-04)](decisions.md#the-whole-suite-jobs-share-one-pinned-node-sized-for-four-workers-2026-12-04) | 203 |
+|  | [The CI caches are healed of world write, not left to a umask (owner Q311, 2026-12-08)](decisions.md#the-ci-caches-are-healed-of-world-write-not-left-to-a-umask-owner-q311-2026-12-08) | 87 |
 |  | [The local gate collects the third party notices, as the pipeline does](decisions.md#the-local-gate-collects-the-third-party-notices-as-the-pipeline-does) | 88 |
 |  | [A total table over a generated union is the compiler's to check, and its runtime arm is deleted](decisions.md#a-total-table-over-a-generated-union-is-the-compilers-to-check-and-its-runtime-arm-is-deleted) | 273 |
 |  | [A wait in a frontend test advances a fake clock, and a wall clock ceiling is not a wait](decisions.md#a-wait-in-a-frontend-test-advances-a-fake-clock-and-a-wall-clock-ceiling-is-not-a-wait) | 181 |

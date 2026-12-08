@@ -707,8 +707,8 @@ it under the same `providers.name.` key as a seeded source, so a new entry is re
 import check and by the frontend's catalogue name test until both exist. The client's type check
 does not refuse it: `catalogueName` builds its key from a template.
 
-The admin's **test** action asks one source, seeded or from the registry, and returns how it
-answered and never what it said:
+The admin's **test** action asks one source, seeded, from the registry or typed by the library,
+and returns how it answered and never what it said:
 
 ```mermaid
 sequenceDiagram
@@ -718,7 +718,7 @@ sequenceDiagram
   participant M as metadata.probe
   participant D as the row's door
   A->>R: POST /api/settings/catalogue-sources/name/test
-  R->>R: _testable, a CatalogueSource or else a RegisteredCatalogue, or 404
+  R->>R: _testable, a CatalogueSource, an AddedCatalogue or a RegisteredCatalogue, or 404
   R->>C: source and ISBN
   C->>C: charge source_test_limiter, then resolve the access
   C->>M: target, ISBN, access
@@ -905,7 +905,7 @@ hold is asked through. In the browser the sign in form is
 `patron_access.validate` counts the check in `patron_sign_in_failures` under a door key of
 its own, never the row the patron's sign in uses, compares the password, and answers yes or
 no; it opens no session and issues no token. A wrong check counts toward the deployment's page
-as a wrong sign in does, and the route pages through `routers.patron.page_if`.
+as a wrong sign in does, and the route pages through `patron_access.page_if`.
 
 ```mermaid
 sequenceDiagram

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## v0.23.0
+
+_2026-12-08_
+
+Library mode becomes a working circulation system. Patrons have a register of their own, library
+cards, an account at /patron with their loans, queues and fees, and a circulation desk that checks
+out, returns and renews by scan, with overdue and lost copy fees, holds queues, reading room and
+approval collections, loan terms per patron category and per collection, and opening hours that
+move a due date off a closed day. Every owned copy carries an accession number and printable
+labels, copies share one description with their title, and a stocktake walks a shelf or a
+collection. A phone or a public computer joins as a scanning station or a Lectern, and the library
+gains a statistics page, a welcome screen, ebook lending from a mounted store with experimental
+Readium LCP, an OPDS catalogue, and card validation for EZproxy and SIP2. A published catalogue can
+be harvested over OAI-PMH and can harvest another library's, a lookup also asks the Slovak National
+Library, the catalogue settings list a curated registry of national and union catalogues, and a
+local copy of GND or LCSH supplies subject headings. A book keeps more images beside its cover, a
+list of ISBNs can be catalogued from the Scan page, and the camera can read a printed ISBN when a
+barcode will not scan. For an operator: `/openapi.json` now needs a signed in member, /docs and
+/redoc are gone, the public API's `location` on a listed book is now `locations`, a Postgres
+`DATABASE_URL` without `+pg8000` stops startup, and the server logs one JSON object per line by
+default.
+
 - The file loan mail is written in the library's language, its dates included; it named the month in English on a German instance.
 - A lookup now also asks the Slovak National Library about books from Czech and Slovak publishers, after the Hungarian library and before Open Library; on fifty Slovak books it finds sixteen that no other free catalogue holds.
 - A list of ISBNs, pasted or picked as a text or CSV file, can be catalogued from the Scan page: each is looked up at the same pace as a folder of files and waits in the queue for review before anything is added, and ISBNs with a wrong check digit are listed back rather than looked up.
@@ -250,6 +272,49 @@
 - The library statistics show loans by door, the desk's load by door, and, for admins, each station's loans, returns and renewals.
 - Library statistics: the Stocktake tab, now Losses and stocktake, shows copies lost, claims returned, copies found again and, for admins, replacement charges recovered this period.
 - The library statistics count catalogue searches, searches that found nothing, record views, availability asks, SRU and OAI requests, virtual visits to the public catalogue, and each catalogue's ISBN lookups. Admins also see the search terms that found nothing on three days within a fortnight, kept for 90 days.
+
+## v0.22.4
+
+_2026-12-06_
+
+**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for cross-spawn.
+
+- GHSA-W3GC-668G-RF8F (high) in cross-spawn
+
+## v0.22.3
+
+_2026-12-02_
+
+**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for cross-spawn, terser, ws.
+
+- GHSA-GHV9-86VM-4V8M (critical) in cross-spawn
+- GHSA-6JPM-P5CQ-9Q44 (medium) in terser
+- GHSA-37G9-W4HG-H9QR (high) in ws
+
+## v0.22.2
+
+_2026-11-28_
+
+**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for libxml2.
+
+- CVE-2026-11979 (high) in libxml2
+- CVE-2026-86138 (high) in libxml2
+- CVE-2026-86139 (high) in libxml2
+- CVE-2026-86140 (high) in libxml2
+- CVE-2026-86142 (high) in libxml2
+- CVE-2026-86143 (high) in libxml2
+
+The fix for libxml2 is in the image rather than in the source: rebuilding at this tag upgrades the operating system packages, and the image is re-scanned and started before anything is published.
+
+## v0.22.1
+
+_2026-11-21_
+
+**Fixed: a known security problem in a component this app depends on.** Released automatically and carrying nothing else, because a fix was published for libxml2.
+
+- CVE-2026-86144 (high) in libxml2
+
+The fix for libxml2 is in the image rather than in the source: rebuilding at this tag upgrades the operating system packages, and the image is re-scanned and started before anything is published.
 
 ## v0.22.0
 

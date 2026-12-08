@@ -25906,6 +25906,14 @@ summed limits there pass allocatable while real use sat at 44 %: the arithmetic 
 `test:frontend`'s comment, and the after_script peaks are what to read before adding another
 large pod there.
 
+## The CI caches are healed of world write, not left to a umask (owner Q311, 2026-12-08)
+
+The caches outlive each suite pod in a directory every local user can read, and the pods write
+them as root, so a world writable file there is a tool root CI runs that any local user could
+rewrite. uv makes its cache lock files mode 666 whatever the umask, so a umask alone cannot fix
+it: every cache is healed of world write before each setup and after each run, and the umask in
+each pod shell only keeps writers that obey it from adding more.
+
 ## The local gate collects the third party notices, as the pipeline does
 
 `qrcode-generator` publishes no licence text, so the notice collection refused it and `build`

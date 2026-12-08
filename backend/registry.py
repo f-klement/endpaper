@@ -86,7 +86,7 @@ from enums import CatalogueSource, Disposition, RegisteredCatalogue, SettingKey,
 LISTED_BY: Final = ("https://irspy.indexdata.com/",)
 
 #: When the snapshot was curated: the date of its newest probe.
-TAKEN_ON: Final = date(2026, 11, 22)
+TAKEN_ON: Final = date(2026, 12, 8)
 
 #: How long a probe is trusted before the snapshot counts as aged.
 #:
@@ -179,14 +179,14 @@ ENTRIES: Final[Mapping[RegisteredCatalogue, Entry]] = MappingProxyType(
             country="GB",
             kind="national",
             target=_alma(RegisteredCatalogue.NLS, "https://nls.alma.exlibrisgroup.com/view/sru/44NLS_INST"),
-            evidence=Evidence(date(2026, 11, 22), "9781426224393", Disposition.ANSWERED),
+            evidence=Evidence(date(2026, 12, 8), "9781426224393", Disposition.ANSWERED),
         ),
         RegisteredCatalogue.NLI: Entry(
             name="National Library of Israel",
             country="IL",
             kind="national",
             target=_alma(RegisteredCatalogue.NLI, "https://nli.alma.exlibrisgroup.com/view/sru/972NNL_INST"),
-            evidence=Evidence(date(2026, 11, 22), "9780971339088", Disposition.ANSWERED),
+            evidence=Evidence(date(2026, 12, 8), "9780971339088", Disposition.ANSWERED),
         ),
         RegisteredCatalogue.CSIC: Entry(
             name="CSIC Library Network",
@@ -195,7 +195,7 @@ ENTRIES: Final[Mapping[RegisteredCatalogue, Entry]] = MappingProxyType(
             target=_alma(
                 RegisteredCatalogue.CSIC, "https://eu00.alma.exlibrisgroup.com/view/sru/34CSIC_INST"
             ),
-            evidence=Evidence(date(2026, 11, 22), "9786612490477", Disposition.ANSWERED),
+            evidence=Evidence(date(2026, 12, 8), "9786612490477", Disposition.ANSWERED),
         ),
     }
 )
