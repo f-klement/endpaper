@@ -11,7 +11,7 @@ import circulation
 import lending
 import settings_store
 from enums import FeeKind, OwnershipStatus, ReplacementSource, SettingKey
-from models import Book, Fee, Loan
+from models import Book, Fee, Loan, TallyMonth
 from routers import loans as loans_module
 from tests.helpers import rendered_records
 from tests.routers.test_loans import FEE_DUE, FEE_NOW, _register_patron, _station_for
@@ -88,6 +88,12 @@ def _first_of_a_batch_of_one(monkeypatch, client, admin, make_book) -> None:
 
 def _replacements(db) -> int:
     return db.query(Fee).filter(Fee.kind == FeeKind.REPLACEMENT).count()
+
+
+def _losses_and_claims(db) -> dict[str, int]:
+    db.expire_all()
+    rows = db.query(TallyMonth).filter(TallyMonth.measure.in_(["lost", "claimed", "claim_lost"]))
+    return {row.measure: row.value for row in rows}
 
 
 @pytest.mark.usefixtures("euros", "clock")
@@ -230,6 +236,7 @@ class TestWhatADeclareWrites:
         _after(db, 1)
         assert _run(client, admin) == 0
         assert (_loan(db, loan).lost_at, _replacements(db)) == (None, 0)
+        assert _losses_and_claims(db) == {"claimed": 1}
 
     def test_a_loan_renewed_after_the_selection_is_skipped(self, client, admin, make_book, db, monkeypatch):
         loan = _lend(client, admin, make_book, purchase_price_minor=500, purchase_currency="EUR")

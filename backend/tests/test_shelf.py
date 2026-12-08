@@ -769,6 +769,10 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     "`borrower_years` wherever the # tallies' epoch is before it, so an archive carrying that epoch and "
     "no # years reads that year short and whole; with no epoch it reads the # loans kept, partial past "
     'them. ("borrower_years", BorrowerYear), '
+    "# Searches that found nothing (Q227 B), naming no row of any other # table, so anywhere. Absent from "
+    "`_REQUIRED_TABLES`: an archive taken # before them restores with no term kept. A row past its age "
+    "restores # too, and the next prune deletes it (`tallies.forget_search_terms`). "
+    '("search_terms", SearchTerm), '
     "# The month end snapshots and their ledger: no foreign keys, so # anywhere. Absent from "
     "`_REQUIRED_TABLES`: an archive taken before # them restores with no history, and the next tick "
     "takes the month # just ended. The ledger travels with the rows it vouches for, or a # restored "

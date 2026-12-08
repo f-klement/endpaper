@@ -13,7 +13,7 @@ import schema
 import settings_store
 import tallies
 from enums import SettingKey
-from models import Book, Loan, Patron, Stocktake, TallyHour, VisitDay
+from models import Book, Loan, Patron, SearchTerm, Stocktake, TallyHour, VisitDay
 
 OVERVIEW = "/api/statistics/overview"
 
@@ -153,6 +153,22 @@ def test_a_member_reads_the_collections_table(client, member, library_mode):
     res = client.get("/api/statistics/collections", headers=member["headers"])
     assert res.status_code == 200, res.text
     assert res.json()["idle_months"] == 24
+
+
+@pytest.mark.parametrize(
+    ("reader", "terms"), [("member", []), ("admin", [{"key": "moby dick", "value": 3, "hidden": False}])]
+)
+def test_only_an_admin_reads_the_search_terms_kept(client, db, library_mode, request, reader, terms):
+    """A member reads how many searches found nothing, and none of what was typed."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    tallies.count(db, tallies.Measure.SEARCH_EMPTY, now, tallies.Dims(detail="public"), by=4)
+    db.add(SearchTerm(digest="d" * 64, term="moby dick", first_day=now.date(), last_day=now.date(), days=3))
+    db.commit()
+
+    res = client.get("/api/statistics/tabs/catalogue", headers=request.getfixturevalue(reader)["headers"])
+
+    [reading] = [tile["reading"] for tile in res.json()["tiles"] if tile["metric"] == "empty_searches"]
+    assert (reading["value"], reading["parts"]) == (4, terms)
 
 
 def test_a_member_reads_the_most_lent_copies(client, member, library_mode):

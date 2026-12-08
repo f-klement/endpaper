@@ -13,7 +13,11 @@ import {
 } from "../components";
 import PublicBookCard from "./components/PublicBookCard";
 import PublicShell from "./components/PublicShell";
-import { usePublicCatalogue, type UsePublicCatalogueResult } from "./hooks";
+import {
+  useCountTheVisit,
+  usePublicCatalogue,
+  type UsePublicCatalogueResult,
+} from "./hooks";
 
 /**
  * The published catalogue, searched by somebody with no account.
@@ -48,6 +52,7 @@ export default function PublicCataloguePage() {
   const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
   const [filters, setFilters] = useState(NO_CATALOGUE_FILTERS);
   const catalogue = usePublicCatalogue(query, filters);
+  useCountTheVisit();
 
   if (catalogue.isClosed) {
     return (

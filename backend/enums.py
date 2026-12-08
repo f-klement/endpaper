@@ -2505,10 +2505,12 @@ class StatisticsComparison(StrEnum):
 
 
 class LoanDoor(StrEnum):
-    """Where a loan was issued: the door a library statistic splits loans by.
+    """Where a loan was issued, renewed or taken back: the door a library
+    statistic splits them by (CIR8, design section 12).
 
-    The doors that lend today. A pickup, the patron's own self service and the
-    reading room join when the phases that build them do (design section 12).
+    A station is a door of its own whichever route it called
+    (`routers.loans._door`), and the station itself is a second key
+    (`tallies.Dims.station_id`), so DEV3 reads each device.
     """
 
     #: The desk's checkout, by a member or an admin at their own session.
@@ -2517,8 +2519,12 @@ class LoanDoor(StrEnum):
     STATION = "station"
     #: An admin's approval of a request filed from an approval shelf.
     APPROVAL = "approval"
-    #: The lend on a copy's own page.
+    #: The lend on a copy's own page, and the return on a loan's.
     BOOK_PAGE = "book_page"
+    #: A patron renewing their own loan, signed in at home or at a Lectern.
+    SELF_SERVICE = "self_service"
+    #: A stocktake that sighted a copy claimed returned, which returns its loan.
+    STOCKTAKE = "stocktake"
 
 
 class BorrowerKind(StrEnum):
@@ -2655,6 +2661,13 @@ class StatisticsMetric(StrEnum):
     LOAN_TIME = "loan_time"
     #: Renewals refused, by reason.
     RENEWALS_REFUSED = "renewals_refused"
+    #: Loans issued in the period, by the door they were issued at.
+    LOANS_BY_DOOR = "loans_by_door"
+    #: Loans, returns and renewals in the period, by door: the desk's load,
+    #: never by member (owner, Q217 A).
+    LOAD_BY_DOOR = "load_by_door"
+    #: Loans, returns and renewals in the period, by the station they were made at.
+    STATION_TRANSACTIONS = "station_transactions"
     #: Fees charged in the period, by kind.
     FEES_CHARGED = "fees_charged"
     #: Fees settled in the period, by how: paid by method, a void made in it
@@ -2674,6 +2687,29 @@ class StatisticsMetric(StrEnum):
     VISITS = "visits"
     #: Issues and renewals over the hours scheduled open, in hundredths.
     LOANS_PER_OPEN_HOUR = "loans_per_open_hour"
+    #: Copies lost in the period, by how: a loan declared lost by hand or by
+    #: the ticker, or a copy marked lost with no loan.
+    LOST = "lost"
+    #: Claims returned made in the period, beside how many ended in it: the copy
+    #: back, declared lost, or the claim withdrawn.
+    CLAIMS = "claims"
+    #: Lost copies found again in the period.
+    FOUND_AGAIN = "found_again"
+    #: Replacement charges paid in the period, net of its voids and refunds,
+    #: beside the replacements charged in it and those cancelled by a find.
+    REPLACEMENT_RECOVERED = "replacement_recovered"
+    #: Browsers that opened the public catalogue in the period.
+    VIRTUAL_VISITS = "virtual_visits"
+    #: Searches typed on the public catalogue or at a Lectern, beside the records opened.
+    CATALOGUE_SEARCHES = "catalogue_searches"
+    #: Searches that found nothing, beside the terms kept that keep finding nothing.
+    EMPTY_SEARCHES = "empty_searches"
+    #: Whether a title is in, asked on the public catalogue.
+    AVAILABILITY_ASKS = "availability_asks"
+    #: Requests at the SRU and OAI doors, beside how many were refused.
+    PROTOCOL_USE = "protocol_use"
+    #: Catalogues asked for an ISBN, by source, with what each found and where it failed.
+    LOOKUPS = "lookups"
 
 
 class StatisticsTab(StrEnum):
@@ -2735,6 +2771,8 @@ class Ticker(StrEnum):
     LCP_LICENCES = "lcp_licences"
     #: `reports.run`, the scheduled report mail (ticket 908).
     REPORTS = "reports"
+    #: `tallies.forget_search_terms`, the search term prune (owner, Q304 A).
+    TALLIES = "tallies"
 
 
 class ReportKind(StrEnum):

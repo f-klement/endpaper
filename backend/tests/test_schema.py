@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import warnings
 import zipfile
 from collections import Counter
 from collections.abc import Iterator
@@ -30,7 +31,7 @@ from alembic.script import ScriptDirectory
 from pydantic import BaseModel
 from sqlalchemy import CheckConstraint, DateTime, MetaData, String, create_engine, event, inspect, text
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SAWarning
 from sqlalchemy.sql.schema import ScalarElementColumnDefault
 
 import backup
@@ -10672,3 +10673,124 @@ class TestARefusedTypedCardRequestIsKept:
         command.downgrade(schema._alembic_config(), self.PREVIOUS)
 
         assert "refused_requests" not in table_names()
+
+
+class TestALoanEventNamesItsStation:
+    """`a12d5c7e9f30`: `tally_months.station_id`, a key column. Run on
+    whichever engine the suite points at, since each engine takes its own
+    path to a wider primary key."""
+
+    PREVIOUS: Final = "f3a9c1e07b52"
+    REVISION: Final = "a12d5c7e9f30"
+    _COLUMNS: Final = (
+        "year, month, measure, restricted, collection_id, format, patron_category_id,"
+        " borrower_kind, door, detail, currency, value, amount_minor"
+    )
+
+    def _row(self, connection: Connection, *, value: int, station: int | None = None) -> None:
+        """One issue at a station door; `station` None writes no station, as before the revision."""
+        columns, values = (
+            self._COLUMNS,
+            f"2026, 12, 'issued', false, 0, '', 0, 'patron', 'station', '', '', {value}, 0",
+        )
+        if station is not None:
+            columns, values = f"{columns}, station_id", f"{values}, {station}"
+        connection.execute(text(f"INSERT INTO tally_months ({columns}) VALUES ({values})"))
+
+    @staticmethod
+    def _counts() -> list[tuple[int, int]]:
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT station_id, value FROM tally_months ORDER BY station_id"))
+            return [tuple(row) for row in rows]
+
+    def test_a_count_from_before_the_revision_reads_at_no_station(self):
+        at_revision(self.PREVIOUS)
+        with engine.connect() as connection:
+            self._row(connection, value=3)
+            connection.commit()
+
+        schema.upgrade_to(self.REVISION)
+
+        assert self._counts() == [(0, 3)]
+
+    def test_two_stations_count_apart_under_otherwise_equal_keys(self):
+        at_revision(self.REVISION)
+        with engine.connect() as connection:
+            self._row(connection, value=1, station=4)
+            self._row(connection, value=2, station=5)
+            connection.commit()
+
+        assert self._counts() == [(4, 1), (5, 2)]
+
+    def test_the_downgrade_folds_each_station_into_the_count_at_no_station(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.connect() as connection:
+            self._row(connection, value=3, station=0)
+            self._row(connection, value=1, station=4)
+            self._row(connection, value=2, station=5)
+            connection.commit()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT value FROM tally_months")).scalars().all() == [6]
+
+    def test_the_downgrade_keeps_a_count_made_only_at_stations(self):
+        from alembic import command
+
+        at_revision(self.REVISION)
+        with engine.connect() as connection:
+            self._row(connection, value=1, station=4)
+            self._row(connection, value=2, station=5)
+            connection.commit()
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT value FROM tally_months")).scalars().all() == [3]
+
+    def test_the_upgrade_widens_the_key_without_a_warning(self):
+        """SQLAlchemy says a key disagreeing with its columns' flags may become an error.
+
+        The filter is on the upgrade alone, not a mark: a mark also covers the module
+        fixture building the chain, whose unrelated reflection warnings then fail setup.
+        """
+        at_revision(self.PREVIOUS)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", SAWarning)
+            schema.upgrade_to(self.REVISION)
+
+        assert "station_id" in inspect(engine).get_pk_constraint("tally_months")["constrained_columns"]
+
+
+class TestASearchThatFoundNothingIsKeptByItsDays:
+    """`d1a7c3e95b20`: `search_terms`, a new table, so there is nothing to
+    backfill. Run on whichever engine the suite points at."""
+
+    PREVIOUS: Final = "a12d5c7e9f30"
+    REVISION: Final = "d1a7c3e95b20"
+
+    def test_the_upgrade_adds_the_table_and_its_age_index_and_the_downgrade_drops_it(self):
+        from alembic import command
+
+        at_revision(self.PREVIOUS)
+        schema.upgrade_to(self.REVISION)
+        indexes = {index["name"] for index in inspect(engine).get_indexes("search_terms")}
+        assert "ix_search_terms_first_day" in indexes
+
+        command.downgrade(schema._alembic_config(), self.PREVIOUS)
+
+        assert "search_terms" not in table_names()
+
+    def test_a_row_counting_no_day_is_refused(self):
+        at_revision(self.REVISION)
+        with pytest.raises(REFUSED_BY_THE_DATABASE), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO search_terms (digest, first_day, last_day, days)"
+                    " VALUES ('d', '2026-12-01', '2026-12-01', 0)"
+                )
+            )

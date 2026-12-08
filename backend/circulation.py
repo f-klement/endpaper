@@ -1132,7 +1132,7 @@ def declare_lost(
     replacement = fees.replacement_for(db, loan) if typed is None else typed.chosen
     fees.charge_loss(db, loan, replacement, by_user_id, now)
     lending.close_as_lost(loan, now, by_user_id)
-    lending.lose(db, loan.book)
+    lending.lose(db, loan.book, now, loan)
 
 
 def lost_after_days(db: Session) -> int | None:

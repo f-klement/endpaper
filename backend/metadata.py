@@ -211,10 +211,23 @@ class Lookup:
     #: `z3950.py` keeps the two apart for that reason, and this carries the split
     #: out of the door rather than a second door re-deriving it.
     refused: bool = False
+    #: Whether this answer came from the cache, asking nobody: the lookup
+    #: tallies (`tallies.count_lookup`) count only the catalogues asked.
+    cached: bool = False
 
     @property
     def found(self) -> bool:
         return self.outcome is Outcome.FOUND and self.record is not None
+
+    def as_cached(self) -> Lookup:
+        """This answer as the cache serves it, marked as asking nobody.
+
+        **Built field by field rather than by `dataclasses.replace`**, which this
+        module may not call because it holds a `Record`
+        (`TestOnlyTheCatalogueBuildsAnUnfoldedRecord`). A field added to
+        `Lookup` is added here too, or a cached answer drops it.
+        """
+        return Lookup(self.outcome, self.record, self.source, self.attempts, self.refused, cached=True)
 
 
 # ── Open Library ──────────────────────────────────────────────────────────────
@@ -6100,7 +6113,7 @@ async def lookup(raw_isbn: str, *, access: Access) -> Lookup:
             hit.source,
             extra=logs.event("catalogue.lookup_cached", isbn=isbn, source=hit.source, outcome=hit.outcome),
         )
-        return hit
+        return hit.as_cached()
 
     attempts: list[tuple[str, Outcome]] = []
     together = await _lookup_together(isbn, access, attempts)

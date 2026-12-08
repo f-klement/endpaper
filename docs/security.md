@@ -1042,9 +1042,27 @@ The item route answers 404 for a book that does not exist, one in the trash and 
 private alike, so a stranger cannot count through ids to learn how many private books a
 library holds.
 
-**Nothing under `/api/public` writes.** There is no POST, PUT, PATCH or DELETE in that
-router, and the gate is a dependency on the **router** rather than on each handler, so a
-route added there cannot be added without it.
+**Nothing under `/api/public` writes but counts.** Its one POST, `/api/public/visits`,
+counts a virtual visit and keeps nothing of the request, and the GETs count a search, a
+record opened and an availability answer; there is no PUT, PATCH or DELETE. A count that
+fails is rolled back and dropped, so a writer holding the database's lock never turns a
+stranger's read into an error. The gate is a dependency on the **router** rather than on
+each handler, so a route added there cannot be added without it, and
+`tests/routers/test_public.py` names the one POST.
+
+**The visit count is a count of page loads, and a script can raise it** (owner, Q303 A). The
+POST takes no body and no header, so a browser sends it from any page without a preflight;
+without a check, any site could post a visit from each of its own readers, each from their
+own address, past every per address limit. A visit is counted only where `Sec-Fetch-Site` is
+absent or `same-origin`, which a browser sets and no page can write. A script sending none is
+left bounded by the public rate limit alone, and behind a proxy that limit is one bucket for
+the deployment.
+
+**A search that found nothing is held by a keyed digest before its term is kept**
+(`search_terms` in `docs/data-model.md`). The digest is an HMAC under `SECRET_KEY`, which is
+in the environment and not in the database or a backup, so a backup alone cannot test a list
+of names against it. Whoever holds the key can, for a digest's 14 days; that is why a digest
+not promoted in that time is deleted. The terms kept are an admin's to read alone.
 
 **`noindex` by default, and it is set in the middleware rather than on the routes.**
 Publishing a catalogue and inviting a search engine to crawl it are different decisions.

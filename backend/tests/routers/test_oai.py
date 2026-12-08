@@ -10,12 +10,15 @@ from xml.etree import ElementTree
 
 import pytest
 from fastapi.routing import APIRoute
+from sqlalchemy.exc import OperationalError
 from starlette.requests import Request
 
 import oai
 import settings_store
+import tallies
 from enums import SettingKey
 from main import app, iter_api_routes
+from models import TallyMonth
 from ratelimit import PUBLIC_CATALOGUE_LIMIT
 from routers.oai import OAI_PREFIX, oai_switch, repository_for
 from routers.public import public_reader
@@ -175,3 +178,42 @@ class TestTheRepositoryIsWhereTheRequestSaysItIs:
         repository = repository_for(_request("https", "<script>"))
         assert repository.host == "localhost"
         assert repository.identifier(3) == "oai:localhost:3"
+
+
+def _requests(db) -> dict[tuple[str, str], int]:
+    """Each tally month row's value, by its measure and its detail."""
+    db.expire_all()
+    return {(row.measure, row.detail): row.value for row in db.query(TallyMonth)}
+
+
+class TestEachRequestIsCounted:
+    """DSC4: a request at the door, and any OAI error as its refusal."""
+
+    def test_an_answered_request_counts_one_oai_request(self, client, db):
+        _publish(db)
+        assert client.get(IDENTIFY).status_code == 200
+        assert _requests(db) == {("protocol_request", "oai"): 1}
+
+    def test_an_error_counts_a_request_and_a_refusal(self, client, db):
+        _publish(db)
+        assert client.get(f"{OAI_PREFIX}?verb=Nonsense").status_code == 200
+        assert _requests(db) == {("protocol_request", "oai"): 1, ("protocol_refused", "oai"): 1}
+
+    def test_a_harvest_with_nothing_new_counts_a_request_and_no_refusal(self, client, db):
+        """`noRecordsMatch` is the healthy answer to a daily incremental harvest."""
+        _publish(db)
+        answer = client.get(f"{OAI_PREFIX}?verb=ListRecords&metadataPrefix=oai_dc&from=2999-01-01")
+        assert 'code="noRecordsMatch"' in answer.text
+        assert _requests(db) == {("protocol_request", "oai"): 1}
+
+    def test_a_request_whose_count_fails_still_answers(self, client, db, monkeypatch):
+        _publish(db)
+
+        def locked(*_args, **_kwargs) -> None:
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+        monkeypatch.setattr(tallies, "count", locked)
+        answer = client.get(IDENTIFY)
+
+        assert answer.status_code == 200
+        assert "<Identify>" in answer.text

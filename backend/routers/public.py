@@ -62,6 +62,7 @@ from sqlalchemy import or_, select
 import isbn
 import openurl
 import settings_store
+import tallies
 from bibliographic import as_doi
 from dependencies import DbSession, Paging, RowId, TagIdList, row_ids
 from enums import BookFormat, BookIdentifierScheme, BookSort, CollectionAccess
@@ -207,12 +208,21 @@ def list_public_books(
         )
     )
 
-    return Page[LibraryBookOut](
+    out = Page[LibraryBookOut](
         items=books_to_catalogue_out(books, db, shows_location=settings_store.library_mode(db)),
         total=total,
         page=paging.page,
         page_size=paging.page_size,
     )
+    # Counted after the page is built: the commit expires the rows it reads.
+    narrowed = filters.narrowed_past_the_term()
+    tallies.counted(
+        db,
+        lambda: tallies.count_search(
+            db, tallies.SearchDoor.PUBLIC, q, page=paging.page, found=total, filtered=narrowed, at=_now()
+        ),
+    )
+    return out
 
 
 @catalogue.get(
@@ -241,7 +251,21 @@ def get_public_book(
     books = Shelf.seen_by_the_public(db).where(Book.id == book_id).outbound_first(load=Loading.PUBLISHED)
     if not books:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
-    return books_to_catalogue_out(books, db, shows_location=settings_store.library_mode(db))[0]
+    out = books_to_catalogue_out(books, db, shows_location=settings_store.library_mode(db))[0]
+    _count_after(db, tallies.Measure.RECORD_VIEW, tallies.SearchDoor.PUBLIC)
+    return out
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _count_after(db: DbSession, measure: tallies.Measure, door: tallies.SearchDoor | None = None) -> None:
+    """Count one discovery event and commit it, once the answer is built:
+    the commit expires the rows the answer reads (DSC1, DSC3, HRS7). A count
+    that fails is dropped, never the answer (`tallies.counted`)."""
+    dims = tallies.Dims(detail=door.value if door is not None else tallies.NONE_CODE)
+    tallies.counted(db, lambda: tallies.count(db, measure, _now(), dims))
 
 
 @refuses(404)
@@ -283,16 +307,56 @@ def get_public_availability(
     copies = _public_copies_of(db, book_id)
     if not copies:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
+    answer = PublicAvailabilityOut(status=_availability_of(db, copies))
+    _count_after(db, tallies.Measure.AVAILABILITY_ASK)
+    return answer
+
+
+def _availability_of(db: DbSession, copies: list[int]) -> PublicAvailability:
     if _every_copy_reserved(db, copies):
-        return PublicAvailabilityOut(status=PublicAvailability.NOT_FOR_LOAN)
+        return PublicAvailability.NOT_FOR_LOAN
     # `unavailable_on` is "is it in" for ids already authorised, and these came
     # off the public shelf. A copy put aside for a pickup reads as on loan:
     # no fourth value (owner, Q105 of ticket 825), so a stranger learns no
     # more than a loan would tell them.
-    out = len(unavailable_on(db, copies, datetime.now(UTC).replace(tzinfo=None)))
-    return PublicAvailabilityOut(
-        status=PublicAvailability.ON_SHELF if out < len(copies) else PublicAvailability.ON_LOAN
-    )
+    out = len(unavailable_on(db, copies, _now()))
+    return PublicAvailability.ON_SHELF if out < len(copies) else PublicAvailability.ON_LOAN
+
+
+@catalogue.post(
+    "/visits",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Count one visit to the published catalogue",
+)
+def count_a_visit(request: Request, db: DbSession) -> None:
+    """HRS7: a browser opened the public catalogue, a virtual visit (DBS 12.1).
+
+    **The one write a stranger may make here, and it writes a count alone.**
+    The page posts it once per load, held in memory, so nothing is stored on
+    the reader's device; nothing of the request is kept, the address
+    included. Behind the gate and its rate limit like every catalogue route,
+    so an unpublished catalogue counts nothing and one address cannot run the
+    count up faster than it may read.
+
+    **A post another site's page sent counts nothing** (owner, Q303 A): the
+    post is a simple request, so without this any page could add a visit from
+    each of its own readers, past every per address limit. A script sending
+    no `Sec-Fetch-Site` can still raise the figure, within the limit.
+    """
+    if _sent_by_another_site(request):
+        return
+    _count_after(db, tallies.Measure.CATALOGUE_SESSION)
+
+
+def _sent_by_another_site(request: Request) -> bool:
+    """Whether a browser says this request did not come from this origin.
+
+    `Sec-Fetch-Site` is set by the browser and no page can write it. Stricter
+    than `routers.reader_apps`, which lets `none` through for a member's own
+    typing: a visit is posted by the catalogue's own script, so only
+    `same-origin` is one, and a request with no header at all is let through.
+    """
+    return request.headers.get("sec-fetch-site", "same-origin") != "same-origin"
 
 
 def _every_copy_reserved(db: DbSession, copies: list[int]) -> bool:

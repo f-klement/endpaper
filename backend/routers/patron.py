@@ -49,7 +49,7 @@ from auth import (
 )
 from database import SessionLocal
 from dependencies import DbSession, RowId
-from enums import PasswordSetVia, SettingKey
+from enums import LoanDoor, PasswordSetVia, SettingKey
 from lending import Loans
 from models import Book, Fee, Hold, Loan, Patron, PatronAccount, PatronSession, Pickup, Refund
 from money import EXPONENTS
@@ -655,6 +655,7 @@ def patron_renew(loan_id: RowId, signed_in: SignedInAs, db: DbSession) -> Patron
             rule.renewals_allowed,
             lambda due: circulation.on_an_open_day(db, due),
             wanted=lending.wanted(db, loan.book, at, library_today=circulation.library_today(db, at)),
+            door=LoanDoor.SELF_SERVICE,
         )
     except lending.RenewalRefused as refused:
         _count_the_refusal(db, loan, refused, at)

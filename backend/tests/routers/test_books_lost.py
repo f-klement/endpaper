@@ -8,9 +8,10 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+import fees
 from database import engine
 from enums import OwnershipStatus
-from models import Book, User
+from models import Book, TallyMonth, User
 from routers import books as books_module
 from schemas.book import OwnershipUpdate
 from tests.routers.test_books_bulk import bulk
@@ -227,3 +228,41 @@ class TestAFoundCopyMeetsTheQueue:
         assert [(row.book_id, row.loaned_to_patron_id, row.source) for row in db.query(Pickup)] == [
             (book["id"], patron.id, PickupSource.HOLD)
         ]
+
+
+class _FeeStepFailed(Exception):
+    """What a find's fee step raises, provoked on purpose."""
+
+
+def _losses_counted(db) -> dict[tuple[str, str], int]:
+    db.expire_all()
+    rows = db.query(TallyMonth).filter(TallyMonth.measure.in_(["lost", "found"]))
+    return {(row.measure, row.detail): row.value for row in rows}
+
+
+class TestTheBookPageCountsTheLoss:
+    def test_a_copy_marked_lost_counts_lost_not_on_loan(self, client, admin, make_book, db):
+        book = make_book(admin["headers"])
+        assert client.post(f"/api/books/{book['id']}/lost", headers=admin["headers"]).status_code == 200
+        assert _losses_counted(db) == {("lost", "not_on_loan"): 1}
+
+    def test_a_copy_found_counts_found(self, client, admin, make_book, db):
+        book = make_book(admin["headers"])
+        assert client.post(f"/api/books/{book['id']}/lost", headers=admin["headers"]).status_code == 200
+        assert client.post(f"/api/books/{book['id']}/found", headers=admin["headers"]).status_code == 200
+        assert _losses_counted(db) == {("lost", "not_on_loan"): 1, ("found", ""): 1}
+
+    @pytest.mark.answers_500(raises=(_FeeStepFailed,))
+    def test_a_find_whose_fee_step_raises_counts_nothing_found(
+        self, client, admin, make_book, db, monkeypatch
+    ):
+        book = make_book(admin["headers"])
+        assert client.post(f"/api/books/{book['id']}/lost", headers=admin["headers"]).status_code == 200
+
+        def broken(*_args: object, **_kwargs: object) -> None:
+            raise _FeeStepFailed
+
+        monkeypatch.setattr(fees, "found", broken)
+        assert client.post(f"/api/books/{book['id']}/found", headers=admin["headers"]).status_code == 500
+        counted = {("lost", "not_on_loan"): 1}
+        assert (_ownership(db, book), _losses_counted(db)) == (OwnershipStatus.LOST, counted)

@@ -14,11 +14,13 @@ from xml.etree import ElementTree
 
 import pytest
 from fastapi.routing import APIRoute
+from sqlalchemy.exc import OperationalError
 
 import settings_store
+import tallies
 from enums import RecordOrigin, SettingKey
 from main import app, iter_api_routes
-from models import Book
+from models import Book, TallyMonth
 from ratelimit import PUBLIC_CATALOGUE_LIMIT
 from routers.public import public_reader
 from routers.sru import SRU_PREFIX, server_for, sru_switch
@@ -444,3 +446,41 @@ class TestTheFallbackThisAvoids:
         it, and neither is evidence on its own."""
         request = TestWhatExplainSaysAboutWhereItIs._request("catalogue.example<script>")
         assert server_for(request).host == "localhost"
+
+
+def _requests(db) -> dict[tuple[str, str], int]:
+    """Each tally month row's value, by its measure and its detail."""
+    db.expire_all()
+    return {(row.measure, row.detail): row.value for row in db.query(TallyMonth)}
+
+
+class TestEachRequestIsCounted:
+    """DSC4: a request at the door, and a diagnostic as its refusal."""
+
+    def test_an_answered_request_counts_one_sru_request(self, client, db):
+        _publish(db)
+        assert client.get(SRU_PREFIX).status_code == 200
+        assert _requests(db) == {("protocol_request", "sru"): 1}
+
+    def test_a_diagnostic_counts_a_request_and_a_refusal(self, client, db):
+        _publish(db)
+        assert client.get(f"{SRU_PREFIX}?operation=nonsense").status_code == 200
+        assert _requests(db) == {("protocol_request", "sru"): 1, ("protocol_refused", "sru"): 1}
+
+    def test_an_unpublished_door_counts_nothing(self, client, db):
+        _publish(db, published=False)
+        client.get(SRU_PREFIX)
+        assert _requests(db) == {}
+
+    def test_a_request_whose_count_fails_still_answers(self, client, db, monkeypatch):
+        """No hostile query reaches a traceback, through the count either."""
+        _publish(db)
+
+        def locked(*_args, **_kwargs) -> None:
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+        monkeypatch.setattr(tallies, "count", locked)
+        answer = client.get(SRU_PREFIX)
+
+        assert answer.status_code == 200
+        assert "explainResponse" in answer.text

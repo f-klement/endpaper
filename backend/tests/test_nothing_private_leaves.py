@@ -208,6 +208,10 @@ UNAUTHENTICATED: dict[str, str] = {
     "GET /api/public/books/{book_id}/availability": (
         "on the shelf or on loan for one published record, gated by its own switch as well"
     ),
+    "POST /api/public/visits": (
+        "one virtual visit to the published catalogue, gated by the publish switch; it writes a "
+        "count alone, keeps nothing of the request and answers no body"
+    ),
     "GET /api/settings/features": "which features the sign in page may offer",
     "GET /api/settings/login-image": "the sign in background, chosen by an admin",
     "GET /api/library/public": "the library's name and opening hours, in library mode alone",

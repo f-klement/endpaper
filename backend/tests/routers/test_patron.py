@@ -1075,7 +1075,7 @@ class TestMyCard:
         assert (res.status_code, res.json()["detail"]["code"]) == (409, lending.CLAIMED_RETURNED)
         assert db.get(Loan, loan).due_at == due
 
-    def test_a_renewal_from_the_card_is_counted(self, client, admin, db, two):
+    def test_a_renewal_from_the_card_is_counted_at_self_service(self, client, admin, db, two):
         circulation.set_rule(db, _rule(10))
         db.commit()
         loan = _lend(db, admin["user"]["id"], two[0], "Out")
@@ -1083,7 +1083,7 @@ class TestMyCard:
         client.post(f"{CARD}/{loan}/renew", headers=_session(client, "anna.k"))
 
         db.expire_all()
-        assert [row.measure for row in db.query(TallyMonth) if row.measure == "renewed"] == ["renewed"]
+        assert [row.door for row in db.query(TallyMonth) if row.measure == "renewed"] == ["self_service"]
 
     def test_a_refused_renewal_from_the_card_keeps_its_count_under_the_reason(self, client, admin, db, two):
         circulation.set_rule(db, _rule(None))

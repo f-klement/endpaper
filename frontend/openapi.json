@@ -20256,6 +20256,9 @@
           "late_returns",
           "loan_time",
           "renewals_refused",
+          "loans_by_door",
+          "load_by_door",
+          "station_transactions",
           "fees_charged",
           "fees_settled",
           "fees_outstanding",
@@ -20263,7 +20266,17 @@
           "fee_collection_rate",
           "scheduled_hours",
           "visits",
-          "loans_per_open_hour"
+          "loans_per_open_hour",
+          "lost",
+          "claims",
+          "found_again",
+          "replacement_recovered",
+          "virtual_visits",
+          "catalogue_searches",
+          "empty_searches",
+          "availability_asks",
+          "protocol_use",
+          "lookups"
         ],
         "title": "StatisticsMetric",
         "type": "string"
@@ -22060,7 +22073,8 @@
           "snapshots",
           "lost",
           "lcp_licences",
-          "reports"
+          "reports",
+          "tallies"
         ],
         "title": "Ticker",
         "type": "string"
@@ -37921,7 +37935,7 @@
     },
     "/api/loans/circulation/prune": {
       "post": {
-        "description": "Delete now the returned loans the retention no longer keeps, as the ticker would.\n\nDeletes nothing until an admin has applied a period: a mode's default never\ndeletes. The one prune left where `ENABLE_OVERDUE_TICKER=false` stops the\nticker, which carries the scheduled one. **It runs the ticker's patron\naccess purge too** (`patron_access.purge`), so a cron deployment calling it\ndrops spent codes and lets a name's quiet failure count lapse, as the\nticker would. `removed` counts loans alone.",
+        "description": "Delete now the returned loans the retention no longer keeps, as the ticker would.\n\nDeletes nothing until an admin has applied a period: a mode's default never\ndeletes. The one prune left where `ENABLE_OVERDUE_TICKER=false` stops the\nticker, which carries the scheduled one. **It runs the ticker's patron\naccess purge too** (`patron_access.purge`), so a cron deployment calling it\ndrops spent codes and lets a name's quiet failure count lapse, as the\nticker would, **and its search term prune** (`tallies.forget_search_terms`),\nso a search term typed once is gone in two weeks there too. `removed`\ncounts loans alone.",
         "operationId": "prune_loans",
         "responses": {
           "200": {
@@ -44710,6 +44724,32 @@
           }
         },
         "summary": "Whether a published record is on the shelf or on loan",
+        "tags": [
+          "public",
+          "public"
+        ]
+      }
+    },
+    "/api/public/visits": {
+      "post": {
+        "description": "HRS7: a browser opened the public catalogue, a virtual visit (DBS 12.1).\n\n**The one write a stranger may make here, and it writes a count alone.**\nThe page posts it once per load, held in memory, so nothing is stored on\nthe reader's device; nothing of the request is kept, the address\nincluded. Behind the gate and its rate limit like every catalogue route,\nso an unpublished catalogue counts nothing and one address cannot run the\ncount up faster than it may read.\n\n**A post another site's page sent counts nothing** (owner, Q303 A): the\npost is a simple request, so without this any page could add a visit from\neach of its own readers, past every per address limit. A script sending\nno `Sec-Fetch-Site` can still raise the figure, within the limit.",
+        "operationId": "count_a_visit",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "summary": "Count one visit to the published catalogue",
         "tags": [
           "public",
           "public"

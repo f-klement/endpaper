@@ -679,6 +679,11 @@ class TestAClaimedCopySeenComesBack:
         assert db.get(models.Loan, loan_id).returned_at is not None
         assert _ids(report["seen_while_out"]) == {db.get(models.Loan, loan_id).book_id}
 
+    def test_the_claimed_loan_is_counted_returned_at_the_stocktake(self, client, admin, make_book, db):
+        self._lent_and_seen(client, admin, make_book, db, claimed=True)
+        returned = db.query(models.TallyMonth).filter(models.TallyMonth.measure == "returned").one()
+        assert returned.door == "stocktake"
+
     def test_an_unclaimed_loan_seen_while_out_stays_out(self, client, admin, make_book, db):
         loan_id, _ = self._lent_and_seen(client, admin, make_book, db, claimed=False)
         assert db.get(models.Loan, loan_id).returned_at is None

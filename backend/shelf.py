@@ -71,7 +71,7 @@ pass reports.
 import re
 import sys
 from collections.abc import Collection, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Self
@@ -469,6 +469,17 @@ class BookFilters:
     no_label: LabelKind | None = None
     #: Only the titles with a copy in now: see `Shelf._with_a_copy_in`.
     copy_in: bool = False
+
+    def narrowed_past_the_term(self) -> bool:
+        """Whether anything but `q` narrows the listing, so an empty answer may
+        be the filter's doing rather than the term's (`tallies.count_search`).
+
+        Every field but `q` is read, so a filter added later is read too. An
+        empty collection reads as unset: a field whose empty value narrows to
+        nothing (`author_ids` resolved to no Book) is only ever set by the
+        signed in listing, which counts no search.
+        """
+        return any(getattr(self, each.name) for each in fields(self) if each.name != "q")
 
 
 #: How many distinct headings the facet list will offer.

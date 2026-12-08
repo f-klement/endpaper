@@ -5,19 +5,22 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import type {
   DataTag,
   DefinedInitialDataOptions,
   DefinedUseInfiniteQueryResult,
   DefinedUseQueryResult,
   InfiniteData,
+  MutationFunction,
   QueryClient,
   QueryFunction,
   QueryKey,
   UndefinedInitialDataOptions,
   UseInfiniteQueryOptions,
   UseInfiniteQueryResult,
+  UseMutationOptions,
+  UseMutationResult,
   UseQueryOptions,
   UseQueryResult,
 } from "@tanstack/react-query";
@@ -1078,3 +1081,112 @@ export function useGetPublicAvailability<
 
   return withQueryKey(query, queryOptions.queryKey);
 }
+
+export const getCountAVisitUrl = () => {
+  return `/api/public/visits`;
+};
+
+/**
+ * HRS7: a browser opened the public catalogue, a virtual visit (DBS 12.1).
+ *
+ * **The one write a stranger may make here, and it writes a count alone.**
+ * The page posts it once per load, held in memory, so nothing is stored on
+ * the reader's device; nothing of the request is kept, the address
+ * included. Behind the gate and its rate limit like every catalogue route,
+ * so an unpublished catalogue counts nothing and one address cannot run the
+ * count up faster than it may read.
+ *
+ * **A post another site's page sent counts nothing** (owner, Q303 A): the
+ * post is a simple request, so without this any page could add a visit from
+ * each of its own readers, past every per address limit. A script sending
+ * no `Sec-Fetch-Site` can still raise the figure, within the limit.
+ * @summary Count one visit to the published catalogue
+ */
+export const countAVisit = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<void> => {
+  return customFetch<void>(getCountAVisitUrl(), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getCountAVisitMutationKey = () => ["countAVisit"] as const;
+
+export const getCountAVisitMutationOptions = <
+  TError = Refusal,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof countAVisit>>,
+    TError,
+    void,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof countAVisit>>,
+  TError,
+  void,
+  TContext
+> => {
+  const mutationKey = getCountAVisitMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof countAVisit>>,
+    void
+  > = () => {
+    return countAVisit(requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CountAVisitMutationResult = NonNullable<
+  Awaited<ReturnType<typeof countAVisit>>
+>;
+
+export type CountAVisitMutationError = Refusal;
+
+/**
+ * HRS7: a browser opened the public catalogue, a virtual visit (DBS 12.1).
+ *
+ * **The one write a stranger may make here, and it writes a count alone.**
+ * The page posts it once per load, held in memory, so nothing is stored on
+ * the reader's device; nothing of the request is kept, the address
+ * included. Behind the gate and its rate limit like every catalogue route,
+ * so an unpublished catalogue counts nothing and one address cannot run the
+ * count up faster than it may read.
+ *
+ * **A post another site's page sent counts nothing** (owner, Q303 A): the
+ * post is a simple request, so without this any page could add a visit from
+ * each of its own readers, past every per address limit. A script sending
+ * no `Sec-Fetch-Site` can still raise the figure, within the limit.
+ * @summary Count one visit to the published catalogue
+ */
+export const useCountAVisit = <TError = Refusal, TContext = unknown>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof countAVisit>>,
+      TError,
+      void,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof countAVisit>>,
+  TError,
+  void,
+  TContext
+> => {
+  return useMutation(getCountAVisitMutationOptions(options), queryClient);
+};

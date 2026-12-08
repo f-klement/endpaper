@@ -361,19 +361,27 @@ class TestTheOverdueTicker:
     async def test_it_starts_a_ticker(self, monkeypatch):
         assert await self._run_lifespan(monkeypatch, enabled="true") == ["started"]
 
-    async def test_it_hands_the_ticker_the_purge_the_snapshots_the_lcp_poll_and_reports(self, monkeypatch):
+    async def test_it_hands_the_ticker_its_purges_the_term_prune_the_lcp_poll_and_reports(self, monkeypatch):
         """`notifications` cannot import `patron_access` or `snapshots` (an
         import cycle each), so without this hand over nothing purges and no
-        month end is taken on the ticker's beat; nor is any LCP licence polled, nor
+        month end is taken on the ticker's beat; nor is any LCP licence polled,
+        nor any search term digest deleted at its fortnight (owner, Q304 A), nor
         any report mailed (`reports` reads `analytics`, which imports `notifications`)."""
         import lcp_licences
         import patron_access
         import reports
         import snapshots
+        import tallies
 
         await self._run_lifespan(monkeypatch, enabled="true")
 
-        assert self.handed == [patron_access.purge, snapshots.catch_up, lcp_licences.poll, reports.tick]
+        assert self.handed == [
+            patron_access.purge,
+            snapshots.catch_up,
+            tallies.forget_search_terms,
+            lcp_licences.poll,
+            reports.tick,
+        ]
 
     async def test_every_chore_handed_over_beats_under_a_ticker_name(self, monkeypatch):
         """A purge beats under its module's name, and `notifications._beat`

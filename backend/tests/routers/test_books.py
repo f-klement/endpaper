@@ -22,6 +22,7 @@ import httpx
 import pytest
 import respx
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Query
 
 import catalogue
@@ -31,6 +32,7 @@ import credentials
 import marc
 import settings_store
 import sources
+import tallies
 import targets
 from database import SessionLocal
 from enums import (
@@ -4089,3 +4091,84 @@ class TestACopyRecordsHowItWasAcquired:
         rows = list(csv.DictReader(io.StringIO(export.text)))
 
         assert rows[0]["Acquisition"] == "donated"
+
+
+def _lookups_counted(db) -> dict[str, int]:
+    """The lookup tallies, each measure summed over every source."""
+    db.expire_all()
+    summed: dict[str, int] = defaultdict(int)
+    for row in db.query(TallyMonth).filter(TallyMonth.measure.like("lookup%")):
+        summed[row.measure] += row.value
+    return dict(summed)
+
+
+def _look_up(client, admin):
+    return client.get("/api/books/lookup", params={"isbn": "9780743273565"}, headers=admin["headers"])
+
+
+class TestALookupIsCounted:
+    """CAT10: each catalogue asked, by what it answered; never the ISBN."""
+
+    def test_the_catalogue_that_had_the_book_counts_as_found(self, client, db, admin, open_library_hit):
+        _look_up(client, admin)
+        counted = _lookups_counted(db)
+        assert counted["lookup_found"] == 1
+        assert counted["lookup"] > 1
+
+    def test_a_repeat_answered_from_the_cache_counts_nothing_more(self, client, db, admin, open_library_hit):
+        _look_up(client, admin)
+        once = _lookups_counted(db)
+        _look_up(client, admin)
+        assert _lookups_counted(db) == once
+
+    def test_a_lookup_that_found_nothing_is_counted_before_its_refusal(
+        self, client, db, admin, open_library_miss
+    ):
+        empty = httpx.Response(200, json={"items": []})
+        open_library_miss.get(url__startswith=GOOGLE_BOOKS).mock(return_value=empty)
+        assert _look_up(client, admin).status_code == 404
+        assert _lookups_counted(db)["lookup"] >= 1
+        assert "lookup_found" not in _lookups_counted(db)
+
+    def test_a_throttled_catalogue_counts_as_failed(self, client, db, admin, open_library_miss):
+        enable_google_books(db)
+        open_library_miss.get(url__startswith=GOOGLE_BOOKS).mock(return_value=httpx.Response(429))
+        assert _look_up(client, admin).status_code == 503
+        assert _lookups_counted(db)["lookup_failed"] >= 1
+
+    def test_no_tally_row_names_the_isbn(self, client, db, admin, open_library_hit):
+        _look_up(client, admin)
+        db.expire_all()
+        assert not [row for row in db.query(TallyMonth) if "9780743273565" in row.detail]
+
+    def test_an_enrichment_by_isbn_counts_the_catalogues_it_asked(
+        self, client, db, admin, make_book, open_library_hit
+    ):
+        """The third consumer of a lookup: uncounted, a library that enriches reads
+        its catalogues as asked less than they were."""
+        book = make_book(admin["headers"], isbn="9780743273565")
+        assert client.post(f"/api/books/{book['id']}/enrich", headers=admin["headers"]).status_code == 200
+        assert _lookups_counted(db)["lookup_found"] == 1
+
+    def test_an_enrichment_that_found_nothing_counts_the_catalogues_it_asked(
+        self, client, db, admin, make_book, open_library_miss
+    ):
+        empty = httpx.Response(200, json={"items": []})
+        open_library_miss.get(url__startswith=GOOGLE_BOOKS).mock(return_value=empty)
+        book = make_book(admin["headers"], isbn="9780743273565")
+
+        res = client.post(f"/api/books/{book['id']}/enrich", headers=admin["headers"])
+
+        assert (res.status_code, res.json()["found"]) == (200, False)
+        assert _lookups_counted(db)["lookup"] >= 1
+        assert "lookup_found" not in _lookups_counted(db)
+
+    def test_a_lookup_whose_count_fails_still_answers(self, client, db, admin, open_library_hit, monkeypatch):
+        def locked(*_args, **_kwargs) -> None:
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+        monkeypatch.setattr(tallies, "count", locked)
+        answer = _look_up(client, admin)
+
+        assert answer.status_code == 200
+        assert answer.json()["title"] == "The Great Gatsby"

@@ -15,7 +15,7 @@ import fees
 import settings_store
 from database import engine
 from enums import FeePer, OwnershipStatus, SettingKey
-from models import Book, Fee, Loan, User
+from models import Book, Fee, Loan, TallyMonth, User
 from routers import loans as loans_module
 from schemas.fees import FeeTermsIn
 from tests.routers.test_loans import (
@@ -189,6 +189,7 @@ class TestADeclareRacingAReturn:
         row = db.get(Loan, loan["id"])
         assert (answers, row.lost_at, row.book.ownership) == ((200, 409), None, OwnershipStatus.OWNED)
         assert _fees(db) == [(250, loan["id"], 5)]
+        assert _losses_counted(db) == {}
 
 
 class TestWhoMayDeclare:
@@ -474,3 +475,23 @@ class TestDeclaringAtTheDesk:
         assert self._scan(client, member["headers"], code).status_code == 403
         db.expire_all()
         assert db.get(Loan, loan["id"]).lost_at is None
+
+
+def _losses_counted(db) -> dict[tuple[str, str], int]:
+    db.expire_all()
+    rows = db.query(TallyMonth).filter(TallyMonth.measure.in_(["lost", "found"]))
+    return {(row.measure, row.detail): row.value for row in rows}
+
+
+class TestTheLossesCounted:
+    def test_a_declare_counts_the_copy_lost_as_declared(self, client, admin, book, db, clock):
+        loan = _lend(client, admin["headers"], book, _register_patron(client, admin))
+        assert _declare(client, admin["headers"], loan).status_code == 200
+        assert _losses_counted(db) == {("lost", "declared"): 1}
+
+    def test_a_return_scan_finding_a_lost_copy_counts_it_found(self, client, admin, book, db, clock):
+        loan = _lend(client, admin["headers"], book, _register_patron(client, admin))
+        assert _declare(client, admin["headers"], loan).status_code == 200
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert (res.status_code, res.json()["outcome"]) == (200, "found")
+        assert _losses_counted(db) == {("lost", "declared"): 1, ("found", ""): 1}

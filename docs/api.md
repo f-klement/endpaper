@@ -2437,9 +2437,15 @@ evaluated on the server, so a publish row left on while library mode is off serv
 | GET | `/api/public/books` | **public** | Search the published catalogue. **404** when nothing is published |
 | GET | `/api/public/books/{book_id}` | **public** | One record. **404** for a book that is private, trashed or absent |
 | GET | `/api/public/books/{book_id}/availability` | **public** | `on_shelf`, `on_loan` or `not_for_loan` for the title (`not_for_loan` when every such copy is on a reserved shelf), any copy the library owns and has in counting as on the shelf, an ebook or an audiobook file as much as a printed copy: the copies the catalogue in the building counts. **404** while its own switch is off, and for every reason the record route gives one |
+| POST | `/api/public/visits` | **public** | Counts one virtual visit (HRS7) and answers 204 with no body. Counts nothing when `Sec-Fetch-Site` is present and not `same-origin`, so another site's page cannot post it. Behind the same switches and rate limit. **A script can still raise the figure** within that limit: it is a count of page loads, not of people |
 | GET | `/sru` | **public** | The SRU base URL. Same switches plus its own, same rate limit. Not in the OpenAPI schema |
 | GET | `/oai` | **public** | The OAI-PMH base URL. Same switches plus its own, same rate limit. Not in the OpenAPI schema |
 | GET | `/robots.txt` | **public** | Generated from the switches. Not in the OpenAPI schema |
+
+**The searches, records, availability answers and protocol requests above are counted** for the
+library statistics: a number per day and month, never the address or the member. A
+search that found nothing keeps its term only under the rule in `docs/data-model.md`
+(`search_terms`). A count that fails is dropped; it never fails the answer.
 
 **`HEAD` answers 404 where `GET` answers 200**, on these routes and on every other GET
 endpoint in this API. FastAPI's `APIRoute` does not add `HEAD` the way Starlette's `Route`

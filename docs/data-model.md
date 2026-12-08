@@ -813,6 +813,18 @@ so it holds no copy, no date and no count. Written by `tallies.count_borrower` a
 a private copy's loan writes nothing. Deleted with the patron, by the erasure and by the
 foreign key's cascade. The patron's export carries them, as `borrower_years`.
 
+**`search_terms`.** A catalogue search that found nothing, by the days of the library's zone it
+was typed on (owner, Q227 B), keyed on a keyed digest of the folded term (HMAC under
+`SECRET_KEY`), so a term is found again without being written down. **The term itself only once
+it found nothing on three days within 14 of its first** (owner, Q304 A); before that the row
+holds the digest alone, and a digest not promoted in 14 days is deleted, so a name typed into the
+wrong box once is gone in two weeks. A kept term lives 90 days from its first day. **No address,
+no door, no time of day, and no search narrowed by anything but the term**: a held title searched
+under a format it lacks is no demand. At most 500 new digests a day; past that an empty search is
+counted and nothing new is kept. Written and pruned by `tallies` alone, on every empty search, on
+the hourly ticker and by `POST /api/loans/circulation/prune`. The count of empty searches is
+every member's; the terms are an admin's alone.
+
 **`snapshot_months`.** The ledger of month end snapshots: one row per month taken, keyed on
 `(year, month)`, with `taken_at` and `reconstructed`. `snapshots.catch_up` reads it, so a
 month is taken once even when the hourly ticker and an admin's

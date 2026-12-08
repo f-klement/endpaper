@@ -83,6 +83,7 @@ from models import (
     PendingHeading,
     Receipt,
     Refund,
+    SearchTerm,
     Station,
     StockMonth,
     Stocktake,
@@ -173,8 +174,8 @@ class Privacy(StrEnum):
     PATRON = "patron"
     #: Money owed or paid. Admins alone.
     MONEY = "money"
-    #: The deployment's own health: its storage and its retention. Admins
-    #: alone, who run it (owner, Q218).
+    #: The deployment's own health: its storage and its retention, and the
+    #: load at each station. Admins alone, who run it (owner, Q218, Q302).
     SYSTEM = "system"
 
 
@@ -314,6 +315,23 @@ def _requests_over(code: str, *, months: bool = False) -> Metric:
     )
 
 
+def _by_door(tab: StatisticsTab, code: str, privacy: Privacy = Privacy.ITEM_FREE) -> Metric:
+    """A count of loan events over the whole months of the period, split by
+    the door or the station each was counted at (analytics phase A12).
+
+    From the tallies alone: a loan row keeps no door. Its parts are a month
+    row's key (Q214 B), so it takes no grain finer than the month.
+    """
+    return Metric(
+        code=code,
+        tab=tab,
+        sources=frozenset({Source.TALLY}),
+        grains=_MONTH_GRAINS,
+        filters=_TALLY_FILTERS,
+        privacy=privacy,
+    )
+
+
 def _money(code: str, grains: frozenset[Grain]) -> Metric:
     """A figure of money owed or paid, read live from the fee ledger: an admin's alone.
 
@@ -330,6 +348,23 @@ def _money(code: str, grains: frozenset[Grain]) -> Metric:
     )
 
 
+def _losses_over(code: str, *, months: bool = False) -> Metric:
+    """A whole library count of losses, finds or claims over the chosen period, from the tallies.
+
+    Item free: a lost copy or a claim is the library's, as a return is.
+    `months`: its parts are a month row's detail (Q214 B), so it takes no
+    grain finer than the month.
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.STOCKTAKE,
+        sources=frozenset({Source.TALLY}),
+        grains=_MONTH_GRAINS if months else _PERIOD_GRAINS,
+        filters=_TALLY_FILTERS,
+        privacy=Privacy.ITEM_FREE,
+    )
+
+
 def _hours_over(code: str, sources: frozenset[Source]) -> Metric:
     """A figure of the hours and visits over the chosen period: library wide and item free.
 
@@ -342,6 +377,22 @@ def _hours_over(code: str, sources: frozenset[Source]) -> Metric:
         sources=sources,
         grains=_PERIOD_GRAINS,
         filters=UNFILTERED,
+        privacy=Privacy.ITEM_FREE,
+    )
+
+
+def _discovery(code: str, grains: frozenset[Grain]) -> Metric:
+    """A figure of how the catalogue is found and asked, from the tallies (design 4.16, CAT10).
+
+    Item free and unfiltered: a search, a protocol request or a lookup names
+    no copy and no reader, so no collection or format narrows it.
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.CATALOGUE,
+        sources=frozenset({Source.TALLY}),
+        grains=grains,
+        filters=_TALLY_FILTERS,
         privacy=Privacy.ITEM_FREE,
     )
 
@@ -393,6 +444,11 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
         StatisticsMetric.RENEWALS_REFUSED: _loans_over(
             StatisticsTab.CIRCULATION, "CIR12", _TALLY_FILTERS, months=True
         ),
+        StatisticsMetric.LOANS_BY_DOOR: _by_door(StatisticsTab.CIRCULATION, "CIR8"),
+        StatisticsMetric.LOAD_BY_DOOR: _by_door(StatisticsTab.CIRCULATION, "WRK2"),
+        # A station is enrolled for one member, so where each person has their
+        # own, its load is that person's: an admin's alone (owner, Q302).
+        StatisticsMetric.STATION_TRANSACTIONS: _by_door(StatisticsTab.DEVICES, "DEV3", Privacy.SYSTEM),
         StatisticsMetric.OVERDUE_NOW: Metric(
             code="CIR6",
             tab=StatisticsTab.CIRCULATION,
@@ -504,6 +560,24 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
         StatisticsMetric.LOANS_PER_OPEN_HOUR: _hours_over(
             "HRS6", frozenset({Source.LIVE, Source.TALLY, Source.SNAPSHOT})
         ),
+        StatisticsMetric.LOST: _losses_over("LOS1", months=True),
+        StatisticsMetric.CLAIMS: _losses_over("LOS2"),
+        StatisticsMetric.FOUND_AGAIN: _losses_over("LOS3"),
+        # Beside the losses it answers, on their tab; money, so an admin's alone.
+        StatisticsMetric.REPLACEMENT_RECOVERED: Metric(
+            code="LOS4",
+            tab=StatisticsTab.STOCKTAKE,
+            sources=frozenset({Source.LIVE}),
+            grains=_PERIOD_GRAINS,
+            filters=UNFILTERED,
+            privacy=Privacy.MONEY,
+        ),
+        StatisticsMetric.VIRTUAL_VISITS: _hours_over("HRS7", frozenset({Source.TALLY})),
+        StatisticsMetric.CATALOGUE_SEARCHES: _discovery("DSC1", _PERIOD_GRAINS),
+        StatisticsMetric.EMPTY_SEARCHES: _discovery("DSC2", _PERIOD_GRAINS),
+        StatisticsMetric.AVAILABILITY_ASKS: _discovery("DSC3", _PERIOD_GRAINS),
+        StatisticsMetric.PROTOCOL_USE: _discovery("DSC4", _PERIOD_GRAINS),
+        StatisticsMetric.LOOKUPS: _discovery("CAT10", _MONTH_GRAINS),
     }
 )
 
@@ -1167,6 +1241,35 @@ _HOLD_MEASURES: Final = (
     tallies.Measure.RETURNED_WAIT_DAYS,
     *(measure for _, measure in _HOLD_PARTS),
 )
+
+
+def _lost(ask: _Ask) -> Reading:
+    """LOS1: copies gone lost in the period, by how (`tallies.Loss`)."""
+    return _by_detail(ask, tallies.Measure.LOST)
+
+
+def _claims(ask: _Ask) -> Reading:
+    """LOS2: claims returned made in the period, beside how many ended in it and how.
+
+    **Not a funnel**: a claim made in one period may end in the next, so the
+    parts need not sum to the figure.
+    """
+    counted, whole = _tallied(ask, tallies.Measure.CLAIMED, *(measure for _, measure in _CLAIM_ENDS))
+    parts = tuple((part, counted[measure]) for part, measure in _CLAIM_ENDS)
+    return Reading(counted[tallies.Measure.CLAIMED], parts, complete=whole)
+
+
+_CLAIM_ENDS: Final = (
+    ("returned", tallies.Measure.CLAIM_RETURNED),
+    ("lost", tallies.Measure.CLAIM_LOST),
+    ("withdrawn", tallies.Measure.CLAIM_WITHDRAWN),
+)
+
+
+def _found_again(ask: _Ask) -> Reading:
+    """LOS3: lost copies found again in the period, beside the copies lost in it."""
+    counted, whole = _tallied(ask, tallies.Measure.FOUND, tallies.Measure.LOST)
+    return Reading(counted[tallies.Measure.FOUND], (("lost", counted[tallies.Measure.LOST]),), complete=whole)
 
 
 def _request_limit_hits(ask: _Ask) -> Reading:
@@ -2239,26 +2342,166 @@ def _renewals_refused(ask: _Ask) -> Reading:
 
 
 def _by_detail(ask: _Ask, measure: tallies.Measure) -> Reading:
-    """`measure` over the whole months of the period, its parts by the detail it was counted under.
+    """`measure` over the whole months of the period, its parts by the detail it was counted under."""
+    return _by_code(ask, TallyMonth.detail, measure)
 
-    The detail is a month row's alone (`tallies`, Q214 B), so a period
-    cutting a month reads the months wholly inside it and says it is partial.
+
+def _by_code(ask: _Ask, key: Any, *measures: tallies.Measure) -> Reading:
+    """`measures` summed over the whole months of the period, its parts by a
+    month row's code `key`. An event counted with no code, such as a return
+    before doors were counted, is the part `unknown`."""
+    rows, complete = _month_sums(ask, key, measures)
+    parts = tuple((code or "unknown", value or 0) for code, value in rows)
+    return Reading(sum(value for _, value in parts), parts, complete=complete)
+
+
+def _month_sums(ask: _Ask, key: Any, measures: tuple[tallies.Measure, ...]) -> tuple[list[Any], bool]:
+    """`measures` summed by `key` over the whole months of the period, and whether that is all of it.
+
+    The key is a month row's alone (`tallies`, Q214 B), so a period cutting
+    a month reads the months wholly inside it and says it is partial.
     """
     months = _whole_months(ask.span)
     rows: list[Any] = []
     if months is not None:
         index = TallyMonth.year * 12 + TallyMonth.month - 1
         rows = (
-            ask.db.query(TallyMonth.detail, func.sum(TallyMonth.value))
-            .filter(TallyMonth.measure == measure.value, index.between(*months))
+            ask.db.query(key, func.sum(TallyMonth.value))
+            .filter(TallyMonth.measure.in_([measure.value for measure in measures]), index.between(*months))
             .filter(_tally_reader(ask, TallyMonth.restricted))
-            .group_by(TallyMonth.detail)
-            .order_by(TallyMonth.detail)
+            .group_by(key)
+            .order_by(key)
             .all()
         )
-    whole = _tallied_whole(ask)
-    parts = tuple((detail or "unknown", value or 0) for detail, value in rows)
-    return Reading(sum(value for _, value in parts), parts, complete=whole and _month_aligned(ask.span))
+    return rows, _tallied_whole(ask) and _month_aligned(ask.span)
+
+
+def _loans_by_door(ask: _Ask) -> Reading:
+    """CIR8: loans issued in the period, by the door each was issued at (`enums.LoanDoor`)."""
+    return _by_code(ask, TallyMonth.door, tallies.Measure.ISSUED)
+
+
+def _load_by_door(ask: _Ask) -> Reading:
+    """WRK2: the desk's loans, returns and renewals in the period, by door.
+
+    **Never by member** (owner, Q217 A): a per person workload table is
+    employee monitoring, and the door and the station answer the staffing
+    question without naming anybody.
+    """
+    return _by_code(ask, TallyMonth.door, *BUSY)
+
+
+#: DEV3's part for a station since deleted: no label an admin types is empty.
+REMOVED_STATION: Final = ""
+
+
+def _station_transactions(ask: _Ask) -> Reading:
+    """DEV3: loans, returns and renewals in the period at each station, by its label now.
+
+    The rows keep the station's id alone (`tallies.Dims.station_id`), so a
+    renamed station reads under its new label, two stations sharing a label
+    read as one, and a station deleted since reads as `REMOVED_STATION`.
+    Events at no station are not a part.
+    """
+    rows, complete = _month_sums(ask, TallyMonth.station_id, BUSY)
+    labels = dict(ask.db.query(Station.id, Station.label).all())
+    counted: Counter[str] = Counter()
+    for station_id, value in rows:
+        if station_id != tallies.NONE_ID:
+            counted[labels.get(station_id, REMOVED_STATION)] += value or 0
+    parts = tuple(sorted(counted.items()))
+    return Reading(sum(counted.values()), parts, complete=complete)
+
+
+# ── Discovery and the lookups (design 4.16, HRS7, CAT10) ──────────────────────
+
+
+def _virtual_visits(ask: _Ask) -> Reading:
+    """HRS7: browsers that opened the public catalogue in the period (DBS 12.1)."""
+    counted, whole = _tallied(ask, tallies.Measure.CATALOGUE_SESSION)
+    return Reading(counted[tallies.Measure.CATALOGUE_SESSION], complete=whole)
+
+
+def _catalogue_searches(ask: _Ask) -> Reading:
+    """DSC1: searches typed on the public catalogue or at a Lectern in the period,
+    beside the records opened."""
+    counted, whole = _tallied(ask, tallies.Measure.SEARCH, tallies.Measure.RECORD_VIEW)
+    parts = (("record_views", counted[tallies.Measure.RECORD_VIEW]),)
+    return Reading(counted[tallies.Measure.SEARCH], parts, complete=whole, totals=frozenset({"record_views"}))
+
+
+#: The most kept terms DSC2 lists, the most searched first.
+TERMS_MAX: Final = 50
+
+
+def _empty_searches(ask: _Ask) -> Reading:
+    """DSC2: searches that found nothing in the period, beside the terms kept now
+    (owner, Q227 B), each with the days it found nothing on.
+
+    **The terms are the state now, not the period's**: a term is kept for
+    `tallies.TERM_KEPT` from its first day whatever period is chosen, and one
+    past it is left out here though no empty search has deleted it yet.
+    """
+    counted, whole = _tallied(ask, tallies.Measure.SEARCH_EMPTY)
+    parts = _kept_terms(ask) if ask.admin else ()
+    return Reading(counted[tallies.Measure.SEARCH_EMPTY], parts, complete=whole)
+
+
+def _kept_terms(ask: _Ask) -> tuple[tuple[str, int], ...]:
+    """The terms kept now, each with its days, the most searched first.
+
+    **An admin's alone** (lead, ticket 909): a kept term is what readers typed,
+    so it stays with the admins who already read patron data; a member reads
+    the count and no term.
+    """
+    since = today(ask.db, ask.now) - tallies.TERM_KEPT
+    # Grouped by the term: a changed `SECRET_KEY` gives a kept term a second
+    # digest, and two rows would list it twice.
+    most = func.max(SearchTerm.days)
+    rows = (
+        ask.db.query(SearchTerm.term, most)
+        .filter(SearchTerm.term.is_not(None), SearchTerm.first_day > since)
+        .group_by(SearchTerm.term)
+        .order_by(most.desc(), SearchTerm.term)
+        .limit(TERMS_MAX)
+        .all()
+    )
+    return tuple((term or "", days) for term, days in rows)
+
+
+def _availability_asks(ask: _Ask) -> Reading:
+    """DSC3: "is it in" answered on the public catalogue in the period."""
+    counted, whole = _tallied(ask, tallies.Measure.AVAILABILITY_ASK)
+    return Reading(counted[tallies.Measure.AVAILABILITY_ASK], complete=whole)
+
+
+def _protocol_use(ask: _Ask) -> Reading:
+    """DSC4: requests at the SRU and OAI doors in the period, beside how many were refused."""
+    counted, whole = _tallied(ask, tallies.Measure.PROTOCOL_REQUEST, tallies.Measure.PROTOCOL_REFUSED)
+    parts = (("refused", counted[tallies.Measure.PROTOCOL_REFUSED]),)
+    return Reading(counted[tallies.Measure.PROTOCOL_REQUEST], parts, complete=whole)
+
+
+def _lookups(ask: _Ask) -> Reading:
+    """CAT10: catalogues asked for an ISBN over the whole months of the period,
+    each source as a part, and beside it what it found and where it failed.
+
+    By source alone, a month row's detail (Q214 B), so a period cutting a
+    month reads the months wholly inside it and says it is partial.
+    """
+    asked = _by_detail(ask, tallies.Measure.LOOKUP)
+    found = dict(_by_detail(ask, tallies.Measure.LOOKUP_FOUND).parts)
+    failed = dict(_by_detail(ask, tallies.Measure.LOOKUP_FAILED).parts)
+    parts = tuple(
+        part
+        for source, value in asked.parts
+        for part in (
+            (source, value),
+            (f"{source}.found", found.get(source, 0)),
+            (f"{source}.failed", failed.get(source, 0)),
+        )
+    )
+    return Reading(asked.value, parts, complete=asked.complete)
 
 
 # ── Hours, busy times and visits (design 4.13) ────────────────────────────────
@@ -2768,8 +3011,9 @@ def _fees_settled(ask: _Ask) -> Reading:
     return Reading(sum(minor for _, minor in parts), parts)
 
 
-def _voided(db: Session, start: datetime, end: datetime) -> int:
-    """The payments on receipts voided between the two instants, whenever each was taken."""
+def _voided(db: Session, start: datetime, end: datetime, *of: ColumnElement[bool]) -> int:
+    """The payments on receipts voided between the two instants, whenever each
+    was taken, on the fees `of` names, or on every fee."""
     voided = db.execute(
         select(func.sum(FeeSettlement.amount_minor))
         .join(Fee, Fee.id == FeeSettlement.fee_id)
@@ -2779,24 +3023,23 @@ def _voided(db: Session, start: datetime, end: datetime) -> int:
             FeeSettlement.kind == SettlementKind.PAYMENT,
             Receipt.voided_at >= start,
             Receipt.voided_at < end,
+            *of,
         )
     ).scalar()
     return int(voided or 0)
 
 
-def _refunded(db: Session, start: datetime, end: datetime) -> int:
+def _refunded(db: Session, start: datetime, end: datetime, *of: ColumnElement[bool]) -> int:
     """The money given back between the two instants: the refunds given less
-    the refunds voided, whenever each was given (Q248)."""
+    the refunds voided, whenever each was given (Q248), on the fees `of`
+    names, or on every fee."""
     currency = fees.currency(db) or ""
+    refunds = select(func.sum(Refund.amount_minor)).join(Fee, Fee.id == Refund.fee_id)
     given = db.scalar(
-        select(func.sum(Refund.amount_minor)).where(
-            Refund.currency == currency, Refund.given_at >= start, Refund.given_at < end
-        )
+        refunds.where(Refund.currency == currency, Refund.given_at >= start, Refund.given_at < end, *of)
     )
     undone = db.scalar(
-        select(func.sum(Refund.amount_minor)).where(
-            Refund.currency == currency, Refund.voided_at >= start, Refund.voided_at < end
-        )
+        refunds.where(Refund.currency == currency, Refund.voided_at >= start, Refund.voided_at < end, *of)
     )
     return int(given or 0) - int(undone or 0)
 
@@ -2804,17 +3047,52 @@ def _refunded(db: Session, start: datetime, end: datetime) -> int:
 def _paid(db: Session, start: datetime, end: datetime) -> int:
     """The payments taken between the two instants, less those voided and the
     money given back between them (Q248)."""
-    paid = db.execute(
+    taken = _settled_as(db, SettlementKind.PAYMENT, start, end)
+    return taken - _voided(db, start, end) - _refunded(db, start, end)
+
+
+def _settled_as(
+    db: Session, kind: SettlementKind, start: datetime, end: datetime, *of: ColumnElement[bool]
+) -> int:
+    """What was settled as `kind` between the two instants, voids not taken
+    off, on the fees `of` names, or on every fee."""
+    settled = db.execute(
         select(func.sum(FeeSettlement.amount_minor))
         .join(Fee, Fee.id == FeeSettlement.fee_id)
         .where(
             _in_the_currency(db),
-            FeeSettlement.kind == SettlementKind.PAYMENT,
+            FeeSettlement.kind == kind,
             FeeSettlement.at >= start,
             FeeSettlement.at < end,
+            *of,
         )
     ).scalar()
-    return int(paid or 0) - _voided(db, start, end) - _refunded(db, start, end)
+    return int(settled or 0)
+
+
+def _replacement_recovered(ask: _Ask) -> Reading:
+    """LOS4: what was paid on replacement charges in the period, net of the
+    voids and refunds made in it, beside the replacements charged in it and
+    what a find cancelled of them in it.
+
+    A period figure, as FEE7 is, rather than the share of a month's charges
+    since paid, which would move after the month closed (Q248, Q265). Read
+    live: the ledger keeps every fee, anonymised past the retention rather
+    than deleted.
+    """
+    start, end = _between(ask)
+    replacement = Fee.kind == FeeKind.REPLACEMENT
+    paid = _settled_as(ask.db, SettlementKind.PAYMENT, start, end, replacement)
+    voided = _voided(ask.db, start, end, replacement)
+    refunded = _refunded(ask.db, start, end, replacement)
+    parts = (
+        ("charged", dict(_fees_charged(ask).parts)[FeeKind.REPLACEMENT.value]),
+        ("paid", paid),
+        (VOIDED, -voided),
+        (REFUNDED, -refunded),
+        ("cancelled_found", _settled_as(ask.db, SettlementKind.FOUND, start, end, replacement)),
+    )
+    return Reading(paid - voided - refunded, parts)
 
 
 def _fees_outstanding(ask: _Ask) -> Reading:
@@ -3136,6 +3414,9 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.LATE_RETURNS: _late_returns,
         StatisticsMetric.LOAN_TIME: _loan_time,
         StatisticsMetric.RENEWALS_REFUSED: _renewals_refused,
+        StatisticsMetric.LOANS_BY_DOOR: _loans_by_door,
+        StatisticsMetric.LOAD_BY_DOOR: _load_by_door,
+        StatisticsMetric.STATION_TRANSACTIONS: _station_transactions,
         StatisticsMetric.VALID_CARDS: _valid_cards,
         StatisticsMetric.ACTIVE_BORROWERS: _active_borrowers,
         StatisticsMetric.NEW_REGISTRATIONS: _new_registrations,
@@ -3184,6 +3465,16 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.SCHEDULED_HOURS: _scheduled_hours,
         StatisticsMetric.VISITS: _visits,
         StatisticsMetric.LOANS_PER_OPEN_HOUR: _loans_per_open_hour,
+        StatisticsMetric.LOST: _lost,
+        StatisticsMetric.CLAIMS: _claims,
+        StatisticsMetric.FOUND_AGAIN: _found_again,
+        StatisticsMetric.REPLACEMENT_RECOVERED: _replacement_recovered,
+        StatisticsMetric.VIRTUAL_VISITS: _virtual_visits,
+        StatisticsMetric.CATALOGUE_SEARCHES: _catalogue_searches,
+        StatisticsMetric.EMPTY_SEARCHES: _empty_searches,
+        StatisticsMetric.AVAILABILITY_ASKS: _availability_asks,
+        StatisticsMetric.PROTOCOL_USE: _protocol_use,
+        StatisticsMetric.LOOKUPS: _lookups,
     }
 )
 

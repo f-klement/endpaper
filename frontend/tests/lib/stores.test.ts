@@ -1293,8 +1293,14 @@ interface MoonSpec {
    * writes.
    */
   readonly tag: number | undefined;
-  /** The database, or a run of zeroes past its limit. */
-  readonly database: DatabaseSpec | { readonly bomb: number };
+  /**
+   * The database, a run of zeroes past its limit, or an entry of no bytes,
+   * which no database the suite builds exports as.
+   */
+  readonly database:
+    | DatabaseSpec
+    | { readonly bomb: number }
+    | { readonly empty: true };
   /** Not a zip at all, which is a file a member picks by mistake. */
   readonly notAZip: boolean;
 }
@@ -1319,7 +1325,9 @@ async function buildMoon(spec: MoonSpec): Promise<Uint8Array<ArrayBuffer>> {
         : { name: names, data: spec.index.join("\n") },
       "bomb" in spec.database
         ? lyingEntry(tagged, spec.database.bomb)
-        : { name: tagged, data: await buildDatabase(spec.database) },
+        : "empty" in spec.database
+          ? { name: tagged, data: new Uint8Array() }
+          : { name: tagged, data: await buildDatabase(spec.database) },
     ],
   });
 }
@@ -1912,11 +1920,10 @@ describe("any file a member picks for a store", () => {
   });
 
   it("answers a Moon+ database entry that is not a database by the database's refusal", async () => {
-    // A database with no tables exports as zero bytes, which the SQLite seam
-    // refuses by name.
-    const { outcome } = await moonBackup({
-      database: { tables: [], padTo: undefined },
-    });
+    // An entry of zero bytes, which the SQLite seam refuses by name. Written
+    // as one, because sql.js exports a database with no tables as more than
+    // zero bytes.
+    const { outcome } = await moonBackup({ database: { empty: true } });
 
     expect(outcome).toEqual({
       answered: { ok: false, failure: "not-a-database" },

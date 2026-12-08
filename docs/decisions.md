@@ -31473,3 +31473,63 @@ memory only in its vm pools. Grouping alone halved the run but raised the pod's 
 from 1864 to 2588 MiB at two workers; at ten files it read 1792 and 1874. The four worker run
 reached 3007 MiB anonymous in a 3Gi pod, at its limit. CI's 4Gi limit leaves a margin of about
 0.8 to 1 GiB, from one run; confirm it on the first CI pipeline after merge.
+
+### Door, station and loss figures of the library statistics (2026-12-08)
+
+**A loan, a return and a renewal count at their door and their station, the station by id
+alone.** An admin's label may name a person and the tallies are kept for ever, so DEV3 reads
+the label at read time and a deleted station reads as removed; two stations sharing a label read
+as one part. No figure is per member (owner Q217 A): the code WRK2 means the desk's load by
+door, the design's WRK2 per member is refused and holds no code, and WRK1 is split by neither
+door nor station. **DEV3 is an admin's alone** (owner Q302): a station is enrolled for one member,
+so where each person has their own, its load is that person's. DEV3 reads whole months alone,
+the station being a key of the month rows only. A stocktake closed on a station's session counts
+at door stocktake and at that station. The doors `pickup`, `reading_room` and `approval` have no
+writer yet: a collected pickup counts at the desk (A13, A16).
+
+**Losses are counted at the verbs that move a copy.** LOST and FOUND are counted in
+`lending.lose` and `lending.find`, the two writers of lost, so no site loses or finds a copy
+uncounted. A find is not an addition: a lost copy was never counted leaving stock. Claims are
+counted in lending alone: at `lending.claim`, `withdraw_claim`, and where a claimed loan closes,
+back at `give_back` or lost at `lose`. `lose` refuses a loan not yet closed as lost, since who
+declared it is read from `close_as_lost`'s columns. LOS2's parts are not a funnel: a claim made
+in one period may end in the next.
+
+**LOS4 is a period figure**: replacement payments taken in the period less the voids and refunds
+on replacements made in it, as FEE7 (Q248, Q265), never the share of a period's charges since
+paid, which would move after the month closed. It is read live, since the ledger keeps every fee.
+Its title and its `charged` part say "this period": the parts are three populations, not a
+funnel.
+
+**A lost copy later withdrawn leaves stock twice in the tallies.** COL1 counts owned copies, so a
+loss takes a copy out of stock with no WITHDRAWN and a find puts it back with no ADDED. Added
+less withdrawn less lost plus found reconciles COL1, except a lost copy later withdrawn: it
+counts LOST and then WITHDRAWN, two departures in the tallies, one in the stock figure. Left so:
+the withdrawal is the write off, and DBS reads it as one.
+
+**A14 and A13 judge a period complete from A2's counting start**, so each must ship in the same
+release as A2: without it a period would be judged complete from a counting start that
+does not exist yet.
+
+### Discovery counters of the library statistics (2026-12-08)
+
+Analytics A11, ticket 909.
+
+- **A counted search is one debounced pause in typing on a first page**, not a reader's whole
+  search: DSC1 counts requests (lead).
+- **Search terms** (owner Q227 B, Q304 A): a term that found nothing is held by a keyed digest
+  and kept in clear only when it recurs on three days within 14 of its first. An unpromoted
+  digest is deleted at 14 days, on the hourly ticker, by `POST /api/loans/circulation/prune` and
+  on every empty search; a kept term lives 90 days from its first day. No address, door or time
+  of day, and no term from a search another filter narrowed. At most 500 new digests a day (lead,
+  ticket 909), and a stranger can spend that ceiling: 500 distinct empty searches early in a day
+  stop that day's genuine new terms being held. Accepted, since the ceiling exists to bound the
+  table and its digests go at 14 days.
+- **Kept terms are an admin's alone** (lead, ticket 909); the count is every member's.
+- **Digests are keyed with `SECRET_KEY`**, kept off the database and the backup: whoever holds
+  the key can test names against a digest for its 14 days (accepted under Q304).
+- **The visit count's bound** (owner Q303 A): HRS7 is one POST per page load, held in module
+  memory, with no cookie, no storage and no address, so it needs no consent banner (TTDSG 25).
+  A cross site post counts nothing; a script can still raise it within the public rate limit,
+  and behind a proxy that limit is one bucket.
+- **Lookup health is CAT10** (lead); CAT9 stays A7's catalogue records.

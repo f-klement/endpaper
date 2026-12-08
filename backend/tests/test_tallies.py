@@ -1,11 +1,13 @@
 """Tests for backend/tallies.py: the library statistics' event counts."""
 
 import ast
+import hashlib
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import event, func
+from sqlalchemy.exc import OperationalError
 
 import settings_store
 import tallies
@@ -29,6 +31,7 @@ from models import (
     Loan,
     Patron,
     PatronCategory,
+    SearchTerm,
     TallyDay,
     TallyHour,
     TallyMonth,
@@ -245,6 +248,25 @@ class TestALoansDimensions:
             borrower_kind=BorrowerKind.PATRON.value,
             door=LoanDoor.DESK.value,
         )
+
+    def test_a_loan_at_a_station_carries_the_stations_id(self, db, lender):
+        loan = Loan(book_id=_copy(db, lender).id, loaned_to_name="Kim", loaned_by_user_id=lender.id)
+        db.add(loan)
+        db.flush()
+
+        assert tallies.of_loan(loan, LoanDoor.STATION, 7).station_id == 7
+
+    def test_two_stations_count_in_rows_of_their_own(self, db, lender):
+        loan = Loan(book_id=_copy(db, lender).id, loaned_to_name="Kim", loaned_by_user_id=lender.id)
+        db.add(loan)
+        db.flush()
+
+        tallies.count_loan(db, tallies.Measure.ISSUED, loan, AT, door=LoanDoor.STATION, station_id=7)
+        tallies.count_loan(db, tallies.Measure.ISSUED, loan, AT, door=LoanDoor.STATION, station_id=8)
+        tallies.count_loan(db, tallies.Measure.ISSUED, loan, AT, door=LoanDoor.STATION, station_id=8)
+
+        rows = db.query(TallyMonth.station_id, TallyMonth.value).filter(TallyMonth.measure == "issued")
+        assert sorted(rows) == [(7, 1), (8, 2)]
 
     def test_a_typed_name_is_a_named_borrower_in_no_category(self, db, lender):
         loan = Loan(book_id=_copy(db, lender).id, loaned_to_name="Kim", loaned_by_user_id=lender.id)
@@ -567,3 +589,218 @@ class TestEveryOwnershipWriteIsCounted:
         call = ast.parse("book.change_ownership(OwnershipStatus.WITHDRAWN, None, at)", mode="eval").body
 
         assert _writes_ownership(call)
+
+
+class TestACopyGoneLost:
+    def test_a_copy_lost_with_no_loan_counts_lost_not_on_loan(self, db, lender):
+        tallies.count_lost(db, _copy(db, lender), AT, None)
+
+        assert _measures(db) == [("lost", "not_on_loan")]
+
+    def test_a_loan_declared_by_a_member_counts_lost_declared(self, db, lender):
+        loan = _patron_loan(db, lender)
+        loan.lost_by_user_id = lender.id
+
+        tallies.count_lost(db, loan.book, AT, loan)
+
+        assert _measures(db) == [("lost", "declared")]
+
+    def test_a_loan_the_ticker_declared_counts_lost_automatic(self, db, lender):
+        loan = _patron_loan(db, lender)
+
+        tallies.count_lost(db, loan.book, AT, loan)
+
+        assert _measures(db) == [("lost", "automatic")]
+
+    def test_a_private_copy_lost_counts_nothing(self, db, lender):
+        tallies.count_lost(db, _copy(db, lender, is_private=True), AT, None)
+
+        assert _months(db) == []
+
+
+def _counted(db) -> dict[tuple[str, str], int]:
+    """Each month row's value, by its measure and its detail."""
+    return {(row.measure, row.detail): row.value for row in db.query(TallyMonth)}
+
+
+def _searched_empty(db, typed: str, *days: datetime) -> SearchTerm:
+    for day in days:
+        tallies.count_search(db, tallies.SearchDoor.PUBLIC, typed, page=1, found=0, filtered=False, at=day)
+    db.flush()
+    db.expire_all()
+    return db.query(SearchTerm).filter(SearchTerm.digest == tallies._digest(tallies.fold_term(typed))).one()
+
+
+def _kept(db) -> dict[str | None, int]:
+    """Each row's term, or None for a digest alone, and its days."""
+    db.flush()
+    db.expire_all()
+    return {row.term: row.days for row in db.query(SearchTerm)}
+
+
+def _on(day: int) -> datetime:
+    """A moment on the given day after `AT`."""
+    return AT + timedelta(days=day)
+
+
+class TestASearch:
+    def test_a_first_page_with_a_typed_term_counts_one_search_at_its_door(self, db):
+        tallies.count_search(db, tallies.SearchDoor.LECTERN, "moby", page=1, found=4, filtered=False, at=AT)
+        assert _counted(db) == {("search", "lectern"): 1}
+
+    def test_a_later_page_of_the_same_search_counts_nothing(self, db):
+        tallies.count_search(db, tallies.SearchDoor.PUBLIC, "moby", page=2, found=40, filtered=False, at=AT)
+        assert _counted(db) == {}
+
+    def test_a_listing_with_nothing_typed_counts_nothing(self, db):
+        tallies.count_search(db, tallies.SearchDoor.PUBLIC, "   ", page=1, found=0, filtered=False, at=AT)
+        assert _counted(db) == {}
+
+    def test_a_search_that_found_nothing_counts_a_search_and_an_empty_one(self, db):
+        tallies.count_search(db, tallies.SearchDoor.PUBLIC, "moby", page=1, found=0, filtered=False, at=AT)
+        assert _counted(db) == {("search", "public"): 1, ("search_empty", "public"): 1}
+
+    def test_a_search_that_found_something_keeps_no_term(self, db):
+        tallies.count_search(db, tallies.SearchDoor.PUBLIC, "moby", page=1, found=1, filtered=False, at=AT)
+        assert db.query(SearchTerm).count() == 0
+
+    def test_an_empty_search_another_filter_narrowed_counts_a_search_and_keeps_nothing(self, db):
+        tallies.count_search(db, tallies.SearchDoor.PUBLIC, "moby", page=1, found=0, filtered=True, at=AT)
+        assert _counted(db) == {("search", "public"): 1}
+        assert db.query(SearchTerm).count() == 0
+
+
+class TestAnEmptySearchsTerm:
+    def test_a_term_found_nothing_on_two_days_is_held_without_the_term(self, db):
+        row = _searched_empty(db, "Anna Schmidt", AT, _on(1))
+        assert (row.term, row.days) == (None, 2)
+
+    def test_a_term_found_nothing_on_three_days_is_kept_folded(self, db):
+        row = _searched_empty(db, "  Moby   DICK ", AT, _on(1), _on(2))
+        assert (row.term, row.days) == ("moby dick", 3)
+
+    def test_two_searches_on_one_day_count_one_day(self, db):
+        row = _searched_empty(db, "moby", AT, AT + timedelta(hours=1), _on(1))
+        assert (row.term, row.days) == (None, 2)
+
+    def test_the_held_row_names_the_term_nowhere(self, db):
+        row = _searched_empty(db, "anna schmidt", AT)
+        assert "anna" not in row.digest
+
+    def test_the_digest_is_keyed_by_the_secret(self, monkeypatch):
+        """Unkeyed, anybody holding a backup could test a list of names against it."""
+        first = tallies._digest("anna schmidt")
+        monkeypatch.setattr(tallies, "secret_key", lambda: "another deployment's key")
+
+        assert tallies._digest("anna schmidt") != first
+        assert first != hashlib.sha256(b"anna schmidt").hexdigest()
+
+    def test_terms_spelled_alike_after_folding_share_one_row(self, db):
+        _searched_empty(db, "Moby", AT)
+        row = _searched_empty(db, "MOBY", _on(1))
+        assert row.days == 2
+
+    def test_a_term_recurring_on_its_third_day_within_a_fortnight_is_kept(self, db):
+        row = _searched_empty(db, "moby", AT, _on(1), _on(13))
+        assert (row.term, row.days) == ("moby", 3)
+
+    def test_a_term_recurring_on_its_third_day_after_a_fortnight_starts_again(self, db):
+        """The fortnight's digest was deleted, so day 14 is a first day."""
+        row = _searched_empty(db, "moby", AT, _on(1), _on(14))
+        assert (row.term, row.days, row.first_day) == (None, 1, _on(14).date())
+
+    def test_a_kept_term_past_its_window_is_deleted_by_the_next_empty_search(self, db):
+        _searched_empty(db, "old", AT, _on(1), _on(2))
+        _searched_empty(db, "new", AT + tallies.TERM_KEPT)
+        assert _kept(db) == {None: 1}
+
+    def test_a_kept_term_inside_its_window_survives_the_next_empty_search(self, db):
+        _searched_empty(db, "old", AT, _on(1), _on(2))
+        _searched_empty(db, "new", AT + tallies.TERM_KEPT - timedelta(days=1))
+        assert _kept(db) == {"old": 3, None: 1}
+
+
+class TestTheHourlyPrune:
+    def test_a_digest_is_deleted_on_its_fourteenth_day(self, db):
+        _searched_empty(db, "anna schmidt", AT)
+        tallies.forget_search_terms(db, _on(14))
+        assert _kept(db) == {}
+
+    def test_a_digest_is_kept_on_its_thirteenth_day(self, db):
+        _searched_empty(db, "anna schmidt", AT)
+        tallies.forget_search_terms(db, _on(13))
+        assert _kept(db) == {None: 1}
+
+    def test_a_kept_term_outlives_the_fortnight(self, db):
+        _searched_empty(db, "moby", AT, _on(1), _on(2))
+        tallies.forget_search_terms(db, _on(14))
+        assert _kept(db) == {"moby": 3}
+
+
+class TestTheDailyCeilingOnNewDigests:
+    @pytest.fixture(autouse=True)
+    def _two_a_day(self, monkeypatch):
+        monkeypatch.setattr(tallies, "NEW_DIGESTS_A_DAY", 2)
+
+    def test_a_digest_past_the_ceiling_is_not_written_and_its_search_is_counted(self, db):
+        for typed in ("one", "two", "three"):
+            tallies.count_search(db, tallies.SearchDoor.PUBLIC, typed, page=1, found=0, filtered=False, at=AT)
+
+        assert db.query(SearchTerm).count() == 2
+        assert _counted(db)[("search_empty", "public")] == 3
+
+    def test_a_known_digest_past_the_ceiling_still_gains_its_day(self, db):
+        _searched_empty(db, "known", AT)
+        for typed in ("one", "two"):
+            _searched_empty(db, typed, _on(1))
+
+        assert _searched_empty(db, "known", _on(1)).days == 2
+
+
+class TestACountThatFails:
+    def test_is_dropped_and_logged_by_its_type_alone(self, db, caplog):
+        def failing() -> None:
+            raise OperationalError("INSERT INTO search_terms", {"term": "anna schmidt"}, Exception("locked"))
+
+        tallies.counted(db, failing)
+
+        assert [record.getMessage() for record in caplog.records if record.name == "tallies"] == [
+            "A count was dropped: OperationalError"
+        ]
+        assert "anna" not in caplog.text
+
+    def test_leaves_the_session_usable(self, db):
+        def failing() -> None:
+            raise OperationalError("INSERT", {}, Exception("locked"))
+
+        tallies.counted(db, failing)
+        tallies.counted(db, lambda: tallies.count_protocol(db, tallies.Protocol.SRU, refused=False, at=AT))
+
+        assert _counted(db) == {("protocol_request", "sru"): 1}
+
+
+class TestAProtocolRequest:
+    def test_an_answered_request_counts_a_request_at_its_door(self, db):
+        tallies.count_protocol(db, tallies.Protocol.SRU, refused=False, at=AT)
+        assert _counted(db) == {("protocol_request", "sru"): 1}
+
+    def test_a_refused_request_counts_a_request_and_a_refusal(self, db):
+        tallies.count_protocol(db, tallies.Protocol.OAI, refused=True, at=AT)
+        assert _counted(db) == {("protocol_request", "oai"): 1, ("protocol_refused", "oai"): 1}
+
+
+class TestALookup:
+    def test_each_catalogue_asked_counts_under_its_source_by_what_it_answered(self, db):
+        answers = [
+            ("dnb", tallies.LookupAnswer.FOUND),
+            ("openlibrary", tallies.LookupAnswer.MISSED),
+            ("google", tallies.LookupAnswer.FAILED),
+        ]
+        tallies.count_lookup(db, answers, AT)
+        assert _counted(db) == {
+            ("lookup", "dnb"): 1,
+            ("lookup_found", "dnb"): 1,
+            ("lookup", "openlibrary"): 1,
+            ("lookup", "google"): 1,
+            ("lookup_failed", "google"): 1,
+        }

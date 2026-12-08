@@ -1213,7 +1213,7 @@ def _find(book: Book, db: Session, now: datetime, by: User) -> DeskResultOut:
     waits for is put aside for them, as a return is (`lending.capture`).
     """
     try:
-        lending.find(db, book)
+        lending.find(db, book, now)
     except lending.OwnershipMoved as moved:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1290,7 +1290,7 @@ def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -
     # forgotten off the loan, and `fees.freeze` charges nobody on a loan that
     # names none, so after it their late return would owe nothing.
     fees.freeze(db, loan, now)
-    lending.give_back(db, loan, now)
+    lending.give_back(db, loan, now, _door(db, LoanDoor.DESK))
     held = lending.capture(db, books[0], now, library_today=circulation.library_today(db, now))
     db.commit()
     return _came_in("done", books[0], held, db, now)
@@ -1346,6 +1346,7 @@ def desk_renew(
             current.renewals_allowed,
             lambda due: circulation.on_an_open_day(db, due),
             wanted=lending.wanted(db, books[0], now, library_today=circulation.library_today(db, now)),
+            door=_door(db, LoanDoor.DESK),
         )
     except lending.RenewalRefused as refused:
         _count_the_refusal(db, loan, refused, now)
@@ -2281,11 +2282,14 @@ def prune_loans(db: DbSession, current_user: AdminUser) -> PruneOut:
     ticker, which carries the scheduled one. **It runs the ticker's patron
     access purge too** (`patron_access.purge`), so a cron deployment calling it
     drops spent codes and lets a name's quiet failure count lapse, as the
-    ticker would. `removed` counts loans alone.
+    ticker would, **and its search term prune** (`tallies.forget_search_terms`),
+    so a search term typed once is gone in two weeks there too. `removed`
+    counts loans alone.
     """
     at = _now()
     removed = circulation.prune(db, at)
     patron_access.purge(db, at)
+    tallies.forget_search_terms(db, at)
     db.commit()
     return PruneOut(removed=removed)
 
@@ -2327,7 +2331,7 @@ def return_loan(loan_id: RowId, db: DbSession, current_user: CurrentUser) -> Loa
         lending.hold_open(db, loan)
         # Frozen before the return, for `desk_return`'s reason.
         fees.freeze(db, loan, now)
-        lending.give_back(db, loan, now)
+        lending.give_back(db, loan, now, _door(db, LoanDoor.BOOK_PAGE))
     except lending.AlreadyClosed as closed:
         raise HTTPException(status_code=400, detail="Loan already returned") from closed
     lending.capture(db, loan.book, now, library_today=circulation.library_today(db, now))
@@ -2483,7 +2487,7 @@ def claim_returned(loan_id: RowId, db: DbSession, current_user: AdminUser) -> Lo
     loan = _claimable(loan_id, db, current_user)
     now = _now()
     try:
-        lending.claim(loan, now, current_user.id)
+        lending.claim(db, loan, now, current_user.id)
     except lending.ClaimRefused as refused:
         raise _claim_conflict("This loan is claimed returned already.", CLAIMED) from refused
     db.commit()
@@ -2500,12 +2504,13 @@ def withdraw_claim(loan_id: RowId, db: DbSession, current_user: AdminUser) -> Lo
     `not_claimed` for one with no claim.
     """
     loan = _claimable(loan_id, db, current_user)
+    now = _now()
     try:
-        lending.withdraw_claim(loan)
+        lending.withdraw_claim(db, loan, now)
     except lending.ClaimRefused as refused:
         raise _claim_conflict("This loan carries no claim.", NOT_CLAIMED) from refused
     db.commit()
-    return _loan_with_relations(loan.id, db, current_user, _now())
+    return _loan_with_relations(loan.id, db, current_user, now)
 
 
 def _claimable(loan_id: int, db: Session, admin: User) -> Loan:

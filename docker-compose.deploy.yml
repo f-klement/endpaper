@@ -1,6 +1,6 @@
 services:
   endpaper:
-    image: fklement/endpaper:latest@sha256:16a25ddc5930b9ee45f9b9d84c7276e16785b2e2f6035a301567b7063badbb43
+    image: fklement/endpaper:latest@sha256:176b3a50def2f843a3f1e471f410e935e2164235f82201027ba7474e5d713f47
     container_name: endpaper
     ports:
       - "8000:8000"     # change left side to any free host port e.g. 8123:8000

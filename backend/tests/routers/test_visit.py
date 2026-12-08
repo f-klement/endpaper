@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi.routing import APIRoute
 from sqlalchemy import event, select
+from sqlalchemy.exc import OperationalError
 
 import accession
 import mailer
@@ -18,11 +19,12 @@ import notifications
 import ratelimit
 import routers.visit
 import settings_store
+import tallies
 from auth import _encode, create_cover_token, is_station_route
 from database import engine
 from enums import LIVE_PICKUP_STATES, BookFormat, OwnershipStatus, PickupSource, PickupState, SettingKey
 from main import app, iter_api_routes
-from models import Book, DigitalReference, Loan, Patron, Pickup, RefusedRequest, Station
+from models import Book, DigitalReference, Loan, Patron, Pickup, RefusedRequest, Station, TallyMonth
 from ratelimit import RateLimit, SlidingWindowLimiter
 from routers.public import PUBLIC_PREFIX
 from routers.visit import VISIT_PREFIX, visiting_device
@@ -905,3 +907,41 @@ class TestATypedCardRequestIsCounted:
         ratelimit.lectern_unknown_card_limiter.reset()
 
         assert (closed, _type(client, lectern, title, "C3").status_code) == ([429] * 3, 202)
+
+
+def _searches(db) -> dict[tuple[str, str], int]:
+    """Each tally month row's value, by its measure and its detail."""
+    db.expire_all()
+    return {(row.measure, row.detail): row.value for row in db.query(TallyMonth)}
+
+
+class TestALecternsSearchIsCounted:
+    """DSC1: a reader's demand at a Lectern counts; staff looking a title up does not."""
+
+    def test_a_typed_search_at_a_lectern_counts_one_lectern_search(self, client, db, lectern, shelf):
+        client.get(BOOKS, params={"q": "Public"}, headers=lectern)
+        assert _searches(db) == {("search", "lectern"): 1}
+
+    def test_a_record_opened_at_a_lectern_counts_one_lectern_view(self, client, db, lectern, shelf):
+        client.get(f"{BOOKS}/{shelf['public']}", headers=lectern)
+        assert _searches(db) == {("record_view", "lectern"): 1}
+
+    @pytest.mark.parametrize("who", ["station", "member"])
+    def test_a_station_or_a_members_search_and_view_count_nothing(
+        self, client, db, station, member, shelf, who
+    ):
+        _library(db)
+        headers = station if who == "station" else member["headers"]
+        client.get(BOOKS, params={"q": "Public"}, headers=headers)
+        client.get(f"{BOOKS}/{shelf['public']}", headers=headers)
+        assert _searches(db) == {}
+
+    def test_a_lectern_search_whose_count_fails_still_answers(self, client, db, lectern, shelf, monkeypatch):
+        def locked(*_args, **_kwargs) -> None:
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+
+        monkeypatch.setattr(tallies, "count", locked)
+        answer = client.get(BOOKS, params={"q": "Public"}, headers=lectern)
+
+        assert answer.status_code == 200
+        assert answer.json()["total"] == 1

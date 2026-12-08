@@ -152,17 +152,17 @@ dev = [
     "pytest-xdist==3.8.0",
     "pytest-timeout==2.4.0",
     "respx==0.23.1",
-    "schemathesis==4.33.4",
-    "ruff==0.17.5",
+    "schemathesis==4.35.0",
+    "ruff==0.17.6",
     "mypy==2.4.1",
     "pip-audit==2.10.1",
     "jsonschema==4.26.0",
     "keyring>=25.7.0",
-    "hypothesis==6.170.15",
-    "mutmut==3.8.1",
+    "hypothesis==6.170.28",
+    "mutmut==3.10.0",
     # Imported directly by guards and by the pipeline's tooling, so declared
     # here rather than left to arrive through pytest and mutmut on their ranges.
-    "packaging==26.3",
+    "packaging==26.4",
     "libcst==1.9.0",
     # Off in every ordinary run, by `-p no:randomly` in addopts, so the suite's order
     # and timings stay what they were. The handoff checks turn it back on to rerun the

@@ -16,14 +16,17 @@ from typing import get_args
 import pytest
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
+from sqlalchemy.exc import OperationalError
 
 import settings_store
+import tallies
 from dependencies import MAX_IDS_IN_A_FILTER
 from enums import LIVE_PICKUP_STATES, OwnershipStatus, PickupState, SettingKey
 from main import app, iter_api_routes
-from models import Book, Loan
+from models import Book, Loan, SearchTerm, TallyMonth
 from routers.public import PUBLIC_PAGE_PREFIX, PUBLIC_PREFIX, public_reader
 from schemas import PublicBookOut
+from tallies import NONE_CODE
 from tests.helpers import a_minute_ago, a_pickup, items, total
 
 
@@ -755,11 +758,14 @@ class TestEveryPublicRouteIsGated:
             (f"{PUBLIC_PREFIX}/books", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}", ["GET"]),
             (f"{PUBLIC_PREFIX}/books/{{book_id}}/availability", ["GET"]),
+            (f"{PUBLIC_PREFIX}/visits", ["POST"]),
             ("/openurl", ["GET"]),
             ("/robots.txt", ["GET"]),
         ]
 
-    def test_nothing_in_the_module_writes(self):
+    def test_nothing_in_the_module_writes_but_the_visit_count(self):
+        """One POST, by name: the virtual visit count (HRS7), which writes a
+        count alone. Any other write a stranger may make is a decision of its own."""
         # `route.methods` is typed optional on the base class, so it is
         # normalised rather than narrowed at two sites.
         writing = [
@@ -768,7 +774,7 @@ class TestEveryPublicRouteIsGated:
             for methods in [route.methods or set()]
             if methods - {"GET", "HEAD", "OPTIONS"}
         ]
-        assert writing == [], f"These public routes accept a write: {writing}"
+        assert writing == [f"{PUBLIC_PREFIX}/visits:['POST']"], f"These routes accept a write: {writing}"
 
 
 class TestTheTagFilterCannotBeUsedToBreakOrStallTheApp:
@@ -940,3 +946,82 @@ class TestACopyPutAsideReadsOnLoanToTheInternet:
         self._show(db)
         a_pickup(db, shelf["public"], PickupState.READY, expires_at=a_minute_ago())
         assert _availability(client, shelf["public"]).json() == {"status": "on_shelf"}
+
+
+def _counted(db) -> dict[tuple[str, str], int]:
+    """Each tally month row's value, by its measure and its detail."""
+    db.expire_all()
+    return {(row.measure, row.detail): row.value for row in db.query(TallyMonth)}
+
+
+class TestTheCatalogueIsCounted:
+    """Discovery counters (design 4.16, HRS7): what a stranger did, never who."""
+
+    def test_a_typed_search_counts_one_public_search(self, client, db, shelf):
+        _publish(db)
+        client.get(f"{PUBLIC_PREFIX}/books?q=Public")
+        assert _counted(db) == {("search", "public"): 1}
+
+    def test_a_search_that_found_nothing_counts_an_empty_one(self, client, db, shelf):
+        _publish(db)
+        client.get(f"{PUBLIC_PREFIX}/books?q=Nowhere")
+        assert _counted(db) == {("search", "public"): 1, ("search_empty", "public"): 1}
+
+    def test_a_record_opened_counts_one_record_view(self, client, db, shelf):
+        _publish(db)
+        client.get(f"{PUBLIC_PREFIX}/books/{shelf['public']}")
+        assert _counted(db) == {("record_view", "public"): 1}
+
+    def test_a_record_not_published_counts_nothing(self, client, db, shelf):
+        _publish(db)
+        assert client.get(f"{PUBLIC_PREFIX}/books/{shelf['private']}").status_code == 404
+        assert _counted(db) == {}
+
+    def test_an_availability_answer_counts_one_ask(self, client, db, shelf):
+        _publish(db)
+        settings_store.set_value(db, SettingKey.PUBLIC_AVAILABILITY_ENABLED, "true")
+        _availability(client, shelf["public"])
+        assert _counted(db) == {("availability_ask", NONE_CODE): 1}
+
+    def test_a_visit_posted_counts_one_catalogue_session(self, client, db):
+        _publish(db)
+        assert client.post(f"{PUBLIC_PREFIX}/visits").status_code == 204
+        assert _counted(db) == {("catalogue_session", NONE_CODE): 1}
+
+    def test_a_visit_to_an_unpublished_catalogue_counts_nothing(self, client, db):
+        assert client.post(f"{PUBLIC_PREFIX}/visits").status_code == 404
+        assert _counted(db) == {}
+
+    def test_a_visit_another_site_posted_counts_nothing(self, client, db):
+        """Owner, Q303 A: any page could otherwise post a visit from each of its readers."""
+        _publish(db)
+        answer = client.post(f"{PUBLIC_PREFIX}/visits", headers={"Sec-Fetch-Site": "cross-site"})
+        assert answer.status_code == 204
+        assert _counted(db) == {}
+
+    def test_a_visit_the_catalogue_itself_posted_counts_one(self, client, db):
+        _publish(db)
+        client.post(f"{PUBLIC_PREFIX}/visits", headers={"Sec-Fetch-Site": "same-origin"})
+        assert _counted(db) == {("catalogue_session", NONE_CODE): 1}
+
+    def test_an_empty_search_a_format_narrowed_keeps_no_term_and_counts_no_empty_one(self, client, db, shelf):
+        """A held title searched under a format it lacks is no demand the library fails to meet."""
+        _publish(db)
+        assert total(client.get(f"{PUBLIC_PREFIX}/books?q=Public&format=hardcover")) == 0
+        assert _counted(db) == {("search", "public"): 1}
+        assert db.query(SearchTerm).count() == 0
+
+    def test_a_search_whose_count_fails_still_answers_its_page(self, client, db, shelf, monkeypatch, caplog):
+        """A writer holding the lock must not turn a stranger's search into a 500."""
+        _publish(db)
+
+        def locked(*_args, **_kwargs) -> None:
+            raise OperationalError("INSERT", {"term": "zanzibarquest"}, Exception("database is locked"))
+
+        monkeypatch.setattr(tallies, "count", locked)
+        answer = client.get(f"{PUBLIC_PREFIX}/books?q=Public")
+        nothing = client.get(f"{PUBLIC_PREFIX}/books?q=zanzibarquest")
+
+        assert (answer.status_code, total(answer)) == (200, 1)
+        assert (nothing.status_code, total(nothing)) == (200, 0)
+        assert "zanzibarquest" not in caplog.text

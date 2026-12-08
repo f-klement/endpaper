@@ -17,11 +17,12 @@ import {
   useQueryClient,
   type InfiniteData,
 } from "@tanstack/react-query";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import {
   getGetPublicAvailabilityQueryKey,
   useGetPublicAvailability,
+  useCountAVisit,
   useGetPublicBook,
   useListPublicBooksInfinite,
 } from "../../api/generated/endpoints/public/public";
@@ -41,6 +42,34 @@ import {
   catalogueParams,
   type CatalogueFilterValues,
 } from "../components/CatalogueFilters";
+
+/**
+ * Whether this page load has counted its visit. Module state, so it lives as
+ * long as the loaded page and no longer: **nothing is stored on the reader's
+ * device**, no cookie and no storage, which is what lets the count go without
+ * a consent banner (`routers/public.py`, `count_a_visit`).
+ */
+let visitCounted = false;
+
+/**
+ * Count one virtual visit (HRS7) the first time any public screen mounts in
+ * this page load. A refused count (an unpublished catalogue, the rate limit)
+ * says nothing to the reader: `mutate` swallows it, and the flag stays set so
+ * a refusal is not retried on every screen.
+ */
+export function useCountTheVisit(): void {
+  const { mutate } = useCountAVisit();
+  useEffect(() => {
+    if (visitCounted) return;
+    visitCounted = true;
+    mutate();
+  }, [mutate]);
+}
+
+/** Forget this load's visit, so a test can mount a page as a fresh load. */
+export function forgetTheVisit(): void {
+  visitCounted = false;
+}
 
 /** How many records one page of the public catalogue holds. */
 export const PUBLIC_PAGE_SIZE = 24;
@@ -96,6 +125,9 @@ export function usePublicCatalogue(
         // after three attempts at a 404 that is never going to change.
         retry: false,
         staleTime: 60_000,
+        // The server counts a first page with a typed term as a search (DSC1),
+        // so a refetch on returning to the tab would count the reader twice.
+        refetchOnWindowFocus: false,
         getNextPageParam: nextPageParam,
       },
     },

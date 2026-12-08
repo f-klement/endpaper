@@ -21,6 +21,8 @@ const OVERVIEW = "/api/statistics/overview";
 const CATALOGUE = "/api/statistics/tabs/catalogue";
 const STOCKTAKE = "/api/statistics/tabs/stocktake";
 const WALKS = "/api/statistics/stocktakes";
+/** The stocktake tab, named for the losses it also carries. */
+const LOSSES_TAB = { name: "Losses and stocktake" };
 
 let api: MockApi;
 
@@ -220,7 +222,7 @@ describe("LibraryStatisticsPage tabs", () => {
       "aria-selected",
       "true",
     );
-    expect(screen.getByRole("tab", { name: "Stocktake" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", LOSSES_TAB)).toBeInTheDocument();
   });
 
   it("offers no tab the server did not name", async () => {
@@ -249,7 +251,7 @@ describe("LibraryStatisticsPage tabs", () => {
   it("lists each stocktake closed in the period on the stocktake tab", async () => {
     const user = userEvent.setup();
     renderWithProviders(<LibraryStatisticsPage />);
-    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    await user.click(await screen.findByRole("tab", LOSSES_TAB));
     const table = await screen.findByRole("table", {
       name: "Stocktakes closed in the period",
     });
@@ -268,7 +270,7 @@ describe("LibraryStatisticsPage tabs", () => {
     });
     const user = userEvent.setup();
     renderWithProviders(<LibraryStatisticsPage />);
-    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    await user.click(await screen.findByRole("tab", LOSSES_TAB));
     const rows = within(
       await screen.findByRole("table", {
         name: "Stocktakes closed in the period",
@@ -284,14 +286,14 @@ describe("LibraryStatisticsPage tabs", () => {
     });
     const user = userEvent.setup();
     renderWithProviders(<LibraryStatisticsPage />);
-    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    await user.click(await screen.findByRole("tab", LOSSES_TAB));
     expect(await screen.findAllByText("Not kept")).toHaveLength(2);
   });
 
   it("asks for the missing day on the stocktake tab and draws no table or failure", async () => {
     const user = userEvent.setup();
     renderWithProviders(<LibraryStatisticsPage />);
-    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    await user.click(await screen.findByRole("tab", LOSSES_TAB));
     await screen.findByRole("table", {
       name: "Stocktakes closed in the period",
     });
@@ -309,7 +311,7 @@ describe("LibraryStatisticsPage tabs", () => {
     });
     const user = userEvent.setup();
     renderWithProviders(<LibraryStatisticsPage />);
-    await user.click(await screen.findByRole("tab", { name: "Stocktake" }));
+    await user.click(await screen.findByRole("tab", LOSSES_TAB));
     expect(
       await screen.findByText("Cellar: Never checked"),
     ).toBeInTheDocument();
@@ -318,7 +320,7 @@ describe("LibraryStatisticsPage tabs", () => {
   it("names the tabs in German", async () => {
     renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
     expect(
-      await screen.findByRole("tab", { name: "Inventur" }),
+      await screen.findByRole("tab", { name: "Verluste und Inventur" }),
     ).toBeInTheDocument();
   });
 });
@@ -511,6 +513,24 @@ function part(key: string, value: number, hidden = false) {
   return { key, value, hidden };
 }
 
+function lookups() {
+  return overview([
+    tile(StatisticsMetric.lookups, 5, {
+      reading: {
+        value: 5,
+        complete: true,
+        hidden: false,
+        parts: [
+          part("dnb", 5),
+          part("dnb.found", 3),
+          part("dnb.failed", 1),
+          part("example.org.found", 2),
+        ],
+      },
+    }),
+  ]);
+}
+
 describe("LibraryStatisticsPage patron and request figures", () => {
   it("writes a hidden part as hidden and draws it no bar", async () => {
     api.on(OVERVIEW, {
@@ -614,6 +634,68 @@ describe("LibraryStatisticsPage patron and request figures", () => {
     const row = (await screen.findByText("Other groups")).closest("li");
     expect(row).toHaveTextContent("hidden");
     expect(row?.querySelector("svg")).toBeNull();
+  });
+
+  it("draws a kept search term as it was typed, even one a shared part names", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.empty_searches, 7, {
+          reading: {
+            value: 7,
+            complete: true,
+            hidden: false,
+            parts: [part("isbn", 3)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("isbn")).toBeInTheDocument();
+    expect(screen.queryByText("No ISBN")).toBeNull();
+  });
+
+  it("names each catalogue asked and what it found and failed at", async () => {
+    api.on(OVERVIEW, { body: lookups() });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(
+      await screen.findByText("German National Library"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Found by German National Library"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("German National Library did not answer"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Found by example.org")).toBeInTheDocument();
+  });
+
+  it("names the lookup parts in German", async () => {
+    api.on(OVERVIEW, { body: lookups() });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(
+      await screen.findByText("Gefunden bei Deutsche Nationalbibliothek"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Deutsche Nationalbibliothek hat nicht geantwortet"),
+    ).toBeInTheDocument();
+  });
+
+  it("names the records opened beside the catalogue searches", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.catalogue_searches, 4, {
+          reading: {
+            value: 4,
+            complete: true,
+            hidden: false,
+            parts: [part("record_views", 9)],
+          },
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Catalogue searches")).toBeInTheDocument();
+    expect(screen.getByText("Records opened")).toBeInTheDocument();
   });
 
   it.each([
@@ -877,7 +959,7 @@ describe("LibraryStatisticsPage, the tab strip by keyboard", () => {
     await screen.findByRole("tab", { name: "Catalogue" });
     screen.getByRole("tab", { name: "Overview" }).focus();
     await user.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("tab", { name: "Stocktake" })).toHaveFocus();
+    expect(screen.getByRole("tab", LOSSES_TAB)).toHaveFocus();
   });
 
   it("selects the last tab on End and the first on Home", async () => {
@@ -886,7 +968,7 @@ describe("LibraryStatisticsPage, the tab strip by keyboard", () => {
     await screen.findByRole("tab", { name: "Catalogue" });
     screen.getByRole("tab", { name: "Overview" }).focus();
     await user.keyboard("{End}");
-    expect(screen.getByRole("tab", { name: "Stocktake" })).toHaveAttribute(
+    expect(screen.getByRole("tab", LOSSES_TAB)).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -1148,5 +1230,118 @@ describe("LibraryStatisticsPage pickup and hold figures", () => {
     renderWithProviders(<LibraryStatisticsPage />);
     await user.click(await screen.findByRole("tab", { name: "Requests" }));
     expect(await screen.findByText("Wanted")).toBeInTheDocument();
+  });
+});
+
+describe("LibraryStatisticsPage loss figures", () => {
+  it("names how each copy went lost", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.lost, 3, [
+          part("automatic", 1),
+          part("declared", 1),
+          part("not_on_loan", 1),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Copies lost")).toBeInTheDocument();
+    expect(screen.getByText("Declared lost automatically")).toBeInTheDocument();
+    expect(screen.getByText("Declared lost by staff")).toBeInTheDocument();
+    expect(screen.getByText("Marked lost off loan")).toBeInTheDocument();
+  });
+
+  it("names how each claim ended in German", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.claims, 3, [
+          part("returned", 1),
+          part("lost", 1),
+          part("withdrawn", 0),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(
+      await screen.findByText("Als zurückgegeben gemeldet"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Als verloren erklärt")).toBeInTheDocument();
+    expect(screen.getByText("Meldung zurückgenommen")).toBeInTheDocument();
+  });
+
+  it("writes the replacement recovered in the currency, a refund as a negative line", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.replacement_recovered, 500, [
+          part("charged", 800),
+          part("paid", 800),
+          part("refunded", -300),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("EUR 5.00")).toBeInTheDocument();
+    expect(screen.getByText("Refunded")).toBeInTheDocument();
+    expect(screen.getByText("-EUR 3.00")).toBeInTheDocument();
+  });
+});
+
+describe("LibraryStatisticsPage doors and stations", () => {
+  it("names each door a loan event came through", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.loans_by_door, 6, [
+          part("desk", 1),
+          part("station", 1),
+          part("book_page", 1),
+          part("self_service", 1),
+          part("stocktake", 1),
+          part("approval", 1),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Loans by door")).toBeInTheDocument();
+    for (const name of [
+      "At the desk",
+      "At a station",
+      "On the copy's page",
+      "Self service",
+      "Found at a stocktake",
+      "Approved request",
+    ]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+  });
+
+  it("names a station by its label, even one a shared part shares, and a removed one as removed", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.station_transactions, 5, [
+          part("Front hall", 3),
+          part("unknown", 1),
+          part("", 1),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Front hall")).toBeInTheDocument();
+    expect(screen.getByText("unknown")).toBeInTheDocument();
+    expect(screen.getByText("A removed station")).toBeInTheDocument();
+    expect(screen.queryByText("Unknown")).toBeNull();
+  });
+
+  it("names the desk load's doors in German", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.load_by_door, 2, [
+          part("self_service", 1),
+          part("stocktake", 1),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(await screen.findByText("Selbstbedienung")).toBeInTheDocument();
+    expect(screen.getByText("Bei einer Inventur gefunden")).toBeInTheDocument();
   });
 });

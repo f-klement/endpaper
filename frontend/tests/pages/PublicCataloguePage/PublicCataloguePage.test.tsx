@@ -19,6 +19,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +28,7 @@ import { DEBOUNCE_MS } from "../../../src/pages/components";
 import PublicCataloguePage, {
   SignedOutCatalogue,
 } from "../../../src/pages/PublicCataloguePage";
+import { forgetTheVisit } from "../../../src/pages/PublicCataloguePage/hooks";
 import { DEVICE_PATH } from "../../../src/lib/signInDoor";
 import { answersOf } from "../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../property";
@@ -57,9 +59,53 @@ beforeEach(() => {
   localStorage.clear();
   api = mockApi();
   api.on(/\/api\/public\/books/, { body: page([book(1, "Dune")]) });
+  api.on("/api/public/visits", { status: 204 });
+  forgetTheVisit();
 });
 
+/** The virtual visits this page load posted. */
+function visitsPosted() {
+  return api.calls.filter(
+    (c) => c.method === "POST" && c.url.includes("/api/public/visits"),
+  ).length;
+}
+
 describe("PublicCataloguePage", () => {
+  it("counts one visit for a page load, however often the screen mounts", async () => {
+    const first = renderWithProviders(<PublicCataloguePage />);
+    await screen.findByText("Dune");
+    first.unmount();
+    renderWithProviders(<PublicCataloguePage />);
+    await screen.findByText("Dune");
+    await waitFor(() => expect(visitsPosted()).toBe(1));
+  });
+
+  it("asks for a page once, however often the reader returns to the tab", async () => {
+    // The server counts a first page with a typed term as a search, so a
+    // refetch on focus would count the reader twice. Only `Date` is faked,
+    // to make the page stale without waiting out its minute.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      renderWithProviders(<PublicCataloguePage />);
+      await screen.findByText("Dune");
+      const asked = () =>
+        api.calls.filter(
+          (c) => c.method === "GET" && c.url.includes("/api/public/books"),
+        ).length;
+      const before = asked();
+      vi.setSystemTime(Date.now() + 61_000);
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await act(async () => {});
+      expect(asked()).toBe(before);
+    } finally {
+      focusManager.setFocused(undefined);
+      vi.useRealTimers();
+    }
+  });
+
   it("lists the published catalogue", async () => {
     renderWithProviders(<PublicCataloguePage />);
     expect(await screen.findByText("Dune")).toBeInTheDocument();
@@ -616,11 +662,13 @@ describe("PublicCataloguePage over any answer the schema permits", () => {
         <PublicCataloguePage />,
         scripted([
           ["list_public_books", { status: 404, body: { detail: "" } }],
+          ["count_a_visit", { status: 404, body: { detail: "" } }],
         ]),
         { uses: [search, showMore], anonymous: true },
       );
       expect(rendered.problems).toEqual([]);
-      expect(rendered.asked).toEqual(["list_public_books"]);
+      // The visit is the load's own, asked once on arrival, refused alike.
+      expect(rendered.asked).toEqual(["list_public_books", "count_a_visit"]);
       expect(
         within(rendered.container).getByText(/does not publish/i),
       ).toBeInTheDocument();

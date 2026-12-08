@@ -62,15 +62,24 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
   "pages/AppearancePage/index.ts": () => import("../src/pages/AppearancePage"),
   "pages/AuthorsPage/index.ts": () => import("../src/pages/AuthorsPage"),
   "pages/BookDetail/index.ts": () => import("../src/pages/BookDetail"),
+  "pages/CashUpPage/index.ts": () => import("../src/pages/CashUpPage"),
   "pages/CollectionsPage/index.ts": () =>
     import("../src/pages/CollectionsPage"),
   "pages/DeskPage/index.ts": () => import("../src/pages/DeskPage"),
+  "pages/DeviceLandingPage/index.ts": () =>
+    import("../src/pages/DeviceLandingPage"),
   "pages/DuplicatesPage/index.ts": () => import("../src/pages/DuplicatesPage"),
   "pages/FirstRunPage/index.ts": () => import("../src/pages/FirstRunPage"),
+  "pages/LibraryStatisticsPage/index.ts": () =>
+    import("../src/pages/LibraryStatisticsPage"),
   "pages/LoansPage/index.ts": () => import("../src/pages/LoansPage"),
   "pages/MaintainPage/index.ts": () => import("../src/pages/MaintainPage"),
   "pages/OverduePage/index.ts": () => import("../src/pages/OverduePage"),
+  "pages/PatronPage/index.ts": () => import("../src/pages/PatronPage"),
+  "pages/PatronResetPage/index.ts": () =>
+    import("../src/pages/PatronResetPage"),
   "pages/PatronsPage/index.ts": () => import("../src/pages/PatronsPage"),
+  "pages/PickupsPage/index.ts": () => import("../src/pages/PickupsPage"),
   "pages/QuotesPage/index.ts": () => import("../src/pages/QuotesPage"),
   "pages/ScanPage/index.ts": () => import("../src/pages/ScanPage"),
   "pages/SeriesPage/index.ts": () => import("../src/pages/SeriesPage"),
@@ -172,6 +181,14 @@ export function lazyImportsOf(path: string): string[] {
 export function unloadable(path: string): string[] {
   return lazyImportsOf(path).filter((module) => !(module in LOADERS));
 }
+
+/**
+ * The hook budget for loading every lazy page, in milliseconds. **Its own
+ * budget, because it is a cold transform of every page and asserts nothing**:
+ * on a starved node it ran past the ten second hook default, red with no test
+ * run. A slow load is no defect a file here is there to catch.
+ */
+export const WARMING = 60_000;
 
 /**
  * Load every module `path` reaches lazily. **Skips one with no loader rather

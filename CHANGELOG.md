@@ -247,6 +247,9 @@
 - Patrons can see their contact details at home, change their phone and address, and change their email address with their password and a code sent to the new one; the old address is told.
 - A patron who changes their own phone number or postal address is now mailed which details changed, never the new ones; changing the email address also ends any reset code mailed to the old one.
 - The library statistics show pickups and holds: filed, outcomes, fetch and counter times, the put back backlog, holds and their wait, the longest queues, demand per copy, buy signals and requests refused at the limit, and the titles with a queue now.
+- The library statistics show loans by door, the desk's load by door, and, for admins, each station's loans, returns and renewals.
+- Library statistics: the Stocktake tab, now Losses and stocktake, shows copies lost, claims returned, copies found again and, for admins, replacement charges recovered this period.
+- The library statistics count catalogue searches, searches that found nothing, record views, availability asks, SRU and OAI requests, virtual visits to the public catalogue, and each catalogue's ISBN lookups. Admins also see the search terms that found nothing on three days within a fortnight, kept for 90 days.
 
 ## v0.22.0
 

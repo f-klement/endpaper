@@ -5361,6 +5361,34 @@ class TestTheTalliesRestore:
         day = db.query(TallyDay).filter(TallyDay.day == date(2026, 11, 30))
         assert [(row.measure, row.restricted, row.value) for row in day] == [("issued", False, 1)]
 
+    def test_a_stations_count_survives_a_round_trip(self, client, admin, library, db):
+        import tallies
+        from models import TallyMonth
+
+        tallies.count(db, tallies.Measure.RENEWED, datetime(2026, 11, 30, 14, 30), tallies.Dims(station_id=7))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        backup.restore(db, data, _RESTORER)
+
+        renewed = db.query(TallyMonth).filter(TallyMonth.measure == "renewed")
+        assert [(row.station_id, row.value) for row in renewed] == [(7, 1)]
+
+    def test_an_archive_from_before_stations_were_counted_restores_at_no_station(
+        self, client, admin, library, db
+    ):
+        """Analytics A12: `station_id` is a key, and an older archive carries none."""
+        from models import TallyMonth
+
+        manifest = read_manifest(client.get("/api/backup", headers=admin["headers"]).content)
+        for row in manifest["tables"]["tally_months"]:
+            del row["station_id"]
+        backup.restore(
+            db, rewrite(client.get("/api/backup", headers=admin["headers"]).content, manifest), _RESTORER
+        )
+
+        db.expire_all()
+        assert {row.station_id for row in db.query(TallyMonth)} == {0}
+
     def test_an_archive_with_no_epoch_restores_with_the_restore_instant(self, client, admin, library, db):
         import tallies
 
@@ -5385,6 +5413,18 @@ class TestTheTalliesRestore:
 
         db.expire_all()
         assert tallies.epoch(db) == datetime(2026, 1, 2, 3, 4, 5)
+
+    def test_a_kept_search_term_survives_a_round_trip(self, client, admin, library, db):
+        from models import SearchTerm
+
+        kept = date(2026, 11, 2)
+        db.add(SearchTerm(digest="d" * 64, term="moby dick", first_day=kept, last_day=kept, days=3))
+        db.commit()
+        data = client.get("/api/backup", headers=admin["headers"]).content
+        backup.restore(db, data, _RESTORER)
+
+        db.expire_all()
+        assert [(row.term, row.days) for row in db.query(SearchTerm)] == [("moby dick", 3)]
 
 
 class TestARestoreIsLoggedAsItsJob:

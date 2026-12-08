@@ -1187,6 +1187,21 @@ class TestCache:
 
         assert route.call_count == 2
 
+    async def test_a_cached_answer_is_the_first_answer_marked_as_asking_nobody(self):
+        """Every field but `cached` carries over, so a field `as_cached` forgets goes red here."""
+        with respx.mock(assert_all_called=False) as mock:
+            silence_covers(mock)
+            mock.get(url__startswith=K10PLUS).mock(return_value=_xml(K10PLUS_EMPTY))
+            mock.get(url__startswith=DNB).mock(return_value=_xml(DNB_RECORD))
+            first = await lookup(GERMAN_ISBN)
+            again = await lookup(GERMAN_ISBN)
+
+        def carried(answer: metadata.Lookup) -> dict[str, object]:
+            return {f.name: getattr(answer, f.name) for f in dataclasses.fields(answer) if f.name != "cached"}
+
+        assert (first.cached, again.cached) == (False, True)
+        assert carried(again) == carried(first)
+
     def test_an_answer_past_its_lifetime_is_forgotten(self):
         key = (GERMAN_ISBN, ALL_SOURCES.lookup_chain)
         metadata._cache[key] = (-1.0, metadata.Lookup(Outcome.NOT_FOUND, source="dnb"))

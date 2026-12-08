@@ -40,6 +40,8 @@ from models import (
     PatronCategory,
     PatronSignInFailure,
     Pickup,
+    SearchTerm,
+    Station,
     TallyMonth,
     User,
 )
@@ -2583,6 +2585,22 @@ class TestTheRetentionRoute:
         db.expire_all()
         assert db.query(PatronSignInFailure).all() == []
 
+    @pytest.mark.parametrize(("age", "kept"), [(13, True), (14, False)])
+    def test_the_prune_route_forgets_a_digest_past_its_fortnight_for_a_cron_deployment(
+        self, client, admin, db, monkeypatch, age, kept
+    ):
+        """Q304: a search term typed once is gone in two weeks with the ticker off too."""
+        now = datetime(2026, 12, 1, 12)
+        monkeypatch.setattr(loans_module, "_now", lambda: now)
+        first_day = (now - timedelta(days=age)).date()
+        db.add(SearchTerm(digest="d" * 64, term=None, first_day=first_day, last_day=first_day, days=1))
+        db.commit()
+
+        client.post("/api/loans/circulation/prune", headers=admin["headers"])
+
+        db.expire_all()
+        assert (db.query(SearchTerm).count() == 1) is kept
+
 
 class TestTheStatisticsRoute:
     def test_a_member_may_not_read_the_statistics(self, client, member):
@@ -5093,15 +5111,54 @@ class TestEachLoanEventIsCounted:
         assert res.status_code == 200, res.text
         assert [measure for measure, _, _ in self._counted(db)] == ["issued", "loan_days", "returned"]
 
-    def test_a_desk_return_counts_the_return(self, client, admin, loan, book, db):
+    def test_a_return_on_the_loan_counts_at_the_book_page(self, client, admin, loan, db):
+        res = client.put(f"/api/loans/{loan['id']}/return", headers=admin["headers"])
+        assert res.status_code == 200, res.text
+        assert ("returned", "book_page", "") in self._counted(db)
+
+    def test_a_desk_return_counts_the_return_at_the_desk(self, client, admin, loan, book, db):
         res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=admin["headers"])
         assert res.status_code == 200, res.text
-        assert ("returned", "", "") in self._counted(db)
+        assert ("returned", "desk", "") in self._counted(db)
 
-    def test_a_renewal_counts_a_renewal(self, client, admin, loan, book, db):
+    def test_a_return_at_a_station_counts_at_that_station(self, client, admin, loan, book, db):
+        library_mode(db)
+        headers = _station_for(client, admin)
+        res = client.post(f"{DESK}/return", json={"book_id": book["id"]}, headers=headers)
+        assert res.status_code == 200, res.text
+        db.expire_all()
+        returned = db.query(TallyMonth).filter(TallyMonth.measure == "returned").one()
+        assert (returned.door, returned.station_id) == ("station", db.query(Station.id).scalar())
+
+    def test_a_renewal_counts_a_renewal_at_the_desk(self, client, admin, loan, book, db):
         res = client.post(f"{DESK}/renew", json={"book_id": book["id"]}, headers=admin["headers"])
         assert res.status_code == 200, res.text
-        assert ("renewed", "", "") in self._counted(db)
+        assert ("renewed", "desk", "") in self._counted(db)
+
+    def test_a_loan_at_a_station_counts_at_that_station(self, client, admin, book, db):
+        library_mode(db)
+        patron = _a_patron(client, admin)
+        res = client.post(
+            f"{DESK}/checkout",
+            json={"book_id": book["id"], "card_number": patron["card_number"]},
+            headers=_station_for(client, admin),
+        )
+        assert res.status_code == 200, res.text
+        assert self._at(db, "issued") == ("station", db.query(Station.id).scalar())
+
+    def test_a_renewal_at_a_station_counts_at_that_station(self, client, admin, loan, book, db):
+        library_mode(db)
+        headers = _station_for(client, admin)
+        res = client.post(f"{DESK}/renew", json={"book_id": book["id"]}, headers=headers)
+        assert res.status_code == 200, res.text
+        assert self._at(db, "renewed") == ("station", db.query(Station.id).scalar())
+
+    @staticmethod
+    def _at(db, measure: str) -> tuple[str, int]:
+        """The door and station of the one month row counting `measure`."""
+        db.expire_all()
+        row = db.query(TallyMonth).filter(TallyMonth.measure == measure).one()
+        return row.door, row.station_id
 
     def test_a_refused_renewal_keeps_its_count_under_the_reason_and_renews_nothing(
         self, client, admin, loan, book, db

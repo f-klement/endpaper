@@ -23,17 +23,19 @@ import { makeBookPage, makeStats, makeUser, resetIds } from "../factories";
 import { stationPreference } from "../../src/lib/station";
 import { lecternPreference } from "../../src/lib/visit";
 import { setLecternToken } from "../../src/api/mutator";
-import { loadLazyImportsOf } from "../lazyImports";
+import { loadLazyImportsOf, unloadable, WARMING } from "../lazyImports";
 
 let api: MockApi;
 
 // The station and every page but Home load on demand: loaded here, before the
 // first test, rather than inside a `findBy` budget (`tests/lazyImports.ts`).
-// **Its own budget, because it is a cold transform of every page and asserts
-// nothing**: on a starved node it ran past the ten second hook default, red
-// with no test run. A slow load is no defect this file is here to catch.
-const WARMING = 60_000;
 beforeAll(() => loadLazyImportsOf("app/App.tsx"), WARMING);
+
+describe("the pages the app loads lazily", () => {
+  it("each have a loader, so none is first loaded inside a test", () => {
+    expect(unloadable("app/App.tsx")).toEqual([]);
+  });
+});
 
 beforeEach(() => {
   resetIds();

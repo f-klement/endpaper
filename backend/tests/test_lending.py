@@ -16,7 +16,7 @@ import pytest
 import lending
 import notifications
 from database import Base
-from enums import BookFormat, LoanDoor, LoanRequestStatus, PickupState
+from enums import BookFormat, LoanDoor, LoanRequestStatus, OwnershipStatus, PickupState
 from models import Book, BorrowerYear, DigitalReference, Hold, Loan, LoanRequest, Patron, Pickup, TallyMonth
 from shelf import Shelf
 from tests.corpus import application_sources
@@ -1483,18 +1483,19 @@ class TestTheCountedVerbs:
 
         assert db.query(BorrowerYear.patron_id).all() == [(patron.id,)]
 
-    def test_extend_counts_a_renewal(self, db, admin):
+    def test_extend_counts_a_renewal_at_its_door(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=2))
 
-        lending.extend(db, row, now(), 14, 2, as_is, wanted=False)
+        lending.extend(db, row, now(), 14, 2, as_is, wanted=False, door=LoanDoor.SELF_SERVICE)
 
-        assert self._counted(db) == {"renewed": 1}
+        counted = db.query(TallyMonth).one()
+        assert (counted.measure, counted.door, counted.value) == ("renewed", "self_service", 1)
 
     def test_a_refused_extend_counts_nothing(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now())
 
         with pytest.raises(lending.RenewalRefused):
-            lending.extend(db, row, now(), None, 2, as_is, wanted=False)
+            lending.extend(db, row, now(), None, 2, as_is, wanted=False, door=LoanDoor.DESK)
 
         assert self._counted(db) == {}
 
@@ -1508,14 +1509,39 @@ class TestTheCountedVerbs:
     def test_give_back_counts_the_return_and_its_days_out(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
 
-        lending.give_back(db, row, now())
+        lending.give_back(db, row, now(), LoanDoor.DESK)
 
         assert (row.returned_at is not None, self._counted(db)) == (True, {"returned": 1, "loan_days": 10})
+
+    def test_give_back_counts_every_part_of_a_late_return_at_its_door(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() - timedelta(days=1))
+
+        lending.give_back(db, row, now(), LoanDoor.STOCKTAKE)
+
+        doors = {row.measure: row.door for row in db.query(TallyMonth)}
+        assert doors == {"returned": "stocktake", "loan_days": "stocktake", "returned_late": "stocktake"}
+
+    def test_a_return_on_a_stations_session_counts_at_that_station(self, db, admin):
+        from shelf import join_station
+
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
+        join_station(db, 7)
+
+        lending.give_back(db, row, now(), LoanDoor.STATION)
+
+        assert {row.station_id for row in db.query(TallyMonth)} == {7}
+
+    def test_a_return_on_a_members_own_session_counts_at_no_station(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
+
+        lending.give_back(db, row, now(), LoanDoor.DESK)
+
+        assert {row.station_id for row in db.query(TallyMonth)} == {0}
 
     def test_give_back_after_the_due_date_counts_a_late_return(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() - timedelta(days=1))
 
-        lending.give_back(db, row, now())
+        lending.give_back(db, row, now(), LoanDoor.DESK)
 
         assert self._counted(db)["returned_late"] == 1
 
@@ -1526,6 +1552,102 @@ class TestTheCountedVerbs:
         lending.close(row, now())
 
         assert self._counted(db) == {}
+
+
+class TestTheLossesCounted:
+    """`lose`, `find`, `claim`, `withdraw_claim` and the return of a claimed
+    loan each count once (LOS1 to LOS3)."""
+
+    def test_lose_counts_the_copy_lost(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Gone")
+
+        lending.lose(db, row.book, now())
+
+        assert _tallied(db) == {("lost", "not_on_loan"): 1}
+
+    def test_lose_on_a_loan_declared_lost_counts_it_declared(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Gone")
+        lending.close_as_lost(row, now(), admin["user"]["id"])
+
+        lending.lose(db, row.book, now(), row)
+
+        assert _tallied(db) == {("lost", "declared"): 1}
+
+    def test_lose_on_a_claimed_loan_declared_lost_also_ends_its_claim_as_lost(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Gone")
+        lending.claim(db, row, now(), admin["user"]["id"])
+        lending.close_as_lost(row, now(), None)
+
+        lending.lose(db, row.book, now(), row)
+
+        assert _measures(db) == {"claimed": 1, "lost": 1, "claim_lost": 1}
+
+    def test_lose_on_a_loan_not_closed_as_lost_raises_and_counts_nothing(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out")
+
+        with pytest.raises(ValueError, match="not closed as lost"):
+            lending.lose(db, row.book, now(), row)
+
+        assert (row.book.ownership == OwnershipStatus.LOST, _measures(db)) == (False, {})
+
+    def test_find_counts_the_copy_found_and_not_added(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Gone")
+        lending.lose(db, row.book, now())
+
+        lending.find(db, row.book, now())
+
+        assert _measures(db) == {"lost": 1, "found": 1}
+
+    def test_a_lose_of_a_copy_another_request_moved_raises_and_counts_nothing(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Gone")
+        _ownership_moved_behind(db, row.book, OwnershipStatus.NOT_OWNED)
+
+        with pytest.raises(lending.OwnershipMoved):
+            lending.lose(db, row.book, now())
+
+        assert _measures(db) == {}
+
+    def test_a_find_of_a_copy_another_request_found_raises_and_counts_nothing(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Gone")
+        lending.lose(db, row.book, now())
+        _ownership_moved_behind(db, row.book, OwnershipStatus.OWNED)
+
+        with pytest.raises(lending.OwnershipMoved):
+            lending.find(db, row.book, now())
+
+        assert _measures(db) == {"lost": 1}
+
+    def test_claim_counts_the_claim(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out")
+
+        lending.claim(db, row, now(), admin["user"]["id"])
+
+        assert _measures(db) == {"claimed": 1}
+
+    def test_a_second_claim_raises_and_counts_once(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out")
+        lending.claim(db, row, now(), admin["user"]["id"])
+
+        with pytest.raises(lending.ClaimRefused):
+            lending.claim(db, row, now(), admin["user"]["id"])
+
+        assert _measures(db) == {"claimed": 1}
+
+    def test_withdraw_claim_counts_the_claim_withdrawn(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out")
+        lending.claim(db, row, now(), admin["user"]["id"])
+
+        lending.withdraw_claim(db, row, now())
+
+        assert _measures(db) == {"claimed": 1, "claim_withdrawn": 1}
+
+    def test_give_back_of_a_claimed_loan_counts_the_claim_returned(self, db, admin):
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=4))
+        lending.claim(db, row, now(), admin["user"]["id"])
+
+        lending.give_back(db, row, now(), LoanDoor.DESK)
+
+        assert _measures(db)["claim_returned"] == 1
 
 
 class TestCapture:
@@ -2126,6 +2248,18 @@ def _tallied(db) -> dict[tuple[str, str], int]:
         key = (row.measure, row.detail)
         counted[key] = counted.get(key, 0) + row.value
     return counted
+
+
+def _ownership_moved_behind(db, book: Book, to: OwnershipStatus) -> None:
+    """Another request's move: the row changes while this session still holds the copy as it was."""
+    from sqlalchemy import update
+
+    db.execute(
+        update(Book)
+        .where(Book.id == book.id)
+        .values(ownership=to)
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _measures(db) -> dict[str, int]:

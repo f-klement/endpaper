@@ -12,7 +12,7 @@ import {
 import AppRoutes from "../../src/app/routes";
 import { rememberCarried } from "../../src/lib/carryOver";
 import { makeUser, resetIds } from "../factories";
-import { loadLazyImportsOf } from "../lazyImports";
+import { loadLazyImportsOf, unloadable, WARMING } from "../lazyImports";
 import { heldOpen, mockApi, renderWithProviders, type MockApi } from "../utils";
 
 let api: MockApi;
@@ -31,8 +31,15 @@ function features(libraryMode: boolean): FeatureFlagsOut {
 }
 
 // Every page here but Home loads on demand, so each is loaded before the first
-// test rather than inside its `findBy` budget: see `tests/lazyImports.ts`.
-beforeAll(() => loadLazyImportsOf("app/routes.tsx"));
+// test rather than inside its `findBy` budget: see `tests/lazyImports.ts`. The
+// budget is `WARMING`, for the reason given there.
+beforeAll(() => loadLazyImportsOf("app/routes.tsx"), WARMING);
+
+describe("the pages the route table loads lazily", () => {
+  it("each have a loader, so none is first loaded inside a test", () => {
+    expect(unloadable("app/routes.tsx")).toEqual([]);
+  });
+});
 
 beforeEach(() => {
   resetIds();

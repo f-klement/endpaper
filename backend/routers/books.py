@@ -827,6 +827,7 @@ async def lookup_isbn(
         else catalogue_access.Enquiry.for_a_member_request(db, member=current_user.username)
     )
     result = await enquiry.lookup(canonical)
+    _count_the_lookup(db, result)
     if not result.found:
         raise _lookup_failure(result)
 
@@ -887,6 +888,47 @@ def _match_rows(matches: list[catalogue.Record], all_tags: list[Tag] | None) -> 
             row.suggested_tag_ids = suggested_tag_ids(match.subject_labels, row.classifications, all_tags)
         rows.append(row)
     return rows
+
+
+#: How each outcome a catalogue gave counts in the lookup tallies (CAT10).
+_ANSWERS: Final = {
+    metadata.Outcome.FOUND: tallies.LookupAnswer.FOUND,
+    metadata.Outcome.NOT_FOUND: tallies.LookupAnswer.MISSED,
+}
+
+
+def _count_the_lookup(db: Session, result: metadata.Lookup) -> None:
+    """Count each catalogue the lookup asked, by what it answered, and commit:
+    a lookup that found nothing is counted before its refusal is raised. A
+    count that fails is dropped, never the lookup (`tallies.counted`).
+
+    An outcome neither found nor missed is a catalogue that could not answer
+    (`LookupAnswer.FAILED`). A cached answer asked nobody.
+    """
+    if result.cached:
+        return
+    answers = [
+        (source, _ANSWERS.get(outcome, tallies.LookupAnswer.FAILED)) for source, outcome in result.attempts
+    ]
+    tallies.counted(db, lambda: tallies.count_lookup(db, answers, datetime.now(UTC).replace(tzinfo=None)))
+
+
+def _counting(db: Session, lookup: _AskByKey) -> _AskByKey:
+    """`lookup`, counting what each call asked (CAT10), for `enrich_book`, the
+    third consumer of a `Lookup`: uncounted, a library that enriches reads its
+    catalogues as asked less than they were.
+
+    Counted and committed as the lookup answers, before the Book is written:
+    nothing of the Book's is pending then, so the commit decides no boundary
+    of the enrichment's own.
+    """
+
+    async def counted(key: str) -> metadata.Lookup:
+        result = await lookup(key)
+        _count_the_lookup(db, result)
+        return result
+
+    return counted
 
 
 def _lookup_failure(result: metadata.Lookup) -> HTTPException:
@@ -6488,6 +6530,7 @@ async def refresh_metadata(book: BookForWrite, db: DbSession, current_user: Curr
     enquiry = catalogue_access.Enquiry.for_a_member_request(db, member=current_user.username)
     lookup_key = isbn_utils.parse(book.isbn) or book.isbn
     result = await enquiry.lookup(lookup_key)
+    _count_the_lookup(db, result)
     if not result.found:
         raise _lookup_failure(result)
 
@@ -7558,7 +7601,9 @@ async def enrich_book(
     # `evidence.apply_own_volume`, neither of which writes a Classification
     # under any policy. That is ADR 0006 held by the doors rather than by this
     # handler remembering.
-    found, own_volume, assertions = await _found_by_exact_key(book, enquiry.lookup, enquiry.volume)
+    found, own_volume, assertions = await _found_by_exact_key(
+        book, _counting(db, enquiry.lookup), enquiry.volume
+    )
     recorded = RecordedAssertions(stored=[], refused=[])
 
     if found is None:
@@ -7887,7 +7932,7 @@ def mark_lost(book: BookToLose, db: DbSession, current_user: CurrentUser) -> Boo
         )
     try:
         _refuse_unless_on_the_shelf(book)
-        lending.lose(db, book)
+        lending.lose(db, book, datetime.now(UTC).replace(tzinfo=None))
     except lending.OwnershipMoved as moved:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -7911,14 +7956,14 @@ def mark_found(book: BookToLose, db: DbSession, current_user: CurrentUser) -> Bo
     A found copy a patron waits for is put aside for them, as at the desk
     (`lending.capture`, ticket 843).
     """
+    now = datetime.now(UTC).replace(tzinfo=None)
     try:
-        lending.find(db, book)
+        lending.find(db, book, now)
     except lending.OwnershipMoved as moved:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"message": "Only a lost copy can be found.", "code": NOT_LOST},
         ) from moved
-    now = datetime.now(UTC).replace(tzinfo=None)
     fees.found(db, book, current_user, now)
     lending.capture(db, book, now, library_today=circulation.library_today(db, now))
     db.commit()

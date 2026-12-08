@@ -51,6 +51,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 import patron_access
 import ratelimit
 import settings_store
+import tallies
 from accounts import now
 from auth import VisitCaller, get_visit_caller, station_route
 from dependencies import DbSession, Paging, RowId, TagIdList, row_ids
@@ -117,6 +118,7 @@ def get_visit_pass(caller: Annotated[VisitCaller, Depends(visiting_device)]) -> 
 @station_route
 def list_visit_books(
     db: DbSession,
+    caller: Annotated[VisitCaller, Depends(visiting_device)],
     paging: Paging,
     q: Annotated[str | None, Query(max_length=200)] = None,
     tags: TagIdList = None,
@@ -158,12 +160,21 @@ def list_visit_books(
         )
     )
 
-    return Page[VisitBookOut](
+    out = Page[VisitBookOut](
         items=books_to_visit_out(books, db),
         total=total,
         page=paging.page,
         page_size=paging.page_size,
     )
+    if _at_a_lectern(caller):
+        narrowed = filters.narrowed_past_the_term()
+        tallies.counted(
+            db,
+            lambda: tallies.count_search(
+                db, tallies.SearchDoor.LECTERN, q, page=paging.page, found=total, filtered=narrowed, at=now()
+            ),
+        )
+    return out
 
 
 @router.get(
@@ -173,13 +184,26 @@ def list_visit_books(
 )
 @refuses(404)
 @station_route
-def get_visit_book(book_id: RowId, db: DbSession) -> VisitBookOut:
+def get_visit_book(
+    book_id: RowId, db: DbSession, caller: Annotated[VisitCaller, Depends(visiting_device)]
+) -> VisitBookOut:
     """One record, or 404 for every reason the public record gives one: absent,
     trashed and private read the same, so an id cannot be counted through."""
     books = Shelf.seen_by_the_public(db).where(Book.id == book_id).outbound_first(load=Loading.PUBLISHED)
     if not books:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
-    return books_to_visit_out(books, db)[0]
+    out = books_to_visit_out(books, db)[0]
+    if _at_a_lectern(caller):
+        lectern = tallies.Dims(detail=tallies.SearchDoor.LECTERN.value)
+        tallies.counted(db, lambda: tallies.count(db, tallies.Measure.RECORD_VIEW, now(), lectern))
+    return out
+
+
+def _at_a_lectern(caller: VisitCaller) -> bool:
+    """Whether a reader's search or view is counted (DSC1): a Lectern's is, and a
+    station's or a member's is not, since staff looking a title up is no reader's
+    demand. Counted after the answer is built: the commit expires the rows it reads."""
+    return caller.lectern is not None
 
 
 @router.post(

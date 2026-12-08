@@ -3647,8 +3647,8 @@ class TallyMonth(Base):
     null with another, so every event without a collection would file a row of
     its own.
 
-    **No foreign keys**, as on `CirculationMonth`: a collection or a category
-    deleted later keeps its history, and `collection_name`, the name at the
+    **No foreign keys**, as on `CirculationMonth`: a collection, a category or
+    a station deleted later keeps its history, and `collection_name`, the name at the
     latest event, names a collection that is gone. The year and month are the
     library's zone (`fees.zone`).
 
@@ -3673,6 +3673,13 @@ class TallyMonth(Base):
     patron_category_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     borrower_kind: Mapped[str] = mapped_column(String(TALLY_CODE_MAX), primary_key=True)
     door: Mapped[str] = mapped_column(String(TALLY_CODE_MAX), primary_key=True)
+    #: The station a loan event happened at (`tallies.Dims.station_id`), by
+    #: id alone. A station deleted later keeps its history under its id; the
+    #: server default fills the rows written before the column, and an older
+    #: archive's on restore.
+    station_id: Mapped[int] = mapped_column(
+        Integer, primary_key=True, autoincrement=False, server_default="0"
+    )
     #: What kind of the measure it was: a refused renewal's reason, an
     #: addition's origin, a notice's channel.
     detail: Mapped[str] = mapped_column(String(TALLY_CODE_MAX), primary_key=True)
@@ -3748,6 +3755,37 @@ class BorrowerYear(Base):
         Integer, ForeignKey("patrons.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
     )
     year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+
+
+#: The longest search term kept: the public listing's own cap (`routers.public.SEARCH_MAX`).
+SEARCH_TERM_MAX = 200
+#: A hex HMAC-SHA256.
+SEARCH_DIGEST_LENGTH = 64
+
+
+class SearchTerm(Base):
+    """A catalogue search that found nothing, by the days it was typed on (owner, Q227 B).
+
+    **The term itself only once it was typed on `tallies.TERM_DAYS` days**:
+    before that the row holds a keyed digest of it, so a name typed into the
+    wrong box once is never written down. **No address, no door, no time of
+    day.** A row lives `tallies.TERM_KEPT` from its first day and is deleted
+    after, so no term is older than that. Written by `tallies` alone.
+    """
+
+    __tablename__ = "search_terms"
+    __table_args__ = (CheckConstraint("days >= 1", name="ck_search_terms_days"),)
+
+    #: `tallies._digest` of the folded term: what a second day finds the row by.
+    digest: Mapped[str] = mapped_column(String(SEARCH_DIGEST_LENGTH), primary_key=True)
+    #: The folded term, or None until it recurred on enough days.
+    term: Mapped[str | None] = mapped_column(String(SEARCH_TERM_MAX), nullable=True)
+    #: The library's day the term first found nothing: the row's age.
+    first_day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    #: The library's day it last found nothing, so a day is counted once.
+    last_day: Mapped[date] = mapped_column(Date, nullable=False)
+    #: The distinct days it found nothing on.
+    days: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
 #: The longest code a snapshot key holds: a format, an ownership, a condition,

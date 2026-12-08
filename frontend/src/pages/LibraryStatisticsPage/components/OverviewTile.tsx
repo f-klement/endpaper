@@ -63,6 +63,10 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.late_returns]: "libraryStats.metric.lateReturns",
   [StatisticsMetric.loan_time]: "libraryStats.metric.loanTime",
   [StatisticsMetric.renewals_refused]: "libraryStats.metric.renewalsRefused",
+  [StatisticsMetric.loans_by_door]: "libraryStats.metric.loansByDoor",
+  [StatisticsMetric.load_by_door]: "libraryStats.metric.loadByDoor",
+  [StatisticsMetric.station_transactions]:
+    "libraryStats.metric.stationTransactions",
   [StatisticsMetric.active_borrowers]: "libraryStats.metric.activeBorrowers",
   [StatisticsMetric.new_registrations]: "libraryStats.metric.newRegistrations",
   [StatisticsMetric.cards_lapsed]: "libraryStats.metric.cardsLapsed",
@@ -92,6 +96,18 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.visits]: "libraryStats.metric.visits",
   [StatisticsMetric.loans_per_open_hour]:
     "libraryStats.metric.loansPerOpenHour",
+  [StatisticsMetric.lost]: "libraryStats.metric.lost",
+  [StatisticsMetric.claims]: "libraryStats.metric.claims",
+  [StatisticsMetric.found_again]: "libraryStats.metric.foundAgain",
+  [StatisticsMetric.replacement_recovered]:
+    "libraryStats.metric.replacementRecovered",
+  [StatisticsMetric.virtual_visits]: "libraryStats.metric.virtualVisits",
+  [StatisticsMetric.catalogue_searches]:
+    "libraryStats.metric.catalogueSearches",
+  [StatisticsMetric.empty_searches]: "libraryStats.metric.emptySearches",
+  [StatisticsMetric.availability_asks]: "libraryStats.metric.availabilityAsks",
+  [StatisticsMetric.protocol_use]: "libraryStats.metric.protocolUse",
+  [StatisticsMetric.lookups]: "libraryStats.metric.lookups",
 };
 
 /**
@@ -186,6 +202,18 @@ const PARTS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   ["returned", "libraryStats.part.returned"],
 ]);
 
+/** The doors a loan event is counted at (`enums.LoanDoor`), CIR8's and WRK2's parts. */
+const LOAN_DOORS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>(
+  [
+    ["desk", "libraryStats.part.doorDesk"],
+    ["station", "libraryStats.part.doorStation"],
+    ["book_page", "libraryStats.part.doorBookPage"],
+    ["self_service", "libraryStats.part.doorSelfService"],
+    ["stocktake", "libraryStats.part.doorStocktake"],
+    ["approval", "libraryStats.part.doorApproval"],
+  ],
+);
+
 /**
  * Parts whose key means something only beside its figure: `unknown` is a
  * format, a condition or an ownership nobody recorded, and a format, a
@@ -230,6 +258,11 @@ const METRIC_PARTS: Partial<
     ["no_loan_period", "libraryStats.part.noLoanPeriod"],
     ["reading_room", "libraryStats.part.readingRoom"],
     ["claimed_returned", "libraryStats.part.claimedReturned"],
+  ]),
+  [StatisticsMetric.loans_by_door]: LOAN_DOORS,
+  [StatisticsMetric.load_by_door]: LOAN_DOORS,
+  [StatisticsMetric.station_transactions]: new Map<string, MessageKey>([
+    ["", "libraryStats.part.removedStation"],
   ]),
   [StatisticsMetric.cards_by_category]: new Map<string, MessageKey>([
     ["", "libraryStats.part.noCategory"],
@@ -333,16 +366,47 @@ const METRIC_PARTS: Partial<
     ["loans", "libraryStats.part.loansAndRenewals"],
     ["open_minutes", "libraryStats.part.hoursOpen"],
   ]),
+  [StatisticsMetric.lost]: new Map<string, MessageKey>([
+    ["declared", "libraryStats.part.lossDeclared"],
+    ["automatic", "libraryStats.part.lossAutomatic"],
+    ["not_on_loan", "libraryStats.part.lossNotOnLoan"],
+  ]),
+  [StatisticsMetric.claims]: new Map<string, MessageKey>([
+    ["returned", "libraryStats.part.returned"],
+    ["lost", "libraryStats.part.claimLost"],
+    ["withdrawn", "libraryStats.part.claimWithdrawn"],
+  ]),
+  [StatisticsMetric.found_again]: new Map<string, MessageKey>([
+    ["lost", "libraryStats.part.lostInPeriod"],
+  ]),
+  [StatisticsMetric.replacement_recovered]: new Map<string, MessageKey>([
+    ["charged", "libraryStats.part.charged"],
+    ["paid", "libraryStats.part.paid"],
+    ["voided", "libraryStats.part.voided"],
+    ["refunded", "libraryStats.part.refunded"],
+    ["cancelled_found", "libraryStats.part.cancelledFound"],
+  ]),
+  [StatisticsMetric.catalogue_searches]: new Map<string, MessageKey>([
+    ["record_views", "libraryStats.part.recordViews"],
+  ]),
+  [StatisticsMetric.protocol_use]: new Map<string, MessageKey>([
+    ["refused", "libraryStats.part.refused"],
+  ]),
 };
 
 /**
- * Figures whose parts are names the library chose, a category or a postcode
- * area: a category called `unknown` is that category, so only `METRIC_PARTS`
- * is read for these, never `PARTS`.
+ * Figures whose parts are names the library or its readers chose, a
+ * category, a postcode area or a search term kept, or a catalogue's own
+ * source name: a category called `unknown` or a term typed as `isbn` is that
+ * name, so only `METRIC_PARTS` is read for these, never `PARTS`. A
+ * catalogue's part is named by `lookupPartName`.
  */
 const NAMED_PARTS: ReadonlySet<StatisticsMetric> = new Set([
+  StatisticsMetric.station_transactions,
   StatisticsMetric.cards_by_category,
   StatisticsMetric.catchment,
+  StatisticsMetric.empty_searches,
+  StatisticsMetric.lookups,
 ]);
 
 /** A figure written for the reader: a count, or a measure in its unit. */
@@ -429,6 +493,7 @@ const MONEY: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.fees_settled,
   StatisticsMetric.fees_outstanding,
   StatisticsMetric.fees_accruing,
+  StatisticsMetric.replacement_recovered,
 ]);
 
 /**
@@ -439,7 +504,8 @@ const MONEY: ReadonlySet<StatisticsMetric> = new Set([
  * hours scheduled stand beside the days open and closed, and the loans per open
  * hour over both. The pickup times and the holds per copy are means over their
  * counts; the copies to put back and the holds waiting stand beside other counts
- * of now.
+ * of now. A claim made in one period may end in the next, and the copies
+ * found again stand beside those lost.
  * Their parts are written as counts, with no bar.
  */
 const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
@@ -455,6 +521,8 @@ const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.hold_queues,
   StatisticsMetric.demand_pressure,
   StatisticsMetric.buy_signals,
+  StatisticsMetric.claims,
+  StatisticsMetric.found_again,
 ]);
 
 /**
@@ -700,8 +768,37 @@ function PartName({
   part: StatisticsPartOut;
 }) {
   const { t } = useTranslation();
+  if (metric === StatisticsMetric.lookups && !part.hidden) {
+    return <>{lookupPartName(part.key, t)}</>;
+  }
   const key = partNameKey(metric, part);
   return <>{key ? t(key) : part.key}</>;
+}
+
+/** What a catalogue answered to a lookup, as the server suffixes its source. */
+const LOOKUP_ANSWERS: ReadonlyMap<string, MessageKey> = new Map<
+  string,
+  MessageKey
+>([
+  ["found", "libraryStats.part.lookupFound"],
+  ["failed", "libraryStats.part.lookupFailed"],
+]);
+
+/**
+ * A part of the lookups figure: a catalogue asked, keyed by its source, or
+ * what it found and where it failed, keyed `<source>.found` and
+ * `<source>.failed`. A source this build has no name for, such as a catalogue
+ * an admin typed in, is written as the server spells it.
+ */
+function lookupPartName(key: string, t: Translate): string {
+  const dot = key.lastIndexOf(".");
+  const answer = dot < 0 ? undefined : LOOKUP_ANSWERS.get(key.slice(dot + 1));
+  const source = answer ? key.slice(0, dot) : key;
+  // `hasOwn`: a source spelled like an `Object` member names no catalogue.
+  const named = Object.hasOwn(ORIGIN_LABELS, source)
+    ? t(ORIGIN_LABELS[source as keyof typeof ORIGIN_LABELS])
+    : source;
+  return answer ? t(answer, { catalogue: named }) : named;
 }
 
 /**

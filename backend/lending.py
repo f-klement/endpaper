@@ -141,7 +141,7 @@ from models import (
 )
 from models import Collection as ShelfCollection
 from schemas.settings import MAX_HOLD_PAUSE_DAYS, MIN_HOLD_PAUSE_DAYS
-from shelf import Loading, Shelf, held_copies_of, private_among
+from shelf import Loading, Shelf, held_copies_of, joined_station, private_among
 
 logger = logging.getLogger("endpaper.lending")
 
@@ -786,7 +786,7 @@ class ClaimRefused(ValueError):
     """A claim on a loan already claimed, or a withdrawal of a claim never made."""
 
 
-def claim(loan: Loan, now: datetime, by_user_id: int) -> None:
+def claim(db: Session, loan: Loan, now: datetime, by_user_id: int) -> None:
     """Record the borrower's word that this open loan came back, which nobody found.
 
     **The loan stays open** (owner, Q189 of ticket 844): the copy may still be
@@ -797,7 +797,8 @@ def claim(loan: Loan, now: datetime, by_user_id: int) -> None:
 
     Raises `AlreadyClosed` for a loan that came back and `ClaimRefused` for one
     already claimed. The caller holds the row first (`hold_open`), so of two
-    claims racing the second reads the first. Does not commit.
+    claims racing the second reads the first. Counts the claim (LOS2). Does
+    not commit.
     """
     if not is_open(loan):
         raise AlreadyClosed(f"loan {loan.id} came back, so nothing is left to claim")
@@ -805,16 +806,18 @@ def claim(loan: Loan, now: datetime, by_user_id: int) -> None:
         raise ClaimRefused(f"loan {loan.id} was claimed returned at {loan.claimed_returned_at}")
     loan.claimed_returned_at = now
     loan.claimed_by_user_id = by_user_id
+    tallies.count_loan(db, tallies.Measure.CLAIMED, loan, now)
 
 
-def withdraw_claim(loan: Loan) -> None:
+def withdraw_claim(db: Session, loan: Loan, now: datetime) -> None:
     """Take back a claim on this open loan, as though it was never made.
 
     **Both columns clear**, so the late days count again from the due date and
     the chase resumes at once: a claim the library does not believe is one that
     should not have paused anything. Raises `AlreadyClosed` for a loan that
     came back, whose claim is now its record, and `ClaimRefused` for one with no
-    claim. The caller holds the row first. Does not commit.
+    claim. The caller holds the row first. Counts the claim ended, at `now`
+    (LOS2). Does not commit.
     """
     if not is_open(loan):
         raise AlreadyClosed(f"loan {loan.id} came back, so its claim is its record")
@@ -822,33 +825,49 @@ def withdraw_claim(loan: Loan) -> None:
         raise ClaimRefused(f"loan {loan.id} carries no claim")
     loan.claimed_returned_at = None
     loan.claimed_by_user_id = None
+    tallies.count_loan(db, tallies.Measure.CLAIM_WITHDRAWN, loan, now)
 
 
 class OwnershipMoved(ValueError):
     """A copy whose ownership another request changed since the caller read it."""
 
 
-def lose(db: Session, book: Book) -> None:
+def lose(db: Session, book: Book, now: datetime, loan: Loan | None = None) -> None:
     """Move this copy to lost, from the ownership the caller read, or raise `OwnershipMoved`.
 
     **One of the two writers of lost** (ticket 844), with `find`: the declare
     and the mark call it, and `TestLostMovesOnlyThroughItsVerbs` counts its
     callers, so the charge a lost copy will carry is attached here once rather
-    than at every site that loses one. Does not commit.
+    than at every site that loses one. **Counted here for the same reason**
+    (`tallies.count_lost`, LOS1): `loan` is the loan declared lost, None for a
+    copy marked lost with no loan. A claimed loan declared lost ends its claim
+    (LOS2). Does not commit.
+
+    **Raises `ValueError` for a loan not yet closed as lost**: the count reads
+    who declared it from `close_as_lost`'s columns, so a loan lost before them
+    would count a hand declare as the ticker's.
     """
+    if loan is not None and loan.lost_at is None:
+        raise ValueError(f"loan {loan.id} is not closed as lost: close it as lost first")
     _move(db, book, OwnershipStatus.LOST)
+    tallies.count_lost(db, book, now, loan)
+    if loan is not None:
+        _count_claim_end(db, loan, tallies.Measure.CLAIM_LOST, now)
 
 
-def find(db: Session, book: Book) -> None:
+def find(db: Session, book: Book, now: datetime) -> None:
     """Put a lost copy back on the shelf as owned, or raise `OwnershipMoved` when it is not lost.
 
     The desk's return scan and the book page call it. **Conditional on lost in
     the statement**, so of two finds of one copy the second raises: each will
-    refund what the loss charged, and two would refund it twice. Does not commit.
+    refund what the loss charged, and two would refund it twice, and each
+    would count it found (LOS3). **Not counted as added**: a copy back from
+    lost was never counted leaving stock. Does not commit.
     """
     if book.ownership != OwnershipStatus.LOST:
         raise OwnershipMoved(f"book {book.id} is not lost")
     _move(db, book, OwnershipStatus.OWNED)
+    tallies.count_copy(db, tallies.Measure.FOUND, book, now)
 
 
 def edit_ownership(
@@ -1047,6 +1066,10 @@ def _renewable(loan: Loan) -> bool:
 # A), so each route that issues, renews or takes back a loan calls one of these
 # rather than the bare verb above. The bare `close` stays for a loan that ends
 # without coming back: `close_as_lost` closes a lost copy's loan, and that is no return.
+#
+# **Each is counted at its door and its station** (analytics phase A12): the
+# door the route names, and the station whose session called it, read here
+# so no route can forget it. Never the member who acted (owner, Q217 A).
 
 
 def issue(db: Session, loan: Loan, door: LoanDoor, now: datetime) -> None:
@@ -1057,7 +1080,7 @@ def issue(db: Session, loan: Loan, door: LoanDoor, now: datetime) -> None:
     db.add(loan)
     db.flush()
     _taken_from_the_counter(db, loan.book_id, now)
-    tallies.count_loan(db, tallies.Measure.ISSUED, loan, now, door=door)
+    _count_at(db, tallies.Measure.ISSUED, loan, now, door)
     tallies.count_borrower(db, loan, now)
     log_on_commit(db, logger, "Lent a copy", "loan.created", loan_id=loan.id, book_id=loan.book_id, door=door)
 
@@ -1071,11 +1094,17 @@ def extend(
     open_day: Callable[[datetime], datetime],
     *,
     wanted: bool,
+    door: LoanDoor,
 ) -> None:
-    """`renew`, and count the renewal. Raises `RenewalRefused` as `renew` does, having counted nothing."""
+    """`renew`, and count the renewal at `door`.
+
+    Raises `RenewalRefused` as `renew` does, having counted nothing.
+    """
     renew(loan, now, period_days, renewals_allowed, open_day, wanted=wanted)
-    tallies.count_loan(db, tallies.Measure.RENEWED, loan, now)
-    log_on_commit(db, logger, "Renewed a loan", "loan.renewed", loan_id=loan.id, renewals=loan.renewals)
+    _count_at(db, tallies.Measure.RENEWED, loan, now, door)
+    log_on_commit(
+        db, logger, "Renewed a loan", "loan.renewed", loan_id=loan.id, renewals=loan.renewals, door=door
+    )
 
 
 def count_refusal(db: Session, loan: Loan, refused: RenewalRefused, now: datetime) -> None:
@@ -1088,25 +1117,50 @@ def count_refusal(db: Session, loan: Loan, refused: RenewalRefused, now: datetim
     tallies.count_loan(db, tallies.Measure.RENEW_REFUSED, loan, now, detail=refused.code)
 
 
-def give_back(db: Session, loan: Loan, now: datetime) -> None:
-    """`close` a loan its borrower brought back, and count the return, its lateness and its days out.
+def give_back(db: Session, loan: Loan, now: datetime, door: LoanDoor) -> None:
+    """`close` a loan its borrower brought back at `door`, and count the
+    return, its lateness and its days out there.
 
     Does not commit. **Late is back after the due date**, `_by_month`'s
     reading, so the two counts of a late return agree.
     """
     late = loan.due_at is not None and now > loan.due_at
     close(loan, now)
-    tallies.count_loan(db, tallies.Measure.RETURNED, loan, now)
-    tallies.count_loan(db, tallies.Measure.LOAN_DAYS, loan, now, by=days_out(loan, now))
-    _count_late(db, loan, now, late=late)
+    _count_at(db, tallies.Measure.RETURNED, loan, now, door)
+    _count_at(db, tallies.Measure.LOAN_DAYS, loan, now, door, by=days_out(loan, now))
+    _count_late(db, loan, now, door, late=late)
+    _count_claim_end(db, loan, tallies.Measure.CLAIM_RETURNED, now)
     log_on_commit(
-        db, logger, "Took a copy back", "loan.returned", loan_id=loan.id, book_id=loan.book_id, late=late
+        db,
+        logger,
+        "Took a copy back",
+        "loan.returned",
+        loan_id=loan.id,
+        book_id=loan.book_id,
+        late=late,
+        door=door,
     )
 
 
-def _count_late(db: Session, loan: Loan, now: datetime, *, late: bool) -> None:
+def _count_late(db: Session, loan: Loan, now: datetime, door: LoanDoor, *, late: bool) -> None:
     if late:
-        tallies.count_loan(db, tallies.Measure.RETURNED_LATE, loan, now)
+        _count_at(db, tallies.Measure.RETURNED_LATE, loan, now, door)
+
+
+def _count_at(
+    db: Session, measure: tallies.Measure, loan: Loan, now: datetime, door: LoanDoor, *, by: int = 1
+) -> None:
+    """`tallies.count_loan` at `door`, and at the station this session is, if any."""
+    station = joined_station(db)
+    at = station if station is not None else tallies.NONE_ID
+    tallies.count_loan(db, measure, loan, now, door=door, station_id=at, by=by)
+
+
+def _count_claim_end(db: Session, loan: Loan, measure: tallies.Measure, now: datetime) -> None:
+    """A claimed loan closed ends its claim (LOS2), as `measure` says how: back
+    or lost. The claim stays on the closed loan as its record."""
+    if loan.claimed_returned_at is not None:
+        tallies.count_loan(db, measure, loan, now)
 
 
 def open_loans_held_by(

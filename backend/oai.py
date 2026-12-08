@@ -58,7 +58,7 @@ import binascii
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from typing import Any, Final, NamedTuple
 from urllib.parse import parse_qsl
@@ -69,6 +69,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session
 
 import marc
 import settings_store
+import tallies
 from enums import SettingKey
 from models import Book, OaiTombstone, datestamp_now
 from schemas.common import MAX_ROW_ID
@@ -620,7 +621,17 @@ def respond(query_string: str, db: Session, repository: Repository) -> str:
         echoed = error.code not in _UNECHOED
         root = _envelope(repository, verb if echoed else None, arguments if echoed else {})
         _element(root, "error", error.message).set("code", error.code.value)
+        _count(db, refused=error.code is not ErrorCode.NO_RECORDS_MATCH)
     else:
         root = _envelope(repository, verb, arguments)
         root.append(body)
+        _count(db, refused=False)
     return ElementTree.tostring(root, encoding="unicode", xml_declaration=True)
+
+
+def _count(db: Session, *, refused: bool) -> None:
+    """DSC4: one request at this door, and committed. An `<error>` is a refusal
+    **but `noRecordsMatch`**, which is the healthy answer to an incremental
+    harvest with nothing new. A count that fails is dropped (`tallies.counted`)."""
+    at = datetime.now(UTC).replace(tzinfo=None)
+    tallies.counted(db, lambda: tallies.count_protocol(db, tallies.Protocol.OAI, refused=refused, at=at))

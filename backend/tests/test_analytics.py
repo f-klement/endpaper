@@ -60,11 +60,13 @@ from models import (
     Pickup,
     Receipt,
     Refund,
+    SearchTerm,
     Station,
     StockMonth,
     Stocktake,
     TallyDay,
     TallyHour,
+    TallyMonth,
     User,
     VisitDay,
     VisitMonth,
@@ -400,7 +402,11 @@ def _catalogue(db, metric: StatisticsMetric):
 class TestTheTabs:
     def test_a_tab_holds_its_own_figures_alone(self, db):
         read = analytics.family(db, StatisticsTab.DEVICES, MONTH, None, NOW, admin=True)
-        assert {tile.metric for tile in read.tiles} == {StatisticsMetric.DEVICES, StatisticsMetric.LABELS}
+        assert {tile.metric for tile in read.tiles} == {
+            StatisticsMetric.DEVICES,
+            StatisticsMetric.LABELS,
+            StatisticsMetric.STATION_TRANSACTIONS,
+        }
 
     def test_a_member_is_offered_no_system_tab(self):
         assert StatisticsTab.SYSTEM not in analytics.tabs(admin=False)
@@ -972,6 +978,91 @@ class TestCirculationFromTheTallies:
         read = analytics.family(db, StatisticsTab.CIRCULATION, week, None, NOW, admin=True)
         tile = next(tile for tile in read.tiles if tile.metric is StatisticsMetric.RENEWALS_REFUSED)
         assert tile.reading.complete is False
+
+
+def _at_door(door: str, station_id: int = tallies.NONE_ID) -> tallies.Dims:
+    return tallies.Dims(door=door, station_id=station_id)
+
+
+def _station_called(db, lender: User, label: str) -> int:
+    station = _station(db, lender)
+    station.label = label
+    return station.id
+
+
+class TestDoorsAndStations:
+    """Analytics phase A12: CIR8, WRK2 and DEV3 from the month rows' door and station keys."""
+
+    def test_loans_are_read_by_the_door_they_were_issued_at(self, db):
+        tallies.count(db, tallies.Measure.ISSUED, NOW, _at_door("desk"), by=2)
+        tallies.count(db, tallies.Measure.ISSUED, NOW, _at_door("station"))
+        tallies.count(db, tallies.Measure.RETURNED, NOW, _at_door("desk"))
+        reading = _circulation(db, StatisticsMetric.LOANS_BY_DOOR)
+        assert (reading.value, _parts(reading)) == (3, {"desk": 2, "station": 1})
+
+    def test_a_loan_event_counted_at_no_door_is_read_as_unknown(self, db):
+        tallies.count(db, tallies.Measure.ISSUED, NOW)
+        assert _parts(_circulation(db, StatisticsMetric.LOANS_BY_DOOR)) == {"unknown": 1}
+
+    def test_the_desk_load_adds_loans_returns_and_renewals_at_each_door(self, db):
+        tallies.count(db, tallies.Measure.ISSUED, NOW, _at_door("desk"))
+        tallies.count(db, tallies.Measure.RETURNED, NOW, _at_door("desk"))
+        tallies.count(db, tallies.Measure.RENEWED, NOW, _at_door("self_service"))
+        tallies.count(db, tallies.Measure.LOAN_DAYS, NOW, _at_door("desk"), by=9)
+        assert _parts(_circulation(db, StatisticsMetric.LOAD_BY_DOOR)) == {"desk": 2, "self_service": 1}
+
+    def test_a_member_does_not_read_a_restricted_shelfs_door(self, db):
+        db.add(_restricted_issue())
+        assert _circulation(db, StatisticsMetric.LOANS_BY_DOOR, admin=False).value == 0
+
+    def test_a_week_reads_the_doors_partial(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        week = analytics.period(StatisticsPeriod.WEEK, NOW.date(), None, None)
+        read = analytics.family(db, StatisticsTab.CIRCULATION, week, None, NOW, admin=True)
+        tile = next(tile for tile in read.tiles if tile.metric is StatisticsMetric.LOANS_BY_DOOR)
+        assert tile.reading.complete is False
+
+    def test_each_station_is_read_under_its_label_now(self, db, lender):
+        front, back = _station_called(db, lender, "Front"), _station_called(db, lender, "Back")
+        tallies.count(db, tallies.Measure.ISSUED, NOW, _at_door("station", front), by=2)
+        tallies.count(db, tallies.Measure.RETURNED, NOW, _at_door("station", front))
+        tallies.count(db, tallies.Measure.RENEWED, NOW, _at_door("station", back))
+        db.get(Station, front).label = "Counter"
+        reading = _family(db, StatisticsTab.DEVICES, StatisticsMetric.STATION_TRANSACTIONS)
+        assert (reading.value, _parts(reading)) == (4, {"Back": 1, "Counter": 3})
+
+    def test_events_at_no_station_are_no_part_of_the_stations(self, db):
+        tallies.count(db, tallies.Measure.ISSUED, NOW, _at_door("desk"))
+        reading = _family(db, StatisticsTab.DEVICES, StatisticsMetric.STATION_TRANSACTIONS)
+        assert (reading.value, reading.parts) == (0, ())
+
+    def test_a_station_deleted_since_is_read_as_removed(self, db):
+        tallies.count(db, tallies.Measure.ISSUED, NOW, _at_door("station", 99))
+        reading = _family(db, StatisticsTab.DEVICES, StatisticsMetric.STATION_TRANSACTIONS)
+        assert _parts(reading) == {analytics.REMOVED_STATION: 1}
+
+    def test_a_member_does_not_read_the_station_transactions(self, db):
+        read = analytics.family(db, StatisticsTab.DEVICES, MONTH, None, NOW, admin=False)
+        assert StatisticsMetric.STATION_TRANSACTIONS not in {tile.metric for tile in read.tiles}
+
+
+def _restricted_issue() -> TallyMonth:
+    return TallyMonth(
+        year=NOW.year,
+        month=NOW.month,
+        measure="issued",
+        restricted=True,
+        collection_id=0,
+        format="",
+        patron_category_id=0,
+        borrower_kind="",
+        door="desk",
+        station_id=0,
+        detail="",
+        currency="",
+        value=4,
+        amount_minor=0,
+    )
 
 
 class TestMostLent:
@@ -2063,3 +2154,174 @@ class TestTheMostLentTitles:
             _gone_month(db, _copy(db, lender, title=title), 2026, 11)
 
         assert analytics.most_lent_titles(db, MONTH, NOW, 2) == (("A", 1), ("B", 1))
+
+
+def _replacement(db, till: User, patron: Patron, amount: int, at: datetime) -> Book:
+    """A copy lost on a loan to `patron` and charged a replacement of `amount` at `at`."""
+    book = Book(title="Lost")
+    db.add(book)
+    db.flush()
+    loan = Loan(book_id=book.id, loaned_to_patron_id=patron.id, loaned_by_user_id=till.id, loaned_at=at)
+    db.add(loan)
+    db.flush()
+    fees.charge_loss(db, loan, fees.Replacement(amount, ReplacementSource.TYPED), till.id, at)
+    db.commit()
+    return book
+
+
+class TestTheLossFigures:
+    """LOS1 to LOS3 from the tallies the lending verbs write; LOS4 live from the ledger."""
+
+    def test_copies_lost_are_read_by_how(self, db, lender):
+        tallies.count_lost(db, _copy(db, lender), NOW, None)
+        tallies.count(db, tallies.Measure.LOST, NOW, tallies.Dims(detail="declared"), by=2)
+        reading = _stocktake(db, StatisticsMetric.LOST)
+        assert (reading.value, _parts(reading)) == (3, {"declared": 2, "not_on_loan": 1})
+
+    def test_a_member_does_not_count_a_restricted_copy_lost(self, db, lender):
+        tallies.count_lost(db, _copy(db, lender, collection_id=_restricted(db).id), NOW, None)
+        assert _stocktake(db, StatisticsMetric.LOST, admin=False).value == 0
+
+    def test_claims_made_are_read_beside_how_each_ended(self, db):
+        tallies.count(db, tallies.Measure.CLAIMED, NOW, by=3)
+        tallies.count(db, tallies.Measure.CLAIM_RETURNED, NOW)
+        tallies.count(db, tallies.Measure.CLAIM_LOST, NOW, by=2)
+        reading = _stocktake(db, StatisticsMetric.CLAIMS)
+        assert (reading.value, _parts(reading)) == (3, {"returned": 1, "lost": 2, "withdrawn": 0})
+
+    def test_copies_found_again_are_read_beside_the_copies_lost(self, db):
+        tallies.count(db, tallies.Measure.FOUND, NOW, by=2)
+        tallies.count(db, tallies.Measure.LOST, NOW, by=5)
+        reading = _stocktake(db, StatisticsMetric.FOUND_AGAIN)
+        assert (reading.value, _parts(reading)) == (2, {"lost": 5})
+
+    def test_a_replacement_paid_and_refunded_recovers_what_was_kept(self, db, till):
+        patron = _payer(db)
+        fee = _found_and_paid(db, till, patron, 800, IN_NOVEMBER)
+        _give_back(db, till, fee, 300, IN_NOVEMBER)
+        reading = _stocktake(db, StatisticsMetric.REPLACEMENT_RECOVERED)
+        assert (reading.value, _parts(reading)) == (
+            500,
+            {"charged": 800, "paid": 800, "voided": 0, "refunded": -300, "cancelled_found": 0},
+        )
+
+    def test_another_kind_of_fee_paid_recovers_nothing(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 200, IN_NOVEMBER)
+        _pay_by(db, till, patron, 200, IN_NOVEMBER)
+        assert _stocktake(db, StatisticsMetric.REPLACEMENT_RECOVERED).value == 0
+
+    def test_a_refund_on_another_kind_of_fee_leaves_the_replacements_recovered_alone(self, db, till):
+        """Written as a row: `fees.give_refund` refunds a found replacement alone today (Q186)."""
+        fee = _charge(db, till, _payer(db), 300, IN_NOVEMBER)
+        db.add(
+            Refund(
+                patron_id=fee.patron_id,
+                fee_id=fee.id,
+                currency=fee.currency,
+                amount_minor=150,
+                method=PaymentMethod.CASH,
+                given_at=IN_NOVEMBER,
+                given_by_user_id=till.id,
+                request_key="r-manual",
+            )
+        )
+        db.commit()
+        reading = _stocktake(db, StatisticsMetric.REPLACEMENT_RECOVERED)
+        assert (reading.value, _parts(reading)["refunded"]) == (0, 0)
+
+    def test_a_replacement_payment_voided_counts_in_the_period_voided_as_a_negative_line(self, db, till):
+        patron = _payer(db)
+        _replacement(db, till, patron, 600, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 600, IN_OCTOBER)
+        _void(db, till, receipt, IN_NOVEMBER)
+        reading = _stocktake(db, StatisticsMetric.REPLACEMENT_RECOVERED)
+        assert (reading.value, _parts(reading)["voided"]) == (-600, -600)
+
+    def test_a_void_on_another_kind_of_fee_leaves_the_replacements_recovered_alone(self, db, till):
+        patron = _payer(db)
+        _charge(db, till, patron, 200, IN_OCTOBER)
+        receipt = _pay_by(db, till, patron, 200, IN_OCTOBER)
+        _void(db, till, receipt, IN_NOVEMBER)
+        reading = _stocktake(db, StatisticsMetric.REPLACEMENT_RECOVERED)
+        assert (reading.value, _parts(reading)["voided"]) == (0, 0)
+
+    def test_a_replacement_cancelled_by_a_find_is_read_apart_from_what_was_paid(self, db, till):
+        patron = _payer(db)
+        book = _replacement(db, till, patron, 700, IN_NOVEMBER)
+        fees.found(db, book, till, IN_NOVEMBER)
+        reading = _stocktake(db, StatisticsMetric.REPLACEMENT_RECOVERED)
+        assert (reading.value, _parts(reading)["cancelled_found"]) == (0, 700)
+
+    def test_a_member_reads_no_replacement_figure(self, db):
+        read = analytics.family(db, StatisticsTab.STOCKTAKE, MONTH, None, NOW, admin=False)
+        assert StatisticsMetric.REPLACEMENT_RECOVERED not in {tile.metric for tile in read.tiles}
+
+
+def _discovery(db, metric: StatisticsMetric, *, admin: bool = True) -> analytics.Reading:
+    return _family(db, StatisticsTab.CATALOGUE, metric, admin=admin)
+
+
+def _found_nothing(db, detail: str = "public", by: int = 1) -> None:
+    tallies.count(db, tallies.Measure.SEARCH_EMPTY, NOW, tallies.Dims(detail=detail), by=by)
+
+
+def _kept(db, term: str | None, days: int, first_day: date = date(2026, 11, 2)) -> None:
+    digest = f"{term}{days}".ljust(64, "0")
+    db.add(SearchTerm(digest=digest, term=term, first_day=first_day, last_day=first_day, days=days))
+
+
+class TestDiscovery:
+    def test_virtual_visits_read_the_catalogue_sessions_counted(self, db):
+        tallies.count(db, tallies.Measure.CATALOGUE_SESSION, NOW, by=3)
+        assert _hours(db, StatisticsMetric.VIRTUAL_VISITS).value == 3
+
+    def test_catalogue_searches_read_beside_the_records_opened(self, db):
+        tallies.count(db, tallies.Measure.SEARCH, NOW, tallies.Dims(detail="public"), by=2)
+        tallies.count(db, tallies.Measure.SEARCH, NOW, tallies.Dims(detail="lectern"))
+        tallies.count(db, tallies.Measure.RECORD_VIEW, NOW, tallies.Dims(detail="public"), by=5)
+        reading = _discovery(db, StatisticsMetric.CATALOGUE_SEARCHES)
+        assert (reading.value, _parts(reading)) == (3, {"record_views": 5})
+
+    def test_an_admin_reads_the_kept_terms_the_most_searched_first(self, db):
+        _found_nothing(db, by=4)
+        _kept(db, "moby dick", 3)
+        _kept(db, "dune", 5)
+        reading = _discovery(db, StatisticsMetric.EMPTY_SEARCHES)
+        assert (reading.value, reading.parts) == (4, (("dune", 5), ("moby dick", 3)))
+
+    def test_a_members_read_carries_the_count_and_no_term(self, db):
+        _found_nothing(db, by=4)
+        _kept(db, "moby dick", 3)
+        reading = _discovery(db, StatisticsMetric.EMPTY_SEARCHES, admin=False)
+        assert (reading.value, reading.parts) == (4, ())
+
+    def test_a_term_kept_under_two_digests_is_listed_once_with_its_most_days(self, db):
+        """A changed `SECRET_KEY` gives a kept term a second digest."""
+        _kept(db, "dune", 5)
+        _kept(db, "dune", 3)
+        assert _discovery(db, StatisticsMetric.EMPTY_SEARCHES).parts == (("dune", 5),)
+
+    def test_a_term_still_held_by_its_digest_is_not_listed(self, db):
+        _kept(db, None, 2)
+        assert _discovery(db, StatisticsMetric.EMPTY_SEARCHES).parts == ()
+
+    def test_a_term_past_the_window_is_not_listed_though_not_yet_deleted(self, db):
+        _kept(db, "dune", 5, first_day=NOW.date() - tallies.TERM_KEPT)
+        assert _discovery(db, StatisticsMetric.EMPTY_SEARCHES).parts == ()
+
+    def test_availability_asks_read_the_asks_counted(self, db):
+        tallies.count(db, tallies.Measure.AVAILABILITY_ASK, NOW, by=2)
+        assert _discovery(db, StatisticsMetric.AVAILABILITY_ASKS).value == 2
+
+    def test_protocol_use_reads_the_requests_beside_the_refused(self, db):
+        tallies.count_protocol(db, tallies.Protocol.SRU, refused=False, at=NOW)
+        tallies.count_protocol(db, tallies.Protocol.OAI, refused=True, at=NOW)
+        reading = _discovery(db, StatisticsMetric.PROTOCOL_USE)
+        assert (reading.value, _parts(reading)) == (2, {"refused": 1})
+
+    def test_lookups_read_each_source_with_what_it_found_and_where_it_failed(self, db):
+        answers = [("dnb", tallies.LookupAnswer.FOUND), ("dnb", tallies.LookupAnswer.FAILED)]
+        tallies.count_lookup(db, answers, NOW)
+        reading = _discovery(db, StatisticsMetric.LOOKUPS)
+        assert (reading.value, _parts(reading)) == (2, {"dnb": 2, "dnb.found": 1, "dnb.failed": 1})

@@ -41,7 +41,7 @@ import isbn
 import lending
 from auth import enrolled_station, station_route
 from dependencies import CurrentUser, DbSession, RowId
-from enums import BulkAction, OwnershipStatus
+from enums import BulkAction, LoanDoor, OwnershipStatus
 from lending import Loans
 from models import Book, Collection, Loan, Stocktake, StocktakeSighting
 from refusals import refuses
@@ -546,7 +546,10 @@ def _return_a_claim(db: Session, loan: Loan, now: datetime) -> None:
             return
         # Frozen before the return, as `routers/loans.desk_return` says why.
         fees.freeze(db, loan, now)
-        lending.give_back(db, loan, now)
+        # The stocktake keeps its door even on a station's session, where
+        # `routers/loans._door` would say station; `give_back` still counts it
+        # at that station, so CIR8 reads a stocktake and DEV3 the station.
+        lending.give_back(db, loan, now, LoanDoor.STOCKTAKE)
         lending.capture(db, loan.book, now, library_today=circulation.library_today(db, now))
 
 

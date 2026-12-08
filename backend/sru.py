@@ -54,6 +54,7 @@ import math
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from enum import Enum, IntEnum, auto
 from functools import partial
 from typing import Any, Final, NoReturn
@@ -65,6 +66,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 import marc
+import tallies
 from enums import BookSort
 from models import Book, Tag, book_tags
 from shelf import Loading, Outbound, Shelf, order_for
@@ -1901,7 +1903,19 @@ def respond(query_string: str, db: Session, server: Server) -> str:
         request = _read_request(query_string)
         version = request.version
         if request.operation == "explain":
-            return _explain_response(version, server)
-        return _search_response(request, db)
+            answer = _explain_response(version, server)
+        else:
+            answer = _search_response(request, db)
     except SruError as error:
+        _count(db, refused=True)
         return _diagnostic_response(error, version)
+    _count(db, refused=False)
+    return answer
+
+
+def _count(db: Session, *, refused: bool) -> None:
+    """DSC4: one request at this door, a diagnostic counted as a refusal, and
+    committed. A count that fails is dropped (`tallies.counted`), so no query
+    reaches a traceback through it."""
+    at = datetime.now(UTC).replace(tzinfo=None)
+    tallies.counted(db, lambda: tallies.count_protocol(db, tallies.Protocol.SRU, refused=refused, at=at))

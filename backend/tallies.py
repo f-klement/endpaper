@@ -14,7 +14,7 @@ filed, and a deleted collection keeps its history under its stored name.
 
 | table | key | dimensions |
 |---|---|---|
-| `tally_months` | year, month | restricted, collection, format, category, borrower, door, detail, currency |
+| `tally_months` | year, month | every field of `Dims`, below |
 | `tally_days` | day | restricted alone: otherwise a library wide total |
 | `tally_hours` | year, month, weekday, hour | restricted alone, and only the measures in `HOURLY` |
 
@@ -44,15 +44,23 @@ row per patron per year they borrowed in, no copy and no date, written at the
 issue (`count_borrower`) and deleted with the patron (`forget_borrowers`).
 """
 
+import hashlib
+import hmac
+import logging
+import unicodedata
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import Boolean, Date, bindparam, delete, text
+from sqlalchemy import Boolean, Date, and_, bindparam, delete, or_, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+import logs
 import settings_store
+from config import secret_key
 from enums import (
     BookCondition,
     BorrowerKind,
@@ -62,8 +70,20 @@ from enums import (
     SettingKey,
     WithdrawalReason,
 )
-from models import Book, BorrowerYear, Loan, TallyDay, TallyHour, TallyMonth
+from models import (
+    SEARCH_TERM_MAX,
+    TALLY_CODE_MAX,
+    Book,
+    BorrowerYear,
+    Loan,
+    SearchTerm,
+    TallyDay,
+    TallyHour,
+    TallyMonth,
+)
 from schemas.library import zone_named
+
+logger = logging.getLogger(__name__)
 
 
 class Measure(StrEnum):
@@ -119,6 +139,18 @@ class Measure(StrEnum):
     WITHDRAWN = "withdrawn"
     #: A copy marked damaged.
     DAMAGED = "damaged"
+    #: A copy gone lost, its `Loss` as the detail: `lending.lose`, by `count_lost`.
+    LOST = "lost"
+    #: A lost copy back on the shelf: `lending.find`.
+    FOUND = "found"
+    #: A borrower said an open loan came back: `lending.claim`.
+    CLAIMED = "claimed"
+    #: A claimed loan came back after all: `lending.give_back`.
+    CLAIM_RETURNED = "claim_returned"
+    #: A claimed loan declared lost: `lending.lose`.
+    CLAIM_LOST = "claim_lost"
+    #: A claim taken back: `lending.withdraw_claim`.
+    CLAIM_WITHDRAWN = "claim_withdrawn"
     #: A notice delivered, an overdue one or a patron notice of ticket 845, its
     #: `OverdueSender` as the detail: `notifications`.
     NOTICE_SENT = "notice_sent"
@@ -182,6 +214,58 @@ class Measure(StrEnum):
     REPORT_SENT = "report_sent"
     #: A scheduled report whose send to one admin failed.
     REPORT_FAILED = "report_failed"
+    #: A catalogue search typed on the public catalogue or at a Lectern, its
+    #: `SearchDoor` as the detail: `count_search`. Its later pages are not counted.
+    SEARCH = "search"
+    #: A search that found nothing, its door as the detail; its term is kept
+    #: by `count_search` under Q227 B.
+    SEARCH_EMPTY = "search_empty"
+    #: A record opened on the public catalogue or at a Lectern, its door as the detail.
+    RECORD_VIEW = "record_view"
+    #: An "is it in" answered on the public catalogue: `routers.public.get_public_availability`.
+    AVAILABILITY_ASK = "availability_ask"
+    #: A browser opened the public catalogue: `routers.public.count_a_visit`, a
+    #: virtual visit (DBS 12.1). Counted without an address or a cookie.
+    CATALOGUE_SESSION = "catalogue_session"
+    #: A request at a protocol door, its `Protocol` as the detail: `count_protocol`.
+    PROTOCOL_REQUEST = "protocol_request"
+    #: A protocol request answered with a refusal: an SRU diagnostic, an OAI error.
+    PROTOCOL_REFUSED = "protocol_refused"
+    #: A catalogue asked for an ISBN, its source as the detail: `count_lookup`.
+    #: A lookup answered from the cache asked nobody, and counts nothing.
+    LOOKUP = "lookup"
+    #: A catalogue asked that had the book.
+    LOOKUP_FOUND = "lookup_found"
+    #: A catalogue asked that could not answer: rate limited or unreachable.
+    LOOKUP_FAILED = "lookup_failed"
+
+
+class SearchDoor(StrEnum):
+    """Where a catalogue search or a record view was made, as their detail."""
+
+    PUBLIC = "public"
+    LECTERN = "lectern"
+
+
+class Protocol(StrEnum):
+    """A protocol door the catalogue answers at, as `PROTOCOL_REQUEST`'s detail.
+
+    No Z39.50: this app asks that protocol and answers none. No OPDS: the reader
+    apps' feed is a member's own, counted with digital lending (DIG6).
+    """
+
+    SRU = "sru"
+    OAI = "oai"
+
+
+class LookupAnswer(StrEnum):
+    """What one catalogue answered to one ISBN lookup, as `count_lookup` counts it."""
+
+    FOUND = "found"
+    #: Asked and had no such book.
+    MISSED = "missed"
+    #: Rate limited or unreachable: nobody knows yet.
+    FAILED = "failed"
 
 
 #: The measures also counted by weekday and hour: the desk's load (WRK1), loans,
@@ -208,6 +292,10 @@ class Dims:
     patron_category_id: int = NONE_ID
     borrower_kind: str = NONE_CODE
     door: str = NONE_CODE
+    #: The station a loan, a renewal or a return was made at: its id alone,
+    #: never its label, which an admin may have written as a person's name and
+    #: these rows are kept for ever (Q228 A). DEV3 reads the label now.
+    station_id: int = NONE_ID
     detail: str = NONE_CODE
     currency: str = NONE_CODE
 
@@ -225,8 +313,9 @@ def of_copy(book: Book) -> Dims:
     )
 
 
-def of_loan(loan: Loan, door: LoanDoor | None = None) -> Dims:
-    """A loan's copy, its borrower's kind and, for a patron, the category they are in at the event.
+def of_loan(loan: Loan, door: LoanDoor | None = None, station_id: int = NONE_ID) -> Dims:
+    """A loan's copy, its borrower's kind and, for a patron, the category they
+    are in at the event, and the door and station it happened at.
 
     A member's category is left out: members borrow under the one category
     `circulation.member_category` names, so it would split nothing.
@@ -237,6 +326,7 @@ def of_loan(loan: Loan, door: LoanDoor | None = None) -> Dims:
         patron_category_id=_category_of(patron.category_id if patron is not None else None),
         borrower_kind=_kind_of(loan).value,
         door=door.value if door is not None else NONE_CODE,
+        station_id=station_id,
     )
 
 
@@ -259,11 +349,12 @@ def _kind_of(loan: Loan) -> BorrowerKind:
 #: last name it had.
 _ADD_TO_A_MONTH: Final = text(
     "INSERT INTO tally_months (year, month, measure, restricted, collection_id, format,"
-    " patron_category_id, borrower_kind, door, detail, currency, collection_name, value, amount_minor)"
+    " patron_category_id, borrower_kind, door, station_id, detail, currency, collection_name, value,"
+    " amount_minor)"
     " VALUES (:year, :month, :measure, :restricted, :collection_id, :format, :patron_category_id,"
-    " :borrower_kind, :door, :detail, :currency, :collection_name, :value, :amount_minor)"
+    " :borrower_kind, :door, :station_id, :detail, :currency, :collection_name, :value, :amount_minor)"
     " ON CONFLICT (year, month, measure, restricted, collection_id, format, patron_category_id,"
-    " borrower_kind, door, detail, currency) DO UPDATE SET"
+    " borrower_kind, door, station_id, detail, currency) DO UPDATE SET"
     " value = tally_months.value + excluded.value,"
     " amount_minor = tally_months.amount_minor + excluded.amount_minor,"
     " collection_name = excluded.collection_name"
@@ -329,6 +420,7 @@ def count(
             "patron_category_id": dims.patron_category_id,
             "borrower_kind": dims.borrower_kind,
             "door": dims.door,
+            "station_id": dims.station_id,
             "detail": dims.detail,
             "currency": dims.currency,
             "collection_name": dims.collection_name,
@@ -353,11 +445,12 @@ def count_loan(
     at: datetime,
     *,
     door: LoanDoor | None = None,
+    station_id: int = NONE_ID,
     detail: str = NONE_CODE,
     by: int = 1,
 ) -> None:
     """`count` for an event on a loan: its dimensions are `of_loan`'s, its copy the loan's."""
-    count(db, measure, at, replace(of_loan(loan, door), detail=detail), book=loan.book, by=by)
+    count(db, measure, at, replace(of_loan(loan, door, station_id), detail=detail), book=loan.book, by=by)
 
 
 def count_copy(
@@ -459,6 +552,32 @@ def count_condition(db: Session, book: Book, before: BookCondition | None, at: d
         count_copy(db, Measure.DAMAGED, book, at)
 
 
+class Loss(StrEnum):
+    """How a copy went lost: `LOST`'s detail (design LOS1)."""
+
+    #: A loan an admin declared lost.
+    DECLARED = "declared"
+    #: A loan the ticker declared lost, past `LOST_AFTER_DAYS`.
+    AUTOMATIC = "automatic"
+    #: A copy marked lost with no loan on it: one a stocktake could not find.
+    NOT_ON_LOAN = "not_on_loan"
+
+
+def count_lost(db: Session, book: Book, at: datetime, loan: Loan | None) -> None:
+    """Count a copy just gone lost, on `loan` where it was declared lost on one.
+
+    The claim a lost loan ends is lending's to count (`lending.lose`).
+    """
+    count_copy(db, Measure.LOST, book, at, detail=_loss_of(loan).value)
+
+
+def _loss_of(loan: Loan | None) -> Loss:
+    """`LOST`'s detail: the ticker's declare names nobody (`lending.close_as_lost`)."""
+    if loan is None:
+        return Loss.NOT_ON_LOAN
+    return Loss.DECLARED if loan.lost_by_user_id is not None else Loss.AUTOMATIC
+
+
 def of_category(category_id: int | None) -> Dims:
     """A patron's event, under the category they are in at it."""
     return Dims(patron_category_id=_category_of(category_id), borrower_kind=BorrowerKind.PATRON.value)
@@ -535,6 +654,178 @@ def forget_borrowers(db: Session, patron_ids: list[int]) -> None:
         .where(BorrowerYear.patron_id.in_(patron_ids))
         .execution_options(synchronize_session=False)
     )
+
+
+#: The distinct days a term must find nothing on before it is kept in clear
+#: (owner, Q227 B): recurring, it is demand rather than a person.
+TERM_DAYS: Final = 3
+#: How long a digest waits for its `TERM_DAYS`, from its first day (owner,
+#: Q304 A): a term is kept only if it recurs on three days within a fortnight,
+#: so a name typed once is gone in two weeks.
+DIGEST_KEPT: Final = timedelta(days=14)
+#: How long a kept term's row lives, from its first day (owner, Q227 B). No
+#: term is kept longer.
+TERM_KEPT: Final = timedelta(days=90)
+#: At most this many new digests a day (lead, ticket 909): past it an empty
+#: search is still counted and a known digest still gains its day, but no new
+#: row is written, so strangers typing cannot grow the table without bound.
+NEW_DIGESTS_A_DAY: Final = 500
+
+#: One more day for a term that found nothing, on its row as it stands. A
+#: second search on its last day adds no day. **Every right hand side reads
+#: the row as it was**, on SQLite and Postgres alike, so `days` and `term`
+#: both see the old `days`. The term is written only by the update that
+#: brings it to `TERM_DAYS`, never by an insert, so a term typed once is held
+#: by its digest alone.
+_ANOTHER_DAY: Final = (
+    " days = search_terms.days + CASE WHEN search_terms.last_day < :day THEN 1 ELSE 0 END,"
+    " term = CASE WHEN search_terms.days + CASE WHEN search_terms.last_day < :day THEN 1 ELSE 0 END"
+    " >= :needed THEN :term ELSE search_terms.term END,"
+    " last_day = :day"
+)
+#: A new digest, or another day for a known one. S608 is waived: both parts
+#: are this module's constants, and every value is a bound parameter.
+_ONE_MORE_DAY: Final = text(
+    "INSERT INTO search_terms (digest, term, first_day, last_day, days) VALUES (:digest, NULL, :day, :day, 1)"  # noqa: S608
+    " ON CONFLICT (digest) DO UPDATE SET" + _ANOTHER_DAY
+).bindparams(bindparam("day", type_=Date))
+#: Another day for a known digest alone: today's new digests are at their ceiling.
+_ONE_MORE_KNOWN_DAY: Final = text(
+    "UPDATE search_terms SET" + _ANOTHER_DAY + " WHERE digest = :digest"
+).bindparams(bindparam("day", type_=Date))
+
+
+def fold_term(typed: str | None) -> str:
+    """A search term as it is counted and kept: compatibility folded, case
+    folded, its blanks run together. Empty for a search that typed nothing."""
+    if typed is None:
+        return ""
+    folded = " ".join(unicodedata.normalize("NFKC", typed).casefold().split())
+    return folded[:SEARCH_TERM_MAX]
+
+
+def count_search(
+    db: Session, door: SearchDoor, typed: str | None, *, page: int, found: int, filtered: bool, at: datetime
+) -> None:
+    """Count a catalogue search at `door` that found `found` titles. Does not commit.
+
+    **Its first page alone, and only a typed term**: a later page is the same
+    search read on, and a listing filtered by a tag or a format with nothing
+    typed is browsing. One that found nothing counts `SEARCH_EMPTY` and its
+    term is kept under Q227 B (`_keep_the_term`), **only where nothing but the
+    term narrowed it**: a held title searched under a format it lacks is no
+    demand the library fails to meet.
+    """
+    term = fold_term(typed)
+    if not term or page != 1:
+        return
+    dims = Dims(detail=door.value)
+    count(db, Measure.SEARCH, at, dims)
+    if found or filtered:
+        return
+    count(db, Measure.SEARCH_EMPTY, at, dims)
+    _keep_the_term(db, term, at)
+
+
+def _keep_the_term(db: Session, term: str, at: datetime) -> None:
+    """Add today to a term that found nothing, after `forget_search_terms`.
+
+    A new digest past `NEW_DIGESTS_A_DAY` today is not written; a known one
+    still gains its day.
+    """
+    day = _day_of(db, at)
+    _forget_terms_before(db, day)
+    new_today = db.query(SearchTerm).filter(SearchTerm.first_day == day).count()
+    statement = _ONE_MORE_DAY if new_today < NEW_DIGESTS_A_DAY else _ONE_MORE_KNOWN_DAY
+    db.execute(statement, {"digest": _digest(term), "day": day, "needed": TERM_DAYS, "term": term})
+
+
+def forget_search_terms(db: Session, now: datetime) -> None:
+    """Delete every digest older than `DIGEST_KEPT` and every term older than `TERM_KEPT`. Does not commit.
+
+    **Run on the hourly ticker and by every empty search**: on the ticker
+    alone a digest outlives its fortnight between ticks only, and on the
+    write alone a library nobody searches in keeps a name typed once for as
+    long as it stays quiet. A reader filters kept terms by age as well
+    (`analytics`), for a deployment with the ticker off.
+    """
+    _forget_terms_before(db, _day_of(db, now))
+
+
+def _forget_terms_before(db: Session, day: date) -> None:
+    db.execute(
+        delete(SearchTerm)
+        .where(
+            or_(
+                SearchTerm.first_day <= day - TERM_KEPT,
+                and_(SearchTerm.term.is_(None), SearchTerm.first_day <= day - DIGEST_KEPT),
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+def _day_of(db: Session, at: datetime) -> date:
+    """The library's day of `at`, a naive UTC moment."""
+    return at.replace(tzinfo=UTC).astimezone(_zone(db)).date()
+
+
+def _digest(term: str) -> str:
+    """A folded term keyed by the deployment's secret: what finds its row
+    without writing the term down. Unkeyed, a list of common names would
+    read every digest back."""
+    return hmac.new(secret_key().encode(), b"search_term\x00" + term.encode(), hashlib.sha256).hexdigest()
+
+
+def count_protocol(db: Session, protocol: Protocol, *, refused: bool, at: datetime) -> None:
+    """Count one request at a protocol door, and its refusal where it was refused. Does not commit."""
+    dims = Dims(detail=protocol.value)
+    count(db, Measure.PROTOCOL_REQUEST, at, dims)
+    if refused:
+        count(db, Measure.PROTOCOL_REFUSED, at, dims)
+
+
+#: What each answer counts beside `LOOKUP`.
+_ANSWERED: Final = {
+    LookupAnswer.FOUND: Measure.LOOKUP_FOUND,
+    LookupAnswer.FAILED: Measure.LOOKUP_FAILED,
+}
+
+
+def count_lookup(db: Session, answers: Iterable[tuple[str, LookupAnswer]], at: datetime) -> None:
+    """Count each catalogue an ISBN lookup asked, under its source, by what it answered. Does not commit.
+
+    No ISBN and no member: a row says a catalogue was asked and how it did.
+    """
+    for source, answer in answers:
+        dims = Dims(detail=source[:TALLY_CODE_MAX])
+        count(db, Measure.LOOKUP, at, dims)
+        if answer in _ANSWERED:
+            count(db, _ANSWERED[answer], at, dims)
+
+
+def counted(db: Session, counting: Callable[[], object]) -> None:
+    """Run `counting` in a savepoint and commit, **never failing the read it
+    counts**: every caller has built its answer before it counts.
+
+    A database error (a writer holding SQLite's lock past its timeout, a table
+    an upgrade has not made yet) is rolled back and logged by its type alone,
+    since the statement's parameters may carry a search term. Without this a
+    busy import turns a public search into a 500, and a hostile SRU query a
+    traceback. The commit is here too, so a count is never left for a caller
+    to forget.
+    """
+    try:
+        with db.begin_nested():
+            counting()
+        db.commit()
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.warning(
+            "A count was dropped: %s",
+            type(error).__name__,
+            extra=logs.event("tallies.count_dropped", error=type(error).__name__),
+        )
 
 
 def _zone(db: Session) -> tzinfo:

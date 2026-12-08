@@ -61,7 +61,13 @@ import { customFetch } from "../../../mutator.ts";
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
 const getHeaders = (
-  ...sources: (RequestInit["headers"] | Record<string, string | undefined>)[]
+  ...sources: (
+    | RequestInit["headers"]
+    | Record<
+        string,
+        string | number | boolean | bigint | readonly string[] | undefined
+      >
+  )[]
 ) => {
   const seen = new Set<string>();
   const layers: [string, string | readonly string[]][][] = [];
@@ -75,11 +81,13 @@ const getHeaders = (
               source as Iterable<Iterable<string>>,
               (entry) => Array.from(entry) as [string, string],
             )
-          : Object.entries<string | readonly string[] | undefined>(source);
+          : Object.entries<
+              string | number | boolean | bigint | readonly string[] | undefined
+            >(source);
     const layer: [string, string | readonly string[]][] = [];
     for (const [name, value] of entries) {
       if (value !== undefined && !seen.has(name.toLowerCase()))
-        layer.push([name, value]);
+        layer.push([name, typeof value === "object" ? value : String(value)]);
     }
     for (const [name] of layer) seen.add(name.toLowerCase());
     layers.push(layer);
@@ -2126,7 +2134,9 @@ export const getPruneLoansUrl = () => {
  * ticker, which carries the scheduled one. **It runs the ticker's patron
  * access purge too** (`patron_access.purge`), so a cron deployment calling it
  * drops spent codes and lets a name's quiet failure count lapse, as the
- * ticker would. `removed` counts loans alone.
+ * ticker would, **and its search term prune** (`tallies.forget_search_terms`),
+ * so a search term typed once is gone in two weeks there too. `removed`
+ * counts loans alone.
  * @summary Prune Loans
  */
 export const pruneLoans = async (
@@ -2190,7 +2200,9 @@ export type PruneLoansMutationError = Refusal;
  * ticker, which carries the scheduled one. **It runs the ticker's patron
  * access purge too** (`patron_access.purge`), so a cron deployment calling it
  * drops spent codes and lets a name's quiet failure count lapse, as the
- * ticker would. `removed` counts loans alone.
+ * ticker would, **and its search term prune** (`tallies.forget_search_terms`),
+ * so a search term typed once is gone in two weeks there too. `removed`
+ * counts loans alone.
  * @summary Prune Loans
  */
 export const usePruneLoans = <TError = Refusal, TContext = unknown>(

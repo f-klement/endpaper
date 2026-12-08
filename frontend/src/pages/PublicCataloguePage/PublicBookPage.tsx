@@ -20,6 +20,7 @@ import { FORMAT_LABELS, TAG_PILL_CLASSES, originLabel } from "../types";
 import PublicShell from "./components/PublicShell";
 import {
   useAskForIt,
+  useCountTheVisit,
   usePublicAvailability,
   usePublicBook,
   type RequestRefusal,
@@ -103,6 +104,7 @@ export default function PublicBookPage() {
   const { id } = useParams();
   const bookId = Number(id);
   const { book, isLoading, error, isMissing } = usePublicBook(bookId);
+  useCountTheVisit();
 
   if (isLoading) {
     return (

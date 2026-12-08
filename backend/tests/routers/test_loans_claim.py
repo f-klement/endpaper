@@ -10,7 +10,7 @@ import fees
 import lending
 import settings_store
 from enums import FeePer, SettingKey
-from models import Book, Fee, Loan
+from models import Book, Fee, Loan, TallyMonth
 from routers import loans as loans_module
 from schemas.fees import FeeTermsIn
 from tests.routers.test_loans import DESK, FEE_DUE, FEE_NOW, _register_patron, _station_for, library_mode
@@ -102,10 +102,11 @@ class TestClaimingAReturn:
         assert _claim(client, admin["headers"], loan).status_code == 200
         assert loan["id"] not in _overdue_ids(client, admin["headers"])
 
-    def test_a_second_claim_answers_409_claimed(self, client, admin, loan, clock):
+    def test_a_second_claim_answers_409_claimed_and_counts_nothing(self, client, admin, loan, db, clock):
         assert _claim(client, admin["headers"], loan).status_code == 200
         res = _claim(client, admin["headers"], loan)
         assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.CLAIMED)
+        assert _claims_counted(db) == {"claimed": 1}
 
     def test_a_claim_on_a_returned_loan_answers_409_not_out(self, client, admin, loan, clock):
         assert _return(client, admin["headers"], loan).status_code == 200
@@ -283,3 +284,19 @@ class TestTheStaffRecord:
         assert [held["claimed_returned_at"] for held in record["open_loans"]] == [
             f"{CLAIMED_AT.isoformat()}Z"
         ]
+
+
+def _claims_counted(db) -> dict[str, int]:
+    db.expire_all()
+    return {row.measure: row.value for row in db.query(TallyMonth) if row.measure.startswith("claim")}
+
+
+class TestTheClaimsCounted:
+    def test_a_claim_counts_once(self, client, admin, loan, db, clock):
+        assert _claim(client, admin["headers"], loan).status_code == 200
+        assert _claims_counted(db) == {"claimed": 1}
+
+    def test_a_withdrawal_counts_the_claim_withdrawn(self, client, admin, loan, db, clock):
+        assert _claim(client, admin["headers"], loan).status_code == 200
+        assert _withdraw(client, admin["headers"], loan).status_code == 200
+        assert _claims_counted(db) == {"claimed": 1, "claim_withdrawn": 1}
