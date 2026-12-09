@@ -48,7 +48,7 @@
     "fast-check": "4.11.0",
     "happy-dom": "21.0.4",
     "jsdom": "31.0.1",
-    "orval": "8.51.0",
+    "orval": "8.52.0",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "tailwindcss": "4.3.5",
