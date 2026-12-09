@@ -158,7 +158,7 @@ dev = [
     "pip-audit==2.10.1",
     "jsonschema==4.26.0",
     "keyring>=25.7.0",
-    "hypothesis==6.170.29",
+    "hypothesis==6.170.28",
     "mutmut==3.10.0",
     # Imported directly by guards and by the pipeline's tooling, so declared
     # here rather than left to arrive through pytest and mutmut on their ranges.
