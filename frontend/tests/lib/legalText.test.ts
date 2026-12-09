@@ -78,6 +78,22 @@ describe("inlinesOf", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
+  it("reads a heading or item mark before a long space run in linear time", () => {
+    // A `\r` after the run, then words, then another: no heading or item, as
+    // before. Sized as the test above: the same run, read quadratically, took
+    // seconds against the bound, while read linearly it takes milliseconds.
+    const run = " ".repeat(100_000);
+    const lines = [`#${run}\rx\ry`, `-${run}\rx\ry`];
+    const started = performance.now();
+    const blocks = lines.map((line) => legalBlocks(line));
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(blocks).toEqual(
+      lines.map((line) => [
+        { kind: "paragraph", lines: [[{ kind: "text", text: line }]] },
+      ]),
+    );
+  });
+
   it("leaves markup as text", () => {
     expect(inlinesOf("<script>x</script>")).toEqual([
       { kind: "text", text: "<script>x</script>" },

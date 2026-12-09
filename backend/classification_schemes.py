@@ -113,7 +113,7 @@ def define(db: Session, code: str, name: str, rule: FilingRuleName) -> Classific
     return row
 
 
-def rename(db: Session, row: ClassificationSchemeRow, name: str) -> ClassificationSchemeRow:
+def rename(row: ClassificationSchemeRow, name: str) -> ClassificationSchemeRow:
     """Give a library's own scheme a new name. Its code and rule stay."""
     _refuse_a_built_in(row)
     row.name = name

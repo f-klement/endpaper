@@ -37,10 +37,21 @@ export interface PrintedIsbns {
  * A label in front of the first digit: `ISBN`, `ISBN-13:` and the like, or any
  * other letters the recogniser made of one.
  */
-const LABEL = /^(?:ISBN(?:-?1[03])?:?|[A-Za-z:]+)(?=\d)/i;
+const LABEL = /^(?:ISBN(?:-?1[03])?:?|[a-z:]+)(?=\d)/i;
 
 /** Punctuation the recogniser leaves after a number at the end of a sentence. */
-const TRAILING = /[.,;:]+$/;
+const TRAILING = ".,;:";
+
+/**
+ * `token` with its trailing punctuation cut off. **A scan from the end, not
+ * `/[.,;:]+$/`**, which retries from every mark of a run that something else
+ * follows, quadratic in the run.
+ */
+function withoutTrailing(token: string): string {
+  let end = token.length;
+  while (end > 0 && TRAILING.includes(token[end - 1]!)) end -= 1;
+  return token.slice(0, end);
+}
 
 /** One printed group: digits and hyphens, perhaps ending in the `X` of ten. */
 const GROUP = /^\d[\d-]*[\dXx]?$/;
@@ -49,7 +60,7 @@ const GROUP = /^\d[\d-]*[\dXx]?$/;
 function groupsOf(line: string): string[] {
   return line
     .split(/\s+/)
-    .map((token) => token.replace(LABEL, "").replace(TRAILING, ""))
+    .map((token) => withoutTrailing(token.replace(LABEL, "")))
     .filter((token) => GROUP.test(token));
 }
 

@@ -289,6 +289,7 @@ import functools
 import importlib
 import inspect
 import re
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -5507,6 +5508,21 @@ class TestAHarvestedBookIsEverybodys:
 
 
 class TestNarrowing:
+    def test_a_title_with_a_long_space_run_no_colon_ends_is_read_in_one_pass(self, db, user):
+        """`re.sub(r"\\s*:\\s*", ...)` retried its `\\s*` from every space of a
+        run no colon ends, quadratic. Measured in a suite pod, that regex alone
+        took 6.6 s at 50,000 spaces and 26.6 s at 100,000, and this test 60 s at
+        this length, twelve times the bound; the split reads 100,000 in under a
+        millisecond. Too long for SQLite's LIKE, so the bound pattern is read
+        rather than run: the colon is still spaced and the run kept as sent."""
+        run = " " * 150_000
+        started = time.monotonic()
+        shelf = Shelf.seen_by(db, user.id).titled(f"Open Book :A Subtitle{run}x")
+        assert time.monotonic() - started < 5
+
+        bound = shelf._query.statement.compile().params.values()
+        assert any(value == f"Open Book: A Subtitle{run}x" for value in bound)
+
     def test_where_keeps_the_privacy_predicate(self, db, user, other):
         """The narrowing that would be the leak: asking for a title by name. A
         `where()` that replaced the predicate rather than adding to it would

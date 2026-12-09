@@ -96,4 +96,15 @@ describe("readPrintedIsbns", () => {
       misread: [],
     });
   });
+
+  it("reads a word of a long punctuation run and a letter in linear time", () => {
+    // Cutting the run with `/[.,;:]+$/` retries from each mark, quadratic:
+    // seconds at this length against the bound, where a scan takes
+    // milliseconds. The bound sits an order of magnitude from each.
+    const text = `ISBN 978-3-16-148410-0. ${".".repeat(100_000)}x`;
+    const started = performance.now();
+    const read = readPrintedIsbns(text);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(read).toEqual({ isbns: [EXAMPLE_13], misread: [] });
+  });
 });

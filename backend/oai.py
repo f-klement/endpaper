@@ -538,10 +538,10 @@ def _list_sets(_db: Session, _repository: Repository, arguments: Mapping[str, st
 
 
 def _get_record(db: Session, repository: Repository, arguments: Mapping[str, str]) -> ElementTree.Element:
-    format = _format(arguments["metadataPrefix"])
+    metadata_format = _format(arguments["metadataPrefix"])
     entry = _resolve(db, repository, arguments["identifier"])
     answer = ElementTree.Element("GetRecord")
-    _write(answer, entry, repository, format)
+    _write(answer, entry, repository, metadata_format)
     return answer
 
 

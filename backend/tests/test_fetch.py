@@ -28,10 +28,13 @@ catalogue.
 import ast
 import asyncio
 import gzip
+import io
 import logging
 import socket
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1286,6 +1289,36 @@ RELEASE = "https://publisher.test/release.gz"
 MOVED = "https://bucket.test/release.gz"
 
 
+class _HeldFirstCall(ThreadPoolExecutor):
+    """A loop's default executor that holds the first call `asyncio.to_thread`
+    hands it until `run`, which runs it on the loop. Every later call runs at once.
+
+    So a test can cancel a download while its open is in flight and finish the
+    open afterwards, in that order, with no thread and no clock deciding it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.submitted = asyncio.Event()
+        self._held: tuple[Callable[[], Any], Future[Any]] | None = None
+
+    def submit[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Future[T]:
+        future: Future[T] = Future()
+        if self.submitted.is_set():
+            future.set_result(fn(*args, **kwargs))
+        else:
+            self._held = (lambda: fn(*args, **kwargs), future)
+            self.submitted.set()
+        return future
+
+    def run(self) -> Any:
+        assert self._held is not None
+        call, future = self._held
+        result = call()
+        future.set_result(result)
+        return result
+
+
 class TestADownloadIsWrittenToDiskUnderTheSameBounds:
     @pytest.mark.asyncio
     async def test_a_hop_to_another_https_host_is_followed(self, tmp_path):
@@ -1313,6 +1346,75 @@ class TestADownloadIsWrittenToDiskUnderTheSameBounds:
             respx.get(RELEASE).mock(return_value=httpx.Response(200, content=b"x" * 101))
             with pytest.raises(fetch.ResponseTooLarge):
                 await fetch.download(RELEASE, tmp_path / "r", limit=100, seconds=5)
+
+    @pytest.mark.asyncio
+    async def test_the_file_is_opened_written_and_closed_off_the_event_loop(self, tmp_path):
+        """A disk slow to take a chunk stalls only this download when every call
+        on the file runs on a worker thread. Each call records the thread it ran
+        on, and none may be the thread running this coroutine, the loop's. Every
+        public method of the file is recorded, so a flush, seek or truncate added
+        on the loop is caught as well as a write or a close."""
+        calls: list[tuple[str, int]] = []
+
+        class Recorded(io.FileIO):
+            def __getattribute__(self, name: str) -> Any:
+                attribute = super().__getattribute__(name)
+                if name.startswith("_") or not callable(attribute):
+                    return attribute
+
+                def recorded(*args: Any, **kwargs: Any) -> Any:
+                    calls.append((name, threading.get_ident()))
+                    return attribute(*args, **kwargs)
+
+                return recorded
+
+        class RecordedPath(Path):
+            def open(self, *_args: Any, **_kwargs: Any) -> Any:
+                calls.append(("open", threading.get_ident()))
+                return Recorded(self, "wb")
+
+        async def body() -> AsyncIterator[bytes]:
+            yield b"first "
+            yield b"second"
+
+        with respx.mock:
+            respx.get(RELEASE).mock(return_value=httpx.Response(200, content=body()))
+            await fetch.download(RELEASE, RecordedPath(tmp_path / "r"), limit=100, seconds=5)
+
+        on_the_loop = [name for name, thread in calls if thread == threading.get_ident()]
+        assert on_the_loop == []
+        assert {"open", "write", "close"} <= {name for name, _ in calls}
+        assert (tmp_path / "r").read_bytes() == b"first second"
+
+    @pytest.mark.asyncio
+    async def test_a_file_opened_after_the_download_was_cancelled_is_closed(self, tmp_path):
+        """A cancel cannot stop the thread opening the file, so the open can finish
+        after the download has gone, and the file it opened is closed then rather
+        than left open until collection. The open is held until the cancel has
+        landed; the close takes a few loop turns after it, so a bound of fifty
+        turns fails by assertion where a close never comes, instead of hanging."""
+        held = _HeldFirstCall()
+        asyncio.get_running_loop().set_default_executor(held)
+        with respx.mock:
+            respx.get(RELEASE).mock(return_value=httpx.Response(200, content=b"release"))
+            downloading = asyncio.ensure_future(fetch.download(RELEASE, tmp_path / "r", limit=100, seconds=5))
+            submitted = asyncio.ensure_future(held.submitted.wait())
+            await asyncio.wait([downloading, submitted], return_when=asyncio.FIRST_COMPLETED)
+            assert not downloading.done(), "the download ended before it opened the file"
+            downloading.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await downloading
+
+        opened = held.run()
+        try:
+            assert opened.name == str(tmp_path / "r")
+            for _ in range(50):
+                if opened.closed:
+                    break
+                await asyncio.sleep(0)
+            assert opened.closed, "the file opened after the cancel was still open fifty loop turns later"
+        finally:
+            opened.close()
 
     def test_the_deadline_is_the_whole_downloads(self, tmp_path):
         """A source answering each read in time but never finishing is stopped, on

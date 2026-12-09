@@ -119,12 +119,19 @@ const NEAR_A_WINDOW = PARTIAL_MD5_OFFSETS.flatMap((offset) =>
   offset < 70_000 ? [...edges(offset), ...edges(offset + 1024)] : [],
 );
 
-/** A book file: patterned bytes of a drawn length, with a few bytes changed. */
+/**
+ * A book file: patterned bytes of a drawn length, with a few bytes changed.
+ *
+ * **The empty file has an arm of its own**, weighted so a run draws one at any
+ * seed: inside the other arms it is one length of seventy thousand, or one
+ * edge of the list, which a whole run can miss.
+ */
 const BOOK_FILE = fc
   .record({
     length: fc.oneof(
-      fc.nat({ max: 70_000 }),
-      fc.constantFrom(...NEAR_A_WINDOW),
+      { arbitrary: fc.nat({ max: 70_000 }), weight: 2 },
+      { arbitrary: fc.constantFrom(...NEAR_A_WINDOW), weight: 2 },
+      { arbitrary: fc.constant(0), weight: 1 },
     ),
     edits: fc.array(fc.tuple(fc.nat(), fc.nat({ max: 255 })), { maxLength: 8 }),
   })

@@ -139,7 +139,7 @@ def with_forks(db: Session, plan: sources.Plan) -> sources.Plan:
     rows = list(db.scalars(select(CatalogueTargetFork)))
     if not rows or not settings_store.library_mode(db):
         return plan
-    forked = dict(pair for row in rows if (pair := _effective(row)) is not None)
+    forked = dict(filter(None, map(_effective, rows)))
     return dataclasses.replace(plan, forked=MappingProxyType(forked))
 
 

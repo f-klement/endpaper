@@ -47,7 +47,7 @@ class TestTheBuiltInSchemes:
     def test_a_built_in_scheme_cannot_be_renamed(self, db):
         row = db.get(ClassificationSchemeRow, "ddc")
         with pytest.raises(classification_schemes.Refused):
-            classification_schemes.rename(db, row, "Dewey")
+            classification_schemes.rename(row, "Dewey")
 
     def test_a_built_in_scheme_cannot_be_deleted_though_nothing_quotes_it(self, db, reader):
         row = db.get(ClassificationSchemeRow, "lcsh")

@@ -33,8 +33,15 @@ interface List {
   items: Inline[][];
 }
 
-const HEADING = /^(#{1,6})\s+(.*)$/;
-const ITEM = /^[-*]\s+(.*)$/;
+/**
+ * A heading, and a list item. **The words open on a non space**: with `(.*)`
+ * there, a line whose spaces a `\r` or a U+2028 follows (each white space,
+ * and neither crossed by `.`) gives back its spaces one at a time, each a scan
+ * to the line's end, which is quadratic. With `\S` a given back space fails at
+ * once, and the words read are the same.
+ */
+const HEADING = /^(#{1,6})\s+(\S.*)?$/;
+const ITEM = /^[-*]\s+(\S.*)?$/;
 /**
  * Bold, or a link. **Neither run of a link crosses a bracket**: without that a
  * line of many `[` with no `]` costs each `[` a scan to the line's end, which

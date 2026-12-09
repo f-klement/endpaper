@@ -1537,7 +1537,11 @@ def _declared_length(response: httpx.Response) -> int | None:
 async def _write_capped(
     response: httpx.Response, out: BinaryIO, cap: int, progress: Callable[[int, int | None], None]
 ) -> int:
-    """`_read_capped` to a file: raw bytes, refused the moment they pass `cap`."""
+    """`_read_capped` to a file: raw bytes, refused the moment they pass `cap`.
+
+    Each chunk is written on a worker thread, so a disk slow to take one
+    stalls this download and not the event loop it shares.
+    """
     encoding = response.headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity"):
         raise UnrequestedEncoding(f"{_shown(str(response.request.url))} answered with {encoding!r}")
@@ -1547,15 +1551,43 @@ async def _write_capped(
         total += len(chunk)
         if total > cap:
             raise ResponseTooLarge(f"{_shown(str(response.request.url))} answered with more than {cap} bytes")
-        out.write(chunk)
+        await asyncio.to_thread(out.write, chunk)
         progress(total, declared)
     return total
 
 
+async def _opened(path: Path) -> BinaryIO:
+    """`path` opened for writing on a worker thread.
+
+    A cancel cannot stop that thread, which opens the file whatever the cancel
+    says, so the open is shielded and a cancelled caller leaves it a callback
+    that closes the file it opened. Without one, the handle stays open until
+    collection and is reported then as a `ResourceWarning`.
+    """
+    opening = asyncio.ensure_future(asyncio.to_thread(path.open, "wb"))
+    try:
+        return await asyncio.shield(opening)
+    except asyncio.CancelledError:
+        opening.add_done_callback(_close_opened)
+        raise
+
+
+def _close_opened[F: BinaryIO](opening: asyncio.Future[F]) -> None:
+    """Close what `_opened` opened after its caller was cancelled, if it opened anything."""
+    if not opening.cancelled() and opening.exception() is None:
+        opening.result().close()
+
+
 async def _download_hops(
-    client: httpx.AsyncClient, url: str, out: BinaryIO, cap: int, progress: Callable[[int, int | None], None]
+    client: httpx.AsyncClient, url: str, path: Path, cap: int, progress: Callable[[int, int | None], None]
 ) -> Downloaded:
-    """`_walk_hops` for a download: the hop rule is `_https_hop`, and only a 200 is written."""
+    """`_walk_hops` for a download: the hop rule is `_https_hop`, and only a 200 is written.
+
+    `path` is opened at the 200 and not before, so a download refused before
+    a 200 creates no file. It also keeps the thread that opens it from being
+    in flight while only the deadline is: a test loop that moves its clock
+    when idle would otherwise jump to the deadline past the open.
+    """
     target = url
     for _ in range(MAX_REDIRECTS + 1):
         try:
@@ -1565,7 +1597,11 @@ async def _download_hops(
                     continue
                 if response.status_code != httpx.codes.OK:
                     raise FetchRefused(f"{_shown(target)} answered {response.status_code}")
-                length = await _write_capped(response, out, cap, progress)
+                out = await _opened(path)
+                try:
+                    length = await _write_capped(response, out, cap, progress)
+                finally:
+                    await asyncio.to_thread(out.close)
                 return Downloaded(length, response.headers.get("last-modified"))
         except UnicodeError as error:
             # A `Location` naming an unusable host raises inside `stream`, for
@@ -1598,7 +1634,6 @@ async def download(
     """
     try:
         async with asyncio.timeout(seconds), _client() as client:
-            with path.open("wb") as out:
-                return await _download_hops(client, url, out, limit, progress)
+            return await _download_hops(client, url, path, limit, progress)
     except TimeoutError:
         raise DeadlineExceeded(f"{_shown(url)} was still sending after {seconds} seconds") from None

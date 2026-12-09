@@ -31541,3 +31541,27 @@ Analytics A11, ticket 909.
   A cross site post counts nothing; a script can still raise it within the public rate limit,
   and behind a proxy that limit is one bucket.
 - **Lookup health is CAT10** (lead); CAT9 stays A7's catalogue records.
+
+### A download opens its file at the 200, and every call on it leaves the event loop (2026-12-09)
+
+SonarQube's blocking file call finding on `fetch.download` is fixed by writing through
+`asyncio.to_thread`, and that fixes where the file is created: `_download_hops` opens `path` once
+a 200 arrives, never before the request, so a download refused on a redirect off https or on a
+non 200 answer leaves no file. Opening first would put a worker thread in flight while only the
+deadline timer exists, and `tests.helpers.VirtualClock` then jumps to the deadline past the
+open, which its docstring forbids. The one caller, `vocabulary_copy`, unlinks with `missing_ok`.
+
+- **A cancel mid open is closed by a callback.** `_opened` shields the threaded open, and a done
+  callback closes the file when the caller was cancelled before it took the handle. No test: the
+  only red form waits on the worker thread finishing after the cancel, which is a wait on time.
+- **The guard records every public method of the file**, not only `write` and `close`, so a
+  `flush`, `seek` or `truncate` added on the loop is caught by name.
+- **A quadratic regex is replaced by a linear scan, not rewritten.** The long run of spaces
+  with no colon after it (`shelf._colons_spaced`), trailing punctuation of a printed ISBN and the
+  heading and item patterns of the legal text each backtracked quadratically. The backend test
+  keeps one wall clock bound of 5 s at 150,000 spaces (the old form took about 60 s, the new one
+  well under a millisecond), the one place a test may bound a wall clock, since only a timing
+  shows a quadratic read; the frontend tests bound 1000 ms likewise.
+- **The remaining findings are renames and reshapes** with no behaviour change: a returned value
+  nobody read, an unused parameter, a shadowed builtin, a comprehension as `dict(filter(...))`,
+  a dict merge as `|`, `String.raw` for a pattern.

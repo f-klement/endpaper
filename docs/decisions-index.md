@@ -1342,7 +1342,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 3,572 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 3,890 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1361,4 +1361,5 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [The frontend suite groups its files by environment and retires a worker after ten (2026-12-07)](decisions.md#the-frontend-suite-groups-its-files-by-environment-and-retires-a-worker-after-ten-2026-12-07) | 99 |
 | A library forks and types its own catalogue sources (2026-11-25) | [Door, station and loss figures of the library statistics (2026-12-08)](decisions.md#door-station-and-loss-figures-of-the-library-statistics-2026-12-08) | 460 |
 | A library forks and types its own catalogue sources (2026-11-25) | [Discovery counters of the library statistics (2026-12-08)](decisions.md#discovery-counters-of-the-library-statistics-2026-12-08) | 274 |
+| A library forks and types its own catalogue sources (2026-11-25) | [A download opens its file at the 200, and every call on it leaves the event loop (2026-12-09)](decisions.md#a-download-opens-its-file-at-the-200-and-every-call-on-it-leaves-the-event-loop-2026-12-09) | 299 |
 <!-- index: end -->

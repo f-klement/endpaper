@@ -160,7 +160,8 @@ def _records(db: Session, admin: User, rows: list[Patron]) -> list[PatronOut]:
         book.id: book.title
         for book in Shelf.seen_by(db, admin.id).where(Book.id.in_(book_ids)).select(Book.id, Book.title)
     }
-    records = _fee_terms_shown(db, rows, [PatronOut.model_validate(row) for row in rows])
+    records = [PatronOut.model_validate(row) for row in rows]
+    _fee_terms_shown(db, rows, records)
     _fill_accounts(db, rows, records)
     for record in records:
         record.open_loans = [
@@ -217,17 +218,16 @@ def _fill_accounts(db: Session, rows: list[Patron], records: list[PatronOut]) ->
         record.invite_by_mail = mail and bool(record.email)
 
 
-def _fee_terms_shown(db: Session, rows: list[Patron], records: list[PatronOut]) -> list[PatronOut]:
-    """The records with whether each card fee is due, and their fee terms
-    nulled in a household, where fees do not exist."""
+def _fee_terms_shown(db: Session, rows: list[Patron], records: list[PatronOut]) -> None:
+    """Set on each record whether its card fee is due, or null its fee terms
+    in a household, where fees do not exist."""
     if not settings_store.library_mode(db):
         for record in records:
             record.category_id = record.fee_exempt = None
-        return records
+        return
     due = fees.card_fees_due(db, rows, now())
     for record in records:
         record.card_fee_due = record.id in due
-    return records
 
 
 #: The `detail.code` on a typed card number that reads as a copy or an ISBN, so

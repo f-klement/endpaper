@@ -68,7 +68,6 @@ ones by `EXISTS` over items, and a query over the table alone is what the fourth
 pass reports.
 """
 
-import re
 import sys
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass, fields
@@ -239,15 +238,25 @@ def _like_escaped(text: str) -> str:
     return text
 
 
-#: A colon with any white space around it, which a link in may write between a
-#: title and its subtitle as `:`, `: ` or ` : `.
-_SPACED_COLON = re.compile(r"\s*:\s*")
+def _colons_spaced(title: str) -> str:
+    """`title` with the white space around each colon made one space after it,
+    since a link in may write `:`, `: ` or ` : ` between a title and its subtitle.
+
+    **Split rather than `re.sub(r"\\s*:\\s*", ...)`**, which retries its `\\s*`
+    from every space of a run that no colon ends: quadratic in the run. Only
+    white space touching a colon goes, so the title's own ends stay as sent.
+    """
+    parts = title.split(":")
+    if len(parts) == 1:
+        return title
+    middle = (part.strip() for part in parts[1:-1])
+    return ": ".join([parts[0].rstrip(), *middle, parts[-1].lstrip()])
 
 
 def _title_and_subtitle(title: str) -> ColumnElement[bool]:
     """True where the stored title and subtitle, joined as `Title: Subtitle`,
     are `title` case aside, whatever spacing `title` puts around its colons."""
-    joined = _like_escaped(_SPACED_COLON.sub(": ", title))
+    joined = _like_escaped(_colons_spaced(title))
     return (Book.title + ": " + Book.subtitle).ilike(joined, escape="\\")
 
 

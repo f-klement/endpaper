@@ -1348,7 +1348,7 @@ def rename_classification_scheme(
 ) -> ClassificationSchemeOut:
     """Rename a library's own scheme. A built in one is a 409."""
     try:
-        classification_schemes.rename(db, row, payload.name)
+        classification_schemes.rename(row, payload.name)
     except classification_schemes.Refused as refusal:
         raise HTTPException(status_code=409, detail=str(refusal)) from refusal
     db.commit()

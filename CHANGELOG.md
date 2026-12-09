@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A legal page, a scanned ISBN and an OpenURL title holding a long run of spaces or punctuation are read without slowing, and a catalogue download no longer writes to disk on the server's event loop. A download refused before the server answers 200, on a redirect off https or a bad status, now leaves no file behind.
+
 ## v0.23.0
 
 _2026-12-08_

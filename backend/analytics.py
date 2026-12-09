@@ -2777,7 +2777,7 @@ def _titles(ask: _Ask, ids: list[int]) -> dict[int, str]:
     """The title of each of these copies this reader may count, held or trashed. `ITEMS_MAX` bounds `ids`."""
     held = _library(ask).where(Book.id.in_(ids)).select(Book.id, Book.title).all()
     trashed = _library_trash(ask).where(Book.id.in_(ids)).select(Book.id, Book.title).all()
-    return dict([*held, *trashed])
+    return dict(held) | dict(trashed)
 
 
 @dataclass(frozen=True)
