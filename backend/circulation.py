@@ -168,7 +168,8 @@ class Scan:
 def desk_ownerships(*, returning: bool) -> tuple[OwnershipStatus, ...]:
     """The ownerships a desk action resolves: an owned copy, and for a return a
     lost one too, which the return finds (ticket 844). A checkout or a renewal
-    never resolves a lost copy, so it is the 404 an absent one is."""
+    never resolves a lost copy, so it is the 404 an absent one is; the record's scan
+    resolves one as a return does (`_found_on_the_record`)."""
     if returning:
         return (OwnershipStatus.OWNED, OwnershipStatus.LOST)
     return (OwnershipStatus.OWNED,)

@@ -257,7 +257,7 @@ async def return_digital_loan(
     except lcp.LcpError:
         raise _not_revoked(loan.id) from None
     try:
-        digital_loans.give_back(loan, now)
+        digital_loans.give_back(db, loan, now)
     except digital_loans.AlreadyEnded:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="This loan has already ended."

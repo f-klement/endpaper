@@ -18,6 +18,7 @@ import { EUR_SETTINGS } from "../../SettingsPage/LibrarySettingsPage/feesHarness
 /** The record alone: a string would match the export below it as well. */
 const RECORD = /\/api\/patron-records\/7$/;
 const EXPORT = "/api/patron-records/7/export";
+const SCAN_FIELD = "Scan a copy or a library card";
 
 let api: MockApi;
 
@@ -532,6 +533,31 @@ describe("PatronRecord, a loan that went missing", () => {
       screen.getByRole("dialog", { name: "Declare this loan lost?" }),
     ).toBeInTheDocument();
     expect(api.lastCall("/api/loans/1/replacement")).toBeUndefined();
+  });
+
+  it("opens the record of another card scanned on its desk", async () => {
+    api.on(/\/api\/patron-records\/8$/, {
+      body: record({ id: 8, surname: "Hopper", given_names: "Grace" }),
+    });
+    const switched = { outcome: "switch", copies: [], patron_id: 8 };
+    api.on("/api/loans/desk/patrons/7", { body: switched }, "POST");
+    openRecord(record(), { isAdmin: true });
+    const field = await screen.findByRole("textbox", { name: SCAN_FIELD });
+
+    await userEvent.setup().type(field, "C0004321{Enter}");
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Staff record: Hopper, Grace",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a member at home no desk on the record", async () => {
+    openRecord(record());
+
+    await screen.findByText("Card ending 1001");
+    expect(screen.queryByRole("textbox", { name: SCAN_FIELD })).toBeNull();
   });
 });
 

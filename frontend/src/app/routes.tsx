@@ -44,6 +44,7 @@ const LibraryStatisticsPage = lazy(
 );
 const TrashPage = lazy(() => import("../pages/TrashPage"));
 const CashUpPage = lazy(() => import("../pages/CashUpPage"));
+const YearlyReturnPage = lazy(() => import("../pages/YearlyReturnPage"));
 
 /**
  * The stocktake with the filing its route grants, as one chunk pair loaded
@@ -148,6 +149,34 @@ function patronsRoute(
 }
 
 /**
+ * The statistics pages an admin alone reads, mounted only for one: the cash
+ * up is money, and the yearly return carries patron and money figures. The
+ * yearly report mail links to the return (`RETURN_PATH` in reports.py).
+ */
+function adminStatisticsRoutes() {
+  return (
+    <>
+      <Route
+        path="/statistics/cash-up"
+        element={
+          <LibraryModeOnly>
+            <CashUpPage />
+          </LibraryModeOnly>
+        }
+      />
+      <Route
+        path="/statistics/return"
+        element={
+          <LibraryModeOnly>
+            <YearlyReturnPage />
+          </LibraryModeOnly>
+        }
+      />
+    </>
+  );
+}
+
+/**
  * The signed-in route table.
  *
  * Every import here comes from a page's `index.ts`, never from a file inside
@@ -233,17 +262,7 @@ export default function AppRoutes({ user, mode, onSignIn }: AppRoutesProps) {
             </LibraryModeOnly>
           }
         />
-        {/* The cash up is money, which an admin alone reads. */}
-        {user.is_admin && (
-          <Route
-            path="/statistics/cash-up"
-            element={
-              <LibraryModeOnly>
-                <CashUpPage />
-              </LibraryModeOnly>
-            }
-          />
-        )}
+        {user.is_admin && adminStatisticsRoutes()}
         {patronsRoute(user, libraryMode, isResolved, t("common.loading"))}
         {/* "Run the setup again" from the settings index: the first run, filled
             with the switches as stored. Admin only, for the reason

@@ -19,6 +19,7 @@ export const StatisticsTab = {
   money: "money",
   catalogue: "catalogue",
   stocktake: "stocktake",
+  digital: "digital",
   devices: "devices",
   hours: "hours",
   system: "system",

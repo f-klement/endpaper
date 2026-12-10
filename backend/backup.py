@@ -81,6 +81,7 @@ from models import (
     BLANK_IS_NULL,
     OPDS_CREDENTIAL_PREFIX,
     AccessRequest,
+    AnnualFigure,
     AuthorAlias,
     AuthorIdentifier,
     BalanceMonth,
@@ -95,10 +96,12 @@ from models import (
     CirculationMonth,
     Classification,
     ClassificationSchemeRow,
+    ClosedStack,
     Collection,
     CoverImage,
     CustomField,
     CustomFieldValue,
+    DbsCollection,
     DegradingEnum,
     DeletedHighlight,
     DeviceAsk,
@@ -363,6 +366,13 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # restores with no visits, which reads as no month counted.
         ("visit_days", VisitDay),
         ("visit_months", VisitMonth),
+        # The yearly return's hand entry, after `users`, whom a figure names,
+        # and its two mappings, which name no row. Absent from
+        # `_REQUIRED_TABLES`: an archive taken before them restores with
+        # nothing entered and nothing mapped.
+        ("annual_figures", AnnualFigure),
+        ("dbs_collections", DbsCollection),
+        ("closed_stacks", ClosedStack),
         # After the loans it replaces for a digital copy. Both parents are
         # inserted by here. Absent from `_REQUIRED_TABLES` for the reason
         # `quotes` is: an older archive restores with no requests.

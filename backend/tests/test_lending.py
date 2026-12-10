@@ -2084,6 +2084,26 @@ class TestTheInboxVerbs:
             placed,
         )
 
+    @pytest.mark.parametrize("closed_as", ["cancelled", "expired"])
+    def test_release_hold_leaves_a_hold_that_is_not_filled_closed(self, db, admin, copy, closed_as):
+        from enums import HoldState
+
+        pickup = a_pickup(db, copy, patron_id=_a_patron(db))
+        hold = _waiting_hold(
+            db,
+            db.get(Book, pickup.book_id).instance_id,
+            pickup.loaned_to_patron_id,
+            now() - timedelta(days=5),
+            state=HoldState(closed_as),
+            closed_at=now(),
+            pickup_id=pickup.id,
+        )
+        lending.not_found(db, pickup, now(), admin["user"]["id"])
+        assert lending.release_hold(db, [pickup], now()) == []
+        db.commit()
+        db.refresh(hold)
+        assert (hold.state, hold.pickup_id) == (HoldState(closed_as), pickup.id)
+
     @pytest.mark.parametrize("closing", [PickupState.CANCELLED, PickupState.LAPSED], ids=str)
     def test_put_back_closes_the_task_of_a_copy_that_reached_the_counter(self, db, copy, closing):
         pickup = a_pickup(db, copy, closing)

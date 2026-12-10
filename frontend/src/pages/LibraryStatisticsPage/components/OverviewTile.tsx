@@ -7,6 +7,7 @@ import {
   OwnershipStatus,
   PaymentMethod,
   PickupSource,
+  RightsBasis,
   StatisticsMetric,
   type StatisticsPartOut,
   type StatisticsReadingOut,
@@ -111,6 +112,15 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.availability_asks]: "libraryStats.metric.availabilityAsks",
   [StatisticsMetric.protocol_use]: "libraryStats.metric.protocolUse",
   [StatisticsMetric.lookups]: "libraryStats.metric.lookups",
+  [StatisticsMetric.file_loans]: "libraryStats.metric.fileLoans",
+  [StatisticsMetric.file_turnaways]: "libraryStats.metric.fileTurnaways",
+  [StatisticsMetric.file_saturation]: "libraryStats.metric.fileSaturation",
+  [StatisticsMetric.file_delivery]: "libraryStats.metric.fileDelivery",
+  [StatisticsMetric.file_loans_by_basis]:
+    "libraryStats.metric.fileLoansByBasis",
+  [StatisticsMetric.reader_app_use]: "libraryStats.metric.readerAppUse",
+  [StatisticsMetric.lcp_licences]: "libraryStats.metric.lcpLicences",
+  [StatisticsMetric.files_held]: "libraryStats.metric.filesHeld",
 };
 
 /**
@@ -217,6 +227,14 @@ const LOAN_DOORS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>(
     ["approval", "libraryStats.part.doorApproval"],
   ],
 );
+
+/** The rights basis a file is lent on (`enums.RightsBasis`), DIG5's and DIG8's parts. */
+const RIGHTS_BASES = new Map<string, MessageKey>([
+  [RightsBasis.public_domain, "libraryStats.part.basisPublicDomain"],
+  [RightsBasis.open_licence, "libraryStats.part.basisOpenLicence"],
+  [RightsBasis.own_work, "libraryStats.part.basisOwnWork"],
+  [RightsBasis.licensed, "libraryStats.part.basisLicensed"],
+]);
 
 /**
  * Parts whose key means something only beside its figure: `unknown` is a
@@ -396,6 +414,34 @@ const METRIC_PARTS: Partial<
   [StatisticsMetric.protocol_use]: new Map<string, MessageKey>([
     ["refused", "libraryStats.part.refused"],
   ]),
+  [StatisticsMetric.file_loans]: new Map<string, MessageKey>([
+    ["given_back", "libraryStats.part.givenBackEarly"],
+    ["ran_out", "libraryStats.part.ranOut"],
+  ]),
+  [StatisticsMetric.file_saturation]: new Map<string, MessageKey>([
+    ["files", "libraryStats.part.limitedFiles"],
+    ["full_days", "libraryStats.part.fullDays"],
+    ["file_days", "libraryStats.part.lendableDays"],
+  ]),
+  [StatisticsMetric.file_delivery]: new Map<string, MessageKey>([
+    ["loans", "libraryStats.part.fileLoansStarted"],
+    ["unused", "libraryStats.part.unusedLinks"],
+  ]),
+  [StatisticsMetric.file_loans_by_basis]: RIGHTS_BASES,
+  [StatisticsMetric.files_held]: RIGHTS_BASES,
+  [StatisticsMetric.reader_app_use]: new Map<string, MessageKey>([
+    ["start", "libraryStats.part.feedStart"],
+    ["loans", "libraryStats.part.feedLoans"],
+    ["lendable", "libraryStats.part.feedLendable"],
+  ]),
+  [StatisticsMetric.lcp_licences]: new Map<string, MessageKey>([
+    ["returned", "libraryStats.part.lcpReturned"],
+    ["revoked", "libraryStats.part.lcpRevoked"],
+    ["cancelled", "libraryStats.part.lcpCancelled"],
+    ["expired", "libraryStats.part.lcpExpired"],
+    ["revoked_by_endpaper", "libraryStats.part.lcpRevokedByEndpaper"],
+    ["unknown", "libraryStats.part.lcpUnknown"],
+  ]),
 };
 
 /**
@@ -509,7 +555,10 @@ const MONEY: ReadonlySet<StatisticsMetric> = new Set([
  * hour over both. The pickup times and the holds per copy are means over their
  * counts; the copies to put back and the holds waiting stand beside other counts
  * of now. A claim made in one period may end in the next, and the copies
- * found again stand beside those lost.
+ * found again stand beside those lost. File loans stand beside those ended
+ * early and those that ran out, the files fully lent beside the files with a
+ * limit and their days, the downloads beside the loans and the links unused,
+ * and the LCP licences issued beside those closed.
  * Their parts are written as counts, with no bar.
  */
 const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
@@ -527,6 +576,10 @@ const ALONGSIDE: ReadonlySet<StatisticsMetric> = new Set([
   StatisticsMetric.buy_signals,
   StatisticsMetric.claims,
   StatisticsMetric.found_again,
+  StatisticsMetric.file_loans,
+  StatisticsMetric.file_saturation,
+  StatisticsMetric.file_delivery,
+  StatisticsMetric.lcp_licences,
 ]);
 
 /**

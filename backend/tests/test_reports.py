@@ -5,18 +5,18 @@ hands the transport: which report, to whom, carrying what. The transport itself
 is `tests/test_mailer.py`'s.
 """
 
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 
-import analytics
 import mail_text
 import mailer
 import reports
 import settings_store
 import tallies
+import yearly_return
 from database import SessionLocal
-from enums import Locale, ReportKind, SettingKey, StatisticsMetric
+from enums import Locale, ReportKind, SettingKey
 from models import Setting, TallyMonth, User
 from tests.conftest import _make_account
 
@@ -119,7 +119,7 @@ class TestWhenAReportGoesOut:
         on_the_first = _subjects(mail)
         await reports.run(db, datetime(2027, 1, 2, 9, 0))
 
-        assert (on_the_first, _subjects(mail)) == ([], ["Library report for 2026"])
+        assert (on_the_first, _subjects(mail)) == ([], ["Yearly return for 2026"])
 
     async def test_the_weekly_goes_on_monday_in_the_librarys_zone_while_utc_is_still_sunday(
         self, db, password_hash, mail
@@ -299,14 +299,39 @@ class TestTheClaim:
 
 
 class TestWhatAReportHolds:
-    async def test_the_yearly_carries_its_figures_as_a_csv(self, db, password_hash, mail):
+    async def test_the_yearly_links_to_the_return_and_attaches_its_lines(self, db, password_hash, mail):
+        _account(db, password_hash, "a", email="a@example.org", yearly=True)
+        settings_store.set_value(db, SettingKey.LIBRARY_WEB_ADDRESS, "https://library.example.org")
+
+        await reports.run(db, datetime(2027, 1, 2, 9, 0))
+
+        ((_, subject, body, (attached,)),) = mail
+        assert (subject, attached.filename) == ("Yearly return for 2026", "library-report-2026.csv")
+        assert "https://library.example.org/statistics/return?year=2026" in body.splitlines()
+        assert attached.content.decode().splitlines()[0] == "﻿Sheet,Position,Line,Value,Currency,Note"
+
+    async def test_the_yearly_without_a_web_address_says_where_the_return_is(self, db, password_hash, mail):
         _account(db, password_hash, "a", email="a@example.org", yearly=True)
 
         await reports.run(db, datetime(2027, 1, 2, 9, 0))
 
-        ((_, subject, _, (attached,)),) = mail
-        assert (subject, attached.filename) == ("Library report for 2026", "library-report-2026.csv")
-        assert attached.content.decode().splitlines()[0] == "﻿Figure,2026,2025,Currency,Note"
+        ((_, _, body, _),) = mail
+        assert body.splitlines()[-1] == (
+            "Check the return and type in the rest under Statistics, Yearly return."
+        )
+
+    async def test_the_yearly_lists_computed_lines_and_none_typed_in(self, db, password_hash, mail):
+        _account(db, password_hash, "a", email="a@example.org", yearly=True)
+        a = db.query(User).filter(User.username == "a").one()
+        yearly_return.enter(db, 2026, "36", 12, a.id, datetime(2027, 1, 2))
+        db.commit()
+
+        await reports.run(db, datetime(2027, 1, 2, 9, 0))
+
+        ((_, _, body, _),) = mail
+        lines = body.splitlines()
+        assert any(line.startswith("DBS 14.1, Loans of physical media: 0") for line in lines)
+        assert not any(line.startswith("DBS 36,") for line in lines)
 
     async def test_the_monthly_names_the_month_closed_and_attaches_nothing(self, db, password_hash, mail):
         _account(db, password_hash, "a", email="a@example.org", monthly=True)
@@ -318,52 +343,67 @@ class TestWhatAReportHolds:
         assert "No title the public catalogue shows was lent in the month." in body.splitlines()
 
 
-def _yearly(*figures: reports.Figure, currency: str | None = "EUR") -> reports.Yearly:
-    return reports.Yearly(2026, figures, currency, date(2027, 1, 2))
+def _filed(key: str, value: int, *, complete: bool = True) -> reports.Filed:
+    return reports.Filed(yearly_return.edition(2026).by_key[key], value, complete)
 
 
-def _period(metric: StatisticsMetric, value: int, before: int) -> reports.Figure:
-    return reports.Figure(metric, analytics.Reading(value), (analytics.Reading(before),))
+def _yearly(*lines: reports.Filed, currency: str | None = "EUR") -> reports.Yearly:
+    return reports.Yearly(2026, lines, waiting=3, currency=currency, link=None)
+
+
+class TestTheYearlyMail:
+    def test_a_money_line_reads_in_the_currency_and_a_partial_one_is_marked(self):
+        voice = mail_text.Voice(Locale.EN)
+
+        filed = _yearly(_filed("50", 1234), _filed("14.1", 9, complete=False))
+
+        _, body = reports.yearly_mail_text(voice, filed)
+
+        assert body.splitlines()[2:4] == [
+            "DBS 50, Acquisitions spend: 1234.00 EUR",
+            "DBS 14.1, Loans of physical media: 9 (partial)",
+        ]
+
+    def test_a_full_time_equivalent_reads_in_posts_to_two_places(self):
+        _, body = reports.yearly_mail_text(mail_text.Voice(Locale.EN), _yearly(_filed("68", 250)))
+
+        assert "DBS 68, Staff in full time equivalents: 2.50" in body.splitlines()
+
+    def test_an_iso_line_is_named_by_its_sheet_alone(self):
+        _, body = reports.yearly_mail_text(mail_text.Voice(Locale.EN), _yearly(_filed("renewals", 4)))
+
+        assert "ISO 2789, Renewals: 4" in body.splitlines()
+
+    def test_it_counts_the_lines_still_waiting_for_a_value(self):
+        _, body = reports.yearly_mail_text(mail_text.Voice(Locale.EN), _yearly())
+
+        assert "Lines still without a value: 3" in body.splitlines()
 
 
 class TestTheYearlyCsv:
-    def test_german_takes_semicolons_a_decimal_comma_and_a_byte_order_mark(self):
-        fees = _period(StatisticsMetric.FEES_OUTSTANDING, 123456, 5)
-
-        written = reports.yearly_csv(mail_text.Voice(Locale.DE), _yearly(fees)).decode()
+    def test_german_takes_semicolons_and_a_byte_order_mark(self):
+        written = reports.yearly_csv(mail_text.Voice(Locale.DE), _yearly(_filed("50", 1234))).decode()
 
         assert written.split("\r\n")[:2] == [
-            "﻿Kennzahl;2026;2025;Währung;Hinweis",
-            "Offene Gebühren;1234,56;0,05;EUR;",
+            "﻿Bogen;Position;Zeile;Wert;Währung;Hinweis",
+            "DBS;50;Ausgaben für Erwerbung;1234;EUR;",
         ]
 
-    def test_english_takes_commas_and_a_decimal_point(self):
-        fees = _period(StatisticsMetric.FEES_OUTSTANDING, 250, 0)
+    def test_a_count_takes_no_currency_and_a_partial_line_its_note(self):
+        written = reports.yearly_csv(mail_text.Voice(Locale.EN), _yearly(_filed("13", 7, complete=False)))
 
-        written = reports.yearly_csv(mail_text.Voice(Locale.EN), _yearly(fees)).decode()
+        assert written.decode().split("\r\n")[1] == "DBS,13,Physical stock,7,,partial"
 
-        assert written.split("\r\n")[1] == "Fees outstanding,2.50,0.00,EUR,"
+    def test_a_full_time_equivalent_is_written_in_posts_with_the_readers_decimal_point(self):
+        english = reports.yearly_csv(mail_text.Voice(Locale.EN), _yearly(_filed("68", 205))).decode()
+        german = reports.yearly_csv(mail_text.Voice(Locale.DE), _yearly(_filed("68", 205))).decode()
 
-    def test_a_figure_of_now_is_noted_with_the_day_it_was_read(self):
-        stock = reports.Figure(StatisticsMetric.OVERDUE_NOW, analytics.Reading(7))
-
-        written = reports.yearly_csv(mail_text.Voice(Locale.EN), _yearly(stock, currency=None)).decode()
-
-        assert written.split("\r\n")[1] == 'Overdue now,7,,,"now, on 2 January 2027"'
-
-    def test_a_withheld_figure_is_an_empty_cell_with_its_note(self):
-        issues = reports.Figure(
-            StatisticsMetric.ISSUES, analytics.Reading(0, withheld=True), (analytics.Reading(9),)
-        )
-
-        written = reports.yearly_csv(mail_text.Voice(Locale.EN), _yearly(issues)).decode()
-
-        assert written.split("\r\n")[1] == "Loans issued,,9,,withheld"
+        assert english.split("\r\n")[1] == "DBS,68,Staff in full time equivalents,2.05,,"
+        assert german.split("\r\n")[1] == "DBS;68;Personal in Vollzeitäquivalenten;2,05;;"
 
     def test_a_name_a_spreadsheet_would_run_as_a_formula_is_made_inert(self):
-        voice = mail_text.Voice(Locale.EN, overrides={"report.tile.issues": "=HYPERLINK(1)"})
-        issues = _period(StatisticsMetric.ISSUES, 3, 2)
+        voice = mail_text.Voice(Locale.EN, overrides={"report.line.stock": "=HYPERLINK(1)"})
 
-        written = reports.yearly_csv(voice, _yearly(issues)).decode()
+        written = reports.yearly_csv(voice, _yearly(_filed("13", 3))).decode()
 
-        assert written.split("\r\n")[1].startswith("'=HYPERLINK(1)")
+        assert written.split("\r\n")[1].startswith("DBS,13,'=HYPERLINK(1)")

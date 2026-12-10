@@ -81,6 +81,7 @@ from enums import (
     CodeDelivery,
     CollectionAccess,
     CustomFieldKind,
+    DbsCategory,
     FeeKind,
     FeePer,
     FilingRuleName,
@@ -4012,6 +4013,77 @@ class VisitMonth(Base):
         ForeignKey("users.id", ondelete="SET NULL", name="fk_visit_months_entered_by_user_id"),
         nullable=True,
     )
+
+
+#: The longest key a yearly return position has: a DBS number such as "50.1",
+#: or an ISO 2789 figure's name.
+RETURN_KEY_MAX: Final = 20
+#: The largest figure typed into a yearly return: past any one library's
+#: budget in whole euros, so a larger one is a typing slip.
+RETURN_VALUE_MAX: Final = 10**12
+
+
+class AnnualFigure(Base):
+    """One figure an admin typed into a yearly return (design 4.18, owner Q219 B).
+
+    Written by `yearly_return` alone. `key` is a position of the return
+    (`yearly_return.edition(year).by_key`); a figure for a position the system
+    computes stands over the computed one, which the return still shows beside
+    it. A whole number in the line's unit (`enums.ReturnUnit`): hours, square
+    metres, money in the library's currency, full time equivalents in hundredths.
+    """
+
+    __tablename__ = "annual_figures"
+    __table_args__ = (
+        CheckConstraint(f"value >= 0 AND value <= {RETURN_VALUE_MAX}", name="ck_annual_figures_value"),
+    )
+
+    year: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    key: Mapped[str] = mapped_column(String(RETURN_KEY_MAX), primary_key=True)
+    value: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    entered_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    #: The admin who typed it; null once their account is gone.
+    entered_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_annual_figures_entered_by_user_id"),
+        nullable=True,
+    )
+
+
+class DbsCollection(Base):
+    """The DBS print category an admin mapped one collection to (owner, Q220 A).
+
+    Written by `yearly_return` alone. **No foreign key**, as on `StockMonth`:
+    the stock and loans of a collection deleted later are still sorted by it in
+    an earlier year's return. The form asks only whether a collection is for
+    children (owner, Q345), so a null category is one marked not for children,
+    and **no row is one nobody has marked**, which leaves the children's lines
+    partial (owner, Q346). Storing "not for children" as no row would make the
+    two one state, and an unanswered collection would count as an answer.
+    """
+
+    __tablename__ = "dbs_collections"
+    __table_args__ = (
+        CheckConstraint(
+            _enum_check("category", DbsCategory, nullable=True), name="ck_dbs_collections_category"
+        ),
+    )
+
+    collection_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    category: Mapped[DbsCategory | None] = mapped_column(String(20), nullable=True)
+
+
+class ClosedStack(Base):
+    """A shelf location an admin marked as closed stacks, for DBS 17 (design COL9).
+
+    Written by `yearly_return` alone. Keyed by the folded location
+    (`snapshots.location_key`), which the month end stock carries, since
+    `Book.location` is free text. Every other location is open access (DBS 15).
+    """
+
+    __tablename__ = "closed_stacks"
+
+    location_key: Mapped[str] = mapped_column(String(LOCATION_MAX), primary_key=True)
 
 
 #: A request is undecided, or carries all three halves of its decision.

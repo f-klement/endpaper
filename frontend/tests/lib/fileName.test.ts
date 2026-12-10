@@ -426,7 +426,7 @@ describe("the module cannot see a file", () => {
     // **Over the names the module spells, not its text**, so a word in a
     // string, such as a folder labelled `"Files"`, is not taken for a type.
     const carries =
-      /\b(?:DataView|(?:[A-Z]\w*)?(?:Array|Blob|Buffer|Stream)\w*|File(?!Metadata|Naming|Identifier|Failure|Reading|PickPanel|Picker|Here)\w*)\b/;
+      /\b(?:DataView|(?:[A-Z]\w*)?(?:Array|Blob|Buffer|Stream)\w*|File(?!Metadata|Naming|Identifier|Failure|Reading|PickPanel|Picker|Here|Saturation)\w*)\b/;
     expect(
       namesSpelled(source, "ts")
         .map(({ name }) => name)

@@ -18,6 +18,7 @@ import {
   useReadBusyTimes,
   useReadCollections,
   useReadCounter,
+  useReadFileSaturation,
   useReadMostLent,
   useReadOverview,
   useReadQueues,
@@ -41,6 +42,7 @@ import {
   type StatisticsMostLentOut,
   type StatisticsOverviewOut,
   type StatisticsQueuesOut,
+  type StatisticsSaturationOut,
   type StatisticsStocktakesOut,
   type StatisticsSystemOut,
   type StatisticsVisitsImportOut,
@@ -181,6 +183,25 @@ export function useMostLent(
 ): UseTableResult<StatisticsMostLentOut> {
   const isAsked = isComplete(choice);
   const query = useReadMostLent(spanParams(choice), {
+    query: { enabled: isAsked, placeholderData: keepPreviousData },
+  });
+  return {
+    table: query.data,
+    isAsked,
+    isLoading: isAsked && query.isPending,
+    error: query.error,
+  };
+}
+
+/**
+ * The digital tab's files with a limit over the chosen period, the most days
+ * full first (DIG3). Only that tab mounts a reader of it.
+ */
+export function useFileSaturation(
+  choice: PeriodChoice,
+): UseTableResult<StatisticsSaturationOut> {
+  const isAsked = isComplete(choice);
+  const query = useReadFileSaturation(spanParams(choice), {
     query: { enabled: isAsked, placeholderData: keepPreviousData },
   });
   return {

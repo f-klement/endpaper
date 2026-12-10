@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useLibraryMode } from "../../../app/hooks";
@@ -30,6 +31,7 @@ import {
 } from "../hooks";
 import NotesBox from "./NotesBox";
 import PlaceHoldBox from "./PlaceHoldBox";
+import RecordDesk from "./RecordDesk";
 
 interface PatronRecordProps {
   patronId: number;
@@ -41,7 +43,8 @@ interface PatronRecordProps {
 }
 
 /**
- * One patron's staff record (Q132): the desk's column, the books out, the
+ * One patron's staff record (Q132): the desk's column, a desk that scans
+ * copies and cards onto it (ticket 825 phase 8), the books out, the
  * returned loans retention keeps, what is owed, and the staff notes.
  *
  * **No contact on it, for either viewer**: the server sends none, and an
@@ -55,12 +58,18 @@ export default function PatronRecord({
   onClose,
 }: PatronRecordProps) {
   const { t } = useTranslation();
-  const loaded = usePatronRecord(patronId);
+  // Another card scanned on the record's desk opens that card's record here.
+  // Kept beside the record it left, so a caller opening another patron
+  // in this same dialog shows theirs rather than the card scanned before.
+  const [switched, setSwitched] = useState<{ from: number; to: number }>();
+  const shownId = switched?.from === patronId ? switched.to : patronId;
+  const loaded = usePatronRecord(shownId);
   const record = loaded.record;
+  const loadingName = shownId === patronId ? name : "";
   return (
     <Modal
       title={t("patronRecord.title", {
-        name: record ? patronListName(record) : name,
+        name: record ? patronListName(record) : loadingName,
       })}
       onClose={onClose}
     >
@@ -72,7 +81,13 @@ export default function PatronRecord({
           onRetry={loaded.refetch}
         />
       )}
-      {record && <RecordBody record={record} isAdmin={isAdmin} />}
+      {record && (
+        <RecordBody
+          record={record}
+          isAdmin={isAdmin}
+          onSwitch={(to) => setSwitched({ from: patronId, to })}
+        />
+      )}
     </Modal>
   );
 }
@@ -80,14 +95,24 @@ export default function PatronRecord({
 function RecordBody({
   record,
   isAdmin,
+  onSwitch,
 }: {
   record: PatronRecordOut;
   isAdmin: boolean;
+  onSwitch: (patronId: number) => void;
 }) {
   const libraryMode = useLibraryMode();
   return (
     <div className="grid gap-4 text-sm">
       <DeskFacts record={record} />
+      {(isAdmin || libraryMode) && (
+        <RecordDesk
+          key={record.id}
+          patronId={record.id}
+          isAdmin={isAdmin}
+          onSwitch={onSwitch}
+        />
+      )}
       <OpenLoans
         patronId={record.id}
         loans={record.open_loans}

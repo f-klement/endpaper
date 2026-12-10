@@ -2716,6 +2716,24 @@ class StatisticsMetric(StrEnum):
     PROTOCOL_USE = "protocol_use"
     #: Catalogues asked for an ISBN, by source, with what each found and where it failed.
     LOOKUPS = "lookups"
+    #: File loans started in the period, beside those given back early and those that ran out.
+    FILE_LOANS = "file_loans"
+    #: Borrows of a file refused because every place its licence grants was taken.
+    FILE_TURNAWAYS = "file_turnaways"
+    #: Files whose every place was taken on at least one day of the period,
+    #: beside the files with a limit and the days each was full.
+    FILE_SATURATION = "file_saturation"
+    #: Downloads of lent files in the period, beside the loans started and the
+    #: links that closed unused.
+    FILE_DELIVERY = "file_delivery"
+    #: File loans started in the period, by the rights basis each was lent on.
+    FILE_LOANS_BY_BASIS = "file_loans_by_basis"
+    #: Requests reader apps made of the OPDS feed in the period, by document.
+    READER_APP_USE = "reader_app_use"
+    #: Readium LCP licences issued in the period, beside those closed and how.
+    LCP_LICENCES = "lcp_licences"
+    #: Lendable files held now, by rights basis: DBS 34.
+    FILES_HELD = "files_held"
 
 
 class StatisticsTab(StrEnum):
@@ -2728,6 +2746,7 @@ class StatisticsTab(StrEnum):
     MONEY = "money"
     CATALOGUE = "catalogue"
     STOCKTAKE = "stocktake"
+    DIGITAL = "digital"
     DEVICES = "devices"
     HOURS = "hours"
     SYSTEM = "system"
@@ -2740,6 +2759,60 @@ class VisitSource(StrEnum):
     HAND = "hand"
     #: Imported from a door counter's file.
     COUNTER = "counter"
+
+
+class DbsCategory(StrEnum):
+    """The German yearly return's print stock category an admin maps a
+    collection to (owner, Q220 A). A copy's format decides the non print kinds,
+    so only print is mapped; `yearly_return` holds the rules."""
+
+    NON_FICTION = "non_fiction"
+    FICTION = "fiction"
+    CHILDREN = "children"
+    MAGAZINES = "magazines"
+
+
+class ReturnSheet(StrEnum):
+    """Which yearly return a position belongs to (owner, Q219 B)."""
+
+    #: The German library statistics (Deutsche Bibliotheksstatistik).
+    DBS = "dbs"
+    #: The ISO 2789 core sheet, for any other country's return.
+    ISO = "iso"
+
+
+class ReturnMark(StrEnum):
+    """Where a yearly return's value came from (design section 5)."""
+
+    COMPUTED = "computed"
+    #: Typed in by an admin, over a computed value where there is one.
+    ENTERED = "entered"
+    NOT_AVAILABLE = "not_available"
+
+
+class ReturnUnit(StrEnum):
+    """What a yearly return's value counts."""
+
+    COUNT = "count"
+    HOURS = "hours"
+    #: Whole units of the library's currency.
+    MONEY = "money"
+    SQUARE_METRES = "square_metres"
+    #: Full time equivalents, in hundredths: 250 is 2.5 posts.
+    FTE = "fte"
+    #: 1 for yes, 0 for no.
+    YES_NO = "yes_no"
+
+
+class ReturnWhy(StrEnum):
+    """Why a yearly return's position has no computed value."""
+
+    #: No system here knows it: staff, money, population, events.
+    BY_HAND = "by_hand"
+    #: The month end snapshot for December was not taken.
+    NO_YEAR_END = "no_year_end"
+    #: Endpaper does not count it yet: digital lending, in house use.
+    NOT_COUNTED = "not_counted"
 
 
 class Till(StrEnum):

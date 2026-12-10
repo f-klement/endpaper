@@ -12,8 +12,20 @@ import main
 import schema
 import settings_store
 import tallies
-from enums import SettingKey
-from models import Book, Loan, Patron, SearchTerm, Stocktake, TallyHour, VisitDay
+from enums import RightsBasis, SettingKey
+from models import (
+    Book,
+    Collection,
+    DigitalCopy,
+    Loan,
+    Patron,
+    SearchTerm,
+    SnapshotMonth,
+    StockMonth,
+    Stocktake,
+    TallyHour,
+    VisitDay,
+)
 
 OVERVIEW = "/api/statistics/overview"
 
@@ -174,6 +186,31 @@ def test_only_an_admin_reads_the_search_terms_kept(client, db, library_mode, req
 def test_a_member_reads_the_most_lent_copies(client, member, library_mode):
     res = client.get("/api/statistics/most-lent", headers=member["headers"])
     assert (res.status_code, res.json()["copies"]) == (200, [])
+
+
+@pytest.mark.parametrize(("reader", "listed"), [("admin", ["Archived", "Open"]), ("member", ["Open"])])
+def test_only_an_admin_is_listed_a_limited_file_on_a_restricted_shelf(
+    client, db, admin, library_mode, request, reader, listed
+):
+    """decisions.md, *A restricted collection*: the saturation table counts what the reader may count.
+
+    The open file is the member's positive arm: without it an empty table for every member passes.
+    """
+    archive = Collection(name="Archive", name_folded="archive", access="restricted")
+    db.add(archive)
+    db.flush()
+    archived = Book(added_by_user_id=admin["user"]["id"], title="Archived", collection_id=archive.id)
+    opened = Book(added_by_user_id=admin["user"]["id"], title="Open")
+    db.add_all([archived, opened])
+    db.flush()
+    rights = {"rights_basis": RightsBasis.LICENSED, "attested_at": datetime(2026, 1, 1), "copies_held": 1}
+    db.add(DigitalCopy(book_id=archived.id, store_path="a.epub", **rights))
+    db.add(DigitalCopy(book_id=opened.id, store_path="o.epub", **rights))
+    db.commit()
+
+    res = client.get("/api/statistics/file-saturation", headers=request.getfixturevalue(reader)["headers"])
+
+    assert [row["title"] for row in res.json()["files"]] == listed
 
 
 def test_the_weeding_list_refuses_a_horizon_past_twenty_years(client, member, library_mode):
@@ -467,3 +504,121 @@ def test_a_member_reads_the_queues_longest_first_with_the_buy_signal(
     assert res.status_code == 200, res.text
     rows = [(row["instance_id"], row["waiting"], row["buy_signal"]) for row in res.json()["titles"]]
     assert (res.json()["total"], rows) == (2, [(long, 3, True), (short, 1, False)])
+
+
+# ── The yearly return ─────────────────────────────────────────────────────────
+
+RETURN = "/api/statistics/return/2026"
+RETURN_ROUTES = (
+    ("get", RETURN, None),
+    ("put", f"{RETURN}/figures/1", {"value": 1}),
+    ("delete", f"{RETURN}/figures/1", None),
+    ("get", "/api/statistics/return/mappings", None),
+    ("put", "/api/statistics/return/mappings/collections/1", {"category": "fiction"}),
+    ("put", "/api/statistics/return/mappings/places", {"location": "Cellar", "closed": True}),
+)
+
+
+@pytest.mark.parametrize(("method", "path", "body"), RETURN_ROUTES)
+def test_a_member_is_refused_every_return_route(client, member, library_mode, method, path, body):
+    kwargs = {"json": body} if body is not None else {}
+    res = client.request(method.upper(), path, headers=member["headers"], **kwargs)
+    assert res.status_code == 403
+
+
+def test_the_return_lists_the_dbs_sheet_before_the_iso_one(client, admin, library_mode):
+    res = client.get(RETURN, headers=admin["headers"])
+    assert res.status_code == 200, res.text
+    sheets = [line["sheet"] for line in res.json()["lines"]]
+    assert (sheets[0], sheets[-1], sorted(set(sheets))) == ("dbs", "iso", ["dbs", "iso"])
+
+
+def test_a_typed_value_is_answered_as_entered(client, admin, library_mode):
+    res = client.put(f"{RETURN}/figures/1", json={"value": 32000}, headers=admin["headers"])
+    assert res.status_code == 200, res.text
+    line = next(line for line in res.json()["lines"] if line["key"] == "1")
+    assert (line["mark"], line["value"]) == ("entered", 32000)
+
+
+def test_a_value_for_a_line_repeating_another_is_answered_404(client, admin, library_mode):
+    res = client.put(f"{RETURN}/figures/stock", json={"value": 1}, headers=admin["headers"])
+    assert res.status_code == 404
+
+
+def test_two_on_a_yes_or_no_line_is_answered_400(client, admin, library_mode):
+    res = client.put(f"{RETURN}/figures/7.2", json={"value": 2}, headers=admin["headers"])
+    assert res.status_code == 400
+
+
+def test_mapping_no_such_collection_is_answered_404(client, admin, library_mode):
+    path = "/api/statistics/return/mappings/collections/404"
+    res = client.put(path, json={"category": "fiction"}, headers=admin["headers"])
+    assert res.status_code == 404
+
+
+def test_marking_not_for_children_answers_the_collection_marked_under_none(client, admin, library_mode, db):
+    shelf = Collection(name="Novels", name_folded="novels", access="open")
+    db.add(shelf)
+    db.commit()
+    path = f"/api/statistics/return/mappings/collections/{shelf.id}"
+    res = client.put(path, json={"category": None}, headers=admin["headers"])
+    assert res.status_code == 200, res.text
+    assert res.json()["collections"] == [{"id": shelf.id, "name": "Novels", "category": None, "marked": True}]
+
+
+def test_a_location_of_only_spaces_is_answered_400(client, admin, library_mode):
+    path = "/api/statistics/return/mappings/places"
+    res = client.put(path, json={"location": "   ", "closed": True}, headers=admin["headers"])
+    assert res.status_code == 400
+
+
+def _december_cells(db, *cells: tuple[int, int]) -> None:
+    """A December 2026 snapshot of owned print on one shelf: each (collection id, copies) a cell."""
+    db.add(SnapshotMonth(year=2026, month=12, taken_at=datetime(2027, 1, 1), reconstructed=False))
+    common = {"year": 2026, "month": 12, "restricted": False, "condition": "", "currency": ""}
+    for collection_id, copies in cells:
+        db.add(
+            StockMonth(
+                cut="cell",
+                collection_id=collection_id,
+                format="",
+                location_key="shelf a",
+                ownership="owned",
+                copies=copies,
+                **common,
+            )
+        )
+    db.add(
+        StockMonth(
+            cut="held",
+            collection_id=0,
+            format="",
+            location_key="",
+            ownership="",
+            copies=sum(copies for _, copies in cells),
+            **common,
+        )
+    )
+    db.commit()
+
+
+def test_the_return_names_the_unmarked_collections_that_hold_stock_and_leaves_the_rest_out(
+    client, admin, library_mode, db
+):
+    def shelf(name: str) -> Collection:
+        made = Collection(name=name, name_folded=name.casefold(), access="open")
+        db.add(made)
+        db.commit()
+        return made
+
+    stocked, empty, marked = shelf("Stocked"), shelf("Empty"), shelf("Marked")
+    _december_cells(db, (stocked.id, 3), (empty.id, 0), (marked.id, 2))
+    path = f"/api/statistics/return/mappings/collections/{marked.id}"
+    assert client.put(path, json={"category": None}, headers=admin["headers"]).status_code == 200
+
+    res = client.get(RETURN, headers=admin["headers"])
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    line = next(line for line in body["lines"] if line["key"] == "24")
+    assert (body["unmarked"], line["complete"]) == ([stocked.id], False)

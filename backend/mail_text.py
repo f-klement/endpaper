@@ -259,17 +259,54 @@ ENGLISH: Final[Mapping[str, str]] = {
         "Holds waiting: {holds}\n"
         "Overdue: {overdue}"
     ),
-    "report.yearly.subject": "Library report for {year}",
+    "report.yearly.subject": "Yearly return for {year}",
     "report.yearly.intro": (
-        "The library's figures for {year}, beside {before}. A figure of the state now has nothing "
-        "beside it. The same figures are attached as a spreadsheet."
+        "The yearly return for {year}, the German library statistics and the ISO 2789 core sheet, as "
+        "Endpaper computed it. A line typed in already, or one nothing computes, is not listed. The "
+        "same lines are attached as a spreadsheet."
     ),
-    "report.yearly.compared": "{tile}: {value} ({before_year}: {before})",
-    "report.yearly.csvFigure": "Figure",
+    "report.yearly.line": "DBS {position}, {tile}: {value}",
+    "report.yearly.isoLine": "ISO 2789, {tile}: {value}",
+    "report.yearly.waiting": "Lines still without a value: {count}",
+    "report.yearly.whereLink": "Check the return and type in the rest on its page:\n{link}",
+    "report.yearly.whereNoLink": "Check the return and type in the rest under Statistics, Yearly return.",
+    "report.yearly.csvSheet": "Sheet",
+    "report.yearly.csvPosition": "Position",
+    "report.yearly.csvLine": "Line",
+    "report.yearly.csvValue": "Value",
     "report.yearly.csvCurrency": "Currency",
     "report.yearly.csvNote": "Note",
     "report.yearly.csvPartial": "partial",
-    "report.yearly.csvNow": "now, on {date}",
+    "report.line.yearly_hours": "Opening hours in the year",
+    "report.line.visits": "Visits",
+    "report.line.stock": "Physical stock",
+    "report.line.loans": "Loans",
+    "report.line.physical_loans": "Loans of physical media",
+    "report.line.open_access": "Stock on open shelves",
+    "report.line.open_access_loans": "Loans from open shelves and e media",
+    "report.line.closed_stacks": "Stock in closed stacks",
+    "report.line.print": "Print stock on open shelves",
+    "report.line.print_loans": "Loans of print",
+    "report.line.children": "Children's and youth books",
+    "report.line.children_loans": "Loans of children's and youth books",
+    "report.line.non_print": "Non print media on open shelves",
+    "report.line.non_print_loans": "Loans of non print media",
+    "report.line.additions": "Additions",
+    "report.line.running_costs": "Running costs",
+    "report.line.acquisitions": "Acquisitions spend",
+    "report.line.total_costs": "Total costs",
+    "report.line.own_funds": "Funds of the library's own body",
+    "report.line.third_party_funds": "Third party funds",
+    "report.line.fee_income": "Fee income",
+    "report.line.staff_fte": "Staff in full time equivalents",
+    "report.line.events": "Events, tours and exhibitions",
+    "report.line.iso_loans": "Initial loans",
+    "report.line.iso_renewals": "Renewals",
+    "report.line.iso_active_users": "Active users",
+    "report.line.iso_visits": "Visits",
+    "report.line.iso_additions": "Additions",
+    "report.line.iso_withdrawals": "Withdrawals",
+    "report.line.iso_stock": "Collection",
 }
 
 GERMAN: Final[Mapping[str, str]] = {
@@ -510,17 +547,58 @@ GERMAN: Final[Mapping[str, str]] = {
         "Wartende Vormerkungen: {holds}\n"
         "Überfällig: {overdue}"
     ),
-    "report.yearly.subject": "Bericht der Bibliothek für {year}",
+    "report.yearly.subject": "Jahresmeldung für {year}",
     "report.yearly.intro": (
-        "Die Zahlen der Bibliothek für {year}, neben {before}. Eine Zahl zum jetzigen Stand steht "
-        "allein. Dieselben Zahlen liegen als Tabelle bei."
+        "Die Jahresmeldung für {year}, die Deutsche Bibliotheksstatistik und der Kernbogen nach "
+        "ISO 2789, wie Endpaper sie berechnet hat. Eine schon eingetragene Zeile und eine, die nichts "
+        "berechnet, fehlen hier. Dieselben Zeilen liegen als Tabelle bei."
     ),
-    "report.yearly.compared": "{tile}: {value} ({before_year}: {before})",
-    "report.yearly.csvFigure": "Kennzahl",
+    "report.yearly.line": "DBS {position}, {tile}: {value}",
+    "report.yearly.isoLine": "ISO 2789, {tile}: {value}",
+    "report.yearly.waiting": "Zeilen noch ohne Wert: {count}",
+    "report.yearly.whereLink": (
+        "Die Meldung prüfen und den Rest eintragen lässt sich auf ihrer Seite:\n{link}"
+    ),
+    "report.yearly.whereNoLink": (
+        "Die Meldung prüfen und den Rest eintragen lässt sich unter Statistik, Jahresmeldung."
+    ),
+    "report.yearly.csvSheet": "Bogen",
+    "report.yearly.csvPosition": "Position",
+    "report.yearly.csvLine": "Zeile",
+    "report.yearly.csvValue": "Wert",
     "report.yearly.csvCurrency": "Währung",
     "report.yearly.csvNote": "Hinweis",
     "report.yearly.csvPartial": "unvollständig",
-    "report.yearly.csvNow": "jetzt, am {date}",
+    "report.line.yearly_hours": "Öffnungsstunden im Jahr",
+    "report.line.visits": "Besuche",
+    "report.line.stock": "Physische Medien",
+    "report.line.loans": "Entleihungen",
+    "report.line.physical_loans": "Entleihungen physischer Medien",
+    "report.line.open_access": "Bestand in Freihand",
+    "report.line.open_access_loans": "Entleihungen aus Freihand und E Medien",
+    "report.line.closed_stacks": "Bestand im Magazin",
+    "report.line.print": "Printmedien in Freihand",
+    "report.line.print_loans": "Entleihungen von Printmedien",
+    "report.line.children": "Kinder und Jugendliteratur",
+    "report.line.children_loans": "Entleihungen von Kinder und Jugendliteratur",
+    "report.line.non_print": "Non Prints in Freihand",
+    "report.line.non_print_loans": "Entleihungen von Non Prints",
+    "report.line.additions": "Zugang",
+    "report.line.running_costs": "Laufende Ausgaben",
+    "report.line.acquisitions": "Ausgaben für Erwerbung",
+    "report.line.total_costs": "Gesamtausgaben",
+    "report.line.own_funds": "Ausgaben des Trägers",
+    "report.line.third_party_funds": "Drittmittel",
+    "report.line.fee_income": "Einnahmen aus Gebühren",
+    "report.line.staff_fte": "Personal in Vollzeitäquivalenten",
+    "report.line.events": "Führungen, Veranstaltungen und Ausstellungen",
+    "report.line.iso_loans": "Erstausleihen",
+    "report.line.iso_renewals": "Verlängerungen",
+    "report.line.iso_active_users": "Aktive Nutzer",
+    "report.line.iso_visits": "Besuche",
+    "report.line.iso_additions": "Zugang",
+    "report.line.iso_withdrawals": "Abgang",
+    "report.line.iso_stock": "Bestand",
 }
 
 #: One catalogue per language the app speaks. Refused at import when a `Locale`
@@ -567,8 +645,8 @@ _PAGED: Final = frozenset(Channel)
 _GREETING: Final = frozenset({"patron.greeting", "patron.greetingUnnamed"})
 _DATE: Final = frozenset({"date.long", *(f"month.{month}" for month in range(1, 13))})
 _ENDS: Final = frozenset({"code.endsInAnHour", "code.endsOn"})
-#: What the monthly and the yearly report both read: how a figure is written and each
-#: overview tile's name, keyed by its `StatisticsMetric` (`reports` refuses a tile it lacks).
+#: What the monthly report reads to set out the overview: how a figure is written and each
+#: tile's name, keyed by its `StatisticsMetric` (`reports` refuses a tile it lacks).
 _REPORT_FIGURES: Final = frozenset(
     {
         "report.figure",
@@ -587,6 +665,49 @@ _REPORT_FIGURES: Final = frozenset(
         ),
     }
 )
+#: The yearly report's CSV columns, and the name of each return line it may
+#: set out: every line something computes (`reports` refuses one it lacks).
+_CSV_COLUMNS: Final = (
+    "csvSheet",
+    "csvPosition",
+    "csvLine",
+    "csvValue",
+    "csvCurrency",
+    "csvNote",
+    "csvPartial",
+)
+_RETURN_LINES: Final = (
+    "yearly_hours",
+    "visits",
+    "stock",
+    "loans",
+    "physical_loans",
+    "open_access",
+    "open_access_loans",
+    "closed_stacks",
+    "print",
+    "print_loans",
+    "children",
+    "children_loans",
+    "non_print",
+    "non_print_loans",
+    "additions",
+    "running_costs",
+    "acquisitions",
+    "total_costs",
+    "own_funds",
+    "third_party_funds",
+    "fee_income",
+    "staff_fte",
+    "events",
+    "iso_loans",
+    "iso_renewals",
+    "iso_active_users",
+    "iso_visits",
+    "iso_additions",
+    "iso_withdrawals",
+    "iso_stock",
+)
 #: How every report writes a figure it holds back or cannot give whole.
 _REPORT_VALUES: Final = frozenset({"report.partial", "report.withheld"})
 
@@ -601,7 +722,6 @@ SHARED: Final[frozenset[str]] = frozenset(
         *_pair("overdue.days"),
         "ready.entry",
         "overdue.inbox",
-        *_REPORT_FIGURES,
         *_REPORT_VALUES,
     }
 )
@@ -736,9 +856,10 @@ MESSAGES: Final[Mapping[str, Message]] = {
                 "report.monthly.noArchive",
                 "report.monthly.failing",
                 "report.monthly.storage",
+                *_REPORT_FIGURES,
             }
         ),
-        shared=_DATE | _REPORT_FIGURES | _REPORT_VALUES | {"overdue.untitled"},
+        shared=_DATE | _REPORT_VALUES | {"overdue.untitled"},
         channels=_MAIL,
     ),
     "weeklyReport": Message(
@@ -751,15 +872,16 @@ MESSAGES: Final[Mapping[str, Message]] = {
             {
                 "report.yearly.subject",
                 "report.yearly.intro",
-                "report.yearly.compared",
-                "report.yearly.csvFigure",
-                "report.yearly.csvCurrency",
-                "report.yearly.csvNote",
-                "report.yearly.csvPartial",
-                "report.yearly.csvNow",
+                "report.yearly.line",
+                "report.yearly.isoLine",
+                "report.yearly.waiting",
+                "report.yearly.whereLink",
+                "report.yearly.whereNoLink",
+                *(f"report.yearly.{column}" for column in _CSV_COLUMNS),
+                *(f"report.line.{label}" for label in _RETURN_LINES),
             }
         ),
-        shared=_DATE | _REPORT_FIGURES | _REPORT_VALUES,
+        shared=_REPORT_VALUES,
         channels=_MAIL,
     ),
 }
@@ -1006,6 +1128,7 @@ class Fields(TypedDict, total=False):
     name: Datum
     overdue: int
     page_after: int
+    position: Datum
     previous: ReportValue
     ready: int
     rest_after: int

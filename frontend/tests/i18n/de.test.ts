@@ -275,8 +275,10 @@ describe("the set phrase exemption", () => {
     );
     const strings = values.filter((value) => suffixed.test(value)).length;
 
-    expect(occurrences).toBe(14);
-    expect(strings).toBe(13);
+    // Fifteen and fourteen since `recordDesk.pickupCancelled`: "behält ihren Platz" is
+    // the third person possessive (a hold keeps its place), never a form of address.
+    expect(occurrences).toBe(15);
+    expect(strings).toBe(14);
   });
 
   it("does not fail the build on a legitimate German word", () => {

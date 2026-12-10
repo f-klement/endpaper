@@ -98,4 +98,12 @@ export const StatisticsMetric = {
   availability_asks: "availability_asks",
   protocol_use: "protocol_use",
   lookups: "lookups",
+  file_loans: "file_loans",
+  file_turnaways: "file_turnaways",
+  file_saturation: "file_saturation",
+  file_delivery: "file_delivery",
+  file_loans_by_basis: "file_loans_by_basis",
+  reader_app_use: "reader_app_use",
+  lcp_licences: "lcp_licences",
+  files_held: "files_held",
 } as const;

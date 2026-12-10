@@ -1,14 +1,27 @@
 """What the library statistics page reads: a tab's tiles over one period, the
 stocktake's table, the collection and circulation tables, the weeding list,
-the cash up, the busy times, the visits entered, and which month ends were
-snapshotted and how the ticker beats."""
+the cash up, the busy times, the visits entered, the yearly return and its
+mappings, and which month ends were snapshotted and how the ticker beats."""
 
 from datetime import date
 
 from pydantic import BaseModel, Field
 
-from enums import BookCondition, PaymentMethod, StatisticsMetric, StatisticsTab, Ticker, Till, VisitSource
-from models import VISITS_A_DAY_MAX, VISITS_A_MONTH_MAX
+from enums import (
+    BookCondition,
+    DbsCategory,
+    PaymentMethod,
+    ReturnMark,
+    ReturnSheet,
+    ReturnUnit,
+    ReturnWhy,
+    StatisticsMetric,
+    StatisticsTab,
+    Ticker,
+    Till,
+    VisitSource,
+)
+from models import LOCATION_MAX, RETURN_VALUE_MAX, VISITS_A_DAY_MAX, VISITS_A_MONTH_MAX
 from schemas.common import UtcDateTime
 from schemas.library import OpeningSpan
 
@@ -179,6 +192,32 @@ class StatisticsMostLentOut(BaseModel):
     period: StatisticsSpanOut
     complete: bool
     copies: list[StatisticsLentOut]
+
+
+class StatisticsSaturatedOut(BaseModel):
+    """One file with a limit (DIG3): the places it grants, and the days of the period every one was taken."""
+
+    book_id: int
+    title: str
+    copies: int = Field(ge=1)
+    full_days: int = Field(ge=0)
+
+
+class StatisticsSaturationOut(BaseModel):
+    """The files the reader may count that lend a limited number at once, the most days full first (DIG3).
+
+    A file's share is `full_days / days`; `days` counts the period's days up to
+    today. `total` counts every such file, past the rows sent. `complete` is
+    false where a loan of the period may have been deleted uncounted, or where
+    a member asked a period cutting a month and was read the whole months
+    inside it.
+    """
+
+    period: StatisticsSpanOut
+    complete: bool
+    days: int = Field(ge=0)
+    total: int = Field(ge=0)
+    files: list[StatisticsSaturatedOut]
 
 
 class StatisticsCollectionOut(BaseModel):
@@ -389,3 +428,90 @@ class StatisticsCounterIssuedOut(BaseModel):
 
     token: str
     counter: StatisticsCounterOut
+
+
+class StatisticsReturnLineOut(BaseModel):
+    """One position of a yearly return, as read for one year (`yearly_return.Line`)."""
+
+    key: str
+    sheet: ReturnSheet
+    #: The DBS form's section, I to VI; empty on the ISO sheet.
+    section: str
+    #: What the line counts, as a key the page translates.
+    label: str
+    unit: ReturnUnit
+    mark: ReturnMark
+    #: What the return files: the entered value, else the computed one; null for neither.
+    value: int | None = Field(ge=0)
+    computed: int | None = Field(ge=0)
+    entered: int | None = Field(ge=0)
+    #: The computed value covers the whole year; an entered one always does.
+    complete: bool
+    why: ReturnWhy | None
+    #: Whether an admin may type a value in: an ISO line repeating a DBS one may not.
+    enterable: bool
+    entered_at: UtcDateTime | None
+
+
+class StatisticsReturnOut(BaseModel):
+    """Both sheets of one year's return, DBS then ISO 2789, each in its form's order."""
+
+    year: int
+    #: The currency money lines count whole units of, or null where none is chosen.
+    currency: str | None
+    #: Whether the year has ended in the library's zone; before, the return is a draft.
+    ended: bool
+    #: The first year of the edition of the forms the return files, such as 2025.
+    edition: int
+    lines: list[StatisticsReturnLineOut]
+    #: The collections whose print the year counts and nobody has marked children's or
+    #: not, by id: why DBS 24 and 25 read partial (`yearly_return.Return.unmarked`).
+    unmarked: list[int]
+
+
+class StatisticsReturnFigureIn(BaseModel):
+    """One value typed into a yearly return, in the line's whole units.
+
+    A full time equivalent counts hundredths (250 is 2.5); a yes or no line takes 1 or 0.
+    """
+
+    value: int = Field(ge=0, le=RETURN_VALUE_MAX)
+
+
+class StatisticsReturnCollectionOut(BaseModel):
+    """A collection and the DBS print category it is mapped to, or null."""
+
+    id: int
+    name: str
+    category: DbsCategory | None
+    #: Whether an admin has answered children's or not: a null category marked is
+    #: "not for children", and one never marked leaves the return partial.
+    marked: bool
+
+
+class StatisticsReturnPlaceOut(BaseModel):
+    """A folded shelf location, the owned copies on it now, and whether it is closed stacks."""
+
+    key: str
+    copies: int = Field(ge=0)
+    closed: bool
+
+
+class StatisticsReturnMappingsOut(BaseModel):
+    """What the yearly return sorts the stock by (owner, Q220 A)."""
+
+    collections: list[StatisticsReturnCollectionOut]
+    places: list[StatisticsReturnPlaceOut]
+
+
+class StatisticsReturnCategoryIn(BaseModel):
+    """A collection's DBS print category, or null for none."""
+
+    category: DbsCategory | None
+
+
+class StatisticsReturnPlaceIn(BaseModel):
+    """A shelf location as typed or listed, and whether it is closed stacks."""
+
+    location: str = Field(min_length=1, max_length=LOCATION_MAX)
+    closed: bool

@@ -1342,7 +1342,7 @@ repeat the argument.
 | A Book is an item; its description is an instance (2026-11-23) | [The revision and a restore version a cover by its bytes](decisions.md#the-revision-and-a-restore-version-a-cover-by-its-bytes) | 44 |
 | A Book is an item; its description is an instance (2026-11-23) | [The revision keeps a losing cover as an image; a merge sweeps it](decisions.md#the-revision-keeps-a-losing-cover-as-an-image-a-merge-sweeps-it) | 99 |
 | A Book is an item; its description is an instance (2026-11-23) | [Each revision commits on its own](decisions.md#each-revision-commits-on-its-own) | 64 |
-|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 4,197 |
+|  | [A library forks and types its own catalogue sources (2026-11-25)](decisions.md#a-library-forks-and-types-its-own-catalogue-sources-2026-11-25) | 5,061 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork is an overlay that keeps the shipped door](decisions.md#a-fork-is-an-overlay-that-keeps-the-shipped-door) | 213 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork edits the timeout alone, up to the existing ceiling](decisions.md#a-fork-edits-the-timeout-alone-up-to-the-existing-ceiling) | 191 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A fork, a revert and a list reset exist in library mode only](decisions.md#a-fork-a-revert-and-a-list-reset-exist-in-library-mode-only) | 238 |
@@ -1364,4 +1364,9 @@ repeat the argument.
 | A library forks and types its own catalogue sources (2026-11-25) | [A download opens its file at the 200, and every call on it leaves the event loop (2026-12-09)](decisions.md#a-download-opens-its-file-at-the-200-and-every-call-on-it-leaves-the-event-loop-2026-12-09) | 299 |
 | A library forks and types its own catalogue sources (2026-11-25) | [The reader feed offers an LCP licence only to a member who can open it (2026-12-10)](decisions.md#the-reader-feed-offers-an-lcp-licence-only-to-a-member-who-can-open-it-2026-12-10) | 196 |
 | A library forks and types its own catalogue sources (2026-11-25) | [A use in the building is counted at the desk, library wide (2026-12-10)](decisions.md#a-use-in-the-building-is-counted-at-the-desk-library-wide-2026-12-10) | 80 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The record's desk is one route that decides by whose copy it is (2026-12-10)](decisions.md#the-records-desk-is-one-route-that-decides-by-whose-copy-it-is-2026-12-10) | 237 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The yearly return is keyed by edition of the form, and sorts by today's mapping (2026-12-10)](decisions.md#the-yearly-return-is-keyed-by-edition-of-the-form-and-sorts-by-todays-mapping-2026-12-10) | 221 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The return's mapping asks only whether a collection holds children's books (2026-12-10)](decisions.md#the-returns-mapping-asks-only-whether-a-collection-holds-childrens-books-2026-12-10) | 106 |
+| A library forks and types its own catalogue sources (2026-11-25) | [The yearly report mail is the return as computed (2026-12-10)](decisions.md#the-yearly-report-mail-is-the-return-as-computed-2026-12-10) | 40 |
+| A library forks and types its own catalogue sources (2026-11-25) | [Digital lending is counted at its events; what no event marks is read live (2026-12-10)](decisions.md#digital-lending-is-counted-at-its-events-what-no-event-marks-is-read-live-2026-12-10) | 188 |
 <!-- index: end -->

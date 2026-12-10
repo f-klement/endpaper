@@ -29,6 +29,7 @@ import notifications
 import patron_access
 import reports
 import settings_store
+import yearly_return
 from auth import require_admin
 from database import log_on_commit
 from dependencies import DbSession
@@ -157,8 +158,17 @@ def _weekly_preview(voice: mail_text.Voice, _linked: bool) -> Written:
     return reports.weekly_mail_text(voice, sample)
 
 
-def _yearly_preview(voice: mail_text.Voice, _linked: bool) -> Written:
-    sample = reports.Yearly(SAMPLE_DAY.year - 1, _sample_figures(1), SAMPLE_CURRENCY, SAMPLE_DAY)
+def _yearly_preview(voice: mail_text.Voice, linked: bool) -> Written:
+    year = SAMPLE_DAY.year - 1
+    lines = (("13", 18_400, True), ("14.1", 52_300, False), ("50", 21_500, True), ("renewals", 9_800, True))
+    by_key = yearly_return.edition(year).by_key
+    sample = reports.Yearly(
+        year,
+        tuple(reports.Filed(by_key[key], value, whole) for key, value, whole in lines),
+        waiting=41,
+        currency=SAMPLE_CURRENCY,
+        link=mail_text.link(f"{SAMPLE_ADDRESS}{reports.RETURN_PATH}?year={year}") if linked else None,
+    )
     return reports.yearly_mail_text(voice, sample)
 
 

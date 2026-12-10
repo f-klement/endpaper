@@ -782,6 +782,10 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     "# The visits counted at the door, after `users`, whom an entry names. # Absent from "
     "`_REQUIRED_TABLES`: an archive taken before them # restores with no visits, which reads as no "
     'month counted. ("visit_days", VisitDay), ("visit_months", VisitMonth), '
+    "# The yearly return's hand entry, after `users`, whom a figure names, # and its two mappings, "
+    "which name no row. Absent from # `_REQUIRED_TABLES`: an archive taken before them restores with # "
+    'nothing entered and nothing mapped. ("annual_figures", AnnualFigure), ("dbs_collections", '
+    'DbsCollection), ("closed_stacks", ClosedStack), '
     "# After the loans it replaces for a digital "
     "copy. Both parents are # inserted by here. Absent from `_REQUIRED_TABLES` for the reason # `quotes` "
     'is: an older archive restores with no requests. ("access_requests", AccessRequest), # '
@@ -1104,6 +1108,22 @@ ARCHIVE_TABLES_DECLARATION: Final = (
 # a reason and a count cannot drift apart.
 BOOK_OWNED_READERS = {
     "analytics.py": [
+        (
+            "copies = _library(ask).select(DigitalCopy).join(DigitalCopy, "
+            "DigitalCopy.book_id == Book.id).all()",
+            "starts at `_library`, the library's copies this reader may count, and joins outward to the "
+            "files they carry, so a private or hidden restricted Book's file is not reached. Each file "
+            "leaves as its Book's id and a limit, and DIG3 names only those Books.",
+        ),
+        (
+            "rows = ( _stock(ask) .select(DigitalCopy.rights_basis, func.count(DigitalCopy.id)) "
+            ".join(DigitalCopy, DigitalCopy.book_id == Book.id) "
+            ".filter(DigitalCopy.rights_basis.is_not(None)) "
+            ".group_by(DigitalCopy.rights_basis) .order_by(DigitalCopy.rights_basis) .all() )",
+            "starts at `_stock` and joins outward to its copies' files, so a private Book's file is not "
+            "counted. The bases are the closed `RightsBasis` enum, each with a count of files; no value "
+            "typed on a file leaves it.",
+        ),
         (
             'return ( ("unnumbered", Book.accession.is_(None) & Book.existing_number.is_(None)), '
             '("unlabelled", spine.is_(None)), ("unclassified", ~Instance.classifications.any()), '
@@ -5144,15 +5164,17 @@ class TestTheShelfIsTheOnlyWayIn:
         # copies with no member viewer. A caller handed an id from a path or a
         # body would read another patron's loans.
         assert len(calls["lent_to_patron"]) == 4, calls
-        # **Three: `analytics._library`, which takes the restricted copies off for
+        # **Four: `analytics._library`, which takes the restricted copies off for
         # a member, `snapshots._take_stock`**,
         # which writes no reader's figure and marks each cell `restricted` so a
-        # member's reading can leave it out, **and `reports.weekly`**, whose
+        # member's reading can leave it out, **`reports.weekly`**, whose
         # pickups ready count is a whole library total mailed to admins alone
-        # (Q240, Q297). Counts out: the shelf refuses every method handing out
+        # (Q240, Q297), **and `yearly_return.mappings`**, the copies standing
+        # at each location, whose every route is an admin's. Counts out: the
+        # shelf refuses every method handing out
         # a Book (`TestTheLibrarysShelf`), so another caller is a reader
         # skipping the member's narrowing.
-        assert len(calls["of_the_library"]) == 3, calls
+        assert len(calls["of_the_library"]) == 4, calls
         assert len(calls["trashed_of_the_library"]) == 1, calls
         # **One: the admin's export of a patron in `routers/patrons.py`** (owner,
         # Q234), which titles the patron's own loans whoever owns the copy. A

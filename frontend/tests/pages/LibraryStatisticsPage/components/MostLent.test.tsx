@@ -65,4 +65,16 @@ describe("MostLent", () => {
       await screen.findByText("Nothing was lent in the period."),
     ).toBeInTheDocument();
   });
+
+  it("says a period with nothing whole to count was not counted, rather than that nothing was lent", async () => {
+    api.on(MOST_LENT, { body: { ...lent([]), complete: false } });
+    renderWithProviders(<MostLent choice={YEAR} />);
+    await screen.findByText(
+      "Nothing to show for this period: members see whole months only, and loans older than the retention period are no longer kept.",
+    );
+    expect(
+      screen.queryByText("Nothing was lent in the period."),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/^May be short/)).not.toBeInTheDocument();
+  });
 });

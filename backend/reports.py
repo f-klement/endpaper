@@ -5,8 +5,9 @@
   public titles lent most, the system's facts.
 - **Weekly**, over the week closed: issues and returns; pickups ready,
   holds waiting and overdue now.
-- **Yearly**, from 2 January, over the year closed: the overview tiles beside
-  the year before, attached as CSV.
+- **Yearly**, from 2 January, over the year closed: the yearly return's
+  computed lines (`yearly_return`), attached as CSV too, how many lines still
+  want a value, and a link to the return's page (owner, Q323).
 
 To each admin who switched it on (Q222) and whose address is verified (Q297),
 by mail alone: never Telegram or a webhook. **A report names no patron and no
@@ -46,10 +47,14 @@ import mailer
 import notifications
 import settings_store
 import tallies
+import yearly_return
 from enums import (
     InboxTab,
     Locale,
     ReportKind,
+    ReturnMark,
+    ReturnSheet,
+    ReturnUnit,
     SettingKey,
     StatisticsComparison,
     StatisticsMetric,
@@ -70,6 +75,10 @@ TOP_TITLES: Final = 10
 #: The file the yearly report attaches, `{year}` filled.
 YEARLY_FILE: Final = "library-report-{year}.csv"
 
+#: The yearly return's page, which the yearly report links to with `?year=`. The
+#: frontend's route must stay at this path, which `frontend/tests/app/routes.test.tsx` holds.
+RETURN_PATH: Final = "/statistics/return"
+
 _MONEY: Final = frozenset(
     metric for metric in StatisticsMetric if analytics.METRICS[metric].privacy is analytics.Privacy.MONEY
 )
@@ -77,6 +86,19 @@ _MONEY: Final = frozenset(
 # Refused at import: a tile the reports would set out under no name.
 if _unnamed := sorted(metric for metric in TILES if f"report.tile.{metric.value}" not in mail_text.ENGLISH):
     raise RuntimeError(f"These overview tiles have no name in mail_text: {_unnamed}")
+
+# Refused at import too: a return line the yearly report could set out under no name.
+# A line nothing computes is never in the mail, so it needs none.
+if _nameless := sorted(
+    {
+        position.label
+        for edition in yearly_return.EDITIONS
+        for position in edition.positions
+        if not isinstance(position.source, yearly_return.Unavailable)
+        and f"report.line.{position.label}" not in mail_text.ENGLISH
+    }
+):
+    raise RuntimeError(f"These yearly return lines have no name in mail_text: {_nameless}")
 
 #: Each report's switch on an account.
 SWITCHES: Final[Mapping[ReportKind, InstrumentedAttribute[bool]]] = {
@@ -129,14 +151,28 @@ class Weekly:
 
 
 @dataclass(frozen=True)
+class Filed:
+    """One line of the yearly return holding a computed value, as the yearly report sets it out."""
+
+    position: yearly_return.Position
+    value: int
+    #: The computed value covers the whole year.
+    complete: bool
+
+
+@dataclass(frozen=True)
 class Yearly:
-    """The yearly report: the year closed and its tiles beside the year before, read `on` a day."""
+    """The yearly report: the closed year's return as computed, and where an admin completes it."""
 
     year: int
-    figures: tuple[Figure, ...]
+    #: The lines of both sheets holding a computed value and none typed in, in the forms' order.
+    lines: tuple[Filed, ...]
+    #: How many lines of the return hold no value at all yet.
+    waiting: int
+    #: The currency the money lines count whole units of, or None.
     currency: str | None
-    #: The day it was read, in the library's zone: what a figure of now is.
-    on: date
+    #: The return's page for the year, or None where the library set no web address.
+    link: mail_text.Link | None
 
 
 # ── The periods ──────────────────────────────────────────────────────────────
@@ -305,17 +341,20 @@ def weekly(db: Session, span: analytics.Period, now: datetime) -> Weekly:
 
 
 def yearly(db: Session, span: analytics.Period, now: datetime) -> Yearly:
-    """The yearly report over `span`, a calendar year, until A9's return draft (owner, Q294)."""
-    figures = _figures(db, span, (_year_before(span),), now)
-    return Yearly(span.start.year, figures, fees.currency(db), analytics.today(db, now))
-
-
-def _year_before(span: analytics.Period) -> analytics.Period:
-    """The calendar year before `span`. `compared_with` gives None only for no comparison, never here."""
-    before = analytics.compared_with(StatisticsPeriod.YEAR, span, StatisticsComparison.PREVIOUS)
-    if before is None:
-        raise RuntimeError("A calendar year has no year before it")
-    return before
+    """The yearly report over `span`, a calendar year: its return, as `yearly_return.read` reads it."""
+    found = yearly_return.read(db, span.start.year, now)
+    address = settings_store.get_raw(db, SettingKey.LIBRARY_WEB_ADDRESS).strip()
+    return Yearly(
+        year=found.year,
+        lines=tuple(
+            Filed(line.position, line.value, line.complete)
+            for line in found.lines
+            if line.mark is ReturnMark.COMPUTED and line.value is not None
+        ),
+        waiting=sum(line.value is None for line in found.lines),
+        currency=found.currency,
+        link=mail_text.link(f"{address}{RETURN_PATH}?year={found.year}") if address else None,
+    )
 
 
 # ── The words ────────────────────────────────────────────────────────────────
@@ -346,21 +385,14 @@ def _name(voice: mail_text.Voice, figure: Figure) -> mail_text.Said:
     return mail_text.say(voice, f"report.tile.{figure.metric.value}")
 
 
-def _figure_line(
-    voice: mail_text.Voice, figure: Figure, currency: str | None, *, before_year: int | None = None
-) -> mail_text.Said:
-    """One tile's line: `report.figure` for a figure of the state now, else the monthly
-    comparison, or the yearly one where `before_year` names the year before."""
+def _figure_line(voice: mail_text.Voice, figure: Figure, currency: str | None) -> mail_text.Said:
+    """One tile's line: `report.figure` for a figure of the state now, else the monthly comparison."""
     money = _currency_of(figure, currency)
     value = _value(voice, figure.reading, money)
     tile = _name(voice, figure)
     if not figure.compared:
         return mail_text.say(voice, "report.figure", tile=tile, value=value)
     first, *rest = (_value(voice, reading, money) for reading in figure.compared)
-    if before_year is not None:
-        return mail_text.say(
-            voice, "report.yearly.compared", tile=tile, value=value, before_year=before_year, before=first
-        )
     return mail_text.say(
         voice, "report.monthly.compared", tile=tile, value=value, previous=first, year_ago=rest[0]
     )
@@ -454,18 +486,70 @@ def weekly_mail_text(voice: mail_text.Voice, report: Weekly) -> Written:
     return mail_text.say(voice, "report.weekly.subject", start=start), body
 
 
+#: How the CSV names each sheet: the forms' own names, never translated.
+_SHEETS: Final[Mapping[ReturnSheet, str]] = {ReturnSheet.DBS: "DBS", ReturnSheet.ISO: "ISO 2789"}
+
+
+def _line_name(voice: mail_text.Voice, filed: Filed) -> mail_text.Said:
+    return mail_text.say(voice, f"report.line.{filed.position.label}")
+
+
+def _hundredths(voice: mail_text.Voice, value: int) -> str:
+    """A full time equivalent, stored in hundredths, to two places with the reader's decimal point.
+
+    Integer arithmetic, so 2.5 posts is never written 2.4999. Without it the
+    mail and the CSV give 250 where the form and the page say 2.50.
+    """
+    whole, part = divmod(value, 100)
+    point = "," if voice.locale is Locale.DE else "."
+    return f"{whole}{point}{part:02d}"
+
+
+def _filed_value(voice: mail_text.Voice, filed: Filed, currency: str | None) -> mail_text.ReportValue:
+    """A line's value in its unit: whole units of `currency`, posts to two places, marked where partial."""
+    shown: mail_text.ReportValue
+    if filed.position.unit is ReturnUnit.MONEY and currency is not None:
+        minor = filed.value * 10 ** exponent(currency)
+        shown = mail_text.amount(voice, minor, currency)
+    elif filed.position.unit is ReturnUnit.FTE:
+        shown = mail_text.datum(_hundredths(voice, filed.value))
+    else:
+        shown = filed.value
+    return shown if filed.complete else mail_text.say(voice, "report.partial", value=shown)
+
+
+def _filed_line(voice: mail_text.Voice, filed: Filed, currency: str | None) -> mail_text.Said:
+    """A DBS line under its form number; an ISO line by its sheet, whose figures are named, not numbered."""
+    tile = _line_name(voice, filed)
+    value = _filed_value(voice, filed, currency)
+    if filed.position.sheet is ReturnSheet.ISO:
+        return mail_text.say(voice, "report.yearly.isoLine", tile=tile, value=value)
+    position = mail_text.datum(filed.position.key)
+    return mail_text.say(voice, "report.yearly.line", position=position, tile=tile, value=value)
+
+
 def yearly_mail_text(voice: mail_text.Voice, report: Yearly) -> Written:
     """The yearly report's subject and text; its CSV is `yearly_csv`. The preview writes through this too."""
-    before = report.year - 1
-    figures = [_figure_line(voice, figure, report.currency, before_year=before) for figure in report.figures]
-    intro = mail_text.say(voice, "report.yearly.intro", year=report.year, before=before)
-    subject = mail_text.say(voice, "report.yearly.subject", year=report.year)
-    return subject, mail_text.lines([intro, "", *figures])
+    figures = [_filed_line(voice, filed, report.currency) for filed in report.lines]
+    where = (
+        mail_text.say(voice, "report.yearly.whereLink", link=report.link)
+        if report.link is not None
+        else mail_text.say(voice, "report.yearly.whereNoLink")
+    )
+    body: list[mail_text.Line] = [
+        mail_text.say(voice, "report.yearly.intro", year=report.year),
+        "",
+        *figures,
+        "",
+        mail_text.say(voice, "report.yearly.waiting", count=report.waiting),
+        where,
+    ]
+    return mail_text.say(voice, "report.yearly.subject", year=report.year), mail_text.lines(body)
 
 
 # ── The yearly CSV ───────────────────────────────────────────────────────────
 
-#: Characters a spreadsheet reads at the start of a cell as a formula. A tile's
+#: Characters a spreadsheet reads at the start of a cell as a formula. A line's
 #: name is the library's own text, which an admin may write.
 _FORMULA_LEADS: Final = frozenset("=+-@\t\r")
 
@@ -474,75 +558,33 @@ def _inert(text: str) -> str:
     return f"'{text}" if text[:1] in _FORMULA_LEADS else text
 
 
-def _decimal(minor: int, currency: str, point: str) -> str:
-    """`minor` units of `currency` as a decimal with `point`, ungrouped, as a spreadsheet reads it."""
-    digits = exponent(currency)
-    whole, part = divmod(abs(minor), 10**digits)
-    sign = "-" if minor < 0 else ""
-    return f"{sign}{whole}{point}{part:0{digits}d}" if digits else f"{sign}{whole}"
-
-
-def _cell(reading: analytics.Reading | None, currency: str | None, point: str) -> str:
-    if reading is None or reading.value_hidden:
-        return ""
-    return str(reading.value) if currency is None else _decimal(reading.value, currency, point)
-
-
-def _caveat(voice: mail_text.Voice, figure: Figure) -> tuple[str, ...]:
-    readings = (figure.reading, *figure.compared)
-    if any(reading.value_hidden for reading in readings):
-        return (mail_text.say(voice, "report.withheld"),)
-    if not all(reading.complete for reading in readings):
-        return (mail_text.say(voice, "report.yearly.csvPartial"),)
-    return ()
-
-
-def _note(voice: mail_text.Voice, figure: Figure, on: date) -> str:
-    """The row's note: withheld or partial, and for a figure of the state now, the day it was read.
-
-    **A figure of now sits under the closed year's column** for want of a
-    column of its own, so without the day a spreadsheet reads the stock on
-    2 January as the stock of the year before.
-    """
-    if figure.compared:
-        return "; ".join(_caveat(voice, figure))
-    read = mail_text.say(voice, "report.yearly.csvNow", date=mail_text.long_date(voice, on))
-    return "; ".join((*_caveat(voice, figure), read))
-
-
-def _row(voice: mail_text.Voice, figure: Figure, report: Yearly, point: str) -> list[str]:
-    money = _currency_of(figure, report.currency)
-    before = figure.compared[0] if figure.compared else None
+def _row(voice: mail_text.Voice, filed: Filed, currency: str | None) -> list[str]:
+    money = currency if filed.position.unit is ReturnUnit.MONEY else None
     return [
-        _inert(_name(voice, figure)),
-        _cell(figure.reading, money, point),
-        _cell(before, money, point),
+        _SHEETS[filed.position.sheet],
+        filed.position.key,
+        _inert(_line_name(voice, filed)),
+        _hundredths(voice, filed.value) if filed.position.unit is ReturnUnit.FTE else str(filed.value),
         money or "",
-        _inert(_note(voice, figure, report.on)),
+        "" if filed.complete else _inert(mail_text.say(voice, "report.yearly.csvPartial")),
     ]
 
 
 def yearly_csv(voice: mail_text.Voice, report: Yearly) -> bytes:
-    """The yearly report's tiles as CSV a spreadsheet opens as it is, in the voice's language.
+    """The yearly report's computed lines as CSV a spreadsheet opens as it is, in the forms' order.
 
-    **German gets semicolons and a decimal comma**, which is what Excel there
-    opens, and a byte order mark leads, or Excel reads UTF 8 as the machine's
-    old code page: the frontend's `lib/csv.ts` rule. A withheld figure is an
-    empty cell with its note.
+    **German gets semicolons**, which is what Excel there opens, and a byte
+    order mark leads, or Excel reads UTF 8 as the machine's old code page: the
+    frontend's `lib/csv.ts` rule. Every value is a whole number, money in
+    whole units of the currency, except a full time equivalent, which is
+    written to two places with the reader's decimal point: a comma in German,
+    which the semicolons leave free.
     """
-    point = "," if voice.locale is Locale.DE else "."
     out = io.StringIO()
-    writer = csv.writer(out, delimiter=";" if point == "," else ",", lineterminator="\r\n")
-    writer.writerow(
-        [
-            _inert(mail_text.say(voice, "report.yearly.csvFigure")),
-            str(report.year),
-            str(report.year - 1),
-            _inert(mail_text.say(voice, "report.yearly.csvCurrency")),
-            _inert(mail_text.say(voice, "report.yearly.csvNote")),
-        ]
-    )
-    writer.writerows(_row(voice, figure, report, point) for figure in report.figures)
+    writer = csv.writer(out, delimiter=";" if voice.locale is Locale.DE else ",", lineterminator="\r\n")
+    header = ("csvSheet", "csvPosition", "csvLine", "csvValue", "csvCurrency", "csvNote")
+    writer.writerow([_inert(mail_text.say(voice, f"report.yearly.{name}")) for name in header])
+    writer.writerows(_row(voice, filed, report.currency) for filed in report.lines)
     return ("\ufeff" + out.getvalue()).encode()
 
 

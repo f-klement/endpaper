@@ -1377,3 +1377,107 @@ describe("LibraryStatisticsPage in house use", () => {
     expect(await screen.findByText("Nutzungen im Haus")).toBeInTheDocument();
   });
 });
+
+describe("LibraryStatisticsPage digital lending figures", () => {
+  it("offers the digital tab by its name", async () => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.digital],
+      ),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(
+      await screen.findByRole("tab", { name: "Digitale Ausleihe" }),
+    ).toBeInTheDocument();
+  });
+
+  it("writes the loans ended early beside the file loans, with no bar", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.file_loans, 5, [
+          part("given_back", 2),
+          part("ran_out", 1),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("File loans")).toBeInTheDocument();
+    const row = screen.getByText("Ended early").closest("li");
+    expect(row).toHaveTextContent("2");
+    expect(row?.querySelector("svg")).toBeNull();
+    expect(screen.getByText("Ran out")).toBeInTheDocument();
+  });
+
+  it("names each rights basis a file is held on in German", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.files_held, 3, [
+          part("public_domain", 2),
+          part("licensed", 1),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(await screen.findByText("Gemeinfrei")).toBeInTheDocument();
+    expect(screen.getByText("Lizenziert")).toBeInTheDocument();
+  });
+
+  it("names how each LCP licence closed, not as an unknown part", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.lcp_licences, 4, [
+          part("revoked_by_endpaper", 1),
+          part("unknown", 1),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Revoked by Endpaper")).toBeInTheDocument();
+    expect(
+      screen.getByText("No longer held by the server"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Unknown")).toBeNull();
+  });
+
+  it("draws the files with every place taken on the digital tab", async () => {
+    api.on(OVERVIEW, {
+      body: overview(
+        [tile(StatisticsMetric.copies_held, 1)],
+        [StatisticsTab.digital],
+      ),
+    });
+    api.on("/api/statistics/tabs/digital", {
+      body: overview([tile(StatisticsMetric.file_saturation, 1)]),
+    });
+    api.on("/api/statistics/file-saturation", {
+      body: {
+        period: { start: "2026-11-01", last: "2026-11-30" },
+        complete: true,
+        days: 30,
+        total: 1,
+        files: [{ book_id: 1, title: "Much wanted", copies: 1, full_days: 3 }],
+      },
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<LibraryStatisticsPage />);
+    await user.click(
+      await screen.findByRole("tab", { name: "Digital lending" }),
+    );
+    expect(await screen.findByText("Much wanted")).toBeInTheDocument();
+  });
+
+  it("names each feed document a reader app asked for", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.reader_app_use, 3, [
+          part("start", 1),
+          part("lendable", 2),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Start page")).toBeInTheDocument();
+    expect(screen.getByText("Lendable files")).toBeInTheDocument();
+  });
+});

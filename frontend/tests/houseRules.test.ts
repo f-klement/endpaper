@@ -2507,6 +2507,9 @@ describe("a member's book file cannot leave the browser", () => {
       "FilePickerProps",
       // The other half of `FileReader`: what one resolves to.
       "FileReading",
+      // The statistics table of files with every place taken: titles and
+      // counts of days, no bytes.
+      "FileSaturation",
     ]);
   });
 

@@ -31591,3 +31591,74 @@ and the figure is counted library wide, with no count per copy (owner, Q324). A 
 loan is an issue, counted in CIR1 already. So **INH3 is issues and renewals plus desk uses and
 never adds a reading room loan**: the design's sum of all three would count each reading room
 loan twice. An e-book never takes a desk use.
+
+### The record's desk is one route that decides by whose copy it is (2026-12-10)
+
+A scan on a patron's record is one route, not three modes: a copy out to this patron returns,
+one in lends, and one out to anybody else is refused (owner, Q135), so nothing is credited to the
+wrong person. The fee a return charged rides on that answer alone and the frontend holds it from
+there, so the popup shows once and a refetch never raises it. The return commits before the popup
+opens, so a fee never holds a book (owner, Q136). Money is on the record's schema module, never
+the counter desk's, which faces the queue.
+
+- **The popup's Collected now takes a payment method, cash preselected** (owner, Q321), as the Pay
+  dialog does: a payment without a method is not a payment the ledger can hold, and the two
+  buttons Q136 names stay two.
+- **An admin's lend of a copy held for another reader cancels that pickup and fills the reader's
+  hold again** (owner, Q322). The reader lost the copy to nothing they did, so the hold is filled
+  as the desk's Fill does, from a copy on the shelf and never jumping an earlier placed hold; with
+  no copy in, it waits at its kept place, so the wait tallies stay true. It is not the desk's own
+  cancel, which leaves the hold filled.
+- **A lost copy is sent back to the desk** with its coded refusal rather than lent.
+
+### The yearly return is keyed by edition of the form, and sorts by today's mapping (2026-12-10)
+
+Each edition of the German library statistics form is an entry in `EDITIONS` from its first
+reporting year, never an edit of one (owner, Q338), so a filed year keeps its lines and the values
+typed into them. The 2025 public library form is the first; a 2022 reading was dropped because no
+year was filed under it.
+
+- **The rule holds only while a new edition begins at a year with nothing typed.** A year's
+  figures store no edition and are read under whatever the year resolves to now, so an edition
+  begun at a year that already has drafts drops the values under a key it no longer has, and
+  misreads one it renumbered. Nothing enforces it; the `Edition` docstring states it.
+- **A loan's collection and format are stamped at the event** (owner, Q213), but the DBS category
+  is read from the collection's mapping now, so remapping a collection re-sorts past years. Stock
+  is the December snapshot.
+- **Two readings of the form are the library's to correct, and neither is in the form's sources.**
+  Line 16, open access loans, sums print loans, non print loans and the lines of 35, so it counts
+  closed stack loans as open access, because the tallies carry no location. Lines 66, 69, 70 and
+  72 are taken as full time equivalents.
+
+### The return's mapping asks only whether a collection holds children's books (2026-12-10)
+
+The sorting form asks one question of each collection, whether it holds children's and youth
+books, because that is the one category the 2025 form counts (owner, Q345). The stored column
+keeps all four categories, so a later edition can ask again.
+
+A collection nobody has marked leaves DBS 24 and 25 partial, and the return names it so the admin
+marks it before filing (owner, Q346). "Not for children" is a row with a null category, so that
+answer and "never asked" are two states. Copies filed in no collection count as not for children
+and leave nothing partial, since there is nothing to mark.
+
+### The yearly report mail is the return as computed (2026-12-10)
+
+On 2 January the mail lists the return's computed lines, counts those still waiting, links to the
+return's page and attaches the same lines as CSV (owner, Q323). A line typed in, or one nothing
+computes, is not in it.
+
+### Digital lending is counted at its events; what no event marks is read live (2026-12-10)
+
+A loan running out, a link closing unused and a full day are read from the kept loans, so they
+read partial past the retention window. Everything else is counted when it happens. A turnaway is
+committed on its own after the refused borrow's rollback, and every signed in fetch of the reader
+feed commits a tally write, one per poll of the loans by a reading app, bounded by the member's
+session and dropped on contention.
+
+- **The Digital tab is open to members**, as the hours and catalogue tabs are. A member reads whole
+  months only, and a period with nothing whole says so rather than claiming nothing was lent.
+- **Each file's limit is read now, not as it was at the time**, so the share of days every copy was
+  out follows today's limit.
+- **The library wide tile counts days and the table lists whole months.** Where one file was the
+  only one full in a month, a reader joining the two learns which days it was full. No patron is
+  named, and a loans tile per day already allows the same inference.

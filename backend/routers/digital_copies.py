@@ -116,7 +116,7 @@ def put_digital_copy(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from None
     # A file with no basis is not lent, so a loan running on it ends with the basis.
     if not digital_copies.is_lendable(copy):
-        digital_loans.end_all(db, book.id, now)
+        digital_loans.end_all(db, book, now)
     db.commit()
     db.refresh(copy)
     return _out(copy)
@@ -128,6 +128,6 @@ def delete_digital_copy(book: BookForAdmin, db: DbSession) -> Response:
     """Stop lending this Book's file. The file stays in the store. **404** where it has none."""
     if not digital_copies.withdraw(book):
         raise _not_found()
-    digital_loans.end_all(db, book.id, datetime.now(UTC).replace(tzinfo=None))
+    digital_loans.end_all(db, book, datetime.now(UTC).replace(tzinfo=None))
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

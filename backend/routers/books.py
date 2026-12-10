@@ -5115,7 +5115,7 @@ def _stamp_the_trash(db: Session, book: Book) -> None:
     tallies.count_trashed(db, book, now)
     # A loan of its file ends: left running, it could not be given back, and a
     # restore would bring it back active. Ending one charges nothing.
-    digital_loans.end_all(db, book.id, now)
+    digital_loans.end_all(db, book, now)
 
 
 def _purgeable_by(book: Book, user: User, *, deliberate: bool) -> bool:

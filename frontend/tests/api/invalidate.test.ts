@@ -475,6 +475,11 @@ const KEYS: Record<string, readonly unknown[]> = {
   // The requests tab's queue table, titles waited for now. Under
   // `/api/statistics` beside the tab it sits on, left alone for its reason.
   readQueues: statistics.getReadQueuesQueryKey(),
+  // The digital tab's table of files with every place taken, under
+  // `/api/statistics` beside the tab, left alone for the same reason.
+  readFileSaturation: statistics.getReadFileSaturationQueryKey({
+    period: StatisticsPeriod.month,
+  }),
   // The cash up over one period, admin only, under `/api/statistics`. A
   // payment, a waiver or a void changes it, so the fee hooks drop it beside
   // the bill; a catalogue write leaves it.
@@ -493,6 +498,15 @@ const KEYS: Record<string, readonly unknown[]> = {
   // Issuing and revoking each put their answer here (`useDoorCounter`);
   // nothing else moves it.
   readCounter: statistics.getReadCounterQueryKey(),
+  // One year's return, admin only: the December snapshot, the month tallies
+  // and the values typed in, never the live books table, so a catalogue
+  // write leaves it. A typed value or its removal answers the return and puts
+  // it here; a mapping write drops every year's (`useReturnMappings`).
+  readReturn: statistics.getReadReturnQueryKey(2025),
+  // The return's mappings: the collections, the closed stacks and the copies
+  // standing at each location. Its two writes answer it and put the answer
+  // here; read on mount, so a catalogue write leaves it to its staleness.
+  readReturnMappings: statistics.getReadReturnMappingsQueryKey(),
   // The fetch inbox: one list and its counts. Under `/api/pickups`, so a
   // catalogue write leaves them; the inbox's own verbs and `loans()` drop
   // both, and the counts poll.
@@ -826,12 +840,18 @@ describe("the catalogue is everything derived from the books table", () => {
       "readMostLent",
       "readCollections",
       "readQueues",
+      "readFileSaturation",
       "readCashUp",
       // The hours tab and the visits typed in or imported: the door and the
       // desk, not the books table.
       "readBusyTimes",
       "readVisits",
       "readCounter",
+      // The yearly return reads snapshots, tallies and typed values. Its
+      // mappings read the books table, but are read on mount and left to their
+      // staleness, as their key above says.
+      "readReturn",
+      "readReturnMappings",
     ]) {
       expect(isCatalogueQuery(query(KEYS[name]!)), name).toBe(false);
     }

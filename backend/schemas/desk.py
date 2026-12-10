@@ -64,18 +64,24 @@ class DeskScanIn(BaseModel):
         return self
 
 
-class DeskCheckoutIn(DeskScanIn):
-    """A copy, and the card of the patron it goes to."""
+class DeskLendIn(DeskScanIn):
+    """A copy to lend, with the gestures that pass a refusal the desk asks once.
 
-    card_number: str = Field(min_length=1, max_length=PATRON_CARD_NUMBER_MAX + SCAN_MAX)
+    Each refusal has its own field, so it is passed only by the gesture that
+    answers it. None is stored."""
+
     #: As `LoanCreate.acknowledge_not_lendable`: the one way past `lending = never`.
     acknowledge_not_lendable: bool = False
-    #: The one way past a balance at the fee limit, sent after a 409
-    #: `fees_due`. Its own field beside the other, so each refusal is passed
-    #: only by the gesture that answers it. Not stored.
+    #: The one way past a balance at the fee limit, sent after a 409 `fees_due`.
     acknowledge_fees_due: bool = False
     #: As `LoanCreate.acknowledge_limit`: an admin lending past the patron's loan limit.
     acknowledge_limit: bool = False
+
+
+class DeskCheckoutIn(DeskLendIn):
+    """A copy, and the card of the patron it goes to."""
+
+    card_number: str = Field(min_length=1, max_length=PATRON_CARD_NUMBER_MAX + SCAN_MAX)
 
 
 class DeskCardIn(BaseModel):

@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 import digital_loans
 import lcp
 import logs
+import tallies
 from database import log_on_commit
 from enums import DigitalLoanStatus
 from models import LCP_LICENCE_ID_MAX, DigitalLoan, LcpSurplusLicence, User
@@ -106,6 +107,7 @@ async def licence(db: Session, client: lcp.Client, loan: DigitalLoan, now: datet
     issued = await client.issue(_request(loan))
     document = await _storable(client, loan_id, issued)
     if _claimed(db, loan, issued.id, document, now):
+        tallies.count_copy(db, tallies.Measure.LCP_ISSUED, loan.book, now)
         log_on_commit(
             db,
             logger,
@@ -407,19 +409,34 @@ def _give_back(db: Session, loan: DigitalLoan, now: datetime) -> None:
     """End an active loan whose licence was given up at the server, freeing its place.
 
     **One conditional `UPDATE`**: the borrower's own return may have ended it
-    while the server was asked, and that end stands.
+    while the server was asked, and that end stands, counted where it was made
+    (`digital_loans.give_back` ends a loan by the same conditional write).
     """
-    db.execute(
+    ended = db.execute(
         update(DigitalLoan)
         .where(DigitalLoan.id == loan.id, digital_loans.active(now))
         .values(given_back_at=now)
         .execution_options(synchronize_session=False)
     )
+    if cast(CursorResult[Any], ended).rowcount == 1:
+        detail = tallies.FileEnd.AT_THE_SERVER.value
+        tallies.count_copy(db, tallies.Measure.FILE_GIVEN_BACK, loan.book, now, detail=detail)
 
 
 def _close(db: Session, loan: DigitalLoan, now: datetime, state: str) -> None:
-    """Mark the loan's licence closed, so it is read no more, and log how it closed."""
-    loan.lcp_licence_closed_at = now
+    """Mark the loan's licence closed, so it is read no more, and count and log how it closed.
+
+    **One conditional `UPDATE`**: the poll and an early return may both close
+    one licence, each from the row it read open, and only the first is counted.
+    """
+    closed = (
+        db.query(DigitalLoan)
+        .filter(DigitalLoan.id == loan.id, DigitalLoan.lcp_licence_closed_at.is_(None))
+        .update({DigitalLoan.lcp_licence_closed_at: now}, synchronize_session="fetch")
+    )
+    if not closed:
+        return
+    tallies.count_copy(db, tallies.Measure.LCP_CLOSED, loan.book, now, detail=str(state))
     log_on_commit(
         db,
         logger,

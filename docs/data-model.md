@@ -871,6 +871,25 @@ the second way, so no reader sums a month twice. No row is a day or month nobody
 never one nobody came. A library wide count naming nobody; `entered_by_user_id` is the admin
 who entered it, set null with their account.
 
+The next three tables are the yearly return's hand entry and the two mappings it sorts the
+stock by, each written by `yearly_return.py` alone. Each is library wide and names no patron.
+
+**`annual_figures`.** One value an admin typed per `(year, key)`, `key` a position of the
+return, as a whole number in the line's unit (full time equivalents in hundredths), with
+`entered_at` and `entered_by_user_id`, set null with the admin's account. It stores no edition
+of the form: a year's figures are read under the edition that year files now.
+
+**`dbs_collections`.** Maps a `collection_id` to one DBS print `category`, or to none, with **no
+foreign key**, as on `stock_months`, so an earlier year's return still sorts by a collection
+deleted since. The mapping form asks only whether a collection is for children, the one category
+the 2025 form counts (owner, Q345), and the column keeps all four so a later edition can ask
+again. A null `category` is a collection marked not for children. **No row is a collection
+nobody has marked**: its print copies and loans leave DBS 24 and 25 partial, and the return names
+it, so an admin marks it before filing (owner, Q346).
+
+**`closed_stacks`.** The folded `location_key` of each location marked closed stacks; every
+other location is open access.
+
 **`patrons`.** A registered borrower who is not a member: a card number (unique, indexed,
 stored upper cased so `a12` and `A12` are one card, the number a person reads off the card and
 never the primary key; issued as eleven digits by `patrons.issue_card_number` when an admin

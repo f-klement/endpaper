@@ -29,6 +29,7 @@ from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+from sqlalchemy.orm import Session
 
 import digital_loans
 import lcp
@@ -36,6 +37,7 @@ import lcp_licences
 import logs
 import reader_feed
 import settings_store
+import tallies
 from accounts import device_member
 from dependencies import DbSession, RowId
 from errors import a_lost_race_answers_409
@@ -138,6 +140,17 @@ def _document(body: dict[str, Any], media_type: str = reader_feed.FEED_TYPE, cod
     )
 
 
+def _counted(db: Session, body: dict[str, Any], document: tallies.FeedDocument) -> JSONResponse:
+    """`body` as its document, the fetch counted for the reader app figures (design DIG6).
+
+    Built before it is counted, since `tallies.counted` commits. Only a signed
+    in fetch counts: an app's first, unsigned fetch is how it learns to sign in.
+    """
+    dims = tallies.Dims(detail=document.value)
+    tallies.counted(db, lambda: tallies.count(db, tallies.Measure.FEED_REQUEST, _now(), dims))
+    return _document(body)
+
+
 @router.get("/auth")
 def reader_feed_authentication(db: DbSession) -> JSONResponse:
     """The Authentication for OPDS document, which an app reads before signing in."""
@@ -148,13 +161,13 @@ def reader_feed_authentication(db: DbSession) -> JSONResponse:
 @router.get("/")
 def reader_feed_start(db: DbSession, member: Reader) -> JSONResponse:
     """The feed's start: the member's loans, and the files they may borrow."""
-    return _document(reader_feed.navigation(db))
+    return _counted(db, reader_feed.navigation(db), tallies.FeedDocument.START)
 
 
 @router.get("/loans")
 def reader_feed_loans(db: DbSession, member: Reader) -> JSONResponse:
     """The member's active loans, each with its download link."""
-    return _document(reader_feed.loans(db, member, _now()))
+    return _counted(db, reader_feed.loans(db, member, _now()), tallies.FeedDocument.LOANS)
 
 
 @router.get("/lendable")
@@ -162,7 +175,7 @@ def reader_feed_lendable(
     db: DbSession, member: Reader, page: Annotated[int, Query(ge=1, le=_PAGE_MAX)] = 1
 ) -> JSONResponse:
     """One page of the files the member may borrow, each with its availability."""
-    return _document(reader_feed.lendable(db, member, page, _now()))
+    return _counted(db, reader_feed.lendable(db, member, page, _now()), tallies.FeedDocument.LENDABLE)
 
 
 @router.api_route("/books/{book_id}/borrow", methods=["GET", "POST"])

@@ -17,6 +17,13 @@ import { heldOpen, mockApi, renderWithProviders, type MockApi } from "../utils";
 
 let api: MockApi;
 
+/** The backend's reports module, read as text for the path its yearly mail links to. */
+const REPORTS = import.meta.glob("../../../backend/reports.py", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
 /** No sign-in happens here. */
 const noop = () => {};
 
@@ -361,6 +368,40 @@ describe("the library statistics route", () => {
 
     expect(
       await screen.findByRole("heading", { name: "Cash up" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens the yearly return for an admin at the path the yearly mail links to", async () => {
+    // `RETURN_PATH` in the backend's reports builds the mail's link; a route
+    // moved without it would send every admin's link to the 404 page.
+    const path = /^RETURN_PATH: Final = "(.+)"$/m.exec(
+      Object.values(REPORTS).join(""),
+    )?.[1];
+    expect(path).toBeDefined();
+    api.on("/api/settings/features", { body: features(true) });
+    api.on("/api/statistics/return/mappings", {
+      body: { collections: [], places: [] },
+    });
+    api.on("/api/statistics/return/2025", {
+      body: {
+        year: 2025,
+        currency: null,
+        ended: true,
+        edition: 2025,
+        lines: [],
+      },
+    });
+    renderWithProviders(
+      <AppRoutes
+        user={makeUser({ is_admin: true })}
+        mode={AuthMode.local}
+        onSignIn={noop}
+      />,
+      { route: `${path}?year=2025` },
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Yearly return 2025" }),
     ).toBeInTheDocument();
   });
 

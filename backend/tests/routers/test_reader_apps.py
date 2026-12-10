@@ -21,7 +21,7 @@ import settings_store
 from dependencies import DbSession
 from enums import RightsBasis, SettingKey
 from main import app
-from models import Book, DigitalCopy, DigitalLoan
+from models import Book, DigitalCopy, DigitalLoan, TallyMonth
 from tests.conftest import TEST_PASSWORD
 from tests.helpers import epub_bytes, rendered_records
 from tests.routers.test_lcp import CONTENT, LICENCE_TYPE, V1, _recorded_member, _set_passphrase
@@ -366,3 +366,28 @@ def test_unconfigured_lcp_is_404_to_a_signed_in_app_and_401_before(client, membe
     signed_in = client.get(f"/opds/loans/{loan}/licence", headers=app_of(client, member))
     anonymous = client.get(f"/opds/loans/{loan}/licence")
     assert (signed_in.status_code, anonymous.status_code) == (404, 401)
+
+
+@pytest.mark.usefixtures("library_mode")
+class TestEachFeedFetchIsCounted:
+    """Design DIG6: what reader apps ask of the feed, by document."""
+
+    def test_a_signed_in_fetch_counts_under_its_document(self, client, db, member):
+        app = app_of(client, member)
+        for path in ("/opds", "/opds/loans", "/opds/lendable", "/opds/lendable"):
+            assert client.get(path, headers=app).status_code == 200
+
+        assert fetches(db) == {"start": 1, "loans": 1, "lendable": 2}
+
+    def test_a_fetch_with_no_credential_counts_nothing(self, client, db):
+        assert client.get("/opds/loans").status_code == 401
+        assert client.get("/opds/auth").status_code == 200
+        assert fetches(db) == {}
+
+
+def fetches(db) -> dict[str, int]:
+    rows = db.query(TallyMonth).filter(TallyMonth.measure == "feed_request")
+    counted: dict[str, int] = {}
+    for row in rows:
+        counted[row.detail] = counted.get(row.detail, 0) + row.value
+    return counted

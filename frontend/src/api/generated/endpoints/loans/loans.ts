@@ -49,6 +49,8 @@ import type {
   OverdueNotifyResult,
   PageLoanOut,
   PruneOut,
+  RecordScanIn,
+  RecordScanOut,
   Refusal,
   ReplacementOut,
   RetentionIn,
@@ -3002,6 +3004,142 @@ export const useDeskLost = <
   TContext
 > => {
   return useMutation(getDeskLostMutationOptions(options), queryClient);
+};
+export const getRecordScanUrl = (patronId: number) => {
+  return `/api/loans/desk/patrons/${patronId}`;
+};
+
+/**
+ * The desk on one patron's record (ticket 825 phase 8): what a scan does depends on whose copy it is.
+ *
+ * | Scanned | Answer |
+ * |---|---|
+ * | another card | `switch`, its holder's id; nothing done |
+ * | a copy out to this patron | `returned` (or `held`), with the fee it charged |
+ * | a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |
+ * | a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |
+ * | a lost copy | 409 `lost`: the desk's return finds it, the record does not |
+ * | held for another | 409 `held_for_another`; an admin passes it, cancelling the pickup (Q106) |
+ * | several copies that fit | `choose` |
+ *
+ * **Whoever may check out** (`_desk_lender`), in their own session: no
+ * station mark, since the record is not a station's. A lend meets every
+ * refusal of the desk's checkout, through the same `_lend_at_the_desk`. **A
+ * return is never refused or undone for a fee** (owner, Q136): the fee it
+ * charged comes back with it, once, for the desk's popup, and collecting it
+ * is a payment on the patron's ledger like any other. The copy is read
+ * through the viewer's Shelf, so a private copy is the 404 an absent one is.
+ * @summary Record Scan
+ */
+export const recordScan = async (
+  patronId: number,
+  recordScanIn: RecordScanIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<RecordScanOut> => {
+  return customFetch<RecordScanOut>(getRecordScanUrl(patronId), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(recordScanIn),
+  });
+};
+
+export const getRecordScanMutationKey = () => ["recordScan"] as const;
+
+export const getRecordScanMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof recordScan>>,
+    TError,
+    RecordScanMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof recordScan>>,
+  TError,
+  RecordScanMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRecordScanMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof recordScan>>,
+    RecordScanMutationVariables
+  > = (props) => {
+    const { patronId, data } = props ?? {};
+
+    return recordScan(patronId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RecordScanMutationResult = NonNullable<
+  Awaited<ReturnType<typeof recordScan>>
+>;
+export type RecordScanMutationBody = RecordScanIn;
+export type RecordScanMutationError = Refusal | HTTPValidationError;
+export type RecordScanMutationVariables = {
+  patronId: number;
+  data: RecordScanIn;
+};
+
+/**
+ * The desk on one patron's record (ticket 825 phase 8): what a scan does depends on whose copy it is.
+ *
+ * | Scanned | Answer |
+ * |---|---|
+ * | another card | `switch`, its holder's id; nothing done |
+ * | a copy out to this patron | `returned` (or `held`), with the fee it charged |
+ * | a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |
+ * | a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |
+ * | a lost copy | 409 `lost`: the desk's return finds it, the record does not |
+ * | held for another | 409 `held_for_another`; an admin passes it, cancelling the pickup (Q106) |
+ * | several copies that fit | `choose` |
+ *
+ * **Whoever may check out** (`_desk_lender`), in their own session: no
+ * station mark, since the record is not a station's. A lend meets every
+ * refusal of the desk's checkout, through the same `_lend_at_the_desk`. **A
+ * return is never refused or undone for a fee** (owner, Q136): the fee it
+ * charged comes back with it, once, for the desk's popup, and collecting it
+ * is a payment on the patron's ledger like any other. The copy is read
+ * through the viewer's Shelf, so a private copy is the 404 an absent one is.
+ * @summary Record Scan
+ */
+export const useRecordScan = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof recordScan>>,
+      TError,
+      RecordScanMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof recordScan>>,
+  TError,
+  RecordScanMutationVariables,
+  TContext
+> => {
+  return useMutation(getRecordScanMutationOptions(options), queryClient);
 };
 export const getDeskRenewUrl = () => {
   return `/api/loans/desk/renew`;

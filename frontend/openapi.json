@@ -113,6 +113,35 @@
         "title": "AccessibilityStatement",
         "type": "object"
       },
+      "AccruedFeeOut": {
+        "description": "The fee a return on the record just wrote, for the desk's popup (Q136).\n\nOn the record and nowhere else, since the record already shows the\nviewer what is owed: the counter's own desk shows no money.",
+        "properties": {
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "fee_id": {
+            "title": "Fee Id",
+            "type": "integer"
+          },
+          "owed_minor": {
+            "title": "Owed Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fee_id",
+          "amount_minor",
+          "owed_minor",
+          "currency"
+        ],
+        "title": "AccruedFeeOut",
+        "type": "object"
+      },
       "Acquisition": {
         "description": "How this copy came to the library.\n\nDEPOSIT is a copy lent to the library and still its depositor's;\nEXCHANGED is one swapped for another the library gave away.",
         "enum": [
@@ -4937,6 +4966,17 @@
         ],
         "title": "DatedHours",
         "type": "object"
+      },
+      "DbsCategory": {
+        "description": "The German yearly return's print stock category an admin maps a\ncollection to (owner, Q220 A). A copy's format decides the non print kinds,\nso only print is mapped; `yearly_return` holds the rules.",
+        "enum": [
+          "non_fiction",
+          "fiction",
+          "children",
+          "magazines"
+        ],
+        "title": "DbsCategory",
+        "type": "string"
       },
       "DeclareLostIn": {
         "additionalProperties": false,
@@ -17264,6 +17304,135 @@
         "title": "RecordOrigin",
         "type": "string"
       },
+      "RecordScanIn": {
+        "description": "A code scanned on one patron's record: a copy to lend or return, or another card.",
+        "properties": {
+          "acknowledge_fees_due": {
+            "default": false,
+            "title": "Acknowledge Fees Due",
+            "type": "boolean"
+          },
+          "acknowledge_held_for_another": {
+            "default": false,
+            "title": "Acknowledge Held For Another",
+            "type": "boolean"
+          },
+          "acknowledge_limit": {
+            "default": false,
+            "title": "Acknowledge Limit",
+            "type": "boolean"
+          },
+          "acknowledge_not_lendable": {
+            "default": false,
+            "title": "Acknowledge Not Lendable",
+            "type": "boolean"
+          },
+          "book_id": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Id"
+          },
+          "scanned": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned"
+          }
+        },
+        "title": "RecordScanIn",
+        "type": "object"
+      },
+      "RecordScanOut": {
+        "description": "What a scan on the record did.\n\n`returned` closed this patron's loan on the copy, and `fee` is what the\nreturn charged, if anything; `held` is a return a waiting patron's queue\ntook, as at the desk. `lent` lent the copy to this patron. `requested`\nlent nothing and filed `request`, as the desk's checkout of an approval\ncopy by a member does. `choose` acted on nothing: several copies fit, and\nthe desk sends again with the `book_id` picked. `switch` acted on\nnothing: the code was another card, and `patron_id` is whose record to\nopen. `pickup_cancelled`: an admin's lend cancelled a pickup for another.",
+        "properties": {
+          "copies": {
+            "items": {
+              "$ref": "#/components/schemas/DeskCopyOut"
+            },
+            "title": "Copies",
+            "type": "array"
+          },
+          "fee": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AccruedFeeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "held": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HeldForOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "enum": [
+              "returned",
+              "held",
+              "lent",
+              "requested",
+              "choose",
+              "switch"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "patron_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patron Id"
+          },
+          "pickup_cancelled": {
+            "default": false,
+            "title": "Pickup Cancelled",
+            "type": "boolean"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoanRequestOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "outcome",
+          "copies"
+        ],
+        "title": "RecordScanOut",
+        "type": "object"
+      },
       "RecoveryPhraseIn": {
         "description": "A key typed back in, on a new machine or after it was lost.\n\nWhitespace and case are the caller's problem to get wrong and this\napplication's to absorb: `credentials.normalise_phrase` NFKD-normalises,\nlowercases and re-joins, because the encoder rejects an uppercase phrase\noutright and a person pasting from a document that capitalised the first\nword has not made a mistake.",
         "properties": {
@@ -18036,6 +18205,48 @@
         ],
         "title": "RetentionOut",
         "type": "object"
+      },
+      "ReturnMark": {
+        "description": "Where a yearly return's value came from (design section 5).",
+        "enum": [
+          "computed",
+          "entered",
+          "not_available"
+        ],
+        "title": "ReturnMark",
+        "type": "string"
+      },
+      "ReturnSheet": {
+        "description": "Which yearly return a position belongs to (owner, Q219 B).",
+        "enum": [
+          "dbs",
+          "iso"
+        ],
+        "title": "ReturnSheet",
+        "type": "string"
+      },
+      "ReturnUnit": {
+        "description": "What a yearly return's value counts.",
+        "enum": [
+          "count",
+          "hours",
+          "money",
+          "square_metres",
+          "fte",
+          "yes_no"
+        ],
+        "title": "ReturnUnit",
+        "type": "string"
+      },
+      "ReturnWhy": {
+        "description": "Why a yearly return's position has no computed value.",
+        "enum": [
+          "by_hand",
+          "no_year_end",
+          "not_counted"
+        ],
+        "title": "ReturnWhy",
+        "type": "string"
       },
       "RightsBasis": {
         "description": "Why a library may lend one file it holds: the four answers the law leaves.\n\nIn the EU a file has no first sale, so buying one gives no right to lend it,\nand Germany has no statutory e lending right. What remains is a work nobody\nholds rights in, one whose licence is open, the library's own work, and a\nfile whose licence permits lending. Each is attested by the admin who sets\nit; `digital_copies` derives how many may borrow at once from it.",
@@ -20280,7 +20491,15 @@
           "empty_searches",
           "availability_asks",
           "protocol_use",
-          "lookups"
+          "lookups",
+          "file_loans",
+          "file_turnaways",
+          "file_saturation",
+          "file_delivery",
+          "file_loans_by_basis",
+          "reader_app_use",
+          "lcp_licences",
+          "files_held"
         ],
         "title": "StatisticsMetric",
         "type": "string"
@@ -20593,6 +20812,378 @@
         "title": "StatisticsRefundLineOut",
         "type": "object"
       },
+      "StatisticsReturnCategoryIn": {
+        "description": "A collection's DBS print category, or null for none.",
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DbsCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "title": "StatisticsReturnCategoryIn",
+        "type": "object"
+      },
+      "StatisticsReturnCollectionOut": {
+        "description": "A collection and the DBS print category it is mapped to, or null.",
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DbsCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "marked": {
+            "title": "Marked",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "category",
+          "marked"
+        ],
+        "title": "StatisticsReturnCollectionOut",
+        "type": "object"
+      },
+      "StatisticsReturnFigureIn": {
+        "description": "One value typed into a yearly return, in the line's whole units.\n\nA full time equivalent counts hundredths (250 is 2.5); a yes or no line takes 1 or 0.",
+        "properties": {
+          "value": {
+            "maximum": 1000000000000.0,
+            "minimum": 0.0,
+            "title": "Value",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "StatisticsReturnFigureIn",
+        "type": "object"
+      },
+      "StatisticsReturnLineOut": {
+        "description": "One position of a yearly return, as read for one year (`yearly_return.Line`).",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "computed": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed"
+          },
+          "enterable": {
+            "title": "Enterable",
+            "type": "boolean"
+          },
+          "entered": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entered"
+          },
+          "entered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entered At"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "mark": {
+            "$ref": "#/components/schemas/ReturnMark"
+          },
+          "section": {
+            "title": "Section",
+            "type": "string"
+          },
+          "sheet": {
+            "$ref": "#/components/schemas/ReturnSheet"
+          },
+          "unit": {
+            "$ref": "#/components/schemas/ReturnUnit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReturnWhy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "sheet",
+          "section",
+          "label",
+          "unit",
+          "mark",
+          "value",
+          "computed",
+          "entered",
+          "complete",
+          "why",
+          "enterable",
+          "entered_at"
+        ],
+        "title": "StatisticsReturnLineOut",
+        "type": "object"
+      },
+      "StatisticsReturnMappingsOut": {
+        "description": "What the yearly return sorts the stock by (owner, Q220 A).",
+        "properties": {
+          "collections": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsReturnCollectionOut"
+            },
+            "title": "Collections",
+            "type": "array"
+          },
+          "places": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsReturnPlaceOut"
+            },
+            "title": "Places",
+            "type": "array"
+          }
+        },
+        "required": [
+          "collections",
+          "places"
+        ],
+        "title": "StatisticsReturnMappingsOut",
+        "type": "object"
+      },
+      "StatisticsReturnOut": {
+        "description": "Both sheets of one year's return, DBS then ISO 2789, each in its form's order.",
+        "properties": {
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "edition": {
+            "title": "Edition",
+            "type": "integer"
+          },
+          "ended": {
+            "title": "Ended",
+            "type": "boolean"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsReturnLineOut"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "unmarked": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Unmarked",
+            "type": "array"
+          },
+          "year": {
+            "title": "Year",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "year",
+          "currency",
+          "ended",
+          "edition",
+          "lines",
+          "unmarked"
+        ],
+        "title": "StatisticsReturnOut",
+        "type": "object"
+      },
+      "StatisticsReturnPlaceIn": {
+        "description": "A shelf location as typed or listed, and whether it is closed stacks.",
+        "properties": {
+          "closed": {
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "location": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Location",
+            "type": "string"
+          }
+        },
+        "required": [
+          "location",
+          "closed"
+        ],
+        "title": "StatisticsReturnPlaceIn",
+        "type": "object"
+      },
+      "StatisticsReturnPlaceOut": {
+        "description": "A folded shelf location, the owned copies on it now, and whether it is closed stacks.",
+        "properties": {
+          "closed": {
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "copies": {
+            "minimum": 0.0,
+            "title": "Copies",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "copies",
+          "closed"
+        ],
+        "title": "StatisticsReturnPlaceOut",
+        "type": "object"
+      },
+      "StatisticsSaturatedOut": {
+        "description": "One file with a limit (DIG3): the places it grants, and the days of the period every one was taken.",
+        "properties": {
+          "book_id": {
+            "title": "Book Id",
+            "type": "integer"
+          },
+          "copies": {
+            "minimum": 1.0,
+            "title": "Copies",
+            "type": "integer"
+          },
+          "full_days": {
+            "minimum": 0.0,
+            "title": "Full Days",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "book_id",
+          "title",
+          "copies",
+          "full_days"
+        ],
+        "title": "StatisticsSaturatedOut",
+        "type": "object"
+      },
+      "StatisticsSaturationOut": {
+        "description": "The files the reader may count that lend a limited number at once, the most days full first (DIG3).\n\nA file's share is `full_days / days`; `days` counts the period's days up to\ntoday. `total` counts every such file, past the rows sent. `complete` is\nfalse where a loan of the period may have been deleted uncounted, or where\na member asked a period cutting a month and was read the whole months\ninside it.",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "days": {
+            "minimum": 0.0,
+            "title": "Days",
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/StatisticsSaturatedOut"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/components/schemas/StatisticsSpanOut"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "period",
+          "complete",
+          "days",
+          "total",
+          "files"
+        ],
+        "title": "StatisticsSaturationOut",
+        "type": "object"
+      },
       "StatisticsSnapshotOut": {
         "description": "One month end snapshotted (SYS5).\n\n`reconstructed` is true where it was taken late, from the state of a later\nday: the page draws the month hatched.",
         "properties": {
@@ -20766,6 +21357,7 @@
           "money",
           "catalogue",
           "stocktake",
+          "digital",
           "devices",
           "hours",
           "system"
@@ -38439,6 +39031,106 @@
         "x-station": true
       }
     },
+    "/api/loans/desk/patrons/{patron_id}": {
+      "post": {
+        "description": "The desk on one patron's record (ticket 825 phase 8): what a scan does depends on whose copy it is.\n\n| Scanned | Answer |\n|---|---|\n| another card | `switch`, its holder's id; nothing done |\n| a copy out to this patron | `returned` (or `held`), with the fee it charged |\n| a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |\n| a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |\n| a lost copy | 409 `lost`: the desk's return finds it, the record does not |\n| held for another | 409 `held_for_another`; an admin passes it, cancelling the pickup (Q106) |\n| several copies that fit | `choose` |\n\n**Whoever may check out** (`_desk_lender`), in their own session: no\nstation mark, since the record is not a station's. A lend meets every\nrefusal of the desk's checkout, through the same `_lend_at_the_desk`. **A\nreturn is never refused or undone for a fee** (owner, Q136): the fee it\ncharged comes back with it, once, for the desk's popup, and collecting it\nis a payment on the patron's ledger like any other. The copy is read\nthrough the viewer's Shelf, so a private copy is the 404 an absent one is.",
+        "operationId": "record_scan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "patron_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Patron Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordScanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordScanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordScanOut"
+                }
+              }
+            },
+            "description": "A member's lend of a copy on an approval shelf, filed for an admin to answer."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Record Scan",
+        "tags": [
+          "loans"
+        ]
+      }
+    },
     "/api/loans/desk/renew": {
       "post": {
         "description": "Give the scanned copy's open loan another loan period, as the borrower's terms allow.\n\nThe terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),\nso a category, a shelf or their terms changed while the loan is out apply\nfrom this renewal (owner, Q70 A); a typed name, and a member in a\nhousehold, renew under `circulation.fallback_terms`.\n\n**A member renews only a loan made to them; an admin renews any** (owner,\n2026-11-23). Membership may be open to anybody, and a patron's loan is one\nonly an admin could have issued, so another member may not change what the\npatron owes. What the rule refuses, and why an overdue loan may be\nrenewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;\nanother member's loan is a 403. A station reads a private copy as absent,\nas `_scanned` says.",
@@ -48107,6 +48799,131 @@
         ]
       }
     },
+    "/api/statistics/file-saturation": {
+      "get": {
+        "description": "The files lending a limited number at once, the most days with every place taken first (DIG3).\n\nAt most `analytics.ITEMS_MAX` rows. Item free, so every member reads it, as\nthe Digital tab's tiles, over the files the reader may count; a member reads\nthe whole months inside the period alone. 400 for a period refused (`_chosen`).",
+        "operationId": "read_file_saturation",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/StatisticsPeriod",
+              "default": "month"
+            }
+          },
+          {
+            "description": "A day inside the period; today when omitted",
+            "in": "query",
+            "name": "on",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A day inside the period; today when omitted",
+              "title": "On"
+            }
+          },
+          {
+            "description": "A custom period's first day",
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A custom period's first day",
+              "title": "Start"
+            }
+          },
+          {
+            "description": "A custom period's last day",
+            "in": "query",
+            "name": "last",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A custom period's last day",
+              "title": "Last"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsSaturationOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read File Saturation",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
     "/api/statistics/most-lent": {
       "get": {
         "description": "The copies lent most in the period, most first, at most `analytics.ITEMS_MAX`.\n\nItem free, so every member reads it (owner, Q218), over the copies the\nreader may count. A member reads the whole months inside the period alone,\nand `complete` is false for a period cutting a month. 400 for a period\nrefused (`_chosen`).",
@@ -48458,6 +49275,496 @@
           }
         ],
         "summary": "Send Reports",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/return/mappings": {
+      "get": {
+        "description": "Every collection with its DBS print category, and every shelf location, closed stacks or not.",
+        "operationId": "read_return_mappings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsReturnMappingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Return Mappings",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/return/mappings/collections/{collection_id}": {
+      "put": {
+        "description": "Map one collection to a DBS print category, or to none, and answer the mappings.\n\n404 for no such collection.",
+        "operationId": "map_return_collection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collection_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Collection Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatisticsReturnCategoryIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsReturnMappingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Map Return Collection",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/return/mappings/places": {
+      "put": {
+        "description": "Mark a shelf location closed stacks, or open access again, and answer the mappings.\n\n400 for a location that folds to nothing, such as one of only spaces.",
+        "operationId": "mark_return_place",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatisticsReturnPlaceIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsReturnMappingsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Mark Return Place",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/return/{year}": {
+      "get": {
+        "description": "Both sheets of one year's return, DBS then ISO 2789, each line with its value and its mark.",
+        "operationId": "read_return",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "year",
+            "required": true,
+            "schema": {
+              "maximum": 2999,
+              "minimum": 1900,
+              "title": "Year",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsReturnOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Read Return",
+        "tags": [
+          "statistics"
+        ]
+      }
+    },
+    "/api/statistics/return/{year}/figures/{key}": {
+      "delete": {
+        "description": "Remove one line's typed value, so the computed one stands again, and answer the return.\n\nNone typed is no change; 404 as for entering one.",
+        "operationId": "remove_return_figure",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "year",
+            "required": true,
+            "schema": {
+              "maximum": 2999,
+              "minimum": 1900,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsReturnOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Remove Return Figure",
+        "tags": [
+          "statistics"
+        ]
+      },
+      "put": {
+        "description": "Type one line's value in, over the computed one, and answer the return.\n\n404 for a key no line of the year's edition has, or an ISO line repeating\na DBS one; 400 for a value its line cannot hold, such as 2 on a yes or no line.",
+        "operationId": "enter_return_figure",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "year",
+            "required": true,
+            "schema": {
+              "maximum": 2999,
+              "minimum": 1900,
+              "title": "Year",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatisticsReturnFigureIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsReturnOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Enter Return Figure",
         "tags": [
           "statistics"
         ]

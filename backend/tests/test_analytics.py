@@ -32,6 +32,7 @@ from enums import (
     PickupState,
     RecordOrigin,
     ReplacementSource,
+    RightsBasis,
     SettingKey,
     StationKind,
     StatisticsComparison,
@@ -49,6 +50,7 @@ from models import (
     Classification,
     Collection,
     DigitalCopy,
+    DigitalLoan,
     Fee,
     Harvest,
     Hold,
@@ -2450,3 +2452,247 @@ class TestDiscovery:
         tallies.count_lookup(db, answers, NOW)
         reading = _discovery(db, StatisticsMetric.LOOKUPS)
         assert (reading.value, _parts(reading)) == (2, {"dnb": 2, "dnb.found": 1, "dnb.failed": 1})
+
+
+def _month_row(measure: tallies.Measure, value: int, *, year: int = 2025, **dims) -> TallyMonth:
+    """A month row of `year` as `tallies.count` files it, under the dimensions given."""
+    row = _restricted_issue()
+    row.year, row.measure, row.value, row.restricted = year, measure, value, False
+    for name, dim in dims.items():
+        setattr(row, name, dim)
+    return row
+
+
+class TestTheYearCounts:
+    def test_issues_and_renewals_are_loans_under_the_collection_and_format_of_the_event(self, db):
+        db.add_all(
+            [
+                _month_row(tallies.Measure.ISSUED, 3, collection_id=7, format="ebook"),
+                _month_row(tallies.Measure.RENEWED, 2, collection_id=7, format="ebook"),
+                _month_row(tallies.Measure.ISSUED, 4, collection_id=7, format="", restricted=True),
+                _month_row(tallies.Measure.ISSUED, 9, year=2024, collection_id=7, format=""),
+            ]
+        )
+        db.commit()
+        counts = analytics.year_counts(db, 2025, NOW)
+        assert (counts.loans, counts.issued, counts.renewed) == (
+            (analytics.LoanCell(7, "", 4), analytics.LoanCell(7, "ebook", 5)),
+            7,
+            2,
+        )
+
+    def test_withdrawn_and_lost_copies_both_leave_and_an_addition_is_not_a_loan(self, db):
+        db.add_all(
+            [
+                _month_row(tallies.Measure.ADDED, 5),
+                _month_row(tallies.Measure.WITHDRAWN, 2),
+                _month_row(tallies.Measure.LOST, 1),
+            ]
+        )
+        db.commit()
+        counts = analytics.year_counts(db, 2025, NOW)
+        assert (counts.added, counts.left, counts.loans) == (5, 3, ())
+
+
+# ── Digital lending (design 4.10) ─────────────────────────────────────────────
+
+
+def _dig(db, metric: StatisticsMetric, *, admin: bool = True) -> analytics.Reading:
+    return _family(db, StatisticsTab.DIGITAL, metric, admin=admin)
+
+
+def _file(
+    db, lender, basis: RightsBasis | None = RightsBasis.LICENSED, copies: int | None = 1, **fields
+) -> Book:
+    """A copy carrying a file lent on `basis`, `copies` at once where it is licensed."""
+    book = _copy(db, lender, format=BookFormat.EBOOK, **fields)
+    rights: dict[str, object] = {}
+    if basis is not None:
+        rights = {"rights_basis": basis, "attested_at": datetime(2026, 1, 1)}
+        rights |= {"copies_held": copies} if basis is RightsBasis.LICENSED else {}
+    db.add(DigitalCopy(book_id=book.id, store_path=f"{book.id}.epub", **rights))
+    db.flush()
+    return book
+
+
+def _file_loan(
+    db,
+    book: Book,
+    lender,
+    started: datetime,
+    *,
+    ends: datetime | None = None,
+    given_back: datetime | None = None,
+    **fields,
+) -> DigitalLoan:
+    loan = DigitalLoan(
+        book_id=book.id,
+        borrower_user_id=lender.id,
+        started_at=started,
+        ends_at=ends or started + timedelta(days=14),
+        given_back_at=given_back,
+        **fields,
+    )
+    db.add(loan)
+    db.flush()
+    return loan
+
+
+def _counted(db, measure: tallies.Measure, detail: str = tallies.NONE_CODE, by: int = 1) -> None:
+    tallies.count(db, measure, NOW, tallies.Dims(detail=detail), by=by)
+
+
+class TestTheFileLoans:
+    def test_loans_counted_read_beside_those_given_back_and_those_that_ran_out(self, db, lender):
+        _counting_since(db, datetime(2026, 1, 1))
+        _counted(db, tallies.Measure.FILE_LENT, "licensed", by=3)
+        _counted(db, tallies.Measure.FILE_GIVEN_BACK, "returned")
+        book = _file(db, lender)
+        _file_loan(db, book, lender, datetime(2026, 10, 27))
+        _file_loan(db, book, lender, datetime(2026, 10, 29), given_back=datetime(2026, 11, 2))
+        _file_loan(db, book, lender, datetime(2026, 11, 25))
+
+        reading = _dig(db, StatisticsMetric.FILE_LOANS)
+
+        parts = {"given_back": 1, "ran_out": 1}
+        assert (reading.value, _parts(reading), reading.complete) == (3, parts, True)
+
+    def test_loans_read_partial_where_the_loans_kept_do_not_reach_back_to_the_period(self, db, lender):
+        _counting_since(db, datetime(2026, 1, 1))
+        circulation.set_retention(db, 10, circulation.removable(db, 10, NOW), NOW)
+        assert _dig(db, StatisticsMetric.FILE_LOANS).complete is False
+
+    def test_turnaways_read_the_borrows_refused(self, db):
+        _counted(db, tallies.Measure.FILE_TURNAWAY, "licensed", by=2)
+        assert _dig(db, StatisticsMetric.FILE_TURNAWAYS).value == 2
+
+    def test_loans_by_basis_read_each_basis(self, db):
+        _counted(db, tallies.Measure.FILE_LENT, "public_domain", by=2)
+        _counted(db, tallies.Measure.FILE_LENT, "licensed")
+        reading = _dig(db, StatisticsMetric.FILE_LOANS_BY_BASIS)
+        assert (reading.value, _parts(reading)) == (3, {"public_domain": 2, "licensed": 1})
+
+
+class TestTheFileSaturation:
+    def test_a_file_is_full_on_a_day_every_place_it_grants_was_taken_at_once(self, db, lender):
+        book = _file(db, lender, copies=2)
+        _file(db, lender, RightsBasis.PUBLIC_DOMAIN)
+        _file_loan(db, book, lender, datetime(2026, 11, 3, 10), given_back=datetime(2026, 11, 3, 14))
+        _file_loan(db, book, lender, datetime(2026, 11, 3, 12), given_back=datetime(2026, 11, 3, 16))
+
+        reading = _dig(db, StatisticsMetric.FILE_SATURATION)
+
+        assert (reading.value, _parts(reading)) == (1, {"files": 1, "full_days": 1, "file_days": 30})
+
+    def test_a_loan_given_back_as_the_next_begins_leaves_its_place_free(self, db, lender):
+        book = _file(db, lender, copies=2)
+        _file_loan(db, book, lender, datetime(2026, 11, 5, 10), given_back=datetime(2026, 11, 5, 12))
+        _file_loan(db, book, lender, datetime(2026, 11, 5, 12), given_back=datetime(2026, 11, 5, 14))
+        assert _dig(db, StatisticsMetric.FILE_SATURATION).value == 0
+
+    def test_a_full_stretch_across_midnight_counts_both_days(self, db, lender):
+        book = _file(db, lender)
+        _file_loan(db, book, lender, datetime(2026, 11, 9, 22), given_back=datetime(2026, 11, 10, 2))
+        assert _parts(_dig(db, StatisticsMetric.FILE_SATURATION))["full_days"] == 2
+
+
+class TestTheFileSaturationTable:
+    def test_it_lists_each_limited_file_the_most_days_full_first(self, db, lender):
+        roomy = _file(db, lender, copies=2, title="Roomy")
+        busy = _file(db, lender, title="Busy")
+        _file(db, lender, RightsBasis.PUBLIC_DOMAIN, title="Open")
+        _file_loan(db, roomy, lender, datetime(2026, 11, 3, 10), given_back=datetime(2026, 11, 3, 14))
+        _file_loan(db, busy, lender, datetime(2026, 11, 9, 22), given_back=datetime(2026, 11, 10, 2))
+
+        found = analytics.file_saturation(db, MONTH, NOW, admin=True)
+
+        rows = [(row.title, row.copies, row.full_days) for row in found.files]
+        assert (rows, found.days, found.total) == ([("Busy", 1, 2), ("Roomy", 2, 0)], 30, 2)
+
+    def test_a_member_asking_one_day_is_listed_no_file(self, db, lender):
+        _file_loan(db, _file(db, lender), lender, datetime(2026, 11, 30, 9))
+        found = analytics.file_saturation(db, Period(date(2026, 11, 30), date(2026, 12, 1)), NOW, admin=False)
+        assert (found.files, found.complete) == ((), False)
+
+
+class TestTheFileDelivery:
+    def test_downloads_read_beside_the_loans_and_the_links_that_closed_unused(self, db, lender):
+        _counted(db, tallies.Measure.FILE_DOWNLOAD, by=4)
+        _counted(db, tallies.Measure.FILE_LENT, "licensed", by=2)
+        book = _file(db, lender, RightsBasis.PUBLIC_DOMAIN)
+        _file_loan(db, book, lender, datetime(2026, 11, 10))
+        _file_loan(db, book, lender, datetime(2026, 11, 20), given_back=datetime(2026, 11, 20, 2))
+        _file_loan(db, book, lender, datetime(2026, 11, 11), downloads=1)
+        _file_loan(db, book, lender, datetime(2026, 11, 12), lcp_licence_id="lic", lcp_licence="{}")
+        _file_loan(db, book, lender, datetime(2026, 11, 29, 18))
+
+        reading = _dig(db, StatisticsMetric.FILE_DELIVERY)
+
+        assert (reading.value, _parts(reading)) == (4, {"loans": 2, "unused": 2})
+
+    def test_a_link_opened_before_the_period_and_closing_in_it_is_read_in_it(self, db, lender):
+        book = _file(db, lender, RightsBasis.PUBLIC_DOMAIN)
+        _file_loan(db, book, lender, datetime(2026, 10, 31, 12))
+        assert _parts(_dig(db, StatisticsMetric.FILE_DELIVERY))["unused"] == 1
+
+
+class TestTheReaderAppsAndLicences:
+    def test_reader_app_use_reads_each_feed_document(self, db):
+        _counted(db, tallies.Measure.FEED_REQUEST, "start")
+        _counted(db, tallies.Measure.FEED_REQUEST, "lendable", by=3)
+        reading = _dig(db, StatisticsMetric.READER_APP_USE)
+        assert (reading.value, _parts(reading)) == (4, {"start": 1, "lendable": 3})
+
+    def test_lcp_licences_issued_read_beside_how_those_closed_closed(self, db):
+        _counted(db, tallies.Measure.LCP_ISSUED, by=2)
+        _counted(db, tallies.Measure.LCP_CLOSED, "revoked")
+        _counted(db, tallies.Measure.LCP_CLOSED, "returned", by=2)
+        reading = _dig(db, StatisticsMetric.LCP_LICENCES)
+        assert (reading.value, _parts(reading)) == (2, {"revoked": 1, "returned": 2})
+
+
+class TestTheFilesHeld:
+    def test_files_held_read_by_basis_leaving_out_a_file_with_none_and_a_copy_not_owned(self, db, lender):
+        _file(db, lender, RightsBasis.PUBLIC_DOMAIN)
+        _file(db, lender, RightsBasis.PUBLIC_DOMAIN)
+        _file(db, lender)
+        _file(db, lender, None)
+        _file(db, lender, ownership=OwnershipStatus.WITHDRAWN)
+
+        reading = _dig(db, StatisticsMetric.FILES_HELD)
+
+        assert (reading.value, _parts(reading)) == (3, {"licensed": 1, "public_domain": 2})
+
+    def test_a_member_reads_the_whole_digital_tab(self, db):
+        read = analytics.family(db, StatisticsTab.DIGITAL, MONTH, None, NOW, admin=False)
+        assert {tile.metric for tile in read.tiles} == {
+            StatisticsMetric.FILE_LOANS,
+            StatisticsMetric.FILE_TURNAWAYS,
+            StatisticsMetric.FILE_SATURATION,
+            StatisticsMetric.FILE_DELIVERY,
+            StatisticsMetric.FILE_LOANS_BY_BASIS,
+            StatisticsMetric.READER_APP_USE,
+            StatisticsMetric.LCP_LICENCES,
+            StatisticsMetric.FILES_HELD,
+        }
+
+
+class TestARestrictedFile:
+    """decisions.md, *A restricted collection*, on the Digital tab's live reads, read from the loans kept."""
+
+    @pytest.mark.parametrize(("admin", "expected"), [(True, 1), (False, 0)])
+    def test_its_loan_reaches_an_admins_figures_and_no_members(self, db, lender, admin, expected):
+        book = _file(db, lender, collection_id=_restricted(db).id)
+        _file_loan(db, book, lender, datetime(2026, 11, 2))
+
+        saturation = _dig(db, StatisticsMetric.FILE_SATURATION, admin=admin)
+        read = {
+            "ran_out": _parts(_dig(db, StatisticsMetric.FILE_LOANS, admin=admin))["ran_out"],
+            "full": saturation.value,
+            "files": _parts(saturation)["files"],
+            "unused": _parts(_dig(db, StatisticsMetric.FILE_DELIVERY, admin=admin))["unused"],
+            "held": _dig(db, StatisticsMetric.FILES_HELD, admin=admin).value,
+            "listed": analytics.file_saturation(db, MONTH, NOW, admin=admin).total,
+        }
+
+        assert read == dict.fromkeys(read, expected)

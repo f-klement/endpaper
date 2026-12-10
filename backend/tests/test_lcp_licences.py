@@ -17,11 +17,14 @@ from datetime import datetime
 import pytest
 import respx
 from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
+import digital_loans
 import lcp
 import lcp_licences
+from database import engine
 from enums import RightsBasis
-from models import DigitalCopy, DigitalLoan, LcpSurplusLicence, User
+from models import DigitalCopy, DigitalLoan, LcpSurplusLicence, TallyMonth, User
 from tests.helpers import rendered_records
 from tests.test_lcp import V1, Replay, exchange
 
@@ -504,6 +507,72 @@ class TestThePoll:
         server = _Server({REVOKED: "cancelled"}, refusing={REVOKED: "cancelled"})
         assert run(lcp_licences.poll(db, NOW, lcp.Client(V1, server))) is True
         assert db.scalars(select(LcpSurplusLicence)).all() == []
+
+
+def tallied(db) -> dict[tuple[str, str], int]:
+    """Every month count of a licence or a loan written, by measure and detail, summed over the rest."""
+    counted: dict[tuple[str, str], int] = {}
+    measures = ("lcp_issued", "lcp_closed", "file_given_back")
+    for row in db.query(TallyMonth).filter(TallyMonth.measure.in_(measures)):
+        counted[(row.measure, row.detail)] = counted.get((row.measure, row.detail), 0) + row.value
+    return counted
+
+
+class TestEachLicenceEventIsCounted:
+    """Design DIG7, and DIG1's loans given up at the server."""
+
+    def test_a_licence_issued_and_served_again_counts_once(self, db, member, loan):
+        with_passphrase(db, member)
+        run(lcp_licences.licence(db, lcp.Client(V1, Replay(V1, "issue")), loan, NOW))
+        run(lcp_licences.licence(db, lcp.Client(V1, Replay(V1)), loan, NOW))
+        assert tallied(db) == {("lcp_issued", ""): 1}
+
+    def test_a_licence_revoked_at_the_server_counts_its_loan_ended_there_and_its_close(self, db, loan):
+        holding(db, loan, REVOKED)
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, Replay(V1, "status_revoked"))))
+        assert tallied(db) == {("file_given_back", "at_the_server"): 1, ("lcp_closed", "revoked"): 1}
+
+    def test_a_licence_closed_after_its_loan_was_given_back_counts_no_second_end(self, db, loan):
+        holding(db, loan, RETURNED_OR_READY)
+        loan.given_back_at = NOW
+        db.commit()
+        run(lcp_licences.poll(db, NOW, lcp.Client(V1, _Server({RETURNED_OR_READY: "ready"}))))
+        assert [measure for measure, _ in tallied(db)] == ["lcp_closed"]
+
+    def test_an_early_return_racing_the_poll_counts_one_end_and_one_close(self, db, loan):
+        """The poll ends the loan while the return awaits its revoke, from the row it read open."""
+        holding(db, loan, REVOKED)
+        assert loan.lcp_licence_closed_at is None
+        with Session(bind=engine) as polling:
+            run(lcp_licences.poll(polling, NOW, lcp.Client(V1, Replay(V1, "status_revoked"))))
+
+        run(lcp_licences.withdraw(db, lcp.Client(V1, Replay(V1, "revoke")), loan, NOW))
+        with pytest.raises(digital_loans.AlreadyEnded):
+            digital_loans.give_back(db, loan, NOW)
+        db.commit()
+        assert tallied(db) == {("file_given_back", "at_the_server"): 1, ("lcp_closed", "revoked"): 1}
+
+    def test_a_return_made_while_the_poll_asks_the_server_is_the_only_end_counted(self, db, loan):
+        """The poll read the loan active; the borrower's end stands, counted as theirs alone."""
+        holding(db, loan, REVOKED)
+        with Session(bind=engine) as polling:
+            server = _ReturnedWhileAsked(db, loan, Replay(V1, "status_revoked"))
+            run(lcp_licences.poll(polling, NOW, lcp.Client(V1, server)))
+        assert tallied(db) == {("file_given_back", "returned"): 1, ("lcp_closed", "revoked"): 1}
+
+
+class _ReturnedWhileAsked:
+    """A transport whose borrower gives `loan` back, committed, before the server answers."""
+
+    def __init__(self, db: Session, loan: DigitalLoan, answering: Replay) -> None:
+        self.db = db
+        self.loan = loan
+        self.answering = answering
+
+    async def send(self, request: lcp.Request) -> lcp.Reply:
+        digital_loans.give_back(self.db, self.loan, NOW)
+        self.db.commit()
+        return await self.answering.send(request)
 
 
 class TestAnEarlyReturnWithdrawsTheLicence:

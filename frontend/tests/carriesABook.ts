@@ -110,7 +110,7 @@ import { walk } from "./sourceReader";
  * the trailing `\b` wants one after it and there never is one.
  */
 export const CARRIES_A_BOOK =
-  /\b(?:DataView|(?:[A-Z]\w*)?(?:Array|Blob|Buffer|Stream)\w*|File(?!Metadata|Naming|Identifier|Failure|Reading|PickPanel|Picker|Here)\w*)\b/;
+  /\b(?:DataView|(?:[A-Z]\w*)?(?:Array|Blob|Buffer|Stream)\w*|File(?!Metadata|Naming|Identifier|Failure|Reading|PickPanel|Picker|Here|Saturation)\w*)\b/;
 
 /**
  * Every name a module spells as code, with the offset it starts at.

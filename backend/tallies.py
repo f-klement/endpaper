@@ -245,6 +245,26 @@ class Measure(StrEnum):
     LOOKUP_FOUND = "lookup_found"
     #: A catalogue asked that could not answer: rate limited or unreachable.
     LOOKUP_FAILED = "lookup_failed"
+    #: A file lent, its `RightsBasis` as the detail: `digital_loans.borrow`.
+    FILE_LENT = "file_lent"
+    #: A file loan ended before its end, its `FileEnd` as the detail: the
+    #: borrower's return, a licence given up at the LCP server, or the file
+    #: leaving lending. A loan that runs out is no event, and counts nothing.
+    FILE_GIVEN_BACK = "file_given_back"
+    #: A borrow refused because every place the file's licence grants was
+    #: taken, its `RightsBasis` as the detail: `digital_loans.borrow`.
+    FILE_TURNAWAY = "file_turnaway"
+    #: A lent file downloaded through its link: `digital_loans.deliver`.
+    FILE_DOWNLOAD = "file_download"
+    #: A Readium LCP licence issued for a loan: `lcp_licences.licence`.
+    LCP_ISSUED = "lcp_issued"
+    #: An LCP licence known closed, the state it closed in as the detail:
+    #: `lcp_licences`. Read no more after, so counted once.
+    LCP_CLOSED = "lcp_closed"
+    #: A reader app fetched a feed document, its `FeedDocument` as the detail:
+    #: `routers.reader_apps`. A borrow and a download count as `FILE_LENT`
+    #: and `FILE_DOWNLOAD`, whatever door they came by.
+    FEED_REQUEST = "feed_request"
 
 
 class SearchDoor(StrEnum):
@@ -273,6 +293,26 @@ class LookupAnswer(StrEnum):
     MISSED = "missed"
     #: Rate limited or unreachable: nobody knows yet.
     FAILED = "failed"
+
+
+class FileEnd(StrEnum):
+    """How a file loan ended before its end, as `FILE_GIVEN_BACK`'s detail."""
+
+    #: Its borrower gave it back: `digital_loans.give_back`.
+    RETURNED = "returned"
+    #: Its LCP licence was returned, revoked or cancelled at the library's
+    #: server: `lcp_licences.poll`.
+    AT_THE_SERVER = "at_the_server"
+    #: Its file left lending, or its Book went to the trash: `digital_loans.end_all`.
+    WITHDRAWN = "withdrawn"
+
+
+class FeedDocument(StrEnum):
+    """Which OPDS document a reader app fetched, as `FEED_REQUEST`'s detail."""
+
+    START = "start"
+    LOANS = "loans"
+    LENDABLE = "lendable"
 
 
 #: The measures also counted by weekday and hour: the desk's load (WRK1), loans,

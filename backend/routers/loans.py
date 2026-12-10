@@ -42,7 +42,19 @@ from enums import (
     SettingKey,
 )
 from lending import Loans
-from models import Book, Collection, Hold, Loan, LoanRequest, LoanRule, Patron, PatronCategory, Pickup, User
+from models import (
+    Book,
+    Collection,
+    Fee,
+    Hold,
+    Loan,
+    LoanRequest,
+    LoanRule,
+    Patron,
+    PatronCategory,
+    Pickup,
+    User,
+)
 from refusals import refuses
 from routers.fees import CATEGORY_RETIRED, CategoryById
 from schemas import (
@@ -87,7 +99,9 @@ from schemas import (
     UserOut,
 )
 from schemas.common import MAX_ROW_ID
+from schemas.desk import DeskLendIn
 from schemas.loan import DeclareLostIn, LostRunOut, ReplacementOut
+from schemas.patron_record import AccruedFeeOut, RecordScanIn, RecordScanOut
 from shelf import Shelf, joined_station
 from shelving import Shelving
 
@@ -1285,15 +1299,23 @@ def desk_return(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -
         return _choose(books, db, now)
     if books[0].ownership == OwnershipStatus.LOST:
         return _find(books[0], db, now, current_user)
-    loan = _open_loan_on(books[0], db)
+    held, _ = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now)
+    return _came_in("done", books[0], held, db, now)
+
+
+def _give_back_at_the_desk(
+    book: Book, loan: Loan, db: Session, now: datetime
+) -> tuple[Pickup | None, Fee | None]:
+    """Close `loan` on `book` at the desk and commit: the pickup a waiting
+    patron's queue put it aside for, and the fee the return charged, each if any."""
     # Frozen before the return: `give_back` takes a patron who asked to be
     # forgotten off the loan, and `fees.freeze` charges nobody on a loan that
     # names none, so after it their late return would owe nothing.
-    fees.freeze(db, loan, now)
+    fee = fees.freeze(db, loan, now)
     lending.give_back(db, loan, now, _door(db, LoanDoor.DESK))
-    held = lending.capture(db, books[0], now, library_today=circulation.library_today(db, now))
+    held = lending.capture(db, book, now, library_today=circulation.library_today(db, now))
     db.commit()
-    return _came_in("done", books[0], held, db, now)
+    return held, fee
 
 
 @router.post("/desk/renew", response_model=DeskResultOut)
@@ -1454,25 +1476,210 @@ def desk_checkout(
     books = _applicable(scanned, db, out=False, lending_to=patron_id)
     if len(books) > 1:
         return _choose(books, db, now)
-    current = circulation.borrower_terms(db, patron_id, None, collection_id=books[0].collection_id)
-    # A request, or a collection of one approved, is due from its collection,
-    # not from this scan.
-    requested = lending.needs_approval(books[0]) and not current_user.is_admin
-    _refuse_fees_due(patron_id, payload.acknowledge_fees_due, db)
-    loan = LoanCreate(
-        book_id=books[0].id,
-        loaned_to_patron_id=patron_id,
-        due_at=_desk_due(books[0], requested, current, db, now),
-        acknowledge_not_lendable=payload is not None and payload.acknowledge_not_lendable,
-        acknowledge_limit=payload.acknowledge_limit,
-    )
-    lent = _lend(books[0], loan, db, current_user, now, LoanDoor.DESK)
+    lent = _lend_at_the_desk(books[0], patron_id, payload, db, current_user, now)
     copies = serialisation.desk_copies(books, db, now)
     if isinstance(lent, LoanRequest):
         response.status_code = status.HTTP_202_ACCEPTED
         filed = _requests_out(db, current_user, [lent], now)[0]
         return DeskResultOut(outcome="requested", copies=copies, request=filed)
     return DeskResultOut(outcome="done", copies=copies)
+
+
+def _lend_at_the_desk(
+    book: Book, patron_id: int, payload: DeskLendIn, db: Session, current_user: User, now: datetime
+) -> Loan | LoanRequest:
+    """Lend `book` to the patron as the desk does, due as their terms say: the
+    checkout's and the record's one lend, so each refusal holds at both."""
+    current = circulation.borrower_terms(db, patron_id, None, collection_id=book.collection_id)
+    # A request, or a collection of one approved, is due from its collection,
+    # not from this scan.
+    requested = lending.needs_approval(book) and not current_user.is_admin
+    _refuse_fees_due(patron_id, payload.acknowledge_fees_due, db)
+    loan = LoanCreate(
+        book_id=book.id,
+        loaned_to_patron_id=patron_id,
+        due_at=_desk_due(book, requested, current, db, now),
+        acknowledge_not_lendable=payload.acknowledge_not_lendable,
+        acknowledge_limit=payload.acknowledge_limit,
+    )
+    return _lend(book, loan, db, current_user, now, LoanDoor.DESK)
+
+
+#: The `detail.code` on the record's 409 for a copy out to anybody else (Q135).
+LENT_TO_ANOTHER: Final = "lent_to_another"
+
+
+@router.post(
+    "/desk/patrons/{patron_id}",
+    response_model=RecordScanOut,
+    responses={
+        status.HTTP_202_ACCEPTED: {
+            "model": RecordScanOut,
+            "description": "A member's lend of a copy on an approval shelf, filed for an admin to answer.",
+        }
+    },
+)
+@refuses(403, 404)
+def record_scan(
+    patron_id: RowId,
+    payload: RecordScanIn,
+    db: DbSession,
+    response: Response,
+    current_user: Annotated[User, Depends(_desk_lender)],
+) -> RecordScanOut:
+    """The desk on one patron's record (ticket 825 phase 8): what a scan does depends on whose copy it is.
+
+    | Scanned | Answer |
+    |---|---|
+    | another card | `switch`, its holder's id; nothing done |
+    | a copy out to this patron | `returned` (or `held`), with the fee it charged |
+    | a copy on the shelf, or put aside for this patron | `lent`, the pickup collected |
+    | a copy out to anybody else | 409 `lent_to_another`, nothing credited to the wrong person (Q135) |
+    | a lost copy | 409 `lost`: the desk's return finds it, the record does not |
+    | held for another | 409 `held_for_another`; an admin passes it, cancelling the pickup (Q106) |
+    | several copies that fit | `choose` |
+
+    **Whoever may check out** (`_desk_lender`), in their own session: no
+    station mark, since the record is not a station's. A lend meets every
+    refusal of the desk's checkout, through the same `_lend_at_the_desk`. **A
+    return is never refused or undone for a fee** (owner, Q136): the fee it
+    charged comes back with it, once, for the desk's popup, and collecting it
+    is a payment on the patron's ledger like any other. The copy is read
+    through the viewer's Shelf, so a private copy is the 404 an absent one is.
+    """
+    # Before anything is read, so a member's refusal says nothing about the
+    # patron or the copy.
+    if payload.acknowledge_held_for_another and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Only an admin may lend a copy held for another reader.")
+    patron = db.get(Patron, patron_id)
+    if patron is None:
+        raise HTTPException(status_code=404, detail="Patron not found")
+    switch_to = _card_scanned(payload, db)
+    if switch_to is not None:
+        return RecordScanOut(outcome="switch", copies=[], patron_id=switch_to)
+    now = _now()
+    theirs, free = _whose(_found_on_the_record(payload, Shelf.seen_by(db, current_user.id)), patron.id, db)
+    if theirs:
+        return _returned_on_the_record(theirs, patron.id, db, now)
+    if not free:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "On loan to another patron: return it at the desk.", "code": LENT_TO_ANOTHER},
+        )
+    return _lent_on_the_record(free, patron.id, payload, db, response, current_user, now)
+
+
+def _card_scanned(payload: RecordScanIn, db: Session) -> int | None:
+    """The holder of the card the record's scan read, or None where it read no card."""
+    if payload.scanned is None or accession.classify(payload.scanned) != "card":
+        return None
+    return _card_holder(payload.scanned, db)
+
+
+def _found_on_the_record(payload: RecordScanIn, shelf: Shelf) -> list[Book]:
+    """The copies on `shelf` the record's scan names, a 404 where none.
+
+    **Resolved as a return resolves**, lost copies included, so a lost copy
+    scanned on the record reaches the lend and meets its coded 409 `lost`
+    (`_refuse_off_the_shelf`) rather than being the 404 an absent copy is.
+    Where another copy the scan names is in, `_applicable` narrows to it and
+    the lost one is never offered for a pick.
+    """
+    return _or_not_found(_found(payload, shelf, returning=True))
+
+
+def _whose(found: list[Book], patron_id: int, db: Session) -> tuple[list[Book], list[Book]]:
+    """Of `found`, those out to this patron and those on the shelf, in one statement."""
+    out = Loans.open_on(db, [book.id for book in found])
+    theirs = [book for book in found if book.id in out and out[book.id].loaned_to_patron_id == patron_id]
+    return theirs, [book for book in found if book.id not in out]
+
+
+def _returned_on_the_record(books: list[Book], patron_id: int, db: Session, now: datetime) -> RecordScanOut:
+    """Return this patron's one copy of `books`, or ask which, with the fee the return charged."""
+    if len(books) > 1:
+        return RecordScanOut(outcome="choose", copies=serialisation.desk_copies(books, db, now))
+    held, fee = _give_back_at_the_desk(books[0], _open_loan_on(books[0], db), db, now)
+    copies = serialisation.desk_copies(books, db, now)
+    accrued = None
+    if fee is not None:
+        owed = fees.total_owed(fees.balance(db, patron_id))
+        accrued = AccruedFeeOut(
+            fee_id=fee.id, amount_minor=fee.amount_minor, owed_minor=owed, currency=fee.currency
+        )
+    if held is None:
+        return RecordScanOut(outcome="returned", copies=copies, fee=accrued)
+    return RecordScanOut(outcome="held", copies=copies, held=_held_for_out(held, db), fee=accrued)
+
+
+def _lent_on_the_record(
+    books: list[Book],
+    patron_id: int,
+    payload: RecordScanIn,
+    db: Session,
+    response: Response,
+    current_user: User,
+    now: datetime,
+) -> RecordScanOut:
+    """Lend one of `books`, all on the shelf, to this patron, or ask which."""
+    books = _applicable(books, db, out=False, lending_to=patron_id)
+    if len(books) > 1:
+        return RecordScanOut(outcome="choose", copies=serialisation.desk_copies(books, db, now))
+    released = _cancel_held_for_another(books[0], patron_id, payload, db, current_user, now)
+    lent = _lend_at_the_desk(books[0], patron_id, payload, db, current_user, now)
+    copies = serialisation.desk_copies(books, db, now)
+    if isinstance(lent, LoanRequest):
+        response.status_code = status.HTTP_202_ACCEPTED
+        filed = _requests_out(db, current_user, [lent], now)[0]
+        return RecordScanOut(outcome="requested", copies=copies, request=filed)
+    if released is not None:
+        _fill_again(released, db, now)
+    return RecordScanOut(outcome="lent", copies=copies, pickup_cancelled=released is not None)
+
+
+def _cancel_held_for_another(
+    book: Book, patron_id: int, payload: RecordScanIn, db: Session, current_user: User, now: datetime
+) -> list[int] | None:
+    """Cancel the pickup holding `book` for another reader, where an admin sent
+    `acknowledge_held_for_another` (owner, Q106): the ids of the holds it had
+    filled, or None where no pickup was cancelled.
+
+    `record_scan` has already refused the flag to anybody but an admin. The
+    pickup closes as the desk's cancel closes one, with the admin as
+    `closed_by_user_id`: that is the trace. **A hold it filled waits again at
+    its old place** (owner, Q322), rather than staying filled as the desk's
+    cancel leaves one: the reader lost the copy to nothing they did.
+    `_fill_again` then offers it a copy that is in. Flushed, not committed,
+    so a refusal the lend then meets cancels nothing.
+    """
+    if not payload.acknowledge_held_for_another:
+        return None
+    held = lending.live_pickups_on(db, [book.id], now).get(book.id)
+    if held is None or lending.holds_for(held, None, patron_id, None):
+        return None
+    lending.cancel_pickup(db, held, now, current_user.id)
+    return lending.release_hold(db, [held], now)
+
+
+def _fill_again(released: list[int], db: Session, now: datetime) -> None:
+    """Fill the holds an override released from a copy of the title that is in, as the desk's Fill does.
+
+    **After the lend**, so the copy just lent is out and never the one taken.
+    Without this, a reader whose pickup was cancelled would wait at the head
+    of the queue with another copy on the shelf, until some copy came back
+    (owner, Q322). `lending.fill` fills the title's first in line, which is
+    the released hold unless an earlier placed one waits too, so nobody is
+    jumped. Where no copy is in, the hold waits at its place for the next
+    copy back. **Committed here**: the lend committed its own transaction
+    (`_lend`), so a fill left to the request's end would be rolled back.
+    """
+    today = circulation.library_today(db, now)
+    for hold_id in released:
+        try:
+            lending.fill(db, db.get_one(Hold, hold_id), now, library_today=today)
+        except lending.HoldRefused:
+            break
+    db.commit()
 
 
 @router.post("/desk/card", response_model=DeskCardOut)

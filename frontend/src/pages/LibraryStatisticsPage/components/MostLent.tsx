@@ -23,22 +23,32 @@ export default function MostLent({ choice }: { choice: PeriodChoice }) {
   return (
     <section className="flex flex-col gap-1 text-sm">
       <h2 className="font-medium">{t("libraryStats.mostLent.title")}</h2>
-      {!table.complete && (
+      {!table.complete && table.copies.length > 0 && (
         <p className="text-xs text-bloom-700 dark:text-bloom-300">
           {t("libraryStats.partial")}
         </p>
       )}
-      <Copies copies={table.copies} />
+      <Copies copies={table.copies} complete={table.complete} />
     </section>
   );
 }
 
-function Copies({ copies }: { copies: StatisticsLentOut[] }) {
+function Copies({
+  copies,
+  complete,
+}: {
+  copies: StatisticsLentOut[];
+  complete: boolean;
+}) {
   const { t, locale } = useTranslation();
   if (copies.length === 0) {
+    // Incomplete and empty is a member's period holding no whole month, or
+    // loans no longer kept: "nothing was lent" would claim what was not counted.
     return (
       <p className="text-paper-600 dark:text-paper-400">
-        {t("libraryStats.mostLent.none")}
+        {t(
+          complete ? "libraryStats.mostLent.none" : "libraryStats.nothingWhole",
+        )}
       </p>
     );
   }

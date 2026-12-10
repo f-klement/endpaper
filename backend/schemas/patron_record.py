@@ -9,7 +9,7 @@ on the ledger. **Notes are on the record and in the export, nowhere else**
 """
 
 from datetime import date
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -27,6 +27,8 @@ from enums import (
 )
 from models import PATRON_NOTE_MAX
 from schemas.common import UtcDateTime
+from schemas.desk import DeskCopyOut, DeskLendIn
+from schemas.loan import HeldForOut, LoanRequestOut
 from schemas.patron import PatronOut
 from schemas.patron_card import RefusedRequestOut
 
@@ -128,6 +130,49 @@ class PatronRecordOut(BaseModel):
 
 #: The most returned loans the record lists. The export carries every one.
 HISTORY_SHOWN: Final = 100
+
+
+class RecordScanIn(DeskLendIn):
+    """A code scanned on one patron's record: a copy to lend or return, or another card."""
+
+    #: An admin's lend of a copy put aside for another reader, which cancels
+    #: that pickup with a trace (owner, Q106 of ticket 825). Refused 403 to a member.
+    acknowledge_held_for_another: bool = False
+
+
+class AccruedFeeOut(BaseModel):
+    """The fee a return on the record just wrote, for the desk's popup (Q136).
+
+    On the record and nowhere else, since the record already shows the
+    viewer what is owed: the counter's own desk shows no money."""
+
+    fee_id: int
+    amount_minor: int
+    #: What the patron owes now, this fee included, in `currency`.
+    owed_minor: int
+    currency: str
+
+
+class RecordScanOut(BaseModel):
+    """What a scan on the record did.
+
+    `returned` closed this patron's loan on the copy, and `fee` is what the
+    return charged, if anything; `held` is a return a waiting patron's queue
+    took, as at the desk. `lent` lent the copy to this patron. `requested`
+    lent nothing and filed `request`, as the desk's checkout of an approval
+    copy by a member does. `choose` acted on nothing: several copies fit, and
+    the desk sends again with the `book_id` picked. `switch` acted on
+    nothing: the code was another card, and `patron_id` is whose record to
+    open. `pickup_cancelled`: an admin's lend cancelled a pickup for another.
+    """
+
+    outcome: Literal["returned", "held", "lent", "requested", "choose", "switch"]
+    copies: list[DeskCopyOut]
+    request: LoanRequestOut | None = None
+    held: HeldForOut | None = None
+    fee: AccruedFeeOut | None = None
+    patron_id: int | None = None
+    pickup_cancelled: bool = False
 
 
 class ExportSettlementOut(BaseModel):

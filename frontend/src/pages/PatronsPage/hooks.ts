@@ -12,6 +12,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 
 import { useListBooks } from "../../api/generated/endpoints/books/books";
+import { useRecordScan } from "../../api/generated/endpoints/loans/loans";
 import {
   getFeeLogQueryKey,
   getGetPatronFeesQueryKey,
@@ -43,6 +44,7 @@ import {
   useUpdatePatron,
 } from "../../api/generated/endpoints/patrons/patrons";
 import {
+  type AccruedFeeOut,
   type BookOut,
   CodeDelivery,
   type HandChargeIn,
@@ -57,6 +59,8 @@ import {
   type PatronUpdatedOut,
   type PaymentMethod,
   type ReceiptOut,
+  type RecordScanIn,
+  type RecordScanOut,
   type RefundOut,
   type VoidIn,
   type WaiverIn,
@@ -356,8 +360,11 @@ function useRefreshLedger() {
 export interface UsePaymentResult {
   /** The `request_key` every send from this dialog carries. */
   requestKey: string;
-  /** Send the payment; a second call while one is in flight sends nothing. */
-  pay: (totalMinor: number, method: PaymentMethod) => void;
+  /**
+   * Send the payment, to `feeIds` where given and else oldest first; a
+   * second call while one is in flight sends nothing.
+   */
+  pay: (totalMinor: number, method: PaymentMethod, feeIds?: number[]) => void;
   isPaying: boolean;
   error: unknown;
 }
@@ -402,12 +409,17 @@ export function usePayment(
   });
   return {
     requestKey,
-    pay: (totalMinor, method) => {
+    pay: (totalMinor, method, feeIds) => {
       if (sending.current) return;
       sending.current = true;
       payment.mutate({
         patronId,
-        data: { total_minor: totalMinor, method, request_key: requestKey },
+        data: {
+          total_minor: totalMinor,
+          method,
+          request_key: requestKey,
+          fee_ids: feeIds,
+        },
       });
     },
     isPaying: payment.isPending,
@@ -750,4 +762,84 @@ export function usePlaceHold(patronId: number): UsePlaceHoldResult {
     isPlacing: mutation.isPending,
     answer,
   };
+}
+
+/** The desk on one patron's record: the last scan, its answer, and the fee popup. */
+export interface UseRecordDeskResult {
+  /** Send a scan; the acknowledgements ride on it after a refusal. */
+  scan: (body: RecordScanIn) => void;
+  /** What was last sent, so a refusal can be passed by sending it again. */
+  last: RecordScanIn | null;
+  result: RecordScanOut | null;
+  error: unknown;
+  isScanning: boolean;
+  /** The fee the last return charged, until the popup is answered. */
+  fee: AccruedFeeOut | null;
+  dismissFee: () => void;
+}
+
+/**
+ * Scan copies and cards on one patron's record (ticket 825 phase 8).
+ *
+ * **The fee is held from the answer, never read off the record**, so it pops
+ * up once, for the return that charged it, and a refetch of the record
+ * never raises it again. Every answer drops the record and the patron's fees,
+ * which a return or a lend changes. Another card calls `onSwitch` with its
+ * holder, and nothing else changes here.
+ */
+export function useRecordDesk(
+  patronId: number,
+  onSwitch: (patronId: number) => void,
+): UseRecordDeskResult {
+  const queryClient = useQueryClient();
+  const [last, setLast] = useState<RecordScanIn | null>(null);
+  const [fee, setFee] = useState<AccruedFeeOut | null>(null);
+  const mutation = useRecordScan({
+    mutation: {
+      onSuccess: (answer) => {
+        if (answer.outcome === "switch" && answer.patron_id != null) {
+          onSwitch(answer.patron_id);
+          return;
+        }
+        if (answer.fee != null) setFee(answer.fee);
+        void queryClient.invalidateQueries({
+          queryKey: getGetPatronRecordQueryKey(patronId),
+        });
+        void queryClient.invalidateQueries({
+          queryKey: getGetPatronFeesQueryKey(patronId),
+        });
+      },
+    },
+  });
+  return {
+    scan: (body) => {
+      setLast(body);
+      mutation.mutate({ patronId, data: body });
+    },
+    last,
+    result: mutation.data ?? null,
+    error: mutation.error,
+    isScanning: mutation.isPending,
+    fee,
+    dismissFee: () => setFee(null),
+  };
+}
+
+/**
+ * Collect the fee a return just charged, from the popup (Q136): one payment
+ * of its amount, to that fee alone, so an older fee is not paid in its
+ * place. `usePayment`'s key and guard; the record is dropped too, since it
+ * shows what is owed.
+ */
+export function useCollectFee(
+  patronId: number,
+  onCollected: () => void,
+): UsePaymentResult {
+  const queryClient = useQueryClient();
+  return usePayment(patronId, () => {
+    void queryClient.invalidateQueries({
+      queryKey: getGetPatronRecordQueryKey(patronId),
+    });
+    onCollected();
+  });
 }

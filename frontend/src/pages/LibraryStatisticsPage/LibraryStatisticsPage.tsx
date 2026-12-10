@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   StatisticsComparison,
@@ -13,6 +13,7 @@ import { Page, PageHeader } from "../components";
 import BusyTimes from "./components/BusyTimes";
 import CollectionsUse from "./components/CollectionsUse";
 import DoorCounter from "./components/DoorCounter";
+import FileSaturation from "./components/FileSaturation";
 import HoldQueues from "./components/HoldQueues";
 import MostLent from "./components/MostLent";
 import OverviewTile, { type Written } from "./components/OverviewTile";
@@ -41,6 +42,7 @@ const VIEW_NAMES: Record<StatisticsView, MessageKey> = {
   [StatisticsTab.money]: "libraryStats.tab.money",
   [StatisticsTab.catalogue]: "libraryStats.tab.catalogue",
   [StatisticsTab.stocktake]: "libraryStats.tab.stocktake",
+  [StatisticsTab.digital]: "libraryStats.tab.digital",
   [StatisticsTab.devices]: "libraryStats.tab.devices",
   [StatisticsTab.hours]: "libraryStats.tab.hours",
   [StatisticsTab.system]: "libraryStats.tab.system",
@@ -228,33 +230,62 @@ function TabTables({
   choice: PeriodChoice;
   isAdmin: boolean;
 }) {
-  // Read once: a clock read in render is impure, and the year moves once a year.
-  const [thisYear] = useState(() => new Date().getFullYear());
-  if (view === StatisticsTab.hours) {
-    return (
-      <>
-        <BusyTimes choice={choice} />
-        {isAdmin && (
-          <>
-            <VisitsEntry thisYear={thisYear} />
-            <DoorCounter />
-          </>
-        )}
-      </>
-    );
-  }
-  if (view === StatisticsTab.stocktake)
-    return <StocktakeWalks choice={choice} />;
-  if (view === StatisticsTab.circulation) return <MostLent choice={choice} />;
-  if (view === StatisticsTab.requests) return <HoldQueues />;
-  if (view === StatisticsTab.money) return <CashUpLink />;
-  if (view === StatisticsTab.system) return <SystemFacts />;
-  if (view !== StatisticsTab.collection) return null;
-  return (
+  if (view === OVERVIEW) return isAdmin ? <YearlyReturnLink /> : null;
+  if (view === StatisticsTab.hours)
+    return <HoursTables choice={choice} isAdmin={isAdmin} />;
+  return PERIOD_TABLES[view]?.(choice) ?? null;
+}
+
+/** The tables of every other tab, by tab; a tab missing here draws none. */
+const PERIOD_TABLES: Partial<
+  Record<StatisticsView, (choice: PeriodChoice) => ReactNode>
+> = {
+  [StatisticsTab.stocktake]: (choice) => <StocktakeWalks choice={choice} />,
+  [StatisticsTab.circulation]: (choice) => <MostLent choice={choice} />,
+  [StatisticsTab.requests]: () => <HoldQueues />,
+  [StatisticsTab.digital]: (choice) => <FileSaturation choice={choice} />,
+  [StatisticsTab.money]: () => <CashUpLink />,
+  [StatisticsTab.system]: () => <SystemFacts />,
+  [StatisticsTab.collection]: (choice) => (
     <>
       <CollectionsUse choice={choice} />
       <WeedingList />
     </>
+  ),
+};
+
+/** The hours tab's tables: the busy times, and for an admin the visits and the door counter. */
+function HoursTables({
+  choice,
+  isAdmin,
+}: {
+  choice: PeriodChoice;
+  isAdmin: boolean;
+}) {
+  // Read once: a clock read in render is impure, and the year moves once a year.
+  const [thisYear] = useState(() => new Date().getFullYear());
+  return (
+    <>
+      <BusyTimes choice={choice} />
+      {isAdmin && (
+        <>
+          <VisitsEntry thisYear={thisYear} />
+          <DoorCounter />
+        </>
+      )}
+    </>
+  );
+}
+
+/** The overview's way, for an admin, to the yearly return, which the yearly report mail names. */
+function YearlyReturnLink() {
+  const { t } = useTranslation();
+  return (
+    <p className="text-sm">
+      <Link to="/statistics/return" className="link">
+        {t("libraryStats.yearlyReturnLink")}
+      </Link>
+    </p>
   );
 }
 

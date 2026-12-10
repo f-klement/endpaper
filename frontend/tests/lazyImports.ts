@@ -91,6 +91,8 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
     import("../src/pages/StocktakePage/FileHere"),
   "pages/TrashPage/index.ts": () => import("../src/pages/TrashPage"),
   "pages/VisitPage/index.ts": () => import("../src/pages/VisitPage"),
+  "pages/YearlyReturnPage/index.ts": () =>
+    import("../src/pages/YearlyReturnPage"),
   "pages/components/BarcodeScanner.tsx": () =>
     import("../src/pages/components/BarcodeScanner"),
 };

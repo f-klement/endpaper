@@ -22,6 +22,12 @@ forwarded link opens nothing. Each download is counted by one conditional
 is marked on the way out (`marking.py`). A file that cannot be marked is not
 lent at all, rather than served unmarked.
 
+**Each event is counted in its transaction** (`tallies`, design 4.10): a
+loan, an early end, a download and a borrow refused with every place taken.
+A loan that runs out writes nothing, so `analytics` reads those from the loans
+kept. The loans are pruned with the desk's (`prune_ended_before`); the counts
+are kept.
+
 **Library mode only** (owner, Q148), which the router enforces; household mode
 keeps `models.AccessRequest`. Every Book this module is handed was resolved
 through the Shelf by its caller, and every loan it lists is rooted at the Shelf.
@@ -38,7 +44,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final, NamedTuple, cast
 
 from sqlalchemy import ColumnElement, CursorResult, and_, func, or_, update
-from sqlalchemy.orm import Query, Session, joinedload, object_session
+from sqlalchemy.orm import Query, Session, joinedload
 
 import digital_copies
 import lending
@@ -47,6 +53,7 @@ import mail_text
 import mailer
 import marking
 import settings_store
+import tallies
 from config import secret_key
 from database import hold_book_ceilings, log_on_commit
 from enums import DigitalLoanStatus, OwnershipStatus, SettingKey
@@ -173,6 +180,7 @@ def borrow(db: Session, book: Book, member: User, now: datetime) -> DigitalLoan:
     db.add(loan)
     db.flush()
     _refuse_past_the_limits(db, book, member, now)
+    tallies.count_copy(db, tallies.Measure.FILE_LENT, book, now, detail=_basis_of(book))
     log_on_commit(db, logger, "Lent a file", "digital_loan.created", digital_loan_id=loan.id, book_id=book.id)
     return loan
 
@@ -238,34 +246,59 @@ def _refuse_past_the_limits(db: Session, book: Book, member: User, now: datetime
     limit = None if book.digital_copy is None else digital_copies.concurrency(book.digital_copy)
     if limit is not None and held.scalar() > limit:
         db.rollback()
+        _count_the_turnaway(db, book, now)
         raise Refused(Refusal.ALL_COPIES_OUT)
 
 
-def give_back(loan: DigitalLoan, now: datetime) -> None:
-    """End this loan early, at `now`. `AlreadyEnded` where it is not active."""
-    if status(loan, now) is not DigitalLoanStatus.ACTIVE:
+def _count_the_turnaway(db: Session, book: Book, now: datetime) -> None:
+    """Count a borrow refused with every place taken (design DIG2). Commits.
+
+    **After the rollback, in a commit of its own**, `lending.count_refusal`'s
+    reason: the refusal writes nothing else, and the route raises next, so the
+    count would be thrown away with its session. `tallies.counted`, so a busy
+    writer drops the count rather than turning the 409 into a 500.
+    """
+    basis = _basis_of(book)
+    turned_away = tallies.Measure.FILE_TURNAWAY
+    tallies.counted(db, lambda: tallies.count_copy(db, turned_away, book, now, detail=basis))
+
+
+def _basis_of(book: Book) -> str:
+    """The rights basis `book`'s file is lent on, as a tally's detail; empty for none."""
+    copy = book.digital_copy
+    basis = None if copy is None else copy.rights_basis
+    return tallies.NONE_CODE if basis is None else str(basis)
+
+
+def give_back(db: Session, loan: DigitalLoan, now: datetime) -> None:
+    """End this loan early, at `now`, and count it. `AlreadyEnded` where it is not active.
+
+    **One conditional `UPDATE`, never a check on the row in hand**: a second
+    return in flight, or the hourly LCP poll ending the loan while its licence
+    is revoked, read the same row as active, and each would count the end again.
+    """
+    ended = (
+        db.query(DigitalLoan)
+        .filter(DigitalLoan.id == loan.id, active(now))
+        .update({DigitalLoan.given_back_at: now}, synchronize_session="fetch")
+    )
+    if not ended:
         raise AlreadyEnded
-    loan.given_back_at = now
-    _log_given_back(loan)
+    tallies.count_copy(
+        db, tallies.Measure.FILE_GIVEN_BACK, loan.book, now, detail=tallies.FileEnd.RETURNED.value
+    )
+    log_on_commit(
+        db,
+        logger,
+        "Gave back a file",
+        "digital_loan.given_back",
+        digital_loan_id=loan.id,
+        book_id=loan.book_id,
+    )
 
 
-def _log_given_back(loan: DigitalLoan) -> None:
-    """`digital_loan.given_back` once the session holding `loan` commits; nothing for a
-    loan no session holds, which no commit will write."""
-    db = object_session(loan)
-    if db is not None:
-        log_on_commit(
-            db,
-            logger,
-            "Gave back a file",
-            "digital_loan.given_back",
-            digital_loan_id=loan.id,
-            book_id=loan.book_id,
-        )
-
-
-def end_all(db: Session, book_id: int, now: datetime) -> None:
-    """End every active loan of this Book's file at `now`. Uncommitted.
+def end_all(db: Session, book: Book, now: datetime) -> None:
+    """End every active loan of this Book's file at `now`, and count them. Uncommitted.
 
     For a Book going to the trash, and a file withdrawn or left with no rights
     basis. Left active, such a loan still holds a place, a trashed Book's loan
@@ -273,9 +306,14 @@ def end_all(db: Session, book_id: int, now: datetime) -> None:
     and a member is told they hold a file that is no longer lent. The caller
     resolved the Book through the Shelf.
     """
-    db.query(DigitalLoan).filter(DigitalLoan.book_id == book_id, active(now)).update(
-        {DigitalLoan.given_back_at: now}, synchronize_session="fetch"
+    ended = (
+        db.query(DigitalLoan)
+        .filter(DigitalLoan.book_id == book.id, active(now))
+        .update({DigitalLoan.given_back_at: now}, synchronize_session="fetch")
     )
+    if ended:
+        detail = tallies.FileEnd.WITHDRAWN.value
+        tallies.count_copy(db, tallies.Measure.FILE_GIVEN_BACK, book, now, detail=detail, by=ended)
 
 
 def _ended_before(cutoff: datetime) -> ColumnElement[bool]:
@@ -299,7 +337,7 @@ def prune_ended_before(db: Session, cutoff: datetime) -> int:
     **Every loan in the library, with no viewer**: the loan history retention
     (`circulation.prune`) is a rule about the table, the one the desk's loans
     keep, so a member's file loans are not kept longer than their paper ones.
-    Nothing is counted into a month: the circulation figures are the desk's.
+    Nothing is counted here: `tallies` counted each loan at its events.
     """
     return db.query(DigitalLoan).filter(_ended_before(cutoff)).delete(synchronize_session=False)
 
@@ -414,6 +452,8 @@ def deliver(db: Session, loan: DigitalLoan, token: str, now: datetime) -> Delive
     if not take_download(db, loan.id, loan.borrower_user_id, now):
         db.rollback()
         raise NotDelivered(Undelivered.DOWNLOADS_USED)
+    # Before the marking, whose refusal rolls back: the count goes with the download it counts.
+    tallies.count_copy(db, tallies.Measure.FILE_DOWNLOAD, loan.book, now)
     suffix = PurePosixPath(copy.store_path).suffix.lower()
     chunks = _marked(db, path, loan.mark, visible=visible)
     return Delivery(f"loan-{loan.mark}{suffix}", marking.media_type(copy.store_path), chunks)

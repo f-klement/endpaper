@@ -18,6 +18,7 @@ only (`circulation.retention`), so a live count over a period reaching further
 back than that is partial, and says so rather than reading as a quiet drop.
 """
 
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
@@ -36,6 +37,8 @@ import authorship
 import circulation
 import cover_store
 import dialect
+import digital_copies
+import digital_loans
 import fees
 import identity
 import lending
@@ -72,6 +75,8 @@ from models import (
     CirculationMonth,
     Classification,
     Collection,
+    DigitalCopy,
+    DigitalLoan,
     Fee,
     FeeSettlement,
     HoursMonth,
@@ -84,6 +89,7 @@ from models import (
     Receipt,
     Refund,
     SearchTerm,
+    SnapshotMonth,
     Station,
     StockMonth,
     Stocktake,
@@ -397,6 +403,23 @@ def _discovery(code: str, grains: frozenset[Grain]) -> Metric:
     )
 
 
+def _digital(code: str, grains: frozenset[Grain], *sources: Source) -> Metric:
+    """A figure of the files lent over the chosen period (design 4.10).
+
+    Item free: a loan of a file is counted with no borrower, as a desk loan
+    is. Unfiltered, as the other tally figures are: the day rows name no
+    collection or format.
+    """
+    return Metric(
+        code=code,
+        tab=StatisticsTab.DIGITAL,
+        sources=frozenset(sources),
+        grains=grains,
+        filters=_TALLY_FILTERS,
+        privacy=Privacy.ITEM_FREE,
+    )
+
+
 #: Every figure, by its key. Sources name only what is built: a tally or a
 #: snapshot joins a metric's sources with the phase that writes it.
 METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
@@ -588,6 +611,14 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
         StatisticsMetric.AVAILABILITY_ASKS: _discovery("DSC3", _PERIOD_GRAINS),
         StatisticsMetric.PROTOCOL_USE: _discovery("DSC4", _PERIOD_GRAINS),
         StatisticsMetric.LOOKUPS: _discovery("CAT10", _MONTH_GRAINS),
+        StatisticsMetric.FILE_LOANS: _digital("DIG1", _PERIOD_GRAINS, Source.LIVE, Source.TALLY),
+        StatisticsMetric.FILE_TURNAWAYS: _digital("DIG2", _PERIOD_GRAINS, Source.TALLY),
+        StatisticsMetric.FILE_SATURATION: _digital("DIG3", _MONTH_GRAINS, Source.LIVE),
+        StatisticsMetric.FILE_DELIVERY: _digital("DIG4", _PERIOD_GRAINS, Source.LIVE, Source.TALLY),
+        StatisticsMetric.FILE_LOANS_BY_BASIS: _digital("DIG5", _MONTH_GRAINS, Source.TALLY),
+        StatisticsMetric.READER_APP_USE: _digital("DIG6", _MONTH_GRAINS, Source.TALLY),
+        StatisticsMetric.LCP_LICENCES: _digital("DIG7", _MONTH_GRAINS, Source.TALLY),
+        StatisticsMetric.FILES_HELD: _state_now(StatisticsTab.DIGITAL, "DIG8", _RECORD_FILTERS),
     }
 )
 
@@ -1286,6 +1317,267 @@ def _found_again(ask: _Ask) -> Reading:
 def _request_limit_hits(ask: _Ask) -> Reading:
     """REQ8: requests refused at a patron's limit of open requests, by door (`HoldSource`)."""
     return _by_detail(ask, tallies.Measure.REQUEST_LIMIT_HIT)
+
+
+# ── Digital lending (design 4.10) ─────────────────────────────────────────────
+#
+# Counted at each event by `digital_loans` and `lcp_licences`, except what no
+# event marks: a loan running out, a link closing unused and a file full on a
+# day. Those are read from the loans kept, so they are partial where the
+# period reaches past the retention window, as CIR1's live reading is.
+
+
+def _file_loans(ask: _Ask) -> Reading:
+    """DIG1: file loans started in the period, beside those ended early and those that ran out in it.
+
+    **Not a funnel**: a loan started in one period may end in the next.
+    """
+    counted, whole = _tallied(ask, tallies.Measure.FILE_LENT, tallies.Measure.FILE_GIVEN_BACK)
+    start, end = _between(ask)
+    ran_out = sum(
+        _file_loans_on(shelf, DigitalLoan.given_back_at.is_(None), _ended_within(start, min(end, ask.now)))
+        for shelf in (_library(ask), _library_trash(ask))
+    )
+    parts = (("given_back", counted[tallies.Measure.FILE_GIVEN_BACK]), ("ran_out", ran_out))
+    return Reading(counted[tallies.Measure.FILE_LENT], parts, complete=whole and _loans_kept(ask))
+
+
+def _ended_within(start: datetime, end: datetime) -> ColumnElement[bool]:
+    return and_(DigitalLoan.ends_at >= start, DigitalLoan.ends_at < end)
+
+
+def _file_loans_on(shelf: Shelf, *clauses: ColumnElement[bool]) -> int:
+    """The kept file loans of the copies on `shelf` meeting `clauses`."""
+    count = shelf.select(func.count(DigitalLoan.id)).join(DigitalLoan, DigitalLoan.book_id == Book.id)
+    return count.filter(*clauses).scalar() or 0
+
+
+def _loans_kept(ask: _Ask) -> bool:
+    """Whether every loan ended in the period is still kept: `circulation.prune` deletes file loans too."""
+    kept_since = _kept_since(ask.db, ask.now)
+    return kept_since is None or _between(ask)[0] >= kept_since
+
+
+def _file_turnaways(ask: _Ask) -> Reading:
+    """DIG2: borrows refused in the period because every place a file's licence grants was taken."""
+    counted, whole = _tallied(ask, tallies.Measure.FILE_TURNAWAY)
+    return Reading(counted[tallies.Measure.FILE_TURNAWAY], complete=whole)
+
+
+def _file_saturation(ask: _Ask) -> Reading:
+    """DIG3: files whose every place was taken at some moment on at least one day of the period.
+
+    Beside it the files with a limit, the days each was full summed, and the
+    days each was lendable summed, so a share reads `full_days / file_days`.
+    **A file's limit is its rights basis now** (`digital_copies.concurrency`):
+    no history of a licence's copies is kept. Days after today are not counted.
+    """
+    found = _saturation(ask)
+    parts = (
+        ("files", len(found.limits)),
+        ("full_days", sum(found.full.values())),
+        ("file_days", len(found.limits) * found.days),
+    )
+    return Reading(sum(1 for days in found.full.values() if days), parts, complete=_loans_kept(ask))
+
+
+@dataclass(frozen=True)
+class _Saturation:
+    """DIG3 read once: each limited file's limit and days full, by its Book, and the days counted."""
+
+    limits: dict[int, int]
+    full: dict[int, int]
+    days: int
+
+
+def _saturation(ask: _Ask) -> _Saturation:
+    limits = _file_limits(ask)
+    days = _day_starts(ask)
+    full = _full_days(ask, limits, days) if limits and len(days) > 1 else {}
+    counted = {book_id: len(full.get(book_id, ())) for book_id in limits}
+    return _Saturation(limits, counted, max(len(days) - 1, 0))
+
+
+@dataclass(frozen=True)
+class SaturatedFile:
+    """One file on DIG3's table: its Book, title, the places it grants and the days every one was taken."""
+
+    book_id: int
+    title: str
+    copies: int
+    full_days: int
+
+
+@dataclass(frozen=True)
+class FileSaturation:
+    """DIG3's table: the files with a limit, the fullest first, and the days each was counted over.
+
+    `total` counts every such file, past the rows listed.
+    """
+
+    days: int
+    total: int
+    files: tuple[SaturatedFile, ...]
+    complete: bool
+
+
+def file_saturation(db: Session, chosen: Period, now: datetime, *, admin: bool) -> FileSaturation:
+    """DIG3 per title (design 4.10): at most `ITEMS_MAX` files the reader may count, the most days full first.
+
+    A file's share is `full_days / days`. **A member reads the whole months
+    inside the period alone** (`_per_copy_months`): one file's days full on a
+    chosen day say whether somebody borrowed it then, as a copy's loans do.
+    The limit is the file's rights basis now, as the tile's is.
+    """
+    ask = _per_copy_months(_Ask(db, chosen, now, admin))
+    if ask is None:
+        return FileSaturation(0, 0, (), complete=False)
+    found = _saturation(ask)
+    top = sorted(found.limits, key=lambda book_id: (-found.full[book_id], book_id))[:ITEMS_MAX]
+    titles = _titles(ask, top)
+    files = tuple(
+        SaturatedFile(book_id, titles.get(book_id, ""), found.limits[book_id], found.full[book_id])
+        for book_id in top
+    )
+    return FileSaturation(found.days, len(found.limits), files, _loans_kept(ask) and ask.span == chosen)
+
+
+def _file_limits(ask: _Ask) -> dict[int, int]:
+    """Each file on the library's shelves that lends a limited number at once, by its Book, with its limit."""
+    copies = _library(ask).select(DigitalCopy).join(DigitalCopy, DigitalCopy.book_id == Book.id).all()
+    limits = {copy.book_id: digital_copies.concurrency(copy) for copy in copies}
+    return {book_id: limit for book_id, limit in limits.items() if limit}
+
+
+def _day_starts(ask: _Ask) -> list[datetime]:
+    """The first instant of each day of the period up to today, and the instant after the last, naive UTC.
+
+    One zone read for every day, rather than `_instant`'s one per day.
+    """
+    last = min(ask.span.end, today(ask.db, ask.now) + timedelta(days=1))
+    zone = fees.zone(ask.db) or UTC
+    count = max((last - ask.span.start).days, 0)
+    days = [ask.span.start + timedelta(days=offset) for offset in range(count + 1)]
+    return [datetime.combine(day, time(), tzinfo=zone).astimezone(UTC).replace(tzinfo=None) for day in days]
+
+
+def _full_days(ask: _Ask, limits: Mapping[int, int], days: list[datetime]) -> dict[int, set[int]]:
+    """For each file, the indexes of the days in `days` on which its loans reached its limit."""
+    spans: dict[int, list[tuple[datetime, datetime]]] = {book_id: [] for book_id in limits}
+    for ids in batched(limits, _IDS_PER_STATEMENT, strict=False):
+        rows = (
+            _library(ask)
+            .select(DigitalLoan.book_id, DigitalLoan.started_at)
+            .add_columns(DigitalLoan.ends_at, DigitalLoan.given_back_at)
+            .join(DigitalLoan, DigitalLoan.book_id == Book.id)
+            .filter(DigitalLoan.book_id.in_(ids), DigitalLoan.started_at < days[-1])
+            .filter(DigitalLoan.ends_at > days[0])
+            .filter(or_(DigitalLoan.given_back_at.is_(None), DigitalLoan.given_back_at > days[0]))
+            .all()
+        )
+        for book_id, started, ends, given_back in rows:
+            spans[book_id].append((started, ends if given_back is None else min(ends, given_back)))
+    full = {book_id: _at_the_limit(spans[book_id], limit) for book_id, limit in limits.items()}
+    return {book_id: _days_touched(stretches, days) for book_id, stretches in full.items()}
+
+
+def _at_the_limit(spans: list[tuple[datetime, datetime]], limit: int) -> list[tuple[datetime, datetime]]:
+    """The stretches of time during which at least `limit` of `spans` were open at once.
+
+    **An end sorts before a start at the same instant**: a loan given back as
+    the next begins leaves a place free, and is not a moment at the limit.
+    """
+    edges = sorted([(begun, 1) for begun, _ in spans] + [(ended, -1) for _, ended in spans])
+    stretches: list[tuple[datetime, datetime]] = []
+    held, since = 0, None
+    for instant, step in edges:
+        held += step
+        if held >= limit and since is None:
+            since = instant
+        elif held < limit and since is not None:
+            if instant > since:
+                stretches.append((since, instant))
+            since = None
+    return stretches
+
+
+def _days_touched(stretches: list[tuple[datetime, datetime]], days: list[datetime]) -> set[int]:
+    """The indexes of the days in `days` that each stretch overlaps."""
+    touched: set[int] = set()
+    for begun, ended in stretches:
+        first = max(bisect_right(days, begun) - 1, 0)
+        last = min(bisect_left(days, ended), len(days) - 1)
+        touched.update(range(first, last))
+    return touched
+
+
+def _file_delivery(ask: _Ask) -> Reading:
+    """DIG4: downloads of lent files in the period, beside the loans started and the links that closed unused.
+
+    A link is unused where nothing was downloaded through it and no LCP
+    licence was taken in its place; it closes `LINK_LIFETIME` after the
+    borrow, at the loan's end, or when the loan is given back.
+    """
+    counted, whole = _tallied(ask, tallies.Measure.FILE_DOWNLOAD, tallies.Measure.FILE_LENT)
+    parts = (("loans", counted[tallies.Measure.FILE_LENT]), ("unused", _links_unused(ask)))
+    return Reading(counted[tallies.Measure.FILE_DOWNLOAD], parts, complete=whole and _loans_kept(ask))
+
+
+def _links_unused(ask: _Ask) -> int:
+    start, end = _between(ask)
+    closing_by = min(end, ask.now)
+    unused = 0
+    for shelf in (_library(ask), _library_trash(ask)):
+        loans = (
+            shelf.select(DigitalLoan)
+            .join(DigitalLoan, DigitalLoan.book_id == Book.id)
+            .filter(DigitalLoan.downloads == 0, DigitalLoan.lcp_licence_id.is_(None))
+            .filter(DigitalLoan.started_at >= start - digital_loans.LINK_LIFETIME)
+            .filter(DigitalLoan.started_at < end)
+            .all()
+        )
+        unused += sum(1 for loan in loans if start <= _link_closed_at(loan) < closing_by)
+    return unused
+
+
+def _link_closed_at(loan: DigitalLoan) -> datetime:
+    closes = digital_loans.link_ends_at(loan)
+    return closes if loan.given_back_at is None else min(closes, loan.given_back_at)
+
+
+def _file_loans_by_basis(ask: _Ask) -> Reading:
+    """DIG5: file loans started in the period, by the rights basis each was lent on (`RightsBasis`)."""
+    return _by_detail(ask, tallies.Measure.FILE_LENT)
+
+
+def _reader_app_use(ask: _Ask) -> Reading:
+    """DIG6: the feed documents reader apps fetched in the period, by document (`tallies.FeedDocument`).
+
+    Reading in the browser is ticket 842's phase 5, not built, so it adds nothing yet.
+    """
+    return _by_detail(ask, tallies.Measure.FEED_REQUEST)
+
+
+def _lcp_licences(ask: _Ask) -> Reading:
+    """DIG7: LCP licences issued in the period, beside those closed in it, by the state each closed in."""
+    issued, complete = _month_sums(ask, TallyMonth.measure, (tallies.Measure.LCP_ISSUED,))
+    closed = _by_detail(ask, tallies.Measure.LCP_CLOSED)
+    return Reading(sum(value or 0 for _, value in issued), closed.parts, complete=complete)
+
+
+def _files_held(ask: _Ask) -> Reading:
+    """DIG8: the library's lendable files held now, by the rights basis each is lent on (DBS 34)."""
+    rows = (
+        _stock(ask)
+        .select(DigitalCopy.rights_basis, func.count(DigitalCopy.id))
+        .join(DigitalCopy, DigitalCopy.book_id == Book.id)
+        .filter(DigitalCopy.rights_basis.is_not(None))
+        .group_by(DigitalCopy.rights_basis)
+        .order_by(DigitalCopy.rights_basis)
+        .all()
+    )
+    parts = tuple((str(basis), count or 0) for basis, count in rows)
+    return Reading(sum(count for _, count in parts), parts)
 
 
 # ── Queues now (design REQ7, USE9, ACQ8) ──────────────────────────────────────
@@ -3456,6 +3748,152 @@ def _public_titles(db: Session, ids: list[int]) -> dict[int, str]:
     return dict(public.select(Book.id, Book.title).all())
 
 
+# ── The yearly return's figures (design section 5) ────────────────────────────
+#
+# Read for `yearly_return`, which knows the returns' rules and sorts these
+# cells by them: this module reads the tables and knows no DBS category. Every
+# figure is an admin's, since the return is (owner, Q218 B).
+
+
+def year_span(year: int) -> Period:
+    """The calendar year `year`, the period every yearly return reports (owner, Q226 A)."""
+    return Period(date(year, 1, 1), date(year + 1, 1, 1))
+
+
+@dataclass(frozen=True)
+class HeldCell:
+    """Owned copies held at a year's end under one collection, format and folded location."""
+
+    collection_id: int
+    format: str
+    location_key: str
+    copies: int
+
+
+@dataclass(frozen=True)
+class YearEnd:
+    """The library's state at 31 December, from that month end's snapshot.
+
+    `taken` is false where the December snapshot does not exist, and every
+    count is then 0 rather than the state of some other day. `reconstructed`
+    marks a snapshot taken after the day, as the screen marks it hatched.
+    """
+
+    taken: bool
+    reconstructed: bool
+    cells: tuple[HeldCell, ...]
+
+
+def year_end(db: Session, year: int) -> YearEnd:
+    """What the library held at the end of `year`, restricted shelves included."""
+    taken = db.get(SnapshotMonth, (year, 12))
+    if taken is None:
+        return YearEnd(taken=False, reconstructed=False, cells=())
+    at_the_end = (StockMonth.year == year, StockMonth.month == 12)
+    cells = (
+        db.query(
+            StockMonth.collection_id, StockMonth.format, StockMonth.location_key, func.sum(StockMonth.copies)
+        )
+        .filter(*at_the_end, StockMonth.cut == snapshots.Cut.CELL)
+        .filter(StockMonth.ownership == OwnershipStatus.OWNED)
+        .group_by(StockMonth.collection_id, StockMonth.format, StockMonth.location_key)
+        .all()
+    )
+    return YearEnd(
+        taken=True,
+        reconstructed=taken.reconstructed,
+        cells=tuple(HeldCell(*cell[:3], copies=cell[3] or 0) for cell in cells),
+    )
+
+
+@dataclass(frozen=True)
+class LoanCell:
+    """Issues and renewals in a year under the collection and format the copy had at each."""
+
+    collection_id: int
+    format: str
+    loans: int
+
+
+@dataclass(frozen=True)
+class YearCounts:
+    """What the tallies counted over one year: loans by the copy's kind, and the stock's changes.
+
+    `whole` is false where the counting epoch began after 1 January, so the
+    year holds only what was counted since (`tallies.epoch`).
+    """
+
+    loans: tuple[LoanCell, ...]
+    issued: int
+    renewed: int
+    #: Copies that came to be held: DBS 36.
+    added: int
+    #: Copies withdrawn and copies lost: the ISO withdrawals, since a lost copy leaves the stock.
+    left: int
+    whole: bool
+
+
+#: The measures `year_counts` sums whole over the year.
+_YEAR_MEASURES: Final = (
+    tallies.Measure.ISSUED,
+    tallies.Measure.RENEWED,
+    tallies.Measure.ADDED,
+    tallies.Measure.WITHDRAWN,
+    tallies.Measure.LOST,
+)
+
+
+def year_counts(db: Session, year: int, now: datetime) -> YearCounts:
+    """The tallies of `year`, restricted shelves included, from the month rows.
+
+    **The month rows, not the day rows**, because only they carry the
+    collection and format stamped at the event (owner, Q213 A): a copy moved to
+    another collection since keeps last year's loans where they were.
+    """
+    rows = (
+        db.query(TallyMonth.measure, TallyMonth.collection_id, TallyMonth.format, func.sum(TallyMonth.value))
+        .filter(
+            TallyMonth.year == year, TallyMonth.measure.in_([measure.value for measure in _YEAR_MEASURES])
+        )
+        .group_by(TallyMonth.measure, TallyMonth.collection_id, TallyMonth.format)
+        .all()
+    )
+    summed = Counter[str]()
+    loans = Counter[tuple[int, str]]()
+    for measure, collection_id, kind, value in rows:
+        summed[measure] += value or 0
+        if measure in {tallies.Measure.ISSUED, tallies.Measure.RENEWED}:
+            loans[collection_id, kind] += value or 0
+    return YearCounts(
+        loans=tuple(
+            LoanCell(collection_id, kind, count) for (collection_id, kind), count in sorted(loans.items())
+        ),
+        issued=summed[tallies.Measure.ISSUED],
+        renewed=summed[tallies.Measure.RENEWED],
+        added=summed[tallies.Measure.ADDED],
+        left=summed[tallies.Measure.WITHDRAWN] + summed[tallies.Measure.LOST],
+        whole=_tallied_whole(_Ask(db, year_span(year), now, admin=True)),
+    )
+
+
+def year_spend(db: Session, year: int, now: datetime) -> int:
+    """What the copies bought in `year` cost, in minor units of the library's currency (ACQ3, DBS 50).
+
+    Trashed copies count: the money was spent. A price in another currency
+    counts nowhere rather than summed across currencies; none chosen sums nothing.
+    """
+    asked = _Ask(db, year_span(year), now, admin=True)
+    bought = (
+        Book.purchased_at >= date(year, 1, 1),
+        Book.purchased_at < date(year + 1, 1, 1),
+        Book.purchase_currency == (fees.currency(db) or ""),
+    )
+    return sum(
+        shelf.where(*bought).select(func.sum(Book.purchase_price_minor)).scalar() or 0
+        for shelf in (_library(asked), _library_trash(asked))
+    )
+
+
 _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingProxyType(
     {
         StatisticsMetric.COPIES_HELD: _copies_held,
@@ -3543,6 +3981,14 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.AVAILABILITY_ASKS: _availability_asks,
         StatisticsMetric.PROTOCOL_USE: _protocol_use,
         StatisticsMetric.LOOKUPS: _lookups,
+        StatisticsMetric.FILE_LOANS: _file_loans,
+        StatisticsMetric.FILE_TURNAWAYS: _file_turnaways,
+        StatisticsMetric.FILE_SATURATION: _file_saturation,
+        StatisticsMetric.FILE_DELIVERY: _file_delivery,
+        StatisticsMetric.FILE_LOANS_BY_BASIS: _file_loans_by_basis,
+        StatisticsMetric.READER_APP_USE: _reader_app_use,
+        StatisticsMetric.LCP_LICENCES: _lcp_licences,
+        StatisticsMetric.FILES_HELD: _files_held,
     }
 )
 

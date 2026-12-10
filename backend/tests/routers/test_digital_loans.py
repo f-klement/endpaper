@@ -20,7 +20,7 @@ import routers.digital_loans as digital_loans_router
 import settings_store
 from enums import RightsBasis, SettingKey
 from main import app
-from models import Book, DigitalCopy, DigitalLoan, User
+from models import Book, DigitalCopy, DigitalLoan, TallyMonth, User
 from tests.helpers import declaring, epub_bytes, pdf_bytes
 from tests.test_lcp import V1, Replay, exchange
 
@@ -307,6 +307,15 @@ class TestTheBorrowerDownloadsAMarkedFile:
         assert mark in archive.read("OEBPS/endpaper-loan-mark.xhtml").decode()
         served = b"".join(archive.read(name) for name in archive.namelist())
         assert (b"member" in served, b"reader@example.org" in served) == (False, False)
+
+    def test_each_download_is_counted_and_a_refused_one_is_not(self, client, db, member, lendable):
+        path = download_path(client, member, lendable)
+        for _ in range(2):
+            assert client.get(path, headers=member["headers"]).status_code == 200
+        assert client.get(path[:-4] + "AAAA", headers=member["headers"]).status_code == 410
+
+        downloads = db.query(TallyMonth).filter(TallyMonth.measure == "file_download")
+        assert sum(row.value for row in downloads) == 2
 
     def test_the_saved_file_is_named_by_its_mark_and_never_cached(self, client, db, member, lendable):
         res = client.get(download_path(client, member, lendable), headers=member["headers"])

@@ -27,6 +27,7 @@ import type {
   ReadBusyTimesParams,
   ReadCashUpParams,
   ReadCollectionsParams,
+  ReadFileSaturationParams,
   ReadMostLentParams,
   ReadOverviewParams,
   ReadStocktakesParams,
@@ -43,6 +44,12 @@ import type {
   StatisticsMostLentOut,
   StatisticsOverviewOut,
   StatisticsQueuesOut,
+  StatisticsReturnCategoryIn,
+  StatisticsReturnFigureIn,
+  StatisticsReturnMappingsOut,
+  StatisticsReturnOut,
+  StatisticsReturnPlaceIn,
+  StatisticsSaturationOut,
   StatisticsSnapshotsOut,
   StatisticsStocktakesOut,
   StatisticsSystemOut,
@@ -697,6 +704,223 @@ export function useReadCollections<
   return withQueryKey(query, queryOptions.queryKey);
 }
 
+export const getReadFileSaturationUrl = (params?: ReadFileSaturationParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/statistics/file-saturation?${stringifiedParams}`
+    : `/api/statistics/file-saturation`;
+};
+
+/**
+ * The files lending a limited number at once, the most days with every place taken first (DIG3).
+ *
+ * At most `analytics.ITEMS_MAX` rows. Item free, so every member reads it, as
+ * the Digital tab's tiles, over the files the reader may count; a member reads
+ * the whole months inside the period alone. 400 for a period refused (`_chosen`).
+ * @summary Read File Saturation
+ */
+export const readFileSaturation = async (
+  params?: ReadFileSaturationParams,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsSaturationOut> => {
+  return customFetch<StatisticsSaturationOut>(
+    getReadFileSaturationUrl(params),
+    {
+      ...options,
+      method: "GET",
+    },
+  );
+};
+
+export const getReadFileSaturationQueryKey = (
+  params?: ReadFileSaturationParams,
+) => {
+  return [
+    `/api/statistics/file-saturation`,
+    ...(params ? [params] : []),
+  ] as const;
+};
+
+export const getReadFileSaturationQueryOptions = <
+  TData = Awaited<ReturnType<typeof readFileSaturation>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadFileSaturationParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readFileSaturation>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getReadFileSaturationQueryKey(params);
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof readFileSaturation>>
+  > = ({ signal }) => readFileSaturation(params, { signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readFileSaturation>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadFileSaturationQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readFileSaturation>>
+>;
+export type ReadFileSaturationQueryError = Refusal | HTTPValidationError;
+
+/**
+ * The files lending a limited number at once, the most days with every place taken first (DIG3).
+ *
+ * At most `analytics.ITEMS_MAX` rows. Item free, so every member reads it, as
+ * the Digital tab's tiles, over the files the reader may count; a member reads
+ * the whole months inside the period alone. 400 for a period refused (`_chosen`).
+ * @summary Read File Saturation
+ */
+export function useReadFileSaturation<
+  TData = Awaited<ReturnType<typeof readFileSaturation>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params: undefined | ReadFileSaturationParams,
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readFileSaturation>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readFileSaturation>>,
+          TError,
+          Awaited<ReturnType<typeof readFileSaturation>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The files lending a limited number at once, the most days with every place taken first (DIG3).
+ *
+ * At most `analytics.ITEMS_MAX` rows. Item free, so every member reads it, as
+ * the Digital tab's tiles, over the files the reader may count; a member reads
+ * the whole months inside the period alone. 400 for a period refused (`_chosen`).
+ * @summary Read File Saturation
+ */
+export function useReadFileSaturation<
+  TData = Awaited<ReturnType<typeof readFileSaturation>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadFileSaturationParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readFileSaturation>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readFileSaturation>>,
+          TError,
+          Awaited<ReturnType<typeof readFileSaturation>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The files lending a limited number at once, the most days with every place taken first (DIG3).
+ *
+ * At most `analytics.ITEMS_MAX` rows. Item free, so every member reads it, as
+ * the Digital tab's tiles, over the files the reader may count; a member reads
+ * the whole months inside the period alone. 400 for a period refused (`_chosen`).
+ * @summary Read File Saturation
+ */
+export function useReadFileSaturation<
+  TData = Awaited<ReturnType<typeof readFileSaturation>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadFileSaturationParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readFileSaturation>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * The files lending a limited number at once, the most days with every place taken first (DIG3).
+ *
+ * At most `analytics.ITEMS_MAX` rows. Item free, so every member reads it, as
+ * the Digital tab's tiles, over the files the reader may count; a member reads
+ * the whole months inside the period alone. 400 for a period refused (`_chosen`).
+ * @summary Read File Saturation
+ */
+export function useReadFileSaturation<
+  TData = Awaited<ReturnType<typeof readFileSaturation>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  params?: ReadFileSaturationParams,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readFileSaturation>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadFileSaturationQueryOptions(params, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
 export const getReadMostLentUrl = (params?: ReadMostLentParams) => {
   const normalizedParams = new URLSearchParams();
 
@@ -1329,6 +1553,757 @@ export const useSendReports = <TError = Refusal, TContext = unknown>(
   TContext
 > => {
   return useMutation(getSendReportsMutationOptions(options), queryClient);
+};
+export const getReadReturnMappingsUrl = () => {
+  return `/api/statistics/return/mappings`;
+};
+
+/**
+ * Every collection with its DBS print category, and every shelf location, closed stacks or not.
+ * @summary Read Return Mappings
+ */
+export const readReturnMappings = async (
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsReturnMappingsOut> => {
+  return customFetch<StatisticsReturnMappingsOut>(getReadReturnMappingsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadReturnMappingsQueryKey = () => {
+  return [`/api/statistics/return/mappings`] as const;
+};
+
+export const getReadReturnMappingsQueryOptions = <
+  TData = Awaited<ReturnType<typeof readReturnMappings>>,
+  TError = Refusal,
+>(options?: {
+  query?: Partial<
+    UseQueryOptions<
+      Awaited<ReturnType<typeof readReturnMappings>>,
+      TError,
+      TData
+    >
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadReturnMappingsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof readReturnMappings>>
+  > = ({ signal }) => readReturnMappings({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof readReturnMappings>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadReturnMappingsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readReturnMappings>>
+>;
+export type ReadReturnMappingsQueryError = Refusal;
+
+/**
+ * Every collection with its DBS print category, and every shelf location, closed stacks or not.
+ * @summary Read Return Mappings
+ */
+export function useReadReturnMappings<
+  TData = Awaited<ReturnType<typeof readReturnMappings>>,
+  TError = Refusal,
+>(
+  options: {
+    query: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readReturnMappings>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readReturnMappings>>,
+          TError,
+          Awaited<ReturnType<typeof readReturnMappings>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every collection with its DBS print category, and every shelf location, closed stacks or not.
+ * @summary Read Return Mappings
+ */
+export function useReadReturnMappings<
+  TData = Awaited<ReturnType<typeof readReturnMappings>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readReturnMappings>>,
+        TError,
+        TData
+      >
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readReturnMappings>>,
+          TError,
+          Awaited<ReturnType<typeof readReturnMappings>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every collection with its DBS print category, and every shelf location, closed stacks or not.
+ * @summary Read Return Mappings
+ */
+export function useReadReturnMappings<
+  TData = Awaited<ReturnType<typeof readReturnMappings>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readReturnMappings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Every collection with its DBS print category, and every shelf location, closed stacks or not.
+ * @summary Read Return Mappings
+ */
+export function useReadReturnMappings<
+  TData = Awaited<ReturnType<typeof readReturnMappings>>,
+  TError = Refusal,
+>(
+  options?: {
+    query?: Partial<
+      UseQueryOptions<
+        Awaited<ReturnType<typeof readReturnMappings>>,
+        TError,
+        TData
+      >
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadReturnMappingsQueryOptions(options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getMapReturnCollectionUrl = (collectionId: number) => {
+  return `/api/statistics/return/mappings/collections/${collectionId}`;
+};
+
+/**
+ * Map one collection to a DBS print category, or to none, and answer the mappings.
+ *
+ * 404 for no such collection.
+ * @summary Map Return Collection
+ */
+export const mapReturnCollection = async (
+  collectionId: number,
+  statisticsReturnCategoryIn: StatisticsReturnCategoryIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsReturnMappingsOut> => {
+  return customFetch<StatisticsReturnMappingsOut>(
+    getMapReturnCollectionUrl(collectionId),
+    {
+      ...options,
+      method: "PUT",
+      headers: getHeaders(
+        { "Content-Type": "application/json" },
+        options?.headers,
+      ),
+      body: JSON.stringify(statisticsReturnCategoryIn),
+    },
+  );
+};
+
+export const getMapReturnCollectionMutationKey = () =>
+  ["mapReturnCollection"] as const;
+
+export const getMapReturnCollectionMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof mapReturnCollection>>,
+    TError,
+    MapReturnCollectionMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof mapReturnCollection>>,
+  TError,
+  MapReturnCollectionMutationVariables,
+  TContext
+> => {
+  const mutationKey = getMapReturnCollectionMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof mapReturnCollection>>,
+    MapReturnCollectionMutationVariables
+  > = (props) => {
+    const { collectionId, data } = props ?? {};
+
+    return mapReturnCollection(collectionId, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type MapReturnCollectionMutationResult = NonNullable<
+  Awaited<ReturnType<typeof mapReturnCollection>>
+>;
+export type MapReturnCollectionMutationBody = StatisticsReturnCategoryIn;
+export type MapReturnCollectionMutationError = Refusal | HTTPValidationError;
+export type MapReturnCollectionMutationVariables = {
+  collectionId: number;
+  data: StatisticsReturnCategoryIn;
+};
+
+/**
+ * Map one collection to a DBS print category, or to none, and answer the mappings.
+ *
+ * 404 for no such collection.
+ * @summary Map Return Collection
+ */
+export const useMapReturnCollection = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof mapReturnCollection>>,
+      TError,
+      MapReturnCollectionMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof mapReturnCollection>>,
+  TError,
+  MapReturnCollectionMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getMapReturnCollectionMutationOptions(options),
+    queryClient,
+  );
+};
+export const getMarkReturnPlaceUrl = () => {
+  return `/api/statistics/return/mappings/places`;
+};
+
+/**
+ * Mark a shelf location closed stacks, or open access again, and answer the mappings.
+ *
+ * 400 for a location that folds to nothing, such as one of only spaces.
+ * @summary Mark Return Place
+ */
+export const markReturnPlace = async (
+  statisticsReturnPlaceIn: StatisticsReturnPlaceIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsReturnMappingsOut> => {
+  return customFetch<StatisticsReturnMappingsOut>(getMarkReturnPlaceUrl(), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(statisticsReturnPlaceIn),
+  });
+};
+
+export const getMarkReturnPlaceMutationKey = () => ["markReturnPlace"] as const;
+
+export const getMarkReturnPlaceMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof markReturnPlace>>,
+    TError,
+    MarkReturnPlaceMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof markReturnPlace>>,
+  TError,
+  MarkReturnPlaceMutationVariables,
+  TContext
+> => {
+  const mutationKey = getMarkReturnPlaceMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof markReturnPlace>>,
+    MarkReturnPlaceMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return markReturnPlace(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type MarkReturnPlaceMutationResult = NonNullable<
+  Awaited<ReturnType<typeof markReturnPlace>>
+>;
+export type MarkReturnPlaceMutationBody = StatisticsReturnPlaceIn;
+export type MarkReturnPlaceMutationError = Refusal | HTTPValidationError;
+export type MarkReturnPlaceMutationVariables = {
+  data: StatisticsReturnPlaceIn;
+};
+
+/**
+ * Mark a shelf location closed stacks, or open access again, and answer the mappings.
+ *
+ * 400 for a location that folds to nothing, such as one of only spaces.
+ * @summary Mark Return Place
+ */
+export const useMarkReturnPlace = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof markReturnPlace>>,
+      TError,
+      MarkReturnPlaceMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof markReturnPlace>>,
+  TError,
+  MarkReturnPlaceMutationVariables,
+  TContext
+> => {
+  return useMutation(getMarkReturnPlaceMutationOptions(options), queryClient);
+};
+export const getReadReturnUrl = (year: number) => {
+  return `/api/statistics/return/${year}`;
+};
+
+/**
+ * Both sheets of one year's return, DBS then ISO 2789, each line with its value and its mark.
+ * @summary Read Return
+ */
+export const readReturn = async (
+  year: number,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsReturnOut> => {
+  return customFetch<StatisticsReturnOut>(getReadReturnUrl(year), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getReadReturnQueryKey = (year: number) => {
+  return [`/api/statistics/return/${year}`] as const;
+};
+
+export const getReadReturnQueryOptions = <
+  TData = Awaited<ReturnType<typeof readReturn>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readReturn>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getReadReturnQueryKey(year);
+
+  const queryFn: QueryFunction<Awaited<ReturnType<typeof readReturn>>> = ({
+    signal,
+  }) => readReturn(year, { signal, ...requestOptions });
+
+  return {
+    queryKey,
+    queryFn,
+    enabled: year !== null && year !== undefined,
+    ...queryOptions,
+  } as UseQueryOptions<
+    Awaited<ReturnType<typeof readReturn>>,
+    TError,
+    TData
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+};
+
+export type ReadReturnQueryResult = NonNullable<
+  Awaited<ReturnType<typeof readReturn>>
+>;
+export type ReadReturnQueryError = Refusal | HTTPValidationError;
+
+/**
+ * Both sheets of one year's return, DBS then ISO 2789, each line with its value and its mark.
+ * @summary Read Return
+ */
+export function useReadReturn<
+  TData = Awaited<ReturnType<typeof readReturn>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options: {
+    query: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readReturn>>, TError, TData>
+    > &
+      Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readReturn>>,
+          TError,
+          Awaited<ReturnType<typeof readReturn>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): DefinedUseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Both sheets of one year's return, DBS then ISO 2789, each line with its value and its mark.
+ * @summary Read Return
+ */
+export function useReadReturn<
+  TData = Awaited<ReturnType<typeof readReturn>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readReturn>>, TError, TData>
+    > &
+      Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof readReturn>>,
+          TError,
+          Awaited<ReturnType<typeof readReturn>>
+        >,
+        "initialData"
+      >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Both sheets of one year's return, DBS then ISO 2789, each line with its value and its mark.
+ * @summary Read Return
+ */
+export function useReadReturn<
+  TData = Awaited<ReturnType<typeof readReturn>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readReturn>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+};
+/**
+ * Both sheets of one year's return, DBS then ISO 2789, each line with its value and its mark.
+ * @summary Read Return
+ */
+export function useReadReturn<
+  TData = Awaited<ReturnType<typeof readReturn>>,
+  TError = Refusal | HTTPValidationError,
+>(
+  year: number,
+  options?: {
+    query?: Partial<
+      UseQueryOptions<Awaited<ReturnType<typeof readReturn>>, TError, TData>
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseQueryResult<TData, TError> & {
+  queryKey: DataTag<QueryKey, TData, TError>;
+} {
+  const queryOptions = getReadReturnQueryOptions(year, options);
+
+  const query = useQuery(queryOptions, queryClient) as UseQueryResult<
+    TData,
+    TError
+  > & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+export const getRemoveReturnFigureUrl = (year: number, key: string) => {
+  return `/api/statistics/return/${year}/figures/${key}`;
+};
+
+/**
+ * Remove one line's typed value, so the computed one stands again, and answer the return.
+ *
+ * None typed is no change; 404 as for entering one.
+ * @summary Remove Return Figure
+ */
+export const removeReturnFigure = async (
+  year: number,
+  key: string,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsReturnOut> => {
+  return customFetch<StatisticsReturnOut>(getRemoveReturnFigureUrl(year, key), {
+    ...options,
+    method: "DELETE",
+  });
+};
+
+export const getRemoveReturnFigureMutationKey = () =>
+  ["removeReturnFigure"] as const;
+
+export const getRemoveReturnFigureMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof removeReturnFigure>>,
+    TError,
+    RemoveReturnFigureMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof removeReturnFigure>>,
+  TError,
+  RemoveReturnFigureMutationVariables,
+  TContext
+> => {
+  const mutationKey = getRemoveReturnFigureMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof removeReturnFigure>>,
+    RemoveReturnFigureMutationVariables
+  > = (props) => {
+    const { year, key } = props ?? {};
+
+    return removeReturnFigure(year, key, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type RemoveReturnFigureMutationResult = NonNullable<
+  Awaited<ReturnType<typeof removeReturnFigure>>
+>;
+
+export type RemoveReturnFigureMutationError = Refusal | HTTPValidationError;
+export type RemoveReturnFigureMutationVariables = { year: number; key: string };
+
+/**
+ * Remove one line's typed value, so the computed one stands again, and answer the return.
+ *
+ * None typed is no change; 404 as for entering one.
+ * @summary Remove Return Figure
+ */
+export const useRemoveReturnFigure = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof removeReturnFigure>>,
+      TError,
+      RemoveReturnFigureMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof removeReturnFigure>>,
+  TError,
+  RemoveReturnFigureMutationVariables,
+  TContext
+> => {
+  return useMutation(
+    getRemoveReturnFigureMutationOptions(options),
+    queryClient,
+  );
+};
+export const getEnterReturnFigureUrl = (year: number, key: string) => {
+  return `/api/statistics/return/${year}/figures/${key}`;
+};
+
+/**
+ * Type one line's value in, over the computed one, and answer the return.
+ *
+ * 404 for a key no line of the year's edition has, or an ISO line repeating
+ * a DBS one; 400 for a value its line cannot hold, such as 2 on a yes or no line.
+ * @summary Enter Return Figure
+ */
+export const enterReturnFigure = async (
+  year: number,
+  key: string,
+  statisticsReturnFigureIn: StatisticsReturnFigureIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<StatisticsReturnOut> => {
+  return customFetch<StatisticsReturnOut>(getEnterReturnFigureUrl(year, key), {
+    ...options,
+    method: "PUT",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(statisticsReturnFigureIn),
+  });
+};
+
+export const getEnterReturnFigureMutationKey = () =>
+  ["enterReturnFigure"] as const;
+
+export const getEnterReturnFigureMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof enterReturnFigure>>,
+    TError,
+    EnterReturnFigureMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof enterReturnFigure>>,
+  TError,
+  EnterReturnFigureMutationVariables,
+  TContext
+> => {
+  const mutationKey = getEnterReturnFigureMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof enterReturnFigure>>,
+    EnterReturnFigureMutationVariables
+  > = (props) => {
+    const { year, key, data } = props ?? {};
+
+    return enterReturnFigure(year, key, data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type EnterReturnFigureMutationResult = NonNullable<
+  Awaited<ReturnType<typeof enterReturnFigure>>
+>;
+export type EnterReturnFigureMutationBody = StatisticsReturnFigureIn;
+export type EnterReturnFigureMutationError = Refusal | HTTPValidationError;
+export type EnterReturnFigureMutationVariables = {
+  year: number;
+  key: string;
+  data: StatisticsReturnFigureIn;
+};
+
+/**
+ * Type one line's value in, over the computed one, and answer the return.
+ *
+ * 404 for a key no line of the year's edition has, or an ISO line repeating
+ * a DBS one; 400 for a value its line cannot hold, such as 2 on a yes or no line.
+ * @summary Enter Return Figure
+ */
+export const useEnterReturnFigure = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof enterReturnFigure>>,
+      TError,
+      EnterReturnFigureMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof enterReturnFigure>>,
+  TError,
+  EnterReturnFigureMutationVariables,
+  TContext
+> => {
+  return useMutation(getEnterReturnFigureMutationOptions(options), queryClient);
 };
 export const getReadSnapshotsUrl = () => {
   return `/api/statistics/snapshots`;

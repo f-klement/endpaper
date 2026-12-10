@@ -18,7 +18,7 @@ import settings_store
 from database import engine
 from digital_loans import Refusal, Refused
 from enums import CollectionAccess, DigitalLoanStatus, Locale, OwnershipStatus, RightsBasis, SettingKey
-from models import Book, Collection, DigitalCopy, DigitalLoan, User
+from models import Book, Collection, DigitalCopy, DigitalLoan, TallyMonth, User
 from tests.helpers import rendered_records
 
 NOW = datetime(2026, 11, 29, 12, 0)
@@ -120,7 +120,7 @@ class TestALoanEnds:
     def test_an_early_return_frees_its_copy(self, db, lend, member, other_user):
         book_id = lend()
         loan = borrow(db, book_id, member)
-        digital_loans.give_back(loan, NOW + timedelta(hours=1))
+        digital_loans.give_back(db, loan, NOW + timedelta(hours=1))
         db.commit()
 
         assert digital_loans.status(loan, NOW + timedelta(hours=2)) is DigitalLoanStatus.RETURNED
@@ -129,7 +129,7 @@ class TestALoanEnds:
     def test_an_ended_loan_is_not_given_back_again(self, db, lend, member):
         loan = borrow(db, lend(), member)
         with pytest.raises(digital_loans.AlreadyEnded):
-            digital_loans.give_back(loan, loan.ends_at)
+            digital_loans.give_back(db, loan, loan.ends_at)
 
     @pytest.mark.parametrize(
         ("left", "expected"),
@@ -138,6 +138,90 @@ class TestALoanEnds:
     def test_a_loan_ends_soon_within_its_last_day(self, db, lend, member, left, expected):
         loan = borrow(db, lend(), member)
         assert digital_loans.ends_soon(loan, loan.ends_at - left) is expected
+
+
+def tallied(db) -> dict[tuple[str, str], int]:
+    """Every month count of a file written, by measure and detail, summed over the other dimensions."""
+    counted: dict[tuple[str, str], int] = {}
+    for row in db.query(TallyMonth).filter(TallyMonth.measure.startswith("file_")):
+        counted[(row.measure, row.detail)] = counted.get((row.measure, row.detail), 0) + row.value
+    return counted
+
+
+class TestEachFileLoanEventIsCounted:
+    """Design 4.10: what the Digital tab reads is counted where it happens."""
+
+    def test_a_loan_counts_once_under_its_rights_basis(self, db, lend, member):
+        borrow(db, lend(RightsBasis.PUBLIC_DOMAIN), member)
+        assert tallied(db) == {("file_lent", "public_domain"): 1}
+
+    def test_a_borrow_refused_with_every_place_taken_counts_a_turnaway_that_outlives_the_refusal(
+        self, db, lend, member, other_user
+    ):
+        book_id = lend()
+        borrow(db, book_id, member)
+        refusal(db, book_id, other_user)
+        db.rollback()
+
+        assert tallied(db) == {("file_lent", "licensed"): 1, ("file_turnaway", "licensed"): 1}
+
+    def test_a_borrow_refused_for_a_loan_already_held_counts_no_turnaway(self, db, lend, member):
+        book_id = lend(RightsBasis.PUBLIC_DOMAIN)
+        borrow(db, book_id, member)
+        refusal(db, book_id, member)
+        assert tallied(db) == {("file_lent", "public_domain"): 1}
+
+    def test_an_early_return_counts_as_returned(self, db, lend, member):
+        loan = borrow(db, lend(), member)
+        digital_loans.give_back(db, loan, NOW + timedelta(hours=1))
+        db.commit()
+        assert tallied(db)[("file_given_back", "returned")] == 1
+
+    def test_a_loan_that_runs_out_counts_no_end(self, db, lend, member):
+        loan = borrow(db, lend(), member)
+        with pytest.raises(digital_loans.AlreadyEnded):
+            digital_loans.give_back(db, loan, loan.ends_at)
+        db.commit()
+        assert ("file_given_back", "returned") not in tallied(db)
+
+    def test_a_return_made_twice_counts_one_end(self, db, lend, member):
+        """A double tap: each request read the loan active before either wrote."""
+        loan = borrow(db, lend(), member)
+        assert loan.given_back_at is None
+        with Session(bind=engine) as first:
+            digital_loans.give_back(first, first.get_one(DigitalLoan, loan.id), NOW + timedelta(hours=1))
+            first.commit()
+
+        with pytest.raises(digital_loans.AlreadyEnded):
+            digital_loans.give_back(db, loan, NOW + timedelta(hours=1))
+        db.commit()
+        assert tallied(db)[("file_given_back", "returned")] == 1
+
+    def test_ending_a_files_loans_counts_each_loan_ended_as_withdrawn(
+        self, db, lend, admin, member, other_user
+    ):
+        book_id = lend(RightsBasis.PUBLIC_DOMAIN)
+        for user in (admin, member, other_user):
+            borrow(db, book_id, user)
+        digital_loans.give_back(db, db.query(DigitalLoan).first(), NOW + timedelta(hours=1))
+        digital_loans.end_all(db, db.get(Book, book_id), NOW + timedelta(hours=2))
+        db.commit()
+
+        assert tallied(db)[("file_given_back", "withdrawn")] == 2
+
+    def test_a_download_refused_for_its_link_leaves_no_count_in_the_callers_session(self, db, lend, member):
+        """`deliver` rolls nothing back on this refusal: a count written would ride the next commit."""
+        loan = borrow(db, lend(), member)
+        with pytest.raises(digital_loans.NotDelivered):
+            digital_loans.deliver(db, loan, f"{loan.id}.forged", NOW + timedelta(hours=1))
+        db.commit()
+        assert tallied(db) == {("file_lent", "licensed"): 1}
+
+    def test_ending_a_file_with_no_loan_active_counts_nothing(self, db, lend):
+        book_id = lend(RightsBasis.PUBLIC_DOMAIN)
+        digital_loans.end_all(db, db.get(Book, book_id), NOW)
+        db.commit()
+        assert tallied(db) == {}
 
 
 class TestADigitalLoanIsLogged:
@@ -155,7 +239,7 @@ class TestADigitalLoanIsLogged:
     def test_a_loan_given_back_is_logged_on_commit_by_its_ids(self, db, lend, member):
         loan = borrow(db, lend(), member)
         with rendered_records() as records:
-            digital_loans.give_back(loan, NOW + timedelta(hours=1))
+            digital_loans.give_back(db, loan, NOW + timedelta(hours=1))
             written_before = list(records)
             db.commit()
         given = [

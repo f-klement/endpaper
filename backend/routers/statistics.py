@@ -20,9 +20,10 @@ import reports
 import settings_store
 import snapshots
 import visits
+import yearly_return
 from auth import get_current_user, get_visit_importer, require_admin
 from config import auth_mode
-from dependencies import CurrentUser, DbSession, library_mode_only
+from dependencies import CurrentUser, DbSession, RowId, library_mode_only
 from enums import AuthMode, StatisticsComparison, StatisticsPeriod, StatisticsTab, Ticker
 from models import User
 from money import EXPONENTS
@@ -47,6 +48,16 @@ from schemas.statistics import (
     StatisticsQueuesOut,
     StatisticsReadingOut,
     StatisticsRefundLineOut,
+    StatisticsReturnCategoryIn,
+    StatisticsReturnCollectionOut,
+    StatisticsReturnFigureIn,
+    StatisticsReturnLineOut,
+    StatisticsReturnMappingsOut,
+    StatisticsReturnOut,
+    StatisticsReturnPlaceIn,
+    StatisticsReturnPlaceOut,
+    StatisticsSaturatedOut,
+    StatisticsSaturationOut,
     StatisticsSnapshotOut,
     StatisticsSnapshotsOut,
     StatisticsSpanOut,
@@ -211,6 +222,24 @@ def read_most_lent(db: DbSession, user: CurrentUser, chosen: Chosen) -> Statisti
         period=_span(chosen.span),
         complete=found.complete,
         copies=[StatisticsLentOut.model_validate(copy, from_attributes=True) for copy in found.copies],
+    )
+
+
+@router.get("/file-saturation", response_model=StatisticsSaturationOut)
+def read_file_saturation(db: DbSession, user: CurrentUser, chosen: Chosen) -> StatisticsSaturationOut:
+    """The files lending a limited number at once, the most days with every place taken first (DIG3).
+
+    At most `analytics.ITEMS_MAX` rows. Item free, so every member reads it, as
+    the Digital tab's tiles, over the files the reader may count; a member reads
+    the whole months inside the period alone. 400 for a period refused (`_chosen`).
+    """
+    found = analytics.file_saturation(db, chosen.span, _now(), admin=user.is_admin)
+    return StatisticsSaturationOut(
+        period=_span(chosen.span),
+        complete=found.complete,
+        days=found.days,
+        total=found.total,
+        files=[StatisticsSaturatedOut.model_validate(row, from_attributes=True) for row in found.files],
     )
 
 
@@ -593,3 +622,138 @@ def revoke_counter(db: DbSession, admin: Admin) -> StatisticsCounterOut:
     """End the door counter's token at once. None in force is no change."""
     auth.revoke_counter_token(db, admin.id)
     return _counter_out(None)
+
+
+# ── The yearly return (A9) ────────────────────────────────────────────────────
+#
+# Admin only, every route: the return carries patron and money figures.
+# `/return/mappings` is declared before `/return/{year}`, which would
+# otherwise answer it with a 422.
+
+#: A collection mapped that does not exist.
+UNKNOWN_COLLECTION: Final = "Collection not found."
+#: A key no line of either return has, or a line repeating another.
+NOT_ENTERABLE: Final = "No line of the return takes this value."
+#: A value its line cannot hold, such as 2 on a yes or no line.
+OUT_OF_RANGE: Final = "The line takes only 1 for yes or 0 for no."
+
+
+def _return_out(found: yearly_return.Return) -> StatisticsReturnOut:
+    return StatisticsReturnOut(
+        year=found.year,
+        currency=found.currency,
+        ended=found.ended,
+        edition=found.edition,
+        lines=[
+            StatisticsReturnLineOut(
+                key=line.position.key,
+                sheet=line.position.sheet,
+                section=line.position.section,
+                label=line.position.label,
+                unit=line.position.unit,
+                mark=line.mark,
+                value=line.value,
+                computed=line.computed,
+                entered=line.entered,
+                complete=line.complete,
+                why=line.why,
+                enterable=line.position.enterable,
+                entered_at=line.entered_at,
+            )
+            for line in found.lines
+        ],
+        unmarked=list(found.unmarked),
+    )
+
+
+def _mappings_out(found: yearly_return.Mappings) -> StatisticsReturnMappingsOut:
+    return StatisticsReturnMappingsOut(
+        collections=[
+            StatisticsReturnCollectionOut(
+                id=entry.id, name=entry.name, category=entry.category, marked=entry.marked
+            )
+            for entry in found.collections
+        ],
+        places=[
+            StatisticsReturnPlaceOut(key=place.key, copies=place.copies, closed=place.closed)
+            for place in found.places
+        ],
+    )
+
+
+@router.get("/return/mappings", response_model=StatisticsReturnMappingsOut)
+def read_return_mappings(db: DbSession, admin: Admin) -> StatisticsReturnMappingsOut:
+    """Every collection with its DBS print category, and every shelf location, closed stacks or not."""
+    return _mappings_out(yearly_return.mappings(db, admin.id))
+
+
+@router.put("/return/mappings/collections/{collection_id}", response_model=StatisticsReturnMappingsOut)
+def map_return_collection(
+    collection_id: RowId, payload: StatisticsReturnCategoryIn, db: DbSession, admin: Admin
+) -> StatisticsReturnMappingsOut:
+    """Map one collection to a DBS print category, or to none, and answer the mappings.
+
+    404 for no such collection.
+    """
+    try:
+        yearly_return.map_collection(db, collection_id, payload.category, admin.id)
+    except LookupError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=UNKNOWN_COLLECTION) from None
+    db.commit()
+    return _mappings_out(yearly_return.mappings(db, admin.id))
+
+
+@router.put("/return/mappings/places", response_model=StatisticsReturnMappingsOut)
+def mark_return_place(
+    payload: StatisticsReturnPlaceIn, db: DbSession, admin: Admin
+) -> StatisticsReturnMappingsOut:
+    """Mark a shelf location closed stacks, or open access again, and answer the mappings.
+
+    400 for a location that folds to nothing, such as one of only spaces.
+    """
+    try:
+        yearly_return.mark_closed(db, payload.location, payload.closed, admin.id)
+    except ValueError as refused:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(refused)) from None
+    db.commit()
+    return _mappings_out(yearly_return.mappings(db, admin.id))
+
+
+@router.get("/return/{year}", response_model=StatisticsReturnOut, dependencies=[Depends(require_admin)])
+def read_return(year: Year, db: DbSession) -> StatisticsReturnOut:
+    """Both sheets of one year's return, DBS then ISO 2789, each line with its value and its mark."""
+    return _return_out(yearly_return.read(db, year, _now()))
+
+
+@router.put("/return/{year}/figures/{key}", response_model=StatisticsReturnOut)
+def enter_return_figure(
+    year: Year, key: str, payload: StatisticsReturnFigureIn, db: DbSession, admin: Admin
+) -> StatisticsReturnOut:
+    """Type one line's value in, over the computed one, and answer the return.
+
+    404 for a key no line of the year's edition has, or an ISO line repeating
+    a DBS one; 400 for a value its line cannot hold, such as 2 on a yes or no line.
+    """
+    now = _now()
+    try:
+        yearly_return.enter(db, year, key, payload.value, admin.id, now)
+    except yearly_return.NotEnterable:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_ENTERABLE) from None
+    except yearly_return.OutOfRange:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=OUT_OF_RANGE) from None
+    db.commit()
+    return _return_out(yearly_return.read(db, year, now))
+
+
+@router.delete("/return/{year}/figures/{key}", response_model=StatisticsReturnOut)
+def remove_return_figure(year: Year, key: str, db: DbSession, admin: Admin) -> StatisticsReturnOut:
+    """Remove one line's typed value, so the computed one stands again, and answer the return.
+
+    None typed is no change; 404 as for entering one.
+    """
+    try:
+        yearly_return.forget(db, year, key, admin.id)
+    except yearly_return.NotEnterable:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=NOT_ENTERABLE) from None
+    db.commit()
+    return _return_out(yearly_return.read(db, year, _now()))

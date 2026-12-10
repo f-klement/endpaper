@@ -206,6 +206,7 @@ The pages, read from `src/pages/`:
 - [`StocktakePage`](../frontend/src/pages/StocktakePage)
 - [`TrashPage`](../frontend/src/pages/TrashPage)
 - [`VisitPage`](../frontend/src/pages/VisitPage)
+- [`YearlyReturnPage`](../frontend/src/pages/YearlyReturnPage)
 - [`errors`](../frontend/src/pages/errors)
 <!-- pages: end -->
 
@@ -324,6 +325,7 @@ listed.
 | Domain | [`tallies.py`](../backend/tallies.py) | The library statistics' event counts: the only writer of the tally tables. |
 | Domain | [`visits.py`](../backend/visits.py) | Visits counted at the door: the only writer of `visit_days` and `visit_months`. |
 | Domain | [`vocabulary_copy.py`](../backend/vocabulary_copy.py) | The local copy of each declared subject vocabulary: filled in the background, read by exact label. |
+| Domain | [`yearly_return.py`](../backend/yearly_return.py) | The yearly returns: the German library statistics (DBS) and the ISO 2789 core sheet (owner, Q219 B). |
 | Settings | [`credentials.py`](../backend/credentials.py) | A login at somebody else's catalogue: sealed at rest, bound to one origin. |
 | Settings | [`settings_store.py`](../backend/settings_store.py) | Admin-editable settings that survive a restart. |
 | Catalogue | [`authority.py`](../backend/authority.py) | The authority files, read for a person rather than for a book. |
@@ -385,7 +387,7 @@ flowchart TB
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 15 modules"]
   files["Imports and files, 8 modules"]
-  domain["Domain, 38 modules"]
+  domain["Domain, 39 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 18 modules"]
   contracts["Contracts, 1 module"]
@@ -510,6 +512,7 @@ flowchart TB
   library["Shelf.of_the_library() and Shelf.trashed_of_the_library()"]
   analytics["analytics.py: the library statistics"]
   snapshots["snapshots.py: the month end snapshots"]
+  yearly["yearly_return.py: the copies each collection and location holds, for the return's mappings"]
   one["dependencies.book_for_read and its siblings"]
   cover["routers/covers.py, through book_for_cover"]
   predicate["models.visible_to(member): on the shelf, and public or added by them"]
@@ -528,6 +531,7 @@ flowchart TB
   public --> publicp
   analytics --> library
   snapshots --> library
+  yearly --> library
   library --> libraryp
 ```
 

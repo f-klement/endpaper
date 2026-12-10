@@ -10696,7 +10696,9 @@ class TestEveryReturnAndRenewalFreezes:
     #:
     #: **Asserted by equality**, so a new caller is a decision rather than an edit.
     CALLERS: Final = {
-        "routers/loans.py: desk_return": "freezes: the patron brought the book back",
+        "routers/loans.py: _give_back_at_the_desk": (
+            "freezes: the patron brought the book back, at the desk or on their record"
+        ),
         "routers/loans.py: return_loan": "freezes: the same return, from the loan's own page",
         "routers/loans.py: desk_renew": (
             "freezes before renewing: the renewal moves the due date past the late days owed"

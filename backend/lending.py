@@ -1778,11 +1778,12 @@ def pass_on(db: Session, closed: Pickup, book_id: int, now: datetime) -> Pickup 
     return pickup
 
 
-def release_hold(db: Session, pickups: Collection[Pickup], now: datetime) -> None:
-    """Return the holds these closed pickups filled to waiting, at their old place; counted.
+def release_hold(db: Session, pickups: Collection[Pickup], now: datetime) -> list[int]:
+    """Return the holds these closed pickups filled to waiting, at their old place, counted; their ids.
 
     **For a pickup nobody can collect**: not found with no other copy in
-    (`circulation.not_found`). A copy put aside cannot be trashed (Q229), so
+    (`circulation.not_found`), or cancelled by an admin's lend of its copy to
+    another reader (`routers.loans`, owner, Q322). A copy put aside cannot be trashed (Q229), so
     the trash never reaches here. Left filled, the patron would wait on a pickup that is
     gone, and the queue would never offer them the next copy. The place is
     kept because position is read from `placed_at` (`positions`).
@@ -1790,16 +1791,19 @@ def release_hold(db: Session, pickups: Collection[Pickup], now: datetime) -> Non
     fill and one wait once it fills again. One statement per pickup: its
     `requested_at` is the moment it filled the hold (`_put_aside_for`).
     """
+    released: list[int] = []
     for pickup in pickups:
-        returned = db.scalars(
+        returned = db.execute(
             update(Hold)
             .where(Hold.pickup_id == pickup.id, Hold.state == HoldState.FILLED)
             .values(state=HoldState.WAITING, closed_at=None, closed_by_user_id=None, pickup_id=None)
-            .returning(Hold.placed_at)
+            .returning(Hold.id, Hold.placed_at)
             .execution_options(synchronize_session="fetch")
         ).all()
-        for placed_at in returned:
+        for hold_id, placed_at in returned:
+            released.append(hold_id)
             _count_returned(db, _days(placed_at, pickup.requested_at), now)
+    return released
 
 
 def _count_returned(db: Session, waited: int, now: datetime) -> None:
