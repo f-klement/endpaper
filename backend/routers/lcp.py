@@ -23,6 +23,7 @@ from typing import Annotated, Any, Final
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 import credentials
 import digital_copies
@@ -462,17 +463,13 @@ def _passphrase(member: User) -> LcpPassphraseOut:
     )
 
 
-#: The media type of a licence, LCP 1.0 section 2.
-LICENCE_MEDIA_TYPE: Final = "application/vnd.readium.lcp.license.v1.0+json"
-
-
 class LicenceResponse(Response):
     """A licence body. A class of its own so the handler's annotation is a
     subclass of `Response`, which is what `tests/test_declared_media_types.py`
     selects a route that sends bytes by; exactly `Response` means no body at
     all, and the licence's declared content would then be refused."""
 
-    media_type = LICENCE_MEDIA_TYPE
+    media_type = lcp.LICENCE_MEDIA_TYPE
 
 
 #: The 200 the licence route declares: the licence, saved as a `.lcpl` file.
@@ -521,14 +518,23 @@ async def get_lcp_licence(
     loan = digital_loans.held_by(db, current_user.id).filter(DigitalLoan.id == loan_id).first()
     if loan is None or lcp_licences.content_of(loan) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan not found")
-    name = f"loan-{loan.mark}.lcpl"
+    return await serve_licence(db, client, loan, _now())
+
+
+async def serve_licence(db: Session, client: lcp.Client, loan: DigitalLoan, now: datetime) -> LicenceResponse:
+    """`loan`'s licence as a `.lcpl` file, or the refusal this route answers.
+
+    The caller found `loan` among its borrower's own and checked that its file
+    has an LCP link. The reader feed's licence route serves through this too,
+    so an app and the browser are answered alike (`routers/reader_apps.py`).
+    """
     try:
-        document = await lcp_licences.licence(db, client, loan, _now())
+        document = await lcp_licences.licence(db, client, loan, now)
     except lcp_licences.Refused as refused:
         raise _licence_refused(refused.reason) from None
     except lcp.LcpError as failure:
         raise _issue_failed(failure, loan.id) from None
-    headers = {**downloads.attachment(name), "Cache-Control": "private, no-store"}
+    headers = {**downloads.attachment(f"loan-{loan.mark}.lcpl"), "Cache-Control": "private, no-store"}
     return LicenceResponse(document.encode(), headers=headers)
 
 

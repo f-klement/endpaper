@@ -14,12 +14,19 @@ from pathlib import Path
 
 import pytest
 
+import lcp
 import reader_feed
+import routers.reader_apps as reader_apps
 import settings_store
+from dependencies import DbSession
 from enums import RightsBasis, SettingKey
+from main import app
 from models import Book, DigitalCopy, DigitalLoan
 from tests.conftest import TEST_PASSWORD
 from tests.helpers import epub_bytes, rendered_records
+from tests.routers.test_lcp import CONTENT, LICENCE_TYPE, V1, _recorded_member, _set_passphrase
+from tests.test_lcp import Replay
+from tests.test_lcp_licences import ENDS
 
 
 @pytest.fixture
@@ -257,3 +264,105 @@ class TestDownloadingFromAnApp:
         res = client.get(borrowed.json()["links"][0]["href"], headers=app_of(client, other_user))
 
         assert res.status_code == 404
+
+
+@pytest.fixture
+def lcp_servers(client, admin, library_mode, encryption_key) -> None:
+    """The library's LCP servers configured, as the recorded v1 exchanges name them."""
+    assert client.put("/api/lcp/settings", json=V1, headers=admin["headers"]).status_code == 200
+
+
+@pytest.fixture
+def lcp_lent(db, admin, make_book, monkeypatch):
+    """A loan to `user` of a file linked to the recorded content, ending with the recorded licence; its id.
+
+    The route's clock stands inside the loan.
+    """
+    monkeypatch.setattr(reader_apps, "_now", lambda: datetime(2026, 12, 1, 12, 0))
+
+    def lend(user) -> int:
+        book = make_book(admin["headers"], title="Moby-Dick", format="ebook")["id"]
+        add_file(db, book, rights_basis=RightsBasis.LICENSED, copies_held=1, lcp_content_id=CONTENT)
+        loan = DigitalLoan(
+            book_id=book, borrower_user_id=user["user"]["id"], started_at=datetime(2026, 11, 30), ends_at=ENDS
+        )
+        db.add(loan)
+        db.commit()
+        return loan.id
+
+    return lend
+
+
+@pytest.fixture
+def replayed_licence():
+    """The licence route's client answers from the recorded v1 issue."""
+    held: dict[str, Replay] = {}
+
+    def replayed(db: DbSession) -> lcp.Client:
+        servers = lcp.servers(db)
+        assert servers is not None
+        held["transport"] = Replay(servers, "issue")
+        return lcp.Client(servers, held["transport"])
+
+    app.dependency_overrides[reader_apps.reader_feed_lcp_client] = replayed
+    yield held
+    app.dependency_overrides.pop(reader_apps.reader_feed_lcp_client, None)
+
+
+@pytest.mark.usefixtures("lcp_servers")
+class TestTheLicenceFromAnApp:
+    def test_serves_the_borrowers_licence_as_the_apps_route_does(
+        self, client, db, member, lcp_lent, replayed_licence
+    ):
+        _recorded_member(db, member)
+        _set_passphrase(client, member)
+        loan, app = lcp_lent(member), app_of(client, member)
+        (publication,) = client.get("/opds/loans", headers=app).json()["publications"]
+        (_, href) = hrefs(publication["links"], "http://opds-spec.org/acquisition")
+        assert href == f"/opds/loans/{loan}/licence"
+        res = client.get(href, headers=app)
+
+        assert (res.status_code, res.headers["content-type"]) == (200, LICENCE_TYPE), res.text
+        assert res.headers["content-disposition"].endswith('.lcpl"')
+
+    def test_another_members_loan_is_404(self, client, member, other_user, lcp_lent, replayed_licence):
+        _set_passphrase(client, member)
+        res = client.get(f"/opds/loans/{lcp_lent(other_user)}/licence", headers=app_of(client, member))
+        assert (res.status_code, len(replayed_licence["transport"].exchanges)) == (404, 1)
+
+    @pytest.mark.parametrize("sent", ["nothing", "the web session", "the account password"])
+    def test_anything_but_the_borrowers_sync_password_is_401_without_asking_the_server(
+        self, client, member, lcp_lent, replayed_licence, sent
+    ):
+        _set_passphrase(client, member)
+        headers = {
+            "nothing": {},
+            "the web session": member["headers"],
+            "the account password": basic(member["user"]["username"], TEST_PASSWORD),
+        }[sent]
+        res = client.get(f"/opds/loans/{lcp_lent(member)}/licence", headers=headers)
+        assert (res.status_code, "transport" in replayed_licence) == (401, False)
+
+    def test_a_borrower_with_no_passphrase_answers_the_apps_409(
+        self, client, member, lcp_lent, replayed_licence
+    ):
+        res = client.get(f"/opds/loans/{lcp_lent(member)}/licence", headers=app_of(client, member))
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, "no_lcp_passphrase")
+
+    def test_a_loan_whose_file_has_no_lcp_link_is_404_without_asking_the_server(
+        self, client, db, member, lcp_lent, replayed_licence
+    ):
+        _set_passphrase(client, member)
+        loan = lcp_lent(member)
+        db.query(DigitalCopy).one().lcp_content_id = None
+        db.commit()
+        res = client.get(f"/opds/loans/{loan}/licence", headers=app_of(client, member))
+        assert (res.status_code, len(replayed_licence["transport"].exchanges)) == (404, 1)
+
+
+@pytest.mark.usefixtures("library_mode")
+def test_unconfigured_lcp_is_404_to_a_signed_in_app_and_401_before(client, member, lcp_lent):
+    loan = lcp_lent(member)
+    signed_in = client.get(f"/opds/loans/{loan}/licence", headers=app_of(client, member))
+    anonymous = client.get(f"/opds/loans/{loan}/licence")
+    assert (signed_in.status_code, anonymous.status_code) == (404, 401)

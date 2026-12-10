@@ -872,6 +872,10 @@ export const de: Messages = {
   "libraryStats.metric.loadByDoor": "Thekenlast nach Zugang",
   "libraryStats.metric.stationTransactions":
     "Ausleihen, Rückgaben und Verlängerungen je Station",
+  "libraryStats.metric.readingRoomLoans": "Ausleihen im Lesesaal",
+  "libraryStats.metric.usesHere": "Nutzungen im Haus",
+  "libraryStats.metric.useWithInHouse": "Nutzung einschließlich im Haus",
+  "libraryStats.part.usedHere": "Nutzungen im Haus",
   "libraryStats.part.doorStation": "An einer Station",
   "libraryStats.part.doorBookPage": "Auf der Seite des Exemplars",
   "libraryStats.part.doorSelfService": "Selbstbedienung",
@@ -3936,6 +3940,22 @@ export const de: Messages = {
   "lcp.outcome.unreachable": "Ein Server war nicht erreichbar.",
   "lcp.outcome.unexpected":
     "Ein Server hat etwas geantwortet, das Endpaper nicht lesen kann.",
+  "lcpPassphrase.title": "LCP-Passphrase",
+  "lcpPassphrase.hint":
+    "Eine Lese-App wie Thorium fragt diese Passphrase für jedes ausgeliehene geschützte E-Book einmal ab und zeigt den Hinweis neben der Frage. Gespeichert wird nur ein Fingerabdruck davon, und wer eine der eigenen Lizenzdateien hat, kann damit Vermutungen prüfen. Darum eine wählen, die nirgends sonst verwendet wird.",
+  "lcpPassphrase.passphrase": "Passphrase",
+  "lcpPassphrase.hintField": "Hinweis",
+  "lcpPassphrase.hintFieldHelp":
+    "Wird beim Abfragen gezeigt. Er darf die Passphrase nicht enthalten.",
+  "lcpPassphrase.set": "Eine Passphrase ist gesetzt, mit dem Hinweis: {hint}",
+  "lcpPassphrase.notSet":
+    "Es ist keine Passphrase gesetzt, daher werden den Lese-Apps noch keine geschützten E-Books angeboten.",
+  "lcpPassphrase.save": "Passphrase speichern",
+  "lcpPassphrase.replace": "Passphrase ersetzen",
+  "lcpPassphrase.replaceNote":
+    "Eine bereits ausgestellte Lizenz behält die Passphrase, mit der sie ausgestellt wurde.",
+  "lcpPassphrase.couldNotSave":
+    "Die Passphrase konnte nicht gespeichert werden.",
   "origin.oai_harvest": "OAI-PMH-Abruf",
   "harvestRun.title": "Jetzt übernehmen",
   "harvestRun.explain":
@@ -3986,6 +4006,7 @@ export const de: Messages = {
   "desk.mode.renew": "Verlängern",
   "desk.mode.checkout": "Ausleihen",
   "desk.mode.lost": "Als verloren melden",
+  "desk.mode.use": "Im Haus genutzt",
   "desk.lostTitle": "Die Ausleihe von {code} als verloren melden?",
   "desk.lostExplain":
     "Die Ausleihe dieses Exemplars wird als verloren geschlossen, und das Exemplar fehlt im Regal, bis es gefunden wird. Wo Gebühren gelten, wird die Ausleihe an Benutzer:innen mit dem Ersatz berechnet, den die Bibliothek festlegt; einen anderen Betrag setzen Admins stattdessen in der Ausleihliste oder in der Akte der Benutzer:in.",
@@ -3996,6 +4017,7 @@ export const de: Messages = {
   "desk.cameraOff": "Kamera schließen",
   "desk.done": "Erledigt.",
   "desk.found": "Gefunden. Das Exemplar steht wieder im Regal.",
+  "desk.used": "Nutzung erfasst. Das Exemplar kommt zurück ins Regal.",
   "desk.refundDue":
     "Darauf ist eine Erstattung aus den Gebühren der Person fällig.",
   "desk.held":

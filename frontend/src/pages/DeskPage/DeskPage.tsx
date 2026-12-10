@@ -74,6 +74,7 @@ const BY_STATUS: Record<DeskMode, Record<number, MessageKey>> = {
   renew: { ...SHARED_BY_STATUS, 403: "desk.refused.notYours" },
   checkout: SHARED_BY_STATUS,
   lost: SHARED_BY_STATUS,
+  use: SHARED_BY_STATUS,
 };
 
 /** How long a repeat of one code counts as the same scan. */
@@ -90,11 +91,14 @@ const MODES: {
   label: MessageKey;
   lends?: boolean;
   declares?: boolean;
+  /** Offered in library mode alone, whose statistics count it. */
+  library?: boolean;
 }[] = [
   { mode: "return", label: "desk.mode.return" },
   { mode: "renew", label: "desk.mode.renew" },
   { mode: "checkout", label: "desk.mode.checkout", lends: true },
   { mode: "lost", label: "desk.mode.lost", declares: true },
+  { mode: "use", label: "desk.mode.use", library: true },
 ];
 
 interface DeskPageProps {
@@ -125,6 +129,10 @@ interface DeskPageProps {
  * Q233), since a station lists no loans: the copy is named by its code, asked
  * about first, and charged the computed replacement. Typing an amount is an
  * admin's, on the loan list or the patron's record (Q254).
+ *
+ * **Used here is a mode in library mode**: a copy read in the building and
+ * left for the desk is counted as a use without a loan (analytics A16), for
+ * the statistics alone: nothing about the copy changes.
  */
 export default function DeskPage({
   canCheckOut,
@@ -377,8 +385,9 @@ function useDeskScans(
  * The camera reports a barcode on every frame it stays in view, and a
  * handheld scanner that double reads types the code twice. A second read of
  * the same code within the window is that same scan, and acting on it would
- * renew a loan twice: the server refuses a second return or checkout, and
- * nothing refuses a second renewal.
+ * renew a loan twice or count one use in the building as two: the server
+ * refuses a second return or checkout, and nothing refuses a second renewal
+ * or a second use, since two real uses of one copy are two.
  */
 function isRepeat(
   last: { code: string; at: number },
@@ -485,8 +494,12 @@ function ModeTabs({
   onChange: (mode: DeskMode) => void;
 }) {
   const { t } = useTranslation();
+  const libraryMode = useLibraryMode();
   const offered = MODES.filter(
-    (entry) => (canCheckOut || !entry.lends) && (canDeclare || !entry.declares),
+    (entry) =>
+      (canCheckOut || !entry.lends) &&
+      (canDeclare || !entry.declares) &&
+      (libraryMode || !entry.library),
   );
   return (
     <div role="tablist" className="flex gap-2">
@@ -619,6 +632,7 @@ const ANSWER_TEXT: Record<DeskResultOutOutcome, MessageKey> = {
   requested: "desk.requested",
   found: "desk.found",
   held: "desk.held",
+  used: "desk.used",
 };
 
 /**

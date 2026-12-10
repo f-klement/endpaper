@@ -21,6 +21,13 @@ A patron has no `User`, so no patron credential signs in here.
 
 **Links are paths, never absolute URLs**: an app resolves them against the
 feed's own address, so no `Host` header a caller chose reaches a document.
+
+**A file linked to Readium LCP content is offered a second way, as a licence**
+(experimental: verified against the test profile only), beside the marked
+file the borrower keeps (owner, Q288). Only to a member who has set an LCP
+passphrase and while the library's servers are configured, so every link a
+document carries can be followed: without a passphrase the licence route
+refuses, and an app would show that refusal as a broken book.
 """
 
 import base64
@@ -35,6 +42,7 @@ from sqlalchemy.orm import Session
 import digital_copies
 import digital_loans
 import kosync
+import lcp
 import marking
 import settings_store
 from enums import CollectionAccess, OwnershipStatus, SettingKey
@@ -132,11 +140,13 @@ def loans(db: Session, member: User, now: datetime) -> dict[str, Any]:
     held, _ = digital_loans.page(
         digital_loans.held_by(db, member.id), now, active_only=True, offset=0, limit=PAGE_SIZE
     )
-    copies = _copies(db, [loan.book_id for loan in held])
+    copies, offered = _copies(db, [loan.book_id for loan in held]), _offers_licences(db, member)
     return {
         "metadata": {"title": "Your loans"},
         "links": _links(f"{FEED_PREFIX}/loans"),
-        "publications": [_held(loan, copies[loan.book_id], now) for loan in held if loan.book_id in copies],
+        "publications": [
+            _held(loan, copies[loan.book_id], now, offered) for loan in held if loan.book_id in copies
+        ],
     }
 
 
@@ -151,8 +161,9 @@ def lendable(db: Session, member: User, page: int, now: datetime) -> dict[str, A
     )
     ids = [book.id for book in books]
     copies, counts, mine = _copies(db, ids), _held_counts(db, ids, now), _held_by(db, member.id, ids, now)
+    offered = _offers_licences(db, member)
     publications = [
-        _on_offer(book, copies[book.id], counts.get(book.id, 0), mine.get(book.id), now)
+        _on_offer(book, copies[book.id], counts.get(book.id, 0), mine.get(book.id), now, offered)
         for book in books
         if book.id in copies
     ]
@@ -168,9 +179,18 @@ def lendable(db: Session, member: User, page: int, now: datetime) -> dict[str, A
     }
 
 
-def borrowed(db: Session, loan: DigitalLoan, now: datetime) -> dict[str, Any]:
+def borrowed(db: Session, member: User, loan: DigitalLoan, now: datetime) -> dict[str, Any]:
     """The publication a borrow answers with: the Book, and its new loan's download link."""
-    return _held(loan, _copies(db, [loan.book_id])[loan.book_id], now)
+    return _held(loan, _copies(db, [loan.book_id])[loan.book_id], now, _offers_licences(db, member))
+
+
+def _offers_licences(db: Session, member: User) -> bool:
+    """Whether a file linked to LCP content is offered to `member` as a licence too.
+
+    Both conditions are the licence route's own: the route is 404 while the
+    servers are unconfigured and 409 to a member with no passphrase.
+    """
+    return member.lcp_passphrase_digest is not None and lcp.servers(db) is not None
 
 
 def lendable_shelf(db: Session, member_id: int) -> Shelf:
@@ -187,15 +207,17 @@ def lendable_shelf(db: Session, member_id: int) -> Shelf:
     )
 
 
-def acquisition_links(loan: DigitalLoan, copy: DigitalCopy, now: datetime) -> list[dict[str, Any]]:
-    """The links a reader app takes this loan's file by.
+def acquisition_links(
+    loan: DigitalLoan, copy: DigitalCopy, now: datetime, *, lcp_offered: bool
+) -> list[dict[str, Any]]:
+    """The links a reader app takes this loan's file by: the marked file, and
+    its LCP licence where `lcp_offered` and the file is linked.
 
-    **The seam for a further way to take a file**: a licence for an LCP
-    protected copy is one more link here, beside the marked file's, so both
-    feeds and the borrow's answer carry it at once.
+    Both feeds and the borrow's answer build their links here, so a further
+    way to take a file reaches all three at once.
     """
     left = digital_loans.downloads_left(loan, now)
-    return [
+    links = [
         {
             "rel": _ACQUIRE,
             "href": f"{FEED_PREFIX}/download/{digital_loans.link_token(loan)}",
@@ -203,26 +225,66 @@ def acquisition_links(loan: DigitalLoan, copy: DigitalCopy, now: datetime) -> li
             "properties": {"availability": _loan_availability(loan, ready=left > 0)},
         }
     ]
+    if _licensed(copy, lcp_offered=lcp_offered):
+        # Ready while the loan runs, whatever the downloads left: a licence is
+        # not counted, and the same one is served on every fetch.
+        links.append(
+            {
+                "rel": _ACQUIRE,
+                "href": f"{FEED_PREFIX}/loans/{loan.id}/licence",
+                "type": lcp.LICENCE_MEDIA_TYPE,
+                "properties": {
+                    "availability": _loan_availability(loan, ready=True),
+                    "indirectAcquisition": [_protected(copy)],
+                },
+            }
+        )
+    return links
 
 
-def _held(loan: DigitalLoan, copy: DigitalCopy, now: datetime) -> dict[str, Any]:
-    return {"metadata": _metadata(loan.book), "links": acquisition_links(loan, copy, now)}
+def _licensed(copy: DigitalCopy, *, lcp_offered: bool) -> bool:
+    """Whether this file is offered as a licence too: it is linked, and `lcp_offered`."""
+    return lcp_offered and copy.lcp_content_id is not None
+
+
+def _protected(copy: DigitalCopy) -> dict[str, str]:
+    """What the licence opens: the library's protected file, of the marked file's kind.
+
+    The type is read from the clear file's name, never from the linked content, so it
+    assumes the content was encrypted from this very file (configuration.md says so). An
+    admin who links content of another format gets a link naming the wrong type.
+    """
+    clear = marking.media_type(copy.store_path)
+    return {"type": lcp.PROTECTED_PDF_MEDIA_TYPE if clear == marking.PDF_MEDIA_TYPE else clear}
+
+
+def _held(loan: DigitalLoan, copy: DigitalCopy, now: datetime, lcp_offered: bool) -> dict[str, Any]:
+    links = acquisition_links(loan, copy, now, lcp_offered=lcp_offered)
+    return {"metadata": _metadata(loan.book), "links": links}
 
 
 def _on_offer(
-    book: Book, copy: DigitalCopy, held: int, mine: DigitalLoan | None, now: datetime
+    book: Book, copy: DigitalCopy, held: int, mine: DigitalLoan | None, now: datetime, lcp_offered: bool
 ) -> dict[str, Any]:
-    links = acquisition_links(mine, copy, now) if mine is not None else [_borrow_link(book, copy, held)]
+    links = (
+        acquisition_links(mine, copy, now, lcp_offered=lcp_offered)
+        if mine is not None
+        else [_borrow_link(book, copy, held, lcp_offered)]
+    )
     return {"metadata": _metadata(book), "links": links}
 
 
-def _borrow_link(book: Book, copy: DigitalCopy, held: int) -> dict[str, Any]:
-    """A borrow link, with how many copies are free where the basis limits them (owner, Q151)."""
+def _borrow_link(book: Book, copy: DigitalCopy, held: int, lcp_offered: bool) -> dict[str, Any]:
+    """A borrow link, with how many copies are free where the basis limits them (owner, Q151),
+    and what a borrow yields: the marked file, and a licence where one is offered."""
     limit = digital_copies.concurrency(copy)
     free = None if limit is None else max(limit - held, 0)
+    yields: list[dict[str, Any]] = [{"type": marking.media_type(copy.store_path)}]
+    if _licensed(copy, lcp_offered=lcp_offered):
+        yields.append({"type": lcp.LICENCE_MEDIA_TYPE, "child": [_protected(copy)]})
     properties: dict[str, Any] = {
         "availability": {"state": "unavailable" if free == 0 else "available"},
-        "indirectAcquisition": [{"type": marking.media_type(copy.store_path)}],
+        "indirectAcquisition": yields,
     }
     if limit is not None:
         properties["copies"] = {"total": limit, "available": free}

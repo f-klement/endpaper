@@ -24,6 +24,8 @@ import type { LoanRequestOut } from "./loanRequestOut.ts";
  * return, or a found copy, that a patron waits for: the copy is put aside
  * for the first in its title's queue as a requested pickup, and `held` names
  * them, so the desk marks it ready with the book in hand (ticket 843).
+ * `used` recorded a copy read in the building without a loan, and changed
+ * nothing about it (analytics INH2).
  */
 export interface DeskResultOut {
   copies: DeskCopyOut[];

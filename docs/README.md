@@ -18,6 +18,7 @@ top level [README](../README.md).
 |---|---|
 | [configuration.md](configuration.md) | Installing and running it: every environment variable, the database, sign in, backups, upgrading and recovery |
 | [security.md](security.md) | The authorization model, rate limiting, uploads, headers, and the known limits |
+| [readium-lcp.md](readium-lcp.md) | Lending ebooks under Readium LCP, experimental: what the library runs, what EDRLab supplies, and the order it is set up in |
 
 ## Change it
 

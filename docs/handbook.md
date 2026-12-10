@@ -365,6 +365,11 @@ its **Borrow** button stays greyed out, so borrow in another app first.
 offers its download. **Your loans** holds what you have borrowed, each downloadable three times within
 48 hours of the borrow. The app sees the books you see in the library, and nothing more.
 
+**A protected file (experimental).** Where the library protects a file with Readium LCP, your
+loan of it also offers a licence, once you have set an **LCP passphrase** under **Settings,
+Your account**. An app that reads LCP, such as Thorium, opens it, asks for that passphrase
+once and shows your hint beside the question. The licence ends with the loan.
+
 If the library sits behind a sign-in portal, KOReader and a reading app have to reach it past
 the portal; that is for whoever runs it ([sign-in modes](configuration.md#sign-in-modes)).
 

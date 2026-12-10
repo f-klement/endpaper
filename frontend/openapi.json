@@ -5137,7 +5137,7 @@
         "type": "object"
       },
       "DeskResultOut": {
-        "description": "What a desk action did.\n\n`done` carries the one copy acted on, as it now stands. `choose` acted on\nnothing: the scan named several copies the action applies to (out, for a\nreturn or a renewal; on the shelf, for a checkout), each of those is\nlisted, and the desk sends the action again with the `book_id` it picked.\n`requested` lent nothing: the copy is on an approval shelf and a member\nchecked it out, so `request` is the request an admin now answers.\n`found` is a return scan of a lost copy: no loan closed, the copy is back\non the shelf, and the lost loan stays lost (ticket 844). `held` is a\nreturn, or a found copy, that a patron waits for: the copy is put aside\nfor the first in its title's queue as a requested pickup, and `held` names\nthem, so the desk marks it ready with the book in hand (ticket 843).",
+        "description": "What a desk action did.\n\n`done` carries the one copy acted on, as it now stands. `choose` acted on\nnothing: the scan named several copies the action applies to (out, for a\nreturn or a renewal; on the shelf, for a checkout), each of those is\nlisted, and the desk sends the action again with the `book_id` it picked.\n`requested` lent nothing: the copy is on an approval shelf and a member\nchecked it out, so `request` is the request an admin now answers.\n`found` is a return scan of a lost copy: no loan closed, the copy is back\non the shelf, and the lost loan stays lost (ticket 844). `held` is a\nreturn, or a found copy, that a patron waits for: the copy is put aside\nfor the first in its title's queue as a requested pickup, and `held` names\nthem, so the desk marks it ready with the book in hand (ticket 843).\n`used` recorded a copy read in the building without a loan, and changed\nnothing about it (analytics INH2).",
         "properties": {
           "copies": {
             "items": {
@@ -5162,7 +5162,8 @@
               "choose",
               "requested",
               "found",
-              "held"
+              "held",
+              "used"
             ],
             "title": "Outcome",
             "type": "string"
@@ -20259,6 +20260,9 @@
           "loans_by_door",
           "load_by_door",
           "station_transactions",
+          "reading_room_loans",
+          "uses_here",
+          "use_with_in_house",
           "fees_charged",
           "fees_settled",
           "fees_outstanding",
@@ -38575,6 +38579,74 @@
           }
         ],
         "summary": "Desk Return",
+        "tags": [
+          "loans"
+        ],
+        "x-station": true
+      }
+    },
+    "/api/loans/desk/use": {
+      "post": {
+        "description": "Record that the scanned copy was read in the building without a loan\n(analytics INH2, Koha's local use): a copy left on a table, put back by the desk.\n\nA shelf action, as a return is, so any member and a station may record\nit, and it names no borrower. Counted at the event and item free\n(`tallies.Measure.USED_HERE`): a private copy counts nowhere. Answered\n`used`, and nothing about the copy changes.\n\n**Only a copy on the shelf.** One out on loan, a reading room loan\nincluded, is its borrower's to read and its loan is counted already, so\nthe scan is the 409 `already_out` a checkout answers. A scan naming\nseveral copies on the shelf records none and answers `choose`. A lost copy\nis not on the desk's shelf, and a station reads a private copy as absent,\nboth as `_scanned` says: a return scan finds a lost one. **A digital copy\nis the 404 an absent one is**, picked by id as a scan already answers\n(`circulation.copies`): a file is asked for, never read at a table.",
+        "operationId": "desk_use",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeskScanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeskResultOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Desk Use",
         "tags": [
           "loans"
         ],

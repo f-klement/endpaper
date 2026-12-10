@@ -19,7 +19,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import AccountSettingsPage from "../../../../src/pages/SettingsPage/AccountSettingsPage";
 import { makeUser } from "../../../factories";
-import { mockApi, renderWithProviders, type MockApi } from "../../../utils";
+import {
+  heldOpen,
+  mockApi,
+  renderWithProviders,
+  type MockApi,
+} from "../../../utils";
 import { answersOf } from "../../../lib/schemaArbitrary";
 import { holds, PROFILE, PROPERTY, witness } from "../../../property";
 import { forget, overSchema } from "../../../schemaPage";
@@ -485,6 +490,81 @@ describe("AccountSettingsPage report mail", () => {
         yearly: false,
       });
     });
+  });
+});
+
+function libraryMode(on: boolean) {
+  api.on("/api/settings/features", {
+    body: {
+      google_books_ready: false,
+      goodreads_lookup_enabled: false,
+      default_locale: "en",
+      library_mode: on,
+      public_catalogue_published: false,
+      patron_accounts_offered: false,
+    },
+  });
+}
+
+const lcpCalls = () =>
+  api.calls.filter((call) => call.url.includes("/api/lcp/passphrase"));
+
+// The section is the hook's three answers drawn: hidden on a 404, which is a
+// library whose LCP server is not configured; shown with the refusal on any
+// other error; and never asked outside library mode.
+describe("AccountSettingsPage LCP passphrase", () => {
+  it("offers the passphrase in a library whose LCP server is configured", async () => {
+    libraryMode(true);
+    api.on("/api/lcp/passphrase", {
+      body: { has_passphrase: false, hint: null },
+    });
+    render();
+
+    expect(await screen.findByText("LCP passphrase")).toBeInTheDocument();
+  });
+
+  it("hides the section, with no refusal, when the server answers 404", async () => {
+    libraryMode(true);
+    const answer = heldOpen();
+    api.on("/api/lcp/passphrase", answer.respond);
+    render();
+
+    // Drawn while the question is out, so its going away is the 404's doing.
+    await screen.findByText("LCP passphrase");
+    answer.release({ status: 404, body: { detail: "LCP is not configured" } });
+
+    await waitFor(() => {
+      expect(screen.queryByText("LCP passphrase")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText("LCP is not configured")).not.toBeInTheDocument();
+  });
+
+  it("reports any other refusal inside the section", async () => {
+    libraryMode(true);
+    api.on("/api/lcp/passphrase", {
+      status: 500,
+      body: { detail: "The passphrase store is unavailable" },
+    });
+    render();
+
+    expect(
+      await screen.findByText("The passphrase store is unavailable"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("LCP passphrase")).toBeInTheDocument();
+  });
+
+  it("asks nothing and draws nothing outside library mode", async () => {
+    libraryMode(false);
+    render();
+    await screen.findByLabelText("Your address");
+    await waitFor(() => {
+      expect(
+        api.calls.some((call) => call.url.includes("/api/settings/features")),
+      ).toBe(true);
+    });
+
+    expect(screen.queryByText("LCP passphrase")).not.toBeInTheDocument();
+    expect(lcpCalls()).toEqual([]);
   });
 });
 

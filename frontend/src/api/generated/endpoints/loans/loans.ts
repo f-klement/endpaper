@@ -3259,6 +3259,132 @@ export const useDeskReturn = <
 > => {
   return useMutation(getDeskReturnMutationOptions(options), queryClient);
 };
+export const getDeskUseUrl = () => {
+  return `/api/loans/desk/use`;
+};
+
+/**
+ * Record that the scanned copy was read in the building without a loan
+ * (analytics INH2, Koha's local use): a copy left on a table, put back by the desk.
+ *
+ * A shelf action, as a return is, so any member and a station may record
+ * it, and it names no borrower. Counted at the event and item free
+ * (`tallies.Measure.USED_HERE`): a private copy counts nowhere. Answered
+ * `used`, and nothing about the copy changes.
+ *
+ * **Only a copy on the shelf.** One out on loan, a reading room loan
+ * included, is its borrower's to read and its loan is counted already, so
+ * the scan is the 409 `already_out` a checkout answers. A scan naming
+ * several copies on the shelf records none and answers `choose`. A lost copy
+ * is not on the desk's shelf, and a station reads a private copy as absent,
+ * both as `_scanned` says: a return scan finds a lost one. **A digital copy
+ * is the 404 an absent one is**, picked by id as a scan already answers
+ * (`circulation.copies`): a file is asked for, never read at a table.
+ * @summary Desk Use
+ */
+export const deskUse = async (
+  deskScanIn: DeskScanIn,
+  options?: Parameters<typeof customFetch>[1],
+): Promise<DeskResultOut> => {
+  return customFetch<DeskResultOut>(getDeskUseUrl(), {
+    ...options,
+    method: "POST",
+    headers: getHeaders(
+      { "Content-Type": "application/json" },
+      options?.headers,
+    ),
+    body: JSON.stringify(deskScanIn),
+  });
+};
+
+export const getDeskUseMutationKey = () => ["deskUse"] as const;
+
+export const getDeskUseMutationOptions = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof deskUse>>,
+    TError,
+    DeskUseMutationVariables,
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof deskUse>>,
+  TError,
+  DeskUseMutationVariables,
+  TContext
+> => {
+  const mutationKey = getDeskUseMutationKey();
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof deskUse>>,
+    DeskUseMutationVariables
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return deskUse(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type DeskUseMutationResult = NonNullable<
+  Awaited<ReturnType<typeof deskUse>>
+>;
+export type DeskUseMutationBody = DeskScanIn;
+export type DeskUseMutationError = Refusal | HTTPValidationError;
+export type DeskUseMutationVariables = { data: DeskScanIn };
+
+/**
+ * Record that the scanned copy was read in the building without a loan
+ * (analytics INH2, Koha's local use): a copy left on a table, put back by the desk.
+ *
+ * A shelf action, as a return is, so any member and a station may record
+ * it, and it names no borrower. Counted at the event and item free
+ * (`tallies.Measure.USED_HERE`): a private copy counts nowhere. Answered
+ * `used`, and nothing about the copy changes.
+ *
+ * **Only a copy on the shelf.** One out on loan, a reading room loan
+ * included, is its borrower's to read and its loan is counted already, so
+ * the scan is the 409 `already_out` a checkout answers. A scan naming
+ * several copies on the shelf records none and answers `choose`. A lost copy
+ * is not on the desk's shelf, and a station reads a private copy as absent,
+ * both as `_scanned` says: a return scan finds a lost one. **A digital copy
+ * is the 404 an absent one is**, picked by id as a scan already answers
+ * (`circulation.copies`): a file is asked for, never read at a table.
+ * @summary Desk Use
+ */
+export const useDeskUse = <
+  TError = Refusal | HTTPValidationError,
+  TContext = unknown,
+>(
+  options?: {
+    mutation?: UseMutationOptions<
+      Awaited<ReturnType<typeof deskUse>>,
+      TError,
+      DeskUseMutationVariables,
+      TContext
+    >;
+    request?: SecondParameter<typeof customFetch>;
+  },
+  queryClient?: QueryClient,
+): UseMutationResult<
+  Awaited<ReturnType<typeof deskUse>>,
+  TError,
+  DeskUseMutationVariables,
+  TContext
+> => {
+  return useMutation(getDeskUseMutationOptions(options), queryClient);
+};
 export const getRunLostUrl = () => {
   return `/api/loans/lost/run`;
 };

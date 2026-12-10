@@ -1695,6 +1695,7 @@ class TestOneClockPerRequest:
         "desk_checkout": 1,
         "desk_card": 0,
         "desk_lost": 1,
+        "desk_use": 1,
         "get_circulation": 1,
         "put_loan_rule": 1,
         "put_retention": 1,
@@ -1771,6 +1772,11 @@ class TestOneClockPerRequest:
         "desk_lost": [
             lambda ctx: ctx.client.post(
                 "/api/loans/desk/lost", json={"book_id": ctx.loaned_book_id}, headers=ctx.headers
+            )
+        ],
+        "desk_use": [
+            lambda ctx: ctx.client.post(
+                "/api/loans/desk/use", json={"book_id": ctx.free_book_id}, headers=ctx.headers
             )
         ],
         "get_circulation": [lambda ctx: ctx.client.get("/api/loans/circulation", headers=ctx.headers)],
@@ -5438,6 +5444,24 @@ class TestACopyOnAReadingRoomShelf:
         res = self._to_member(client, admin, member, book)
         assert res.json()["in_building"] is False
 
+    @staticmethod
+    def _issues_counted(db) -> dict[str, int]:
+        db.expire_all()
+        measures = {tallies.Measure.ISSUED.value, tallies.Measure.READING_ROOM_ISSUED.value}
+        return {row.measure: row.value for row in db.query(TallyMonth) if row.measure in measures}
+
+    def test_a_lend_counts_an_issue_and_a_reading_room_issue(
+        self, client, admin, member, book, db, clock, shelf
+    ):
+        self._to_member(client, admin, member, book)
+        assert self._issues_counted(db) == {"issued": 1, "reading_room_issued": 1}
+
+    def test_a_lend_from_an_open_shelf_counts_no_reading_room_issue(
+        self, client, admin, member, book, db, clock
+    ):
+        self._to_member(client, admin, member, book)
+        assert self._issues_counted(db) == {"issued": 1}
+
     def test_a_typed_due_date_is_refused_with_a_422(self, client, admin, member, book, db, clock, shelf):
         later = (READING_DAY + timedelta(days=7)).isoformat()
         res = self._to_member(client, admin, member, book, due_at=later)
@@ -5870,3 +5894,75 @@ class TestTheLoanEventsAreLogged:
 
         [returned] = [record for record in records if record["event"] == "loan.returned"]
         assert (returned["loan_id"], returned["late"]) == (loan["id"], False)
+
+
+class TestAUseRecordedAtTheDesk:
+    """`POST /api/loans/desk/use` (analytics A16, INH2): a copy read in the
+    building and put back by the desk is counted as a use, with no loan."""
+
+    @staticmethod
+    def _uses(db) -> int:
+        db.expire_all()
+        rows = db.query(TallyMonth).filter(TallyMonth.measure == tallies.Measure.USED_HERE.value)
+        return sum(row.value for row in rows)
+
+    def test_a_copy_on_the_shelf_is_counted_and_answered_used(self, client, admin, book, db):
+        res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+        answer = res.json()
+        assert (answer["outcome"], [copy["book_id"] for copy in answer["copies"]]) == ("used", [book["id"]])
+        assert (self._uses(db), db.query(Loan).count()) == (1, 0)
+
+    def test_any_member_records_a_use(self, client, member, book, db):
+        res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=member["headers"])
+        assert res.status_code == 200, res.text
+        assert self._uses(db) == 1
+
+    def test_a_copy_out_on_loan_is_409_already_out_and_counts_nothing(self, client, admin, loan, book, db):
+        res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, loans_module.ALREADY_OUT)
+        assert self._uses(db) == 0
+
+    def test_a_private_copy_is_answered_and_counts_nowhere(self, client, member, make_book, db):
+        private = make_book(member["headers"], title="A diary", is_private=True)
+        res = client.post(f"{DESK}/use", json={"book_id": private["id"]}, headers=member["headers"])
+        assert res.json()["outcome"] == "used"
+        assert self._uses(db) == 0
+
+    def test_a_station_records_a_use(self, client, admin, book, db):
+        library_mode(db)
+        res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=_station_for(client, admin))
+        assert res.status_code == 200, res.text
+        assert self._uses(db) == 1
+
+    def test_a_scan_naming_two_copies_on_the_shelf_records_none_and_asks_which(
+        self, client, admin, make_book, db
+    ):
+        for _ in range(2):
+            _a_copy_of(SCANNED_ISBN, make_book(admin["headers"])["id"], db)
+        res = client.post(f"{DESK}/use", json={"scanned": SCANNED_ISBN}, headers=admin["headers"])
+        assert (res.json()["outcome"], len(res.json()["copies"])) == ("choose", 2)
+        assert self._uses(db) == 0
+
+    def test_a_lost_copy_is_not_on_the_desks_shelf(self, client, admin, book, db):
+        db.query(Book).filter(Book.id == book["id"]).update({Book.ownership: OwnershipStatus.LOST})
+        db.commit()
+        res = client.post(f"{DESK}/use", json={"book_id": book["id"]}, headers=admin["headers"])
+        assert res.status_code == 404, res.text
+        assert self._uses(db) == 0
+
+    def test_a_scan_naming_one_copy_out_and_one_on_the_shelf_counts_the_one_on_the_shelf(
+        self, client, admin, make_book, db
+    ):
+        ids = [_a_copy_of(SCANNED_ISBN, make_book(admin["headers"])["id"], db) for _ in range(2)]
+        _lend_to_a_name(client, admin, ids[0])
+        res = client.post(f"{DESK}/use", json={"scanned": SCANNED_ISBN}, headers=admin["headers"])
+        answer = res.json()
+        assert (answer["outcome"], [copy["book_id"] for copy in answer["copies"]]) == ("used", [ids[1]])
+        assert self._uses(db) == 1
+
+    def test_a_digital_copy_picked_by_id_is_not_on_the_desks_shelf(self, client, admin, make_book, db):
+        ebook = make_book(admin["headers"], format="ebook")
+        res = client.post(f"{DESK}/use", json={"book_id": ebook["id"]}, headers=admin["headers"])
+        assert res.status_code == 404, res.text
+        assert self._uses(db) == 0

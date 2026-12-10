@@ -1,5 +1,5 @@
 /**
- * Data for the circulation desk: the four scan actions, the read of a held
+ * Data for the circulation desk: the five scan actions, the read of a held
  * card, and the payment panel that read opens.
  *
  * The answer is held here rather than read from a query, because a desk action
@@ -23,6 +23,7 @@ import {
   useDeskLost,
   useDeskRenew,
   useDeskReturn,
+  useDeskUse,
 } from "../../api/generated/endpoints/loans/loans";
 import type {
   DeskCardOut,
@@ -77,12 +78,14 @@ export function useDesk(): UseDeskResult {
   const renewing = useDeskRenew(handlers);
   const lending = useDeskCheckout(handlers);
   const declaring = useDeskLost(handlers);
-  const mutations = [returning, renewing, lending, declaring];
+  const using = useDeskUse(handlers);
+  const mutations = [returning, renewing, lending, declaring, using];
   const send: Record<DeskMode, (request: DeskRequest) => void> = {
     return: (request) => returning.mutate({ data: request.target }),
     renew: (request) => renewing.mutate({ data: request.target }),
     checkout: (request) => lending.mutate({ data: checkoutBody(request) }),
     lost: (request) => declaring.mutate({ data: request.target }),
+    use: (request) => using.mutate({ data: request.target }),
   };
 
   function act(request: DeskRequest) {

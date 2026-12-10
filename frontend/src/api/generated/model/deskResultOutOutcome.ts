@@ -15,4 +15,5 @@ export const DeskResultOutOutcome = {
   requested: "requested",
   found: "found",
   held: "held",
+  used: "used",
 } as const;

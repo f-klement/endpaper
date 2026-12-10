@@ -1022,7 +1022,7 @@ AdminUser = Annotated[User, Depends(require_admin)]
 
 
 def _scanned(payload: DeskScanIn, db: Session, viewer: User) -> list[Book]:
-    """The copies a desk checkout or renewal names: the one picked by id, or every one its code matches.
+    """The copies a desk action names: the one picked by id, or every one its code matches.
 
     **Through the Shelf either way**, so a copy this viewer may not see is a
     404 like any other id. A pick takes the scan's owned filter too, so a
@@ -1522,6 +1522,43 @@ def desk_lost(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -> 
     _declare(db, loan, now, current_user, None)
     db.commit()
     return DeskResultOut(outcome="done", copies=serialisation.desk_copies(books, db, now))
+
+
+@router.post("/desk/use", response_model=DeskResultOut)
+@refuses(404)
+@station_route
+def desk_use(payload: DeskScanIn, db: DbSession, current_user: CurrentUser) -> DeskResultOut:
+    """Record that the scanned copy was read in the building without a loan
+    (analytics INH2, Koha's local use): a copy left on a table, put back by the desk.
+
+    A shelf action, as a return is, so any member and a station may record
+    it, and it names no borrower. Counted at the event and item free
+    (`tallies.Measure.USED_HERE`): a private copy counts nowhere. Answered
+    `used`, and nothing about the copy changes.
+
+    **Only a copy on the shelf.** One out on loan, a reading room loan
+    included, is its borrower's to read and its loan is counted already, so
+    the scan is the 409 `already_out` a checkout answers. A scan naming
+    several copies on the shelf records none and answers `choose`. A lost copy
+    is not on the desk's shelf, and a station reads a private copy as absent,
+    both as `_scanned` says: a return scan finds a lost one. **A digital copy
+    is the 404 an absent one is**, picked by id as a scan already answers
+    (`circulation.copies`): a file is asked for, never read at a table.
+    """
+    now = _now()
+    scanned = _scanned(payload, db, current_user)
+    physical = [book for book in scanned if not lending.is_requested_not_lent(book)]
+    books = _applicable(_or_not_found(physical), db, out=False)
+    if len(books) > 1:
+        return _choose(books, db, now)
+    if _on_loan(books, db):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"message": "Book is already loaned out", "code": ALREADY_OUT},
+        )
+    tallies.count_copy(db, tallies.Measure.USED_HERE, books[0], now)
+    db.commit()
+    return DeskResultOut(outcome="used", copies=serialisation.desk_copies(books, db, now))
 
 
 def _card_holder(card_number: str, db: Session) -> int:

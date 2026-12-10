@@ -38,9 +38,15 @@ import {
   useSaveReadwiseToken,
   useSyncReadwise,
 } from "../../../api/generated/endpoints/readwise/readwise";
+import {
+  getGetLcpPassphraseQueryKey,
+  useGetLcpPassphrase,
+  useSetLcpPassphrase,
+} from "../../../api/generated/endpoints/lcp/lcp";
 import type {
   KosyncAccountOut,
   KosyncPasswordOut,
+  LcpPassphraseOut,
   MemberEmailOut,
   MySecurityOut,
   ReadwiseAccountOut,
@@ -48,6 +54,7 @@ import type {
   ReportSwitchesOut,
 } from "../../../api/generated/model";
 import { ApiError } from "../../../api/mutator";
+import { useLibraryMode } from "../../../app/hooks";
 
 /** 409 is the one refusal this screen explains rather than reports. */
 function isDirectoryOwned(error: unknown): boolean {
@@ -356,6 +363,56 @@ export function useReportMail(isAdmin: boolean): UseReportMailResult {
     isLoading: isAdmin && query.isLoading,
     error: query.error,
     save: (switches: ReportSwitchesOut) => mutation.mutate({ data: switches }),
+    isSaving: mutation.isPending,
+    saveError: mutation.error,
+  };
+}
+
+export interface UseLcpPassphraseResult {
+  /**
+   * Whether the section is shown: in library mode, while LCP is configured.
+   * The route answers 404 otherwise, which hides it rather than reporting.
+   */
+  isOffered: boolean;
+  passphrase: LcpPassphraseOut | undefined;
+  isLoading: boolean;
+  error: unknown;
+  /** Set the passphrase and its hint; `onSaved` clears the fields. */
+  save: (passphrase: string, hint: string, onSaved: () => void) => void;
+  isSaving: boolean;
+  saveError: unknown;
+}
+
+/**
+ * The member's Readium LCP passphrase (experimental): whether one is set, and
+ * its hint. The passphrase itself is never read back.
+ *
+ * Asked in library mode alone, for `useMemberEmails`'s reason: a household is
+ * answered 404, and a refusal per page load is noise in both logs.
+ */
+export function useLcpPassphrase(): UseLcpPassphraseResult {
+  const queryClient = useQueryClient();
+  const libraryMode = useLibraryMode();
+  const query = useGetLcpPassphrase({
+    query: { retry: false, enabled: libraryMode },
+  });
+  const mutation = useSetLcpPassphrase({
+    mutation: {
+      onSuccess: (updated: LcpPassphraseOut) =>
+        queryClient.setQueryData(getGetLcpPassphraseQueryKey(), updated),
+    },
+  });
+  const unconfigured =
+    query.error instanceof ApiError && query.error.status === 404;
+
+  return {
+    isOffered: libraryMode && !unconfigured,
+    passphrase: query.data,
+    isLoading: libraryMode && query.isLoading,
+    error: unconfigured ? null : query.error,
+    // `mutate`, not `mutateAsync`: nothing awaits it.
+    save: (passphrase: string, hint: string, onSaved: () => void) =>
+      mutation.mutate({ data: { passphrase, hint } }, { onSuccess: onSaved }),
     isSaving: mutation.isPending,
     saveError: mutation.error,
   };

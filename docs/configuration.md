@@ -458,6 +458,8 @@ among the APIs they cover.
 server; it is not certified by EDRLab, and no library has yet reported a production run. It
 encrypts nothing and signs nothing: the library runs the servers, holds the production
 certificate and encrypts its own files, and Endpaper asks them for licences.
+[The operator's guide](readium-lcp.md) says what a library runs, what EDRLab supplies, and the
+order it is set up in.
 
 The settings exist in library mode only, and only an admin reads or writes them, under
 Settings. A household is answered as if they were not there.
@@ -487,7 +489,9 @@ network you trust.
 License Server holds its encryption under, so a licence can name it. Endpaper asks the License
 Server for the id before storing it, and refuses an id the server does not hold, an id already
 linked to another file, and a file with no rights basis. Changing the file's path or
-withdrawing its basis drops the link.
+withdrawing its basis drops the link. Link the content encrypted from this very file: the
+feed names the protected file's type from the clear file's, so content of another format
+gets a licence link of the wrong type, which a reading app may refuse.
 
 An admin links a file by hand through the API (`PUT /api/lcp/copies/{book_id}`), or
 `lcpencrypt` posts the id itself once it has encrypted the file. Give it the Book's notify
@@ -508,11 +512,11 @@ the same host or a network you trust.
 
 ### A member's passphrase and a loan's licence
 
-**Experimental, like the rest of LCP, and API only for now**: no page sets the passphrase or
-offers the licence yet.
+**Experimental, like the rest of LCP.**
 
-A member sets an LCP passphrase and a hint (`PUT /api/lcp/passphrase`). A reader asks for the
-passphrase once per licence and shows the hint beside its prompt. Endpaper stores the
+A member sets an LCP passphrase and a hint under **Settings, Your account**
+(`PUT /api/lcp/passphrase`), a section shown only while LCP is configured. A reader asks for
+the passphrase once per licence and shows the hint beside its prompt. Endpaper stores the
 passphrase's SHA 256, which the basic profile takes as the key every licence of the member
 opens with, so **anyone holding one of the member's licence files can test guesses against
 it**. A common password, the user name, the account's own password and a hint containing the
@@ -520,12 +524,14 @@ passphrase are refused. The digest is never served or logged, but it travels in 
 backup with the rest of `users`.
 
 A loan of a linked file is served its licence (`GET /api/lcp/loans/{loan_id}/licence`) as an
-`.lcpl` file, to its borrower alone. The License Server issues it at the first fetch, ending
-when the loan ends, and Endpaper keeps it on the loan, so every later fetch serves the same
-licence and asks the server nothing. Two fetches racing leave one licence: the second is
-revoked. The licence names the member by a random id drawn at the first passphrase, never an
-account id or a card number. Changing the passphrase leaves the licences already issued as
-they are.
+`.lcpl` file, to its borrower alone. The reader feed offers it to a reading app as a second
+acquisition link beside the marked file, once the borrower has set a passphrase
+(`/opds/loans/{loan_id}/licence`, [api.md](api.md)); no page of the web app links to it yet.
+The License Server issues it at the first fetch, ending when the loan ends, and Endpaper keeps
+it on the loan, so every later fetch serves the same licence and asks the server nothing. Two
+fetches racing leave one licence: the second is revoked. The licence names the member by a
+random id drawn at the first passphrase, never an account id or a card number. Changing the
+passphrase leaves the licences already issued as they are.
 
 The borrower also keeps the marked download of the clear file beside the licence.
 

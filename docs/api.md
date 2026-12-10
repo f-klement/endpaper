@@ -2718,10 +2718,11 @@ path, resolved against the feed's own address.
 |---|---|---|
 | GET | `/opds/auth` | The Authentication for OPDS document, without a credential |
 | GET | `/opds` | The start: a navigation feed to the two below |
-| GET | `/opds/loans` | The member's active file loans, newest first, at most 50, each with an acquisition link to its file. Its `availability` is `ready` while the link gives a download and `unavailable` once it does not, `since` and `until` being the loan's start and end |
+| GET | `/opds/loans` | The member's active file loans, newest first, at most 50, each with an acquisition link to its file. Its `availability` is `ready` while the link gives a download and `unavailable` once it does not, `since` and `until` being the loan's start and end. A file linked to LCP content carries a second acquisition link, to its licence (`application/vnd.readium.lcp.license.v1.0+json`), `ready` until the loan ends, wherever LCP is configured and the member has set a passphrase. A borrow link then names both in its `indirectAcquisition` |
 | GET | `/opds/lendable?page=` | 50 a page, by title, of the files the member may borrow: a rights basis, not withdrawn, not on a restricted shelf. Each carries a borrow link with `availability` `available` or `unavailable`, and `copies` where the basis limits them. A file the member holds carries its acquisition link instead |
 | GET, POST | `/opds/books/{id}/borrow` | **201** with the publication and its acquisition link (`application/opds-publication+json`). A GET borrows too, as an app follows the link with one. **404** for a Book the member cannot see, and for a request whose `Sec-Fetch-Site` is neither `same-origin` nor `none`; **409** with the codes `POST /api/digital-loans/books/{book_id}` answers. No mail is sent |
 | GET | `/opds/download/{token}` | The marked file, counted as one of the loan's three downloads, answered as `GET /api/digital-loans/download/{token}` answers. **404** for another member's link |
+| GET | `/opds/loans/{loan_id}/licence` | Experimental. The loan's Readium LCP licence, answered as `GET /api/lcp/loans/{loan_id}/licence` answers. **404** for another member's loan, a file with no LCP link, and while LCP is not configured; an app that has not signed in is asked to first |
 | GET, POST | any other path under `/opds/` | 404, never the app's page |
 
 ### Readwise highlights

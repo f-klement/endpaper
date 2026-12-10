@@ -1371,3 +1371,34 @@ describe("the way to the fetch inbox", () => {
     ).toBe(false);
   });
 });
+
+describe("recording a use in the building at the desk", () => {
+  const USE = "/api/loans/desk/use";
+
+  it("sends a scan in Used here and says the use was recorded", async () => {
+    stubLibraryMode(true);
+    api.on(USE, { body: { outcome: "used", copies: [copy()] } });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("tab", { name: "Used here" }));
+    await scan(ISBN);
+
+    expect(
+      await screen.findByText("Use recorded. The copy goes back on its shelf."),
+    ).toBeInTheDocument();
+    expect(api.lastCall(USE, "POST")?.body).toEqual({ scanned: ISBN });
+  });
+
+  it("offers a household no Used here", async () => {
+    stubLibraryMode(false);
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await waitFor(() =>
+      expect(
+        api.calls.some((call) => call.url.includes("/api/settings/features")),
+      ).toBe(true),
+    );
+
+    expect(screen.queryByRole("tab", { name: "Used here" })).toBeNull();
+  });
+});

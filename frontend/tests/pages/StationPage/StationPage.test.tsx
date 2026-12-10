@@ -281,7 +281,9 @@ describe("the station's screen", () => {
     // Fifty two: giving a refund on a found copy, by ticket 844 (Q187, Q233).
     // Fifty three: declaring a scanned copy's loan lost at the desk, by
     // ticket 844 (Q233).
-    expect(marked().size).toBe(53);
+    // Fifty four: recording a use in the building at the desk, a shelf
+    // action as a return is, by ticket 914.
+    expect(marked().size).toBe(54);
   });
 
   it("exempts only operations the screen reaches and the schema still has", () => {

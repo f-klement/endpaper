@@ -449,6 +449,16 @@ METRICS: Final[Mapping[StatisticsMetric, Metric]] = MappingProxyType(
         # A station is enrolled for one member, so where each person has their
         # own, its load is that person's: an admin's alone (owner, Q302).
         StatisticsMetric.STATION_TRANSACTIONS: _by_door(StatisticsTab.DEVICES, "DEV3", Privacy.SYSTEM),
+        StatisticsMetric.READING_ROOM_LOANS: _loans_over(StatisticsTab.CIRCULATION, "INH1", _TALLY_FILTERS),
+        StatisticsMetric.USES_HERE: Metric(
+            code="INH2",
+            tab=StatisticsTab.CIRCULATION,
+            sources=frozenset({Source.TALLY}),
+            grains=_PERIOD_GRAINS,
+            filters=_TALLY_FILTERS,
+            privacy=Privacy.ITEM_FREE,
+        ),
+        StatisticsMetric.USE_WITH_IN_HOUSE: _loans_over(StatisticsTab.CIRCULATION, "INH3", _TALLY_FILTERS),
         StatisticsMetric.OVERDUE_NOW: Metric(
             code="CIR6",
             tab=StatisticsTab.CIRCULATION,
@@ -812,15 +822,16 @@ def _titles_held(ask: _Ask) -> Reading:
     return Reading(titles or 0)
 
 
-def _issued_on(shelf: Shelf, start: datetime, end: datetime) -> int:
-    """Loans issued between the two instants over the copies on `shelf`."""
-    count = (
+def _issued_on(shelf: Shelf, start: datetime, end: datetime, *, reading_room: bool = False) -> int:
+    """Loans issued between the two instants over the copies on `shelf`; `reading_room`, those alone."""
+    query = (
         shelf.select(func.count(Loan.id))
         .join(Loan, Loan.book_id == Book.id)
         .filter(Loan.loaned_at >= start, Loan.loaned_at < end)
-        .scalar()
     )
-    return count or 0
+    if reading_room:
+        query = query.filter(Loan.in_building.is_(True))
+    return query.scalar() or 0
 
 
 def _kept_since(db: Session, now: datetime) -> datetime | None:
@@ -2336,6 +2347,60 @@ def _loan_time(ask: _Ask) -> Reading:
     return Reading(mean, (("returned", returned),), complete=whole)
 
 
+def _reading_room_loans(ask: _Ask) -> Reading:
+    """INH1: reading room loans issued in the period, from the tallies where they counted all of it.
+
+    **Whole in the tallies only from the first day they counted one**, not
+    from their epoch: the measure is younger than the epoch, so a month before
+    its first day row reads 0 there however many were lent. Before that day it
+    is read live, from the mark each loan carries (`Loan.in_building`), of
+    copies kept or since trashed; that reading loses a purged copy's loans and
+    judges a restricted copy by its shelf now, where the tallies judge it at
+    the event. Past the retention window it reads the tallies and says it is
+    partial, since a loan lent before the first counted day may be gone.
+    """
+    counted, whole = _tallied(ask, tallies.Measure.READING_ROOM_ISSUED)
+    first = _first_counted(ask.db, tallies.Measure.READING_ROOM_ISSUED)
+    if whole and first is not None and ask.span.start >= first:
+        return Reading(counted[tallies.Measure.READING_ROOM_ISSUED])
+    start, end = _between(ask)
+    kept_since = _kept_since(ask.db, ask.now)
+    if kept_since is None or start >= kept_since:
+        issued = _issued_on(_library(ask), start, end, reading_room=True)
+        return Reading(issued + _issued_on(_library_trash(ask), start, end, reading_room=True))
+    return Reading(counted[tallies.Measure.READING_ROOM_ISSUED], complete=False)
+
+
+def _first_counted(db: Session, measure: tallies.Measure) -> date | None:
+    """The first day `measure` has a day row on any shelf, or None where it has none.
+
+    Over every shelf whoever reads: it dates when counting began, not what this reader may sum.
+    """
+    first: date | None = db.query(func.min(TallyDay.day)).filter(TallyDay.measure == measure.value).scalar()
+    return first
+
+
+def _uses_here(ask: _Ask) -> Reading:
+    """INH2: copies read in the building and recorded at the desk in the period, never lent."""
+    counted, whole = _tallied(ask, tallies.Measure.USED_HERE)
+    return Reading(counted[tallies.Measure.USED_HERE], complete=whole)
+
+
+def _use_with_in_house(ask: _Ask) -> Reading:
+    """INH3: every use of the stock in the period, the figure ISO 11620's cost per use divides by.
+
+    CIR3's issues and renewals, and the uses recorded at the desk. **A reading
+    room loan is not added again**: it is an issue, in CIR1 already, and INH1
+    reads it apart. Adding INH1 here would count each one twice.
+    """
+    loans, uses = _loans_with_renewals(ask), _uses_here(ask)
+    return Reading(
+        loans.value + uses.value,
+        (*loans.parts, ("used_here", uses.value)),
+        complete=loans.complete and uses.complete,
+    )
+
+
 def _renewals_refused(ask: _Ask) -> Reading:
     """CIR12: renewals refused, by reason, over the whole months of the period."""
     return _by_detail(ask, tallies.Measure.RENEW_REFUSED)
@@ -3417,6 +3482,9 @@ _READERS: Final[Mapping[StatisticsMetric, Callable[[_Ask], Reading]]] = MappingP
         StatisticsMetric.LOANS_BY_DOOR: _loans_by_door,
         StatisticsMetric.LOAD_BY_DOOR: _load_by_door,
         StatisticsMetric.STATION_TRANSACTIONS: _station_transactions,
+        StatisticsMetric.READING_ROOM_LOANS: _reading_room_loans,
+        StatisticsMetric.USES_HERE: _uses_here,
+        StatisticsMetric.USE_WITH_IN_HOUSE: _use_with_in_house,
         StatisticsMetric.VALID_CARDS: _valid_cards,
         StatisticsMetric.ACTIVE_BORROWERS: _active_borrowers,
         StatisticsMetric.NEW_REGISTRATIONS: _new_registrations,

@@ -2668,6 +2668,12 @@ class StatisticsMetric(StrEnum):
     LOAD_BY_DOOR = "load_by_door"
     #: Loans, returns and renewals in the period, by the station they were made at.
     STATION_TRANSACTIONS = "station_transactions"
+    #: Reading room loans issued in the period: loans of a copy lent for the day.
+    READING_ROOM_LOANS = "reading_room_loans"
+    #: Uses recorded at the desk in the period: a copy read in the building and never lent.
+    USES_HERE = "uses_here"
+    #: Issues, renewals and recorded uses together: every use of the stock.
+    USE_WITH_IN_HOUSE = "use_with_in_house"
     #: Fees charged in the period, by kind.
     FEES_CHARGED = "fees_charged"
     #: Fees settled in the period, by how: paid by method, a void made in it

@@ -980,6 +980,131 @@ class TestCirculationFromTheTallies:
         assert tile.reading.complete is False
 
 
+def _in_the_year(db, metric: StatisticsMetric) -> analytics.Reading:
+    db.commit()
+    year = Period(date(2026, 1, 1), date(2027, 1, 1))
+    read = analytics.family(db, StatisticsTab.CIRCULATION, year, None, NOW, admin=True)
+    return next(tile.reading for tile in read.tiles if tile.metric is metric)
+
+
+class TestInHouseUse:
+    """Analytics A16: reading room loans (INH1), uses recorded at the desk
+    (INH2), and every use of the stock together (INH3)."""
+
+    def test_reading_room_loans_are_read_off_the_kept_loans_though_no_tally_counted_them(self, db, lender):
+        for in_building in (True, False):
+            book = _copy(db, lender)
+            db.add(
+                Loan(
+                    book_id=book.id,
+                    loaned_to_name="Kim",
+                    loaned_by_user_id=lender.id,
+                    loaned_at=NOW,
+                    in_building=in_building,
+                )
+            )
+        assert _circulation(db, StatisticsMetric.READING_ROOM_LOANS).value == 1
+
+    def test_a_reading_room_loan_of_a_copy_trashed_since_still_counts(self, db, lender):
+        book = _copy(db, lender)
+        db.add(
+            Loan(
+                book_id=book.id,
+                loaned_to_name="Kim",
+                loaned_by_user_id=lender.id,
+                loaned_at=NOW,
+                in_building=True,
+            )
+        )
+        book.deleted_at = NOW
+        assert _circulation(db, StatisticsMetric.READING_ROOM_LOANS).value == 1
+
+    def test_reading_room_loans_past_the_retention_window_before_the_first_counted_day_are_partial(self, db):
+        _counting_since(db, datetime(2025, 1, 1))
+        settings_store.set_value(db, SettingKey.LOAN_RETENTION, "30")
+        tallies.count(db, tallies.Measure.READING_ROOM_ISSUED, datetime(2026, 3, 2, 12), by=2)
+        reading = _in_the_year(db, StatisticsMetric.READING_ROOM_LOANS)
+        assert (reading.value, reading.complete) == (2, False)
+
+    def test_reading_room_loans_from_the_first_counted_day_are_read_from_tallies_outliving_the_loans(
+        self, db
+    ):
+        # No loan row: a purged copy cascades its loans away, and the tally keeps them.
+        _counting_since(db, datetime(2025, 1, 1))
+        tallies.count(db, tallies.Measure.READING_ROOM_ISSUED, datetime(2026, 1, 1, 12), by=2)
+        reading = _in_the_year(db, StatisticsMetric.READING_ROOM_LOANS)
+        assert (reading.value, reading.complete) == (2, True)
+
+    def test_uses_recorded_at_the_desk_are_read_from_the_tallies(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.USED_HERE, NOW, by=3)
+        reading = _circulation(db, StatisticsMetric.USES_HERE)
+        assert (reading.value, reading.complete) == (3, True)
+
+    def test_a_member_does_not_read_a_use_on_a_restricted_shelf(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        db.add(TallyDay(day=date(2026, 11, 3), measure="used_here", restricted=True, value=4))
+        assert _circulation(db, StatisticsMetric.USES_HERE, admin=False).value == 0
+
+    @pytest.mark.parametrize("metric", [StatisticsMetric.USES_HERE, StatisticsMetric.USE_WITH_IN_HOUSE])
+    def test_a_member_reads_a_use_of_a_copy_on_an_open_shelf(self, db, lender, metric):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count_copy(db, tallies.Measure.USED_HERE, _copy(db, lender), NOW, by=2)
+        assert _circulation(db, metric, admin=False).value == 2
+
+    @pytest.mark.parametrize("metric", [StatisticsMetric.USES_HERE, StatisticsMetric.USE_WITH_IN_HOUSE])
+    def test_a_use_of_a_restricted_copy_is_counted_for_an_admin_alone(self, db, lender, metric):
+        _counting_since(db, datetime(2026, 1, 1))
+        kept_back = _copy(db, lender, collection_id=_restricted(db).id)
+        tallies.count_copy(db, tallies.Measure.USED_HERE, kept_back, NOW)
+        readings = [_circulation(db, metric, admin=admin).value for admin in (True, False)]
+        assert readings == [1, 0]
+
+    def test_a_reading_room_loan_of_a_restricted_copy_is_counted_for_an_admin_alone(self, db, lender):
+        kept_back = _copy(db, lender, collection_id=_restricted(db).id)
+        db.add(
+            Loan(
+                book_id=kept_back.id,
+                loaned_to_name="Kim",
+                loaned_by_user_id=lender.id,
+                loaned_at=NOW,
+                in_building=True,
+            )
+        )
+        metric = StatisticsMetric.READING_ROOM_LOANS
+        readings = [_circulation(db, metric, admin=admin).value for admin in (True, False)]
+        assert readings == [1, 0]
+
+    def test_every_use_adds_the_uses_here_to_issues_and_renewals_and_no_reading_room_loan_twice(self, db):
+        _counting_since(db, datetime(2026, 1, 1))
+        tallies.count(db, tallies.Measure.ISSUED, NOW, by=3)
+        tallies.count(db, tallies.Measure.READING_ROOM_ISSUED, NOW)
+        tallies.count(db, tallies.Measure.RENEWED, NOW)
+        tallies.count(db, tallies.Measure.USED_HERE, NOW, by=2)
+        reading = _circulation(db, StatisticsMetric.USE_WITH_IN_HOUSE)
+        assert (reading.value, _parts(reading)) == (6, {"issues": 3, "renewals": 1, "used_here": 2})
+
+    def test_a_reading_room_loan_is_counted_once_in_every_use_beside_an_ordinary_loan_and_a_desk_use(
+        self, db, lender
+    ):
+        for in_building in (True, False):
+            db.add(
+                Loan(
+                    book_id=_copy(db, lender).id,
+                    loaned_to_name="Kim",
+                    loaned_by_user_id=lender.id,
+                    loaned_at=NOW,
+                    in_building=in_building,
+                )
+            )
+        tallies.count(db, tallies.Measure.USED_HERE, NOW)
+        use = _circulation(db, StatisticsMetric.USE_WITH_IN_HOUSE).value
+        issues = _circulation(db, StatisticsMetric.ISSUES).value
+        renewals = _circulation(db, StatisticsMetric.RENEWALS).value
+        desk = _circulation(db, StatisticsMetric.USES_HERE).value
+        assert (issues, desk, use) == (2, 1, issues + renewals + desk)
+
+
 def _at_door(door: str, station_id: int = tallies.NONE_ID) -> tallies.Dims:
     return tallies.Dims(door=door, station_id=station_id)
 

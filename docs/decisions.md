@@ -31565,3 +31565,29 @@ open, which its docstring forbids. The one caller, `vocabulary_copy`, unlinks wi
 - **The remaining findings are renames and reshapes** with no behaviour change: a returned value
   nobody read, an unused parameter, a shadowed builtin, a comprehension as `dict(filter(...))`,
   a dict merge as `|`, `String.raw` for a pattern.
+
+### The reader feed offers an LCP licence only to a member who can open it (2026-12-10)
+
+A loan of a linked file carries a second acquisition link in the reader feed, to its LCP
+licence. It is offered only once the member has set an LCP passphrase and while LCP is
+configured, so every link a feed document carries can be followed: a link that answered 409
+would show a reading app a broken book. The cost is that a member with no passphrase never sees
+LCP in an app, which the account page says.
+
+- **The licence route authenticates by Basic with the sync password** (owner), as the rest of
+  the feed does, and finds the loan only among the member's own loans. Another member's loan
+  answers as a loan that does not exist.
+- **The feed serves the licence through the same function as the web route**, so an app and a
+  browser are answered alike. The cost is that a file unlinked mid request answers the shared
+  404 text on the feed too.
+- **The licence does not count as a download.** A loan's availability stays `ready` whatever
+  downloads are left.
+- **The web app has no licence button**, because it has no page for a member's digital loans.
+
+### A use in the building is counted at the desk, library wide (2026-12-10)
+
+The desk records a copy read in the building without a loan, for a copy on the shelf alone,
+and the figure is counted library wide, with no count per copy (owner, Q324). A reading room
+loan is an issue, counted in CIR1 already. So **INH3 is issues and renewals plus desk uses and
+never adds a reading room loan**: the design's sum of all three would count each reading room
+loan twice. An e-book never takes a desk use.

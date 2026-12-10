@@ -12,9 +12,11 @@ import pytest
 import accounts
 import digital_loans
 import kosync
+import lcp
 import reader_feed
 from enums import CollectionAccess, OwnershipStatus, RightsBasis
-from models import Book, Collection, DigitalCopy, User
+from models import Book, Collection, DigitalCopy, DigitalLoan, User
+from tests.test_lcp import V1 as LCP_SERVERS
 
 NOW = datetime(2026, 11, 29, 12, 0)
 
@@ -189,7 +191,7 @@ class TestALoansLink:
         loan.downloads = digital_loans.LINK_DOWNLOADS
         db.commit()
 
-        (link,) = reader_feed.acquisition_links(loan, db.query(DigitalCopy).one(), NOW)
+        (link,) = reader_feed.acquisition_links(loan, db.query(DigitalCopy).one(), NOW, lcp_offered=False)
         assert link["properties"]["availability"]["state"] == "unavailable"
 
     def test_carries_the_loans_dates_as_utc_instants(self, db, lend, member):
@@ -197,5 +199,101 @@ class TestALoansLink:
         loan = digital_loans.borrow(db, book, account(db, member), NOW)
         db.commit()
 
-        (link,) = reader_feed.acquisition_links(loan, db.query(DigitalCopy).one(), NOW + timedelta(hours=1))
+        (link,) = reader_feed.acquisition_links(
+            loan, db.query(DigitalCopy).one(), NOW + timedelta(hours=1), lcp_offered=False
+        )
         assert link["properties"]["availability"]["since"] == "2026-11-29T12:00:00Z"
+
+
+@pytest.fixture
+def lcp_ready(db, member, monkeypatch):
+    """LCP configured and `member` holding a passphrase: a linked file is offered as a licence."""
+    monkeypatch.setattr(lcp, "servers", lambda db: LCP_SERVERS)
+    account(db, member).lcp_passphrase_digest = "0" * 64
+    db.commit()
+
+
+def _link_lcp(db, book_id: int, store_path: str = "a.epub") -> None:
+    copy = db.query(DigitalCopy).filter(DigitalCopy.book_id == book_id).one()
+    copy.lcp_content_id, copy.store_path = "6f1c2a9e-3b2d-4c8e-9a41-0d6e5b7f8a10", store_path
+    db.commit()
+
+
+def _held_links(db, lend, member, store_path: str = "a.epub") -> tuple[int, list[dict]]:
+    """A loan of a linked file to `member`; its id and the loans feed's links for it."""
+    book_id = lend()
+    _link_lcp(db, book_id, store_path)
+    loan = digital_loans.borrow(db, db.get(Book, book_id), account(db, member), NOW)
+    db.commit()
+    (publication,) = reader_feed.loans(db, account(db, member), NOW)["publications"]
+    return loan.id, publication["links"]
+
+
+class TestALicenceLink:
+    @pytest.mark.usefixtures("lcp_ready")
+    def test_a_linked_file_is_offered_as_a_licence_beside_the_marked_file(self, db, lend, member):
+        loan_id, (marked, licence) = _held_links(db, lend, member)
+
+        assert marked["type"] == "application/epub+zip"
+        assert (licence["href"], licence["type"]) == (
+            f"/opds/loans/{loan_id}/licence",
+            "application/vnd.readium.lcp.license.v1.0+json",
+        )
+        assert licence["properties"]["indirectAcquisition"] == [{"type": "application/epub+zip"}]
+        assert licence["properties"]["availability"]["state"] == "ready"
+
+    @pytest.mark.usefixtures("lcp_ready")
+    def test_stays_ready_once_the_marked_files_downloads_are_used(self, db, lend, member):
+        loan_id, _ = _held_links(db, lend, member)
+        db.get(DigitalLoan, loan_id).downloads = digital_loans.LINK_DOWNLOADS
+        db.commit()
+
+        (publication,) = reader_feed.loans(db, account(db, member), NOW)["publications"]
+        states = [link["properties"]["availability"]["state"] for link in publication["links"]]
+        assert states == ["unavailable", "ready"]
+
+    @pytest.mark.usefixtures("lcp_ready")
+    def test_a_protected_pdf_is_named_as_one(self, db, lend, member):
+        _, (_, licence) = _held_links(db, lend, member, store_path="a.pdf")
+        assert licence["properties"]["indirectAcquisition"] == [{"type": "application/pdf+lcp"}]
+
+    def test_is_not_offered_to_a_member_with_no_passphrase(self, db, lend, member, monkeypatch):
+        monkeypatch.setattr(lcp, "servers", lambda db: LCP_SERVERS)
+        _, links = _held_links(db, lend, member)
+        assert [link["type"] for link in links] == ["application/epub+zip"]
+
+    def test_is_not_offered_while_lcp_is_unconfigured(self, db, lend, member):
+        account(db, member).lcp_passphrase_digest = "0" * 64
+        db.commit()
+        _, links = _held_links(db, lend, member)
+        assert [link["type"] for link in links] == ["application/epub+zip"]
+
+    @pytest.mark.usefixtures("lcp_ready")
+    def test_a_file_with_no_lcp_link_is_offered_as_the_marked_file_alone(self, db, lend, member):
+        digital_loans.borrow(db, db.get(Book, lend()), account(db, member), NOW)
+        db.commit()
+        (publication,) = reader_feed.loans(db, account(db, member), NOW)["publications"]
+        assert [link["type"] for link in publication["links"]] == ["application/epub+zip"]
+
+    @pytest.mark.usefixtures("lcp_ready")
+    def test_a_borrows_answer_carries_the_licence_link(self, db, lend, member):
+        book_id = lend()
+        _link_lcp(db, book_id)
+        loan = digital_loans.borrow(db, db.get(Book, book_id), account(db, member), NOW)
+        db.commit()
+
+        links = reader_feed.borrowed(db, account(db, member), loan, NOW)["links"]
+        assert [link["href"] for link in links][1:] == [f"/opds/loans/{loan.id}/licence"]
+
+    @pytest.mark.usefixtures("lcp_ready")
+    def test_a_borrow_link_names_the_licence_a_borrow_yields(self, db, lend, member):
+        _link_lcp(db, lend())
+        (publication,) = reader_feed.lendable(db, account(db, member), 1, NOW)["publications"]
+        (borrow,) = publication["links"]
+        assert borrow["properties"]["indirectAcquisition"] == [
+            {"type": "application/epub+zip"},
+            {
+                "type": "application/vnd.readium.lcp.license.v1.0+json",
+                "child": [{"type": "application/epub+zip"}],
+            },
+        ]

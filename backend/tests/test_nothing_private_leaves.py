@@ -392,6 +392,9 @@ UNAUTHENTICATED: dict[str, str] = {
     ),
     "POST /opds/books/{book_id}/borrow": "a borrow by the member, 401 without a sync password",
     "GET /opds/download/{token}": "the member's own loan's file, 401 without a sync password",
+    "GET /opds/loans/{loan_id}/licence": (
+        "the member's own loan's LCP licence, 401 without a sync password, 404 for another's loan"
+    ),
     "GET /opds/{rest:path}": "the feed's own 404, so an unknown path is not the SPA",
     "POST /opds/{rest:path}": "the same",
     "DELETE /api/{rest:path}": "the API's own 404, so an unknown path is not the SPA",

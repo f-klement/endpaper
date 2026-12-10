@@ -5,12 +5,14 @@ import { SettingsSection } from "../../components";
 import SettingsSubPage from "../components/SettingsSubPage";
 import AddressField from "./components/AddressField";
 import KosyncAccount from "./components/KosyncAccount";
+import LcpPassphrase from "./components/LcpPassphrase";
 import MemberAddresses from "./components/MemberAddresses";
 import ReadwiseAccount from "./components/ReadwiseAccount";
 import ReportMail from "./components/ReportMail";
 import SecurityRecord from "./components/SecurityRecord";
 import {
   useKosyncAccount,
+  useLcpPassphrase,
   useMemberEmails,
   useMyEmail,
   useMySecurity,
@@ -33,8 +35,8 @@ interface AccountSettingsPageProps {
 
 /**
  * The member's own account: their address, its history, the password their
- * KOReader signs in with, and the Readwise token their highlights are pulled
- * with.
+ * KOReader signs in with, the passphrase their LCP licences open with, and the
+ * Readwise token their highlights are pulled with.
  *
  * A route of its own rather than a section on an existing screen, because none
  * of the six fits: Appearance is what the app looks like, and Data and accounts
@@ -54,6 +56,7 @@ export default function AccountSettingsPage({
   const members = useMemberEmails(currentUser.is_admin);
   const security = useMySecurity();
   const kosync = useKosyncAccount();
+  const lcp = useLcpPassphrase();
   const readwise = useReadwiseAccount();
   const reportMail = useReportMail(currentUser.is_admin);
 
@@ -96,6 +99,8 @@ export default function AccountSettingsPage({
       <SettingsSection title={t("kosync.title")} icon="user">
         <KosyncAccount state={kosync} />
       </SettingsSection>
+
+      <LcpPassphrase state={lcp} />
 
       <SettingsSection title={t("readwise.title")} icon="user">
         <ReadwiseAccount state={readwise} />

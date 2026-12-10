@@ -616,9 +616,11 @@ member's Basic credentials for the feed sends them along, as Basic has no `SameS
 borrow a browser marks as sent by another site (`Sec-Fetch-Site` other than `same-origin` or
 `none`) is 404, by either method; a reader app sends no such header. What is left is a browser
 too old to send it: the harm there is a loan the member could have made themselves, which they
-give back early. No file and no document is read across sites, since the answer is not readable
-by the page that sent it. Behind a sign in proxy the exemption is the `/opds` prefix and nothing
-wider, as for `/kosync/`, and nothing under it reads a proxy header.
+give back early. A licence fetch writes too, issuing the borrower's licence at the first
+fetch, and is not refused across sites: the harm is that licence issued early. No file and no
+document is read across sites, since the answer is not readable by the page that sent it.
+Behind a sign in proxy the exemption is the `/opds` prefix and nothing wider, as for
+`/kosync/`, and nothing under it reads a proxy header.
 
 ### A scanning station holds a member's token for the scan page, the desk and the stocktake, nothing else
 

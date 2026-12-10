@@ -245,7 +245,7 @@ listed.
 | Routers | [`routers/patron_validation.py`](../backend/routers/patron_validation.py) | The patron validation door: EZproxy asks whether a patron is valid, and an admin names its callers. |
 | Routers | [`routers/patrons.py`](../backend/routers/patrons.py) | Patrons: the admin's register of borrowers who are not members, and the member's search at the desk. |
 | Routers | [`routers/public.py`](../backend/routers/public.py) | The catalogue as a reader with no account sees it. |
-| Routers | [`routers/reader_apps.py`](../backend/routers/reader_apps.py) | The OPDS 2.0 feed for a member's reader apps: their loans, the files they may borrow, a borrow, and a download. `reader_feed.py` holds what each document says and who is asking. |
+| Routers | [`routers/reader_apps.py`](../backend/routers/reader_apps.py) | The OPDS 2.0 feed for a member's reader apps: their loans, the files they may borrow, a borrow, a download, and an LCP licence. `reader_feed.py` holds what each document says and who is asking. |
 | Routers | [`routers/readwise.py`](../backend/routers/readwise.py) | A member's Readwise token and their pull, behind the ordinary session. |
 | Routers | [`routers/settings.py`](../backend/routers/settings.py) | *No module docstring.* |
 | Routers | [`routers/sru.py`](../backend/routers/sru.py) | The SRU base URL: one route, and everything it has to pass first. |

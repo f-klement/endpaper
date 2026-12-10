@@ -932,6 +932,10 @@ export const en = {
   "libraryStats.metric.loadByDoor": "Desk load by door",
   "libraryStats.metric.stationTransactions":
     "Loans, returns and renewals per station",
+  "libraryStats.metric.readingRoomLoans": "Reading room loans",
+  "libraryStats.metric.usesHere": "Uses in the building",
+  "libraryStats.metric.useWithInHouse": "Use including in the building",
+  "libraryStats.part.usedHere": "Uses in the building",
   "libraryStats.part.doorStation": "At a station",
   "libraryStats.part.doorBookPage": "On the copy's page",
   "libraryStats.part.doorSelfService": "Self service",
@@ -4226,6 +4230,21 @@ export const en = {
   "lcp.outcome.refused": "A server refused the username or password.",
   "lcp.outcome.unreachable": "A server could not be reached.",
   "lcp.outcome.unexpected": "A server answered something Endpaper cannot read.",
+  "lcpPassphrase.title": "LCP passphrase",
+  "lcpPassphrase.hint":
+    "A reading app such as Thorium asks for this passphrase once for each protected ebook you borrow, and shows your hint beside the question. Only a fingerprint of it is stored, and anyone holding one of your licence files can test guesses against it, so choose one you use nowhere else.",
+  "lcpPassphrase.passphrase": "Passphrase",
+  "lcpPassphrase.hintField": "Hint",
+  "lcpPassphrase.hintFieldHelp":
+    "Shown when the app asks. It must not contain the passphrase.",
+  "lcpPassphrase.set": "A passphrase is set. Its hint: {hint}",
+  "lcpPassphrase.notSet":
+    "No passphrase is set, so protected ebooks are not offered to your reading apps yet.",
+  "lcpPassphrase.save": "Save passphrase",
+  "lcpPassphrase.replace": "Replace passphrase",
+  "lcpPassphrase.replaceNote":
+    "A licence already issued keeps the passphrase it was issued with.",
+  "lcpPassphrase.couldNotSave": "Could not save the passphrase.",
   "origin.oai_harvest": "OAI-PMH harvest",
   "harvestRun.title": "Harvest now",
   "harvestRun.explain":
@@ -4275,6 +4294,7 @@ export const en = {
   "desk.mode.renew": "Renew",
   "desk.mode.checkout": "Check out",
   "desk.mode.lost": "Declare lost",
+  "desk.mode.use": "Used here",
   "desk.lostTitle": "Declare the loan on {code} lost?",
   "desk.lostExplain":
     "The loan on this copy closes as lost and the copy leaves the shelf until it is found. Where fees are on, a patron's loan is charged the replacement the library sets; an admin can change the amount from the loan list or the patron's record instead.",
@@ -4285,6 +4305,7 @@ export const en = {
   "desk.cameraOff": "Close the camera",
   "desk.done": "Done.",
   "desk.found": "Found. The copy is back on the shelf.",
+  "desk.used": "Use recorded. The copy goes back on its shelf.",
   // No amount and no name: the desk screen faces the queue (ticket 844).
   "desk.refundDue": "A refund is due on it, from the patron's fees.",
   "desk.held":

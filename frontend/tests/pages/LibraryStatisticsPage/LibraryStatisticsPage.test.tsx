@@ -1345,3 +1345,35 @@ describe("LibraryStatisticsPage doors and stations", () => {
     expect(screen.getByText("Bei einer Inventur gefunden")).toBeInTheDocument();
   });
 });
+
+describe("LibraryStatisticsPage in house use", () => {
+  it("names the three figures of use in the building", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.reading_room_loans, 1),
+        tile(StatisticsMetric.uses_here, 2),
+        tile(StatisticsMetric.use_with_in_house, 3),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Reading room loans")).toBeInTheDocument();
+    expect(screen.getByText("Uses in the building")).toBeInTheDocument();
+    expect(
+      screen.getByText("Use including in the building"),
+    ).toBeInTheDocument();
+  });
+
+  it("names the uses in the building among every use, in German too", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        withParts(StatisticsMetric.use_with_in_house, 6, [
+          part("issues", 3),
+          part("renewals", 1),
+          part("used_here", 2),
+        ]),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />, { locale: "de" });
+    expect(await screen.findByText("Nutzungen im Haus")).toBeInTheDocument();
+  });
+});

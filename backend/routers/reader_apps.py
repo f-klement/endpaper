@@ -1,6 +1,6 @@
 """The OPDS 2.0 feed for a member's reader apps: their loans, the files they may
-borrow, a borrow, and a download. `reader_feed.py` holds what each document
-says and who is asking.
+borrow, a borrow, a download, and an LCP licence. `reader_feed.py` holds what
+each document says and who is asking.
 
 **At `reader_feed.FEED_PREFIX` and not `/api/`**, because the address is what a
 member types into the app, and with no session: an app signs in with HTTP
@@ -14,9 +14,9 @@ credential is read, as `routers/digital_loans.py` is. A refused sign in is 401
 with the Authentication for OPDS document as its body, which is how an app
 learns to ask for a username and password.
 
-A borrow and a download answer what the app's own routes answer, status and
-body (`routers/digital_loans.py`), so a reader app learns no more from a
-refusal than the member's browser does.
+A borrow, a download and a licence answer what the app's own routes answer,
+status and body (`routers/digital_loans.py`, `routers/lcp.py`), so a reader
+app learns no more from a refusal than the member's browser does.
 
 Not in the OpenAPI schema, for the reason `routers/sru.py` gives: it is a
 document another program fetches, not an operation this application's client
@@ -31,6 +31,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
 import digital_loans
+import lcp
+import lcp_licences
 import logs
 import reader_feed
 import settings_store
@@ -40,6 +42,7 @@ from errors import a_lost_race_answers_409
 from models import Book, DigitalLoan, User
 from ratelimit import client_address
 from routers.digital_loans import borrow_refused, download_refused, serve
+from routers.lcp import LicenceResponse, serve_licence
 from shelf import Shelf
 
 logger = logging.getLogger("endpaper.reader_feed")
@@ -190,7 +193,7 @@ def reader_feed_borrow(book_id: RowId, request: Request, db: DbSession, member: 
         raise borrow_refused(refused.reason) from None
     lent = digital_loans.held_by(db, member.id).filter(DigitalLoan.id == loan.id).one()
     return _document(
-        reader_feed.borrowed(db, lent, now), reader_feed.PUBLICATION_TYPE, status.HTTP_201_CREATED
+        reader_feed.borrowed(db, member, lent, now), reader_feed.PUBLICATION_TYPE, status.HTTP_201_CREATED
     )
 
 
@@ -211,6 +214,38 @@ def reader_feed_download(token: str, db: DbSession, member: Reader) -> Streaming
         raise download_refused(refused.reason) from None
     db.commit()
     return serve(delivery)
+
+
+def reader_feed_lcp_client(db: DbSession, member: Reader) -> lcp.Client:
+    """The client the licence route asks through, or 404 while LCP is unconfigured.
+
+    After the sign in, so an app that has not signed in is asked to rather
+    than told whether the library runs LCP. The seam a test replaces with a
+    recorded transport.
+    """
+    client = lcp.configured_client(db)
+    if client is None:
+        raise _not_found()
+    return client
+
+
+@router.get("/loans/{loan_id}/licence")
+async def reader_feed_licence(
+    loan_id: RowId,
+    db: DbSession,
+    member: Reader,
+    client: Annotated[lcp.Client, Depends(reader_feed_lcp_client)],
+) -> LicenceResponse:
+    """The loan's Readium LCP licence, as the app's own licence route serves it.
+
+    Experimental: verified against the test profile only. **The borrower's
+    credentials only**: another member's loan, and a loan whose file has no
+    LCP link, is 404; every other refusal is the app's own route's.
+    """
+    loan = digital_loans.held_by(db, member.id).filter(DigitalLoan.id == loan_id).first()
+    if loan is None or lcp_licences.content_of(loan) is None:
+        raise _not_found()
+    return await serve_licence(db, client, loan, _now())
 
 
 @router.api_route("/{rest:path}", methods=["GET", "POST"])

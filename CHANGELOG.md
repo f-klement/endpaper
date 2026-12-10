@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Experimental Readium LCP: a member sets their LCP passphrase and its hint under Settings, Your account, a reading app borrowing from the reader feed is offered the loan's LCP licence beside the marked file once the passphrase is set, and the new LCP guide tells the library how to run it.
+- The desk gains a Used here mode in library mode that records a copy read in the building without a loan, and the library statistics show reading room loans, uses in the building and every use of the stock together.
 - A legal page, a scanned ISBN and an OpenURL title holding a long run of spaces or punctuation are read without slowing, and a catalogue download no longer writes to disk on the server's event loop. A download refused before the server answers 200, on a redirect off https or a bad status, now leaves no file behind.
 
 ## v0.23.0

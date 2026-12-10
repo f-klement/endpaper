@@ -38,6 +38,13 @@ from enums import LcpServerVersion, SettingKey
 #: document less, so a megabyte is a server answering something else.
 MAX_REPLY_BYTES: Final = 1_048_576
 
+#: The media type of a licence, LCP 1.0 section 2.
+LICENCE_MEDIA_TYPE: Final = "application/vnd.readium.lcp.license.v1.0+json"
+
+#: What a PDF the library's `lcpencrypt` protected is, after Readium LCP for
+#: PDF. A protected EPUB stays `application/epub+zip`.
+PROTECTED_PDF_MEDIA_TYPE: Final = "application/pdf+lcp"
+
 
 class LcpError(Exception):
     """Something a library's LCP server did that the caller cannot go on from."""

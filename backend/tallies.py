@@ -95,6 +95,13 @@ class Measure(StrEnum):
     RENEWED = "renewed"
     #: A renewal refused, the `code` its `lending.RenewalRefused` carries as the detail.
     RENEW_REFUSED = "renew_refused"
+    #: A reading room loan issued (`models.Loan.in_building`), counted beside
+    #: its `ISSUED` by `lending.issue`: the loan is marked at the event, and the
+    #: collection a month row keeps may become a reading room or stop being one.
+    READING_ROOM_ISSUED = "reading_room_issued"
+    #: A copy read in the building and recorded at the desk without a loan:
+    #: `routers.loans.desk_use`, Koha's local use (INH2).
+    USED_HERE = "used_here"
     #: A loan back: `lending.give_back`.
     RETURNED = "returned"
     #: A loan back after its due date.

@@ -1073,7 +1073,8 @@ def _renewable(loan: Loan) -> bool:
 
 
 def issue(db: Session, loan: Loan, door: LoanDoor, now: datetime) -> None:
-    """Add a new loan to the session and count it issued at `door`. Does not commit.
+    """Add a new loan to the session and count it issued at `door`, and a
+    reading room loan as one too (INH1). Does not commit.
 
     A put back task open on the copy closes (`_taken_from_the_counter`).
     """
@@ -1081,6 +1082,8 @@ def issue(db: Session, loan: Loan, door: LoanDoor, now: datetime) -> None:
     db.flush()
     _taken_from_the_counter(db, loan.book_id, now)
     _count_at(db, tallies.Measure.ISSUED, loan, now, door)
+    if loan.in_building:
+        _count_at(db, tallies.Measure.READING_ROOM_ISSUED, loan, now, door)
     tallies.count_borrower(db, loan, now)
     log_on_commit(db, logger, "Lent a copy", "loan.created", loan_id=loan.id, book_id=loan.book_id, door=door)
 

@@ -67,6 +67,9 @@ const TITLES: Record<StatisticsMetric, MessageKey> = {
   [StatisticsMetric.load_by_door]: "libraryStats.metric.loadByDoor",
   [StatisticsMetric.station_transactions]:
     "libraryStats.metric.stationTransactions",
+  [StatisticsMetric.reading_room_loans]: "libraryStats.metric.readingRoomLoans",
+  [StatisticsMetric.uses_here]: "libraryStats.metric.usesHere",
+  [StatisticsMetric.use_with_in_house]: "libraryStats.metric.useWithInHouse",
   [StatisticsMetric.active_borrowers]: "libraryStats.metric.activeBorrowers",
   [StatisticsMetric.new_registrations]: "libraryStats.metric.newRegistrations",
   [StatisticsMetric.cards_lapsed]: "libraryStats.metric.cardsLapsed",
@@ -200,6 +203,7 @@ const PARTS: ReadonlyMap<string, MessageKey> = new Map<string, MessageKey>([
   ["lendable", "libraryStats.part.lendable"],
   ["renewals", "libraryStats.part.renewals"],
   ["returned", "libraryStats.part.returned"],
+  ["used_here", "libraryStats.part.usedHere"],
 ]);
 
 /** The doors a loan event is counted at (`enums.LoanDoor`), CIR8's and WRK2's parts. */
