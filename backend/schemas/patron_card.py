@@ -30,6 +30,14 @@ class PatronCardLoanOut(BaseModel):
     on an open loan the patron told the desk came back (ticket 844). **The
     dates alone, never who declared or recorded either, nor where a
     replacement charge's figure came from** (844 design section 8).
+
+    `renewable_from` is when an open loan may first be renewed, where its
+    rule waits until a number of days before the due date and that moment is
+    still ahead (`lending.renewable_from`); null otherwise (ticket 855).
+
+    `at_hard_due_date` is true on an open loan already due at its terms'
+    hard due date (`circulation.hard_due`): a renewal could add nothing, so
+    the card offers none (ticket 855).
     """
 
     id: int
@@ -43,6 +51,8 @@ class PatronCardLoanOut(BaseModel):
     in_building: bool
     lost_at: UtcDateTime | None = None
     claimed_returned_at: UtcDateTime | None = None
+    renewable_from: UtcDateTime | None = None
+    at_hard_due_date: bool = False
 
 
 class RefusedRequestOut(BaseModel):

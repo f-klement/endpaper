@@ -103,6 +103,8 @@ from enums import (
     PaymentMethod,
     PickupSource,
     PickupState,
+    PrintJobState,
+    PrintRole,
     ReadStatus,
     ReadwiseOutcome,
     RecordCharset,
@@ -3049,6 +3051,15 @@ class LoanRule(Base):
       waits on the counter (owner, Q103), counted by `circulation.ready_until`.
       **The borrower half**, like the limits: a row naming a collection
       carries one that nothing reads.
+    * `renew_not_before_days`: a renewal is refused until this many days
+      before the loan is due (owner, Q317 of ticket 855). Null is off, the
+      default. **The item half**, like the period: `lending.renewable_from`.
+    * `hard_due_on`: a date no due date the desk computes or a renewal gives
+      passes; a later one is shortened to the library's closing that day,
+      never refused (owner, Q318). Null is none. **The borrower half, and
+      null on every row naming a collection**
+      (`ck_loan_rules_shelf_sets_no_hard_due`): it is a patron category's
+      term end. `circulation.hard_due`.
     """
 
     __tablename__ = "loan_rules"
@@ -3083,6 +3094,14 @@ class LoanRule(Base):
             "collection_id IS NULL OR (max_concurrent_loans IS NULL AND max_open_requests IS NULL)",
             name="ck_loan_rules_shelf_sets_no_limits",
         ),
+        CheckConstraint(
+            "renew_not_before_days IS NULL OR "
+            f"(renew_not_before_days >= 1 AND renew_not_before_days <= {LOAN_PERIOD_MAX_DAYS})",
+            name="ck_loan_rules_renew_not_before",
+        ),
+        CheckConstraint(
+            "collection_id IS NULL OR hard_due_on IS NULL", name="ck_loan_rules_shelf_sets_no_hard_due"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -3100,6 +3119,8 @@ class LoanRule(Base):
         default=PICKUP_HOLD_DEFAULT_DAYS,
         server_default=str(PICKUP_HOLD_DEFAULT_DAYS),
     )
+    renew_not_before_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    hard_due_on: Mapped[date | None] = mapped_column(Date, nullable=True)
 
 
 #: A free rule carries nothing but its key; a charging rule carries an amount,
@@ -6868,6 +6889,11 @@ class Station(Base):
     reported_browser: Mapped[str | None] = mapped_column(String(REPORTED_BROWSER_MAX), nullable=True)
     reported_cameras: Mapped[int | None] = mapped_column(Integer, nullable=True)
     wedge_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: The USB printers its browser was granted through WebUSB, as
+    #: `schemas.station.UsbPrinter` JSON, each report replacing the last; null
+    #: where the browser offers no WebUSB. One reported fact, shown and never
+    #: queried, so a list in one column rather than a table (ticket 825, Q121).
+    reported_usb_printers: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 #: The widest name an admin may give a printer, as a station's own name.
@@ -6913,6 +6939,124 @@ class Printer(Base):
     #: A label stock's name, or null when the printer holds plain paper.
     stock: Mapped[str | None] = mapped_column(String(STOCK_NAME_MAX), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class PrintRoleLayout(Base):
+    """What a print role is printed on: a plain paper size or a label stock.
+
+    **One layout per role, and every holder is loaded with it.** A holder
+    whose printer carries another paper or stock is refused when it is
+    assigned and passed over when it claims (`printing.refusal`), so a
+    stock the library deleted or a layout changed under a holder prints
+    nothing rather than a sheet of labels walking off their die cuts. A pickup
+    slip is laid out on paper; labels and cards on a stock.
+
+    No row until an admin sets one, and a role with no row takes no holder.
+    `printing.py` is the only writer apart from a restore.
+    """
+
+    __tablename__ = "print_role_layouts"
+    __table_args__ = (
+        CheckConstraint(_enum_check("role", PrintRole), name="ck_print_role_layouts_role"),
+        CheckConstraint("(paper IS NULL) <> (stock IS NULL)", name="ck_print_role_layouts_loaded"),
+        CheckConstraint(_enum_check("paper", PaperSize, nullable=True), name="ck_print_role_layouts_paper"),
+    )
+
+    role: Mapped[str] = mapped_column(String(16), primary_key=True)
+    paper: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    stock: Mapped[str | None] = mapped_column(String(STOCK_NAME_MAX), nullable=True)
+
+
+class RoleHolder(Base):
+    """A printer holding a print role (Q122): one of several, and the first to claim prints.
+
+    Deleted with its printer, and with its role's layout. `printing.py` is the
+    only writer apart from those cascades and a restore.
+    """
+
+    __tablename__ = "role_holders"
+    __table_args__ = (UniqueConstraint("role", "printer_id", name="uq_role_holders_role_printer"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    role: Mapped[str] = mapped_column(
+        String(16), ForeignKey("print_role_layouts.role", ondelete="CASCADE"), nullable=False
+    )
+    printer_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("printers.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+
+
+class PrintJob(Base):
+    """One job of one role: ids to print, claimed by a holder or printed by hand.
+
+    **Ids, never a document** (ticket 825, second design section 3): what a job
+    prints is read from the rows it names when it prints, so a pickup cancelled
+    before printing drops out, and no file of names lies anywhere. A job is deleted
+    `printing.KEPT_AFTER_SENT` after it was sent (Q129), so a reprint stays
+    possible for a week and nothing becomes a history of who wanted which book.
+
+    **A claim is a lease**: `claimed_by_printer_id` and `lease_until` are set
+    together by one conditional update, and a claim past its lease reads as
+    due, so another holder takes the job (Q123). A printer removed mid claim
+    leaves the lease to run out. `printing.py` is the only writer apart from
+    the cascades and a restore.
+    """
+
+    __tablename__ = "print_jobs"
+    __table_args__ = (
+        CheckConstraint(_enum_check("role", PrintRole), name="ck_print_jobs_role"),
+        CheckConstraint(_enum_check("state", PrintJobState), name="ck_print_jobs_state"),
+        CheckConstraint("state <> 'claimed' OR lease_until IS NOT NULL", name="ck_print_jobs_lease"),
+        CheckConstraint("(state = 'sent') = (sent_at IS NOT NULL)", name="ck_print_jobs_sent"),
+        Index("ix_print_jobs_role_state", "role", "state"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    state: Mapped[str] = mapped_column(String(8), nullable=False, server_default=PrintJobState.DUE.value)
+    queued_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    claimed_by_printer_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("printers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+#: An item names exactly one thing to print. Frozen in the revision that installs it.
+PRINT_JOB_ITEM_ONE_SUBJECT_SQL: Final = (
+    "(CASE WHEN pickup_id IS NULL THEN 0 ELSE 1 END "
+    "+ CASE WHEN book_id IS NULL THEN 0 ELSE 1 END "
+    "+ CASE WHEN patron_id IS NULL THEN 0 ELSE 1 END) = 1"
+)
+
+
+class PrintJobItem(Base):
+    """One thing a job prints: a pickup's slip, a copy's label or a patron's card.
+
+    **Exactly one of the three**, and each is deleted with what it names, so
+    a patron erased or a copy deleted leaves no item behind
+    (`patrons.erase` deletes the patron's pickups and the patron). A closed
+    pickup's row is kept by `pickups`, so its item stays here and
+    `printing` reads it as gone.
+    """
+
+    __tablename__ = "print_job_items"
+    __table_args__ = (CheckConstraint(PRINT_JOB_ITEM_ONE_SUBJECT_SQL, name="ck_print_job_items_one_subject"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("print_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    pickup_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("pickups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    book_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("books.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    patron_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("patrons.id", ondelete="CASCADE"), nullable=True, index=True
+    )
 
 
 #: The longest source address a device's ask records. An IPv6 address is 45.

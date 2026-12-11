@@ -276,6 +276,7 @@ const METRIC_PARTS: Partial<
   [StatisticsMetric.renewals_refused]: new Map<string, MessageKey>([
     ["renewals_exhausted", "libraryStats.part.renewalsExhausted"],
     ["renewed_just_now", "libraryStats.part.renewedJustNow"],
+    ["too_soon", "libraryStats.part.tooSoon"],
     ["wanted", "libraryStats.part.wanted"],
     ["no_loan_period", "libraryStats.part.noLoanPeriod"],
     ["reading_room", "libraryStats.part.readingRoom"],

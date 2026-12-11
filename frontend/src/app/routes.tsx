@@ -35,6 +35,7 @@ const OverduePage = lazy(() => import("../pages/OverduePage"));
 const PatronResetPage = lazy(() => import("../pages/PatronResetPage"));
 const PatronsPage = lazy(() => import("../pages/PatronsPage"));
 const PickupsPage = lazy(() => import("../pages/PickupsPage"));
+const PrintQueue = lazy(() => import("../pages/PrintQueue"));
 const QuotesPage = lazy(() => import("../pages/QuotesPage"));
 const ScanPage = lazy(() => import("../pages/ScanPage"));
 const SeriesPage = lazy(() => import("../pages/SeriesPage"));
@@ -233,7 +234,7 @@ export default function AppRoutes({ user, mode, onSignIn }: AppRoutesProps) {
             path="/desk/pickups"
             element={
               isResolved ? (
-                <PickupsPage />
+                <PickupsPage below={<PrintQueue />} />
               ) : (
                 <Spinner label={t("common.loading")} />
               )

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -71,15 +71,25 @@ function defaultSort(tab: InboxTab): InboxSort {
 interface PickupsPageProps {
   /** A joined station, which has no Desk page link to go back by. */
   atStation?: boolean;
+  /**
+   * What a member's own route draws below the inbox, the print queue. A slot
+   * and not an import: the print doors carry no station mark, so a station's
+   * module graph must not reach them.
+   */
+  below?: ReactNode;
 }
 
 /**
  * The fetch inbox (ticket 825, pickup design section 2): the copies to fetch
  * from the shelf, the copies on the counter until their date, the copies to
  * put back, and the titles to fill (ticket 843). Every member's in library
- * mode, and a station's (Q109).
+ * mode, and a station's (Q109). Below them, what the member's route
+ * hands in (the print queue).
  */
-export default function PickupsPage({ atStation = false }: PickupsPageProps) {
+export default function PickupsPage({
+  atStation = false,
+  below,
+}: PickupsPageProps) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<PageTab>(InboxTab.to_fetch);
   const [sort, setSort] = useState<InboxSort | null>(null);
@@ -116,6 +126,7 @@ export default function PickupsPage({ atStation = false }: PickupsPageProps) {
           action={action}
         />
       )}
+      {below}
     </div>
   );
 }

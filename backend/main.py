@@ -33,6 +33,7 @@ import metadata
 import notifications
 import open_access
 import patron_access
+import printing as print_queue
 import readwise as readwise_pull
 import refusals
 import registry
@@ -88,6 +89,7 @@ from routers import (
     patron,
     patron_validation,
     patrons,
+    printing,
     public,
     reader_apps,
     readwise,
@@ -418,8 +420,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     `notifications` importing `patron_access` is an import cycle
     (`notifications.ticker` says which), and `snapshots.catch_up`, the month
     end snapshots, for the same reason: `snapshots` reaches `notifications`
-    through `fees`. `tallies.forget_search_terms`, the search term prune, is
-    handed in beside them so it beats under its own name. The LCP licence poll
+    through `fees`. `tallies.forget_search_terms`, the search term prune, and
+    `printing.purge`, the print jobs past their week, are handed in beside
+    them so each beats under its own name. The LCP licence poll
     is handed in as a chore, awaited on the loop, since it asks the library's
     Status Server (`lcp_licences.poll`). The scheduled reports (`reports.tick`)
     are a chore too, since they send, handed in for the same reason: `reports`
@@ -445,7 +448,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     tasks: list[asyncio.Task[None]] = []
     if overdue_ticker_enabled():
         chores = (lcp_licences.poll, reports.tick)
-        purges = (patron_access.purge, snapshots.catch_up, tallies.forget_search_terms)
+        purges = (patron_access.purge, snapshots.catch_up, tallies.forget_search_terms, print_queue.purge)
         ticker = notifications.ticker(*purges, chores=chores)
         tasks.append(asyncio.create_task(ticker))
         logger.info("Overdue reminder ticker started", extra=logs.event("ticker.started", ticker="overdue"))
@@ -610,6 +613,7 @@ app.include_router(added_catalogues.router)
 app.include_router(stations.router)
 app.include_router(stations.lecterns)
 app.include_router(stations.devices)
+app.include_router(printing.router)
 app.include_router(statistics.router)
 app.include_router(statistics.counter_router)
 app.include_router(stats.router)

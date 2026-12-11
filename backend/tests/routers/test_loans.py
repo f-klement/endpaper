@@ -24,10 +24,19 @@ import database
 import fees
 import lending
 import notifications
+import printing
 import settings_store
 import tallies
 from database import engine
-from enums import LIVE_PICKUP_STATES, FeePer, OwnershipStatus, PickupState, RecordOrigin, SettingKey
+from enums import (
+    LIVE_PICKUP_STATES,
+    FeePer,
+    OwnershipStatus,
+    PickupState,
+    PrintRole,
+    RecordOrigin,
+    SettingKey,
+)
 from models import (
     Book,
     CatalogueTarget,
@@ -40,6 +49,7 @@ from models import (
     PatronCategory,
     PatronSignInFailure,
     Pickup,
+    PrintJob,
     SearchTerm,
     Station,
     TallyMonth,
@@ -74,6 +84,8 @@ def _terms(**overrides) -> dict:
         "max_concurrent_loans": None,
         "max_open_requests": None,
         "pickup_hold_days": 7,
+        "renew_not_before_days": None,
+        "hard_due_on": None,
     }
     return whole | overrides
 
@@ -2617,6 +2629,23 @@ class TestTheRetentionRoute:
         db.expire_all()
         assert (db.query(SearchTerm).count() == 1) is kept
 
+    @pytest.mark.parametrize(("age", "kept"), [(6, True), (7, False)])
+    def test_the_prune_route_deletes_a_print_job_sent_a_week_ago_for_a_cron_deployment(
+        self, client, admin, book, db, monkeypatch, age, kept
+    ):
+        """Q129: a sent print job is gone in a week with the ticker off too."""
+        now = datetime(2026, 12, 1, 12)
+        monkeypatch.setattr(loans_module, "_now", lambda: now)
+        sent_at = now - timedelta(days=age)
+        job = printing.enqueue(db, PrintRole.SPINE_LABEL, sent_at, book_ids=[book["id"]])
+        db.commit()
+        assert printing.printed_by_hand(db, db.get_one(User, admin["user"]["id"]), job.id, sent_at)
+
+        client.post("/api/loans/circulation/prune", headers=admin["headers"])
+
+        db.expire_all()
+        assert (db.query(PrintJob).count() == 1) is kept
+
 
 class TestTheStatisticsRoute:
     def test_a_member_may_not_read_the_statistics(self, client, member):
@@ -3520,8 +3549,12 @@ class TestAMemberAtTheDesk:
 TERMS = "/api/loans/circulation/categories"
 MEMBERS = "/api/loans/circulation/member-category"
 SHELVES = "/api/loans/circulation/collections"
-#: A collection's or a cell's whole set: the period and the renewals, no limit.
-SHELF_TERMS: dict[str, int | None] = {"loan_period_days": 7, "renewals_allowed": 0}
+#: A collection's or a cell's whole set: the period, the renewals and the wait, no limit.
+SHELF_TERMS: dict[str, int | None] = {
+    "loan_period_days": 7,
+    "renewals_allowed": 0,
+    "renew_not_before_days": None,
+}
 
 
 def _utc_now() -> datetime:
@@ -3802,7 +3835,7 @@ class TestTheShelfTermsRoutes:
             "collection_id": keys[1],
             "own": False,
             "source": {"category_id": None, "collection_id": None},
-            "rule": {"loan_period_days": 21, "renewals_allowed": 1},
+            "rule": {"loan_period_days": 21, "renewals_allowed": 1, "renew_not_before_days": None},
         }
 
     def test_a_cell_without_terms_reads_the_collections_and_names_it(self, client, admin, keys):
@@ -6246,3 +6279,286 @@ class TestTheRecordsFeePopup:
         assert res.json()["detail"]["code"] == loans_module.FEES_DUE
         db.expire_all()
         assert db.get(Pickup, pickup.id).state == PickupState.READY
+
+
+class TestTheRenewalRulesOfTicket855:
+    """Ticket 855: a renewal waits until the rule's days before the due date
+    (Q317), a hard due date shortens a due date rather than refusing (Q318),
+    and an overdue loan still renews (Q319). The desk's clock is held."""
+
+    START = datetime(2026, 12, 1, 12)
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[datetime]:
+        held = [self.START]
+        monkeypatch.setattr(loans_module, "_now", lambda: held[0])
+        return held
+
+    @pytest.fixture
+    def staff(self, db) -> int:
+        library_mode(db)
+        category = PatronCategory(name="Staff", created_at=FEE_NOW)
+        db.add(category)
+        db.commit()
+        return category.id
+
+    @staticmethod
+    def _terms_for(client, admin, category_id: int, **terms) -> None:
+        body = _terms(loan_period_days=28, renewals_allowed=2) | terms
+        res = client.put(f"{TERMS}/{category_id}", json=body, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+
+    @staticmethod
+    def _checkout(client, admin, make_book, db, category_id: int, shelf: int | None = None):
+        patron = _a_patron(client, admin)
+        db.get(Patron, patron["id"]).category_id = category_id
+        db.commit()
+        book_id = make_book(admin["headers"])["id"]
+        if shelf is not None:
+            _filed(client, admin["headers"], book_id, shelf)
+        body = {"book_id": book_id, "card_number": patron["card_number"]}
+        res = client.post(f"{DESK}/checkout", json=body, headers=admin["headers"])
+        assert res.status_code == 200, res.text
+        return res
+
+    @staticmethod
+    def _renew(client, admin, checked_out):
+        book_id = checked_out.json()["copies"][0]["book_id"]
+        return client.post(f"{DESK}/renew", json={"book_id": book_id}, headers=admin["headers"])
+
+    @staticmethod
+    def _due(db) -> datetime:
+        db.expire_all()
+        return db.query(Loan).one().due_at
+
+    def test_a_renewal_before_the_wait_is_refused_too_soon_and_keeps_its_date(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        self._terms_for(client, admin, staff, renew_not_before_days=7)
+        out = self._checkout(client, admin, make_book, db, staff)
+        clock[0] = datetime(2026, 12, 21, 23, 59)
+
+        res = self._renew(client, admin, out)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, lending.TOO_SOON)
+        assert self._due(db) == self.START + timedelta(days=28)
+
+    def test_a_renewal_once_the_wait_is_over_renews(self, client, admin, make_book, db, staff, clock):
+        self._terms_for(client, admin, staff, renew_not_before_days=7)
+        out = self._checkout(client, admin, make_book, db, staff)
+        clock[0] = self.START + timedelta(days=21)
+
+        assert self._renew(client, admin, out).status_code == 200
+        assert self._due(db) == self.START + timedelta(days=56)
+
+    def test_an_overdue_loan_still_renews_under_a_wait(self, client, admin, make_book, db, staff, clock):
+        """The ruling of 2026-11-23 stands (Q319)."""
+        self._terms_for(client, admin, staff, renew_not_before_days=7)
+        out = self._checkout(client, admin, make_book, db, staff)
+        clock[0] = self.START + timedelta(days=30)
+
+        assert self._renew(client, admin, out).status_code == 200
+        assert self._due(db) == clock[0] + timedelta(days=28)
+
+    def test_terms_with_no_wait_renew_at_once(self, client, admin, make_book, db, staff, clock):
+        self._terms_for(client, admin, staff)
+        out = self._checkout(client, admin, make_book, db, staff)
+        clock[0] = self.START + timedelta(days=1)
+
+        assert self._renew(client, admin, out).status_code == 200
+
+    @pytest.mark.parametrize(
+        ("hard", "due", "told"),
+        [
+            ("2026-12-15", datetime(2026, 12, 15, 23, 59), True),
+            ("2027-06-01", datetime(2026, 12, 29, 12), False),
+            ("2026-11-30", datetime(2026, 12, 29, 12), False),
+        ],
+        ids=["shortened to the term end", "a later term end", "a term already ended"],
+    )
+    def test_a_checkout_is_due_no_later_than_the_hard_due_date_and_the_desk_is_told(
+        self, client, admin, make_book, db, staff, clock, hard, due, told
+    ):
+        self._terms_for(client, admin, staff, hard_due_on=hard)
+
+        res = self._checkout(client, admin, make_book, db, staff)
+
+        assert (self._due(db), res.json()["at_hard_due_date"]) == (due, told)
+
+    def test_a_renewal_past_the_hard_due_date_is_shortened_to_it_not_refused(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        self._terms_for(client, admin, staff, hard_due_on="2027-01-05")
+        out = self._checkout(client, admin, make_book, db, staff)
+        clock[0] = self.START + timedelta(days=20)
+
+        res = self._renew(client, admin, out)
+
+        assert (res.status_code, res.json()["at_hard_due_date"]) == (200, True)
+        assert self._due(db) == datetime(2027, 1, 5, 23, 59)
+
+    def test_a_collections_terms_carry_a_wait_and_refuse_a_hard_due_date(self, client, admin, db):
+        library_mode(db)
+        shelf = client.post("/api/collections", json={"name": "DVDs"}, headers=admin["headers"]).json()
+        url = f"{SHELVES}/{shelf['id']}"
+        item = {"loan_period_days": 7, "renewals_allowed": 1}
+
+        refused = client.put(url, json=item | {"hard_due_on": "2027-01-05"}, headers=admin["headers"])
+        client.put(url, json=item | {"renew_not_before_days": 3}, headers=admin["headers"])
+
+        assert refused.status_code == 422
+        assert client.get(url, headers=admin["headers"]).json()["rule"]["renew_not_before_days"] == 3
+
+    def test_a_collections_wait_outranks_its_categorys(self, client, admin, make_book, db, staff, clock):
+        """The wait is on the item half, as the loan period is (Q317)."""
+        self._terms_for(client, admin, staff, renew_not_before_days=10)
+        shelf = client.post("/api/collections", json={"name": "DVDs"}, headers=admin["headers"]).json()
+        item = {"loan_period_days": 28, "renewals_allowed": 2, "renew_not_before_days": 3}
+        assert client.put(f"{SHELVES}/{shelf['id']}", json=item, headers=admin["headers"]).status_code == 200
+        out = self._checkout(client, admin, make_book, db, staff, shelf["id"])
+        clock[0] = datetime(2026, 12, 22)
+
+        res = self._renew(client, admin, out)
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, lending.TOO_SOON)
+
+    def test_a_wait_counts_the_librarys_days_across_a_change_of_clocks(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        """Due 13:00 on 30 October in Berlin, after the clocks went back on
+        the 25th: a wait of 7 refuses at 23:59 on the 22nd there and renews
+        at 00:30 on the 23rd, which is 22:30 UTC on the 22nd."""
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Europe/Berlin")
+        db.commit()
+        self._terms_for(client, admin, staff, renew_not_before_days=7)
+        clock[0] = datetime(2026, 10, 2, 12)
+        out = self._checkout(client, admin, make_book, db, staff)
+
+        clock[0] = datetime(2026, 10, 22, 21, 59)
+        early = self._renew(client, admin, out)
+        clock[0] = datetime(2026, 10, 22, 22, 30)
+        on_the_day = self._renew(client, admin, out)
+
+        assert (early.json()["detail"]["code"], on_the_day.status_code) == (lending.TOO_SOON, 200)
+
+    def test_a_hard_due_date_on_a_closed_day_is_shortened_to_the_last_open_day_before_it(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        """Q318: shortened, never lengthened. Open weekdays 09:00 to 18:00 in
+        Berlin; the term ends on Sunday 20 December, so a loan is due at
+        Friday's closing, 17:00 UTC."""
+        self._open_weekdays_in_berlin(db)
+        self._terms_for(client, admin, staff, hard_due_on="2026-12-20")
+
+        res = self._checkout(client, admin, make_book, db, staff)
+
+        assert (self._due(db), res.json()["at_hard_due_date"]) == (datetime(2026, 12, 18, 17), True)
+
+    @staticmethod
+    def _open_weekdays_in_berlin(db, *closed: str) -> None:
+        """Open weekdays 09:00 to 18:00 in Berlin, but each of `closed`."""
+        week = ("mon", "tue", "wed", "thu", "fri")
+        weekdays = {day: [{"opens": "09:00", "closes": "18:00"}] for day in week}
+        exceptions = [{"on": day, "spans": []} for day in closed]
+        settings_store.set_json(db, SettingKey.OPENING_HOURS, {"week": weekdays, "exceptions": exceptions})
+        settings_store.set_value(db, SettingKey.LIBRARY_TIME_ZONE, "Europe/Berlin")
+        db.commit()
+
+    def test_a_lend_after_the_last_open_day_before_the_hard_due_date_is_due_at_the_date_itself(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        """Friday's closing has passed by Saturday, so the term's own end caps
+        rather than a moment already past: Sunday 23:59 in Berlin."""
+        self._open_weekdays_in_berlin(db)
+        self._terms_for(client, admin, staff, hard_due_on="2026-12-20")
+        clock[0] = datetime(2026, 12, 19, 10)
+
+        res = self._checkout(client, admin, make_book, db, staff)
+
+        assert (self._due(db), res.json()["at_hard_due_date"]) == (datetime(2026, 12, 20, 22, 59), True)
+
+    @pytest.mark.parametrize(
+        ("hard", "due", "renewals", "told"),
+        [
+            ("2026-12-15", datetime(2026, 12, 15, 23, 59), 0, True),
+            ("2026-11-30", datetime(2027, 1, 26, 12), 1, False),
+        ],
+        ids=["lent under the date", "lent once the term had ended"],
+    )
+    def test_a_loan_lent_under_a_hard_due_date_keeps_it_once_the_date_has_passed(
+        self, client, admin, make_book, db, staff, clock, hard, due, renewals, told
+    ):
+        """Renewed on 21 December: a loan due by the date, now overdue, renews to
+        nothing, spends nothing and is flagged; one lent after it renews."""
+        self._terms_for(client, admin, staff, hard_due_on=hard)
+        out = self._checkout(client, admin, make_book, db, staff)
+        clock[0] = datetime(2026, 12, 21, 12)
+
+        res = self._renew(client, admin, out)
+
+        db.expire_all()
+        loan = db.query(Loan).one()
+        assert (res.status_code, res.json()["at_hard_due_date"]) == (200, told)
+        assert (loan.due_at, loan.renewals) == (due, renewals)
+
+    def test_a_loan_due_before_a_passed_hard_due_date_renews_to_nothing_and_is_charged_once(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        """Due 1 December under a date of 15 December, renewed on 21 December:
+        renewing onto the passed date would spend a renewal and leave the loan
+        overdue, and the fee frozen first would be charged again at the return."""
+        for key, value in [
+            (SettingKey.FEES_ENABLED, "true"),
+            (SettingKey.FEE_CURRENCY, "EUR"),
+            (SettingKey.LIBRARY_TIME_ZONE, "Europe/Berlin"),
+        ]:
+            settings_store.set_value(db, key, value)
+        fees.set_rule(
+            db, (None, None), FeeTermsIn(per=FeePer.DAY, amount_minor=50), admin["user"]["id"], FEE_NOW
+        )
+        db.commit()
+        self._terms_for(client, admin, staff, hard_due_on="2026-12-15")
+        out = self._checkout(client, admin, make_book, db, staff)
+        db.query(Loan).one().due_at = self.START
+        db.commit()
+        clock[0] = datetime(2026, 12, 21, 12)
+
+        res = self._renew(client, admin, out)
+        db.expire_all()
+        loan = db.query(Loan).one()
+        assert (res.status_code, res.json()["at_hard_due_date"]) == (200, True)
+        assert (loan.due_at, loan.renewals) == (self.START, 0)
+
+        book_id = out.json()["copies"][0]["book_id"]
+        client.post(f"{DESK}/return", json={"book_id": book_id}, headers=admin["headers"])
+        db.expire_all()
+        assert [fee.late_days for fee in db.query(Fee)] == [20]
+
+    def test_a_renewal_of_a_loan_due_after_the_hard_due_date_is_flagged_at_the_desk(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        """Lent before the date was entered, so due after it: the renewal adds
+        nothing, and the desk says why rather than answering a bare done."""
+        self._terms_for(client, admin, staff)
+        out = self._checkout(client, admin, make_book, db, staff)
+        self._terms_for(client, admin, staff, hard_due_on="2026-12-15")
+        clock[0] = self.START + timedelta(days=1)
+
+        res = self._renew(client, admin, out)
+
+        assert (res.status_code, res.json()["at_hard_due_date"]) == (200, True)
+        assert self._due(db) == self.START + timedelta(days=28)
+
+    def test_a_closure_moves_a_loan_due_at_the_hard_due_date_back_to_the_last_open_day_before_it(
+        self, client, admin, make_book, db, staff, clock
+    ):
+        """Due at Friday's closing under a term ending Sunday 20 December;
+        Friday is then closed, so the loan falls due on Thursday, not Monday."""
+        self._open_weekdays_in_berlin(db)
+        self._terms_for(client, admin, staff, hard_due_on="2026-12-20")
+        self._checkout(client, admin, make_book, db, staff)
+        self._open_weekdays_in_berlin(db, "2026-12-18")
+
+        res = client.post(CLOSED_DAYS, json={"days": ["2026-12-18"]}, headers=admin["headers"])
+
+        assert (res.json()["moved"], self._due(db)) == (1, datetime(2026, 12, 17, 17))

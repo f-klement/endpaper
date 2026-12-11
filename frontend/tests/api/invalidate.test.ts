@@ -32,6 +32,7 @@ import * as patron from "../../src/api/generated/endpoints/patron/patron";
 import * as patronValidation from "../../src/api/generated/endpoints/patron-validation/patron-validation";
 import * as patrons from "../../src/api/generated/endpoints/patrons/patrons";
 import * as pickups from "../../src/api/generated/endpoints/pickups/pickups";
+import * as printing from "../../src/api/generated/endpoints/printing/printing";
 import * as publicCatalogue from "../../src/api/generated/endpoints/public/public";
 import * as readwise from "../../src/api/generated/endpoints/readwise/readwise";
 import * as settings from "../../src/api/generated/endpoints/settings/settings";
@@ -512,6 +513,16 @@ const KEYS: Record<string, readonly unknown[]> = {
   // both, and the counts poll.
   listPickups: pickups.getListPickupsQueryKey(),
   countPickups: pickups.getCountPickupsQueryKey(),
+  // The print queue: the jobs the member's session may print. Under
+  // `/api/print/jobs`, so a catalogue write leaves it; marking a job printed
+  // drops it (`usePrintQueue`), and the inbox poll asks again for slips queued
+  // elsewhere.
+  listPrintJobs: printing.getListPrintJobsQueryKey(),
+  // The admin's print roles with their holders and queue counts. Under
+  // `/api/print/roles`, so a catalogue write leaves it; every layout, hold and
+  // let go drops it (`usePrintRoles`), as does removing a printer or revoking
+  // its device (`refreshDevices`), and the page polls it while open.
+  listPrintRoles: printing.getListPrintRolesQueryKey(),
 };
 
 /**

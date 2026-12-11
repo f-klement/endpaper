@@ -258,15 +258,22 @@ def loan_summary(loan: Loan, named: Mapping[int, Patron]) -> LoanOut:
     )
 
 
-def patron_card_loan(loan: Loan, now: datetime, renewals_left: int) -> PatronCardLoanOut:
+def patron_card_loan(
+    loan: Loan,
+    now: datetime,
+    renewals_left: int,
+    renewable_from: datetime | None = None,
+    *,
+    at_hard_due_date: bool = False,
+) -> PatronCardLoanOut:
     """One loan as the patron it went to reads it on their card.
 
     **The title and author and nothing else of the copy**: no shelf, no
     location, no accession number, whether the copy is private or not. A copy
     trashed since names nothing, and the card says "a removed item". The loan
     and its copy come off `Loans.lent_to_patron`, so the copy is loaded.
-    `renewals_left` is the caller's reading of the loan rule; a loan back has
-    none.
+    `renewals_left`, `renewable_from` and `at_hard_due_date` are the
+    caller's reading of the loan rule; a loan back has none of them.
     """
     removed = loan.book.deleted_at is not None
     back = not is_open(loan)
@@ -282,6 +289,8 @@ def patron_card_loan(loan: Loan, now: datetime, renewals_left: int) -> PatronCar
         in_building=loan.in_building,
         lost_at=loan.lost_at,
         claimed_returned_at=loan.claimed_returned_at,
+        renewable_from=None if back else renewable_from,
+        at_hard_due_date=not back and at_hard_due_date,
     )
 
 

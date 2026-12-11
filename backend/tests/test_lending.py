@@ -10,6 +10,7 @@ a page listing a loan whose own badge says it is fine.
 import ast
 from datetime import UTC, datetime, timedelta
 from typing import TypeGuard
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -730,38 +731,44 @@ class TestRenew:
     def test_an_early_renewal_adds_the_period_to_the_due_date(self):
         clock = now()
         held = self.renewable(clock + timedelta(days=3))
-        lending.renew(held, clock, 14, 2, as_is, wanted=False)
+        lending.renew(held, clock, 14, 2, as_is, wanted=False, wait=None)
         assert held.due_at == clock + timedelta(days=17)
         assert held.renewals == 1
 
     def test_an_overdue_renewal_runs_from_now(self):
         clock = now()
         held = self.renewable(clock - timedelta(days=5))
-        lending.renew(held, clock, 14, 2, as_is, wanted=False)
+        lending.renew(held, clock, 14, 2, as_is, wanted=False, wait=None)
         assert held.due_at == clock + timedelta(days=14)
 
     def test_a_renewal_past_the_rule_is_refused(self):
         held = self.renewable(now(), renewals=2)
         with pytest.raises(lending.RenewalRefused) as refused:
-            lending.renew(held, now(), 14, 2, as_is, wanted=False)
+            lending.renew(held, now(), 14, 2, as_is, wanted=False, wait=None)
         assert refused.value.code == "renewals_exhausted"
 
     def test_a_renewal_within_the_repeat_window_of_the_last_is_refused(self):
         clock = now()
         held = self.renewable(clock)
-        lending.renew(held, clock, 14, 5, as_is, wanted=False)
+        lending.renew(held, clock, 14, 5, as_is, wanted=False, wait=None)
         with pytest.raises(lending.RenewalRefused) as refused:
             lending.renew(
-                held, clock + lending.RENEWAL_REPEAT_WINDOW - timedelta(seconds=1), 14, 5, as_is, wanted=False
+                held,
+                clock + lending.RENEWAL_REPEAT_WINDOW - timedelta(seconds=1),
+                14,
+                5,
+                as_is,
+                wanted=False,
+                wait=None,
             )
         assert (refused.value.code, held.renewals) == ("renewed_just_now", 1)
 
     def test_a_renewal_just_past_the_repeat_window_is_allowed(self):
         clock = now()
         held = self.renewable(clock)
-        lending.renew(held, clock, 14, 5, as_is, wanted=False)
+        lending.renew(held, clock, 14, 5, as_is, wanted=False, wait=None)
         later = clock + lending.RENEWAL_REPEAT_WINDOW + timedelta(seconds=1)
-        lending.renew(held, later, 14, 5, as_is, wanted=False)
+        lending.renew(held, later, 14, 5, as_is, wanted=False, wait=None)
         assert (held.renewals, held.renewed_at) == (2, later)
 
     def test_the_repeat_window_is_five_minutes(self):
@@ -770,27 +777,27 @@ class TestRenew:
     def test_a_rule_with_no_loan_period_renews_nothing(self):
         held = self.renewable(None)
         with pytest.raises(lending.RenewalRefused) as refused:
-            lending.renew(held, now(), None, 2, as_is, wanted=False)
+            lending.renew(held, now(), None, 2, as_is, wanted=False, wait=None)
         assert refused.value.code == "no_loan_period"
 
     def test_a_loan_a_patron_waits_for_is_refused_wanted_and_keeps_its_date(self):
         clock = now()
         held = self.renewable(clock)
         with pytest.raises(lending.RenewalRefused) as refused:
-            lending.renew(held, clock, 14, 2, as_is, wanted=True)
+            lending.renew(held, clock, 14, 2, as_is, wanted=True, wait=None)
         assert (refused.value.code, held.renewals, held.due_at) == ("wanted", 0, clock)
 
     def test_a_returned_loan_is_not_renewed(self):
         held = self.renewable(now())
         held.returned_at = now()
         with pytest.raises(lending.AlreadyClosed):
-            lending.renew(held, now(), 14, 2, as_is, wanted=False)
+            lending.renew(held, now(), 14, 2, as_is, wanted=False, wait=None)
 
     def test_a_reading_room_loan_is_not_renewed(self):
         held = self.renewable(now())
         held.in_building = True
         with pytest.raises(lending.RenewalRefused) as refused:
-            lending.renew(held, now(), 14, 2, as_is, wanted=False)
+            lending.renew(held, now(), 14, 2, as_is, wanted=False, wait=None)
         assert (refused.value.code, held.renewals) == (lending.READING_ROOM, 0)
 
     def test_a_loan_claimed_returned_is_refused_claimed_returned_and_keeps_its_date(self):
@@ -798,8 +805,18 @@ class TestRenew:
         held = self.renewable(clock)
         held.claimed_returned_at = clock
         with pytest.raises(lending.RenewalRefused) as refused:
-            lending.renew(held, clock, 14, 2, as_is, wanted=False)
+            lending.renew(held, clock, 14, 2, as_is, wanted=False, wait=None)
         assert (refused.value.code, held.renewals, held.due_at) == (lending.CLAIMED_RETURNED, 0, clock)
+
+    def test_a_wait_opens_at_midnight_where_the_library_is_starting_its_first_day(self):
+        """Library days, not 24 hour steps from the due moment: due 23:59 on
+        30 October in Berlin, after the clocks went back on the 25th, a wait
+        of 7 opens at midnight starting 23 October there, 22:00 UTC."""
+        held = self.renewable(datetime(2026, 10, 30, 22, 59))
+        wait = lending.Wait(7, ZoneInfo("Europe/Berlin"))
+
+        assert lending.renewable_from(held, datetime(2026, 10, 22, 21), wait) == datetime(2026, 10, 22, 22)
+        assert lending.renewable_from(held, datetime(2026, 10, 23, 7), wait) is None
 
     def test_a_reading_room_loan_has_no_renewals_left(self):
         held = self.renewable(now())
@@ -1486,7 +1503,7 @@ class TestTheCountedVerbs:
     def test_extend_counts_a_renewal_at_its_door(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now() + timedelta(days=2))
 
-        lending.extend(db, row, now(), 14, 2, as_is, wanted=False, door=LoanDoor.SELF_SERVICE)
+        lending.extend(db, row, now(), 14, 2, as_is, wanted=False, wait=None, door=LoanDoor.SELF_SERVICE)
 
         counted = db.query(TallyMonth).one()
         assert (counted.measure, counted.door, counted.value) == ("renewed", "self_service", 1)
@@ -1495,9 +1512,21 @@ class TestTheCountedVerbs:
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=now())
 
         with pytest.raises(lending.RenewalRefused):
-            lending.extend(db, row, now(), None, 2, as_is, wanted=False, door=LoanDoor.DESK)
+            lending.extend(db, row, now(), None, 2, as_is, wanted=False, wait=None, door=LoanDoor.DESK)
 
         assert self._counted(db) == {}
+
+    def test_a_renewal_the_hard_due_date_leaves_unchanged_spends_and_counts_nothing(self, db, admin):
+        """A hard due date shortens a renewal, never the loan (Q318), and one
+        that adds nothing is no renewal: the patron keeps it, the year's
+        figures do not count it."""
+        due = now() + timedelta(days=3)
+        earlier = due - timedelta(days=2)
+        row = _book_with_a_loan(db, admin["user"]["id"], title="Out", due=due)
+
+        lending.extend(db, row, now(), 14, 2, lambda _: earlier, wanted=False, wait=None, door=LoanDoor.DESK)
+
+        assert (row.due_at, row.renewals, row.renewed_at, self._counted(db)) == (due, 0, None, {})
 
     def test_count_refusal_counts_under_the_reason(self, db, admin):
         row = _book_with_a_loan(db, admin["user"]["id"], title="Out")

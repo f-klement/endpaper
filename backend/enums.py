@@ -2469,6 +2469,40 @@ class PaperSize(StrEnum):
     A5 = "a5"
 
 
+class PrintRole(StrEnum):
+    """What a print job carries, which decides who may receive it (ticket 825, Q122).
+
+    **Held by printers, not by devices**: a printer an admin declared on a
+    station holds a role through `models.RoleHolder`, several printers may hold
+    one role, and whichever claims a job first prints it. Spine and item labels
+    are two roles because a library often loads them on different stocks.
+    """
+
+    #: A slip for a copy to fetch: a surname, an initial, the last four of a card.
+    PICKUP_SLIP = "pickup_slip"
+    SPINE_LABEL = "spine_label"
+    ITEM_LABEL = "item_label"
+    #: A library card, which carries the full card number: only a station
+    #: acting as an admin receives it (Q124), and only an admin by hand.
+    LIBRARY_CARD = "library_card"
+
+
+class PrintJobState(StrEnum):
+    """Where one print job stands (`models.PrintJob`). Constrained by `ck_print_jobs_state`.
+
+    A claim whose lease has run out reads as due again before anything stores
+    it (`printing.claim`), so a printer that went offline mid job holds nothing.
+    """
+
+    #: Waiting for a holder to claim it, or for a member to print it by hand.
+    DUE = "due"
+    #: Claimed by one printer until `lease_until`.
+    CLAIMED = "claimed"
+    #: Printed, by a holder's acknowledgement or a member's *Mark as printed*;
+    #: deleted `printing.KEPT_AFTER_SENT` later.
+    SENT = "sent"
+
+
 class Conformance(StrEnum):
     """How far the site meets the accessibility standard, as an accessibility
     statement must say (EU directive 2016/2102, BITV 2.0 in Germany): the three
@@ -2852,6 +2886,8 @@ class Ticker(StrEnum):
     REPORTS = "reports"
     #: `tallies.forget_search_terms`, the search term prune (owner, Q304 A).
     TALLIES = "tallies"
+    #: `printing.purge`, the print jobs a week past sending (ticket 825, Q129).
+    PRINTING = "printing"
 
 
 class ReportKind(StrEnum):

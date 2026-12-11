@@ -1762,6 +1762,7 @@ PATRON_TABLES_EXPORTED_AS = {
     "holds": "holds",
     "refused_requests": "refused_requests",
     "borrower_years": "borrower_years",
+    "print_job_items": "left_out",
 }
 
 

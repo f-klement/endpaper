@@ -8,6 +8,7 @@ import {
   type MessageKey,
   type Translate,
 } from "../../../../i18n";
+import { endOfDayInstant } from "../../../../lib/date";
 
 /** A whole number field read as null when blank, which the rule reads as "none". */
 export function asCount(text: string): number | null {
@@ -66,15 +67,21 @@ export function termsRefusal(error: unknown, t: Translate): unknown {
 interface Boxes {
   period: string;
   renewals: string;
+  wait: string;
   limit: string;
   requests: string;
+  hardDue: string;
 }
 
-/** The boxes as the server takes them: the item half, and the two borrower limits. */
+/**
+ * The boxes as the server takes them: the item half, and the borrower half's
+ * two limits and hard due date.
+ */
 interface Read {
   item: ShelfTermsIn;
   limit: number | null;
   requests: number | null;
+  hardDue: string | null;
 }
 
 /** A box as a whole number of at least `least`, null when blank, undefined when neither. */
@@ -86,32 +93,49 @@ function readCount(text: string, least: number): number | null | undefined {
 
 /**
  * The boxes read, or null where one holds what the server refuses: a period
- * or a limit under 1, renewals under 0, or a fraction. Refused here so the
- * reader gets a sentence in their language rather than pydantic's English 422.
- * Blank renewals read as none.
+ * a wait or a limit under 1, renewals under 0, or a fraction. Refused here so
+ * the reader gets a sentence in their language rather than pydantic's English
+ * 422. Blank renewals read as none; a blank wait or hard due date as off. The
+ * date box hands over a full date or nothing, so it needs no reading.
  */
 function readBoxes(boxes: Boxes): Read | null {
   const period = readCount(boxes.period, 1);
   const renewals = readCount(boxes.renewals, 0);
+  const wait = readCount(boxes.wait, 1);
   const limit = readCount(boxes.limit, 1);
   const requests = readCount(boxes.requests, 1);
-  const counts = [period, renewals, limit, requests];
+  const counts = [period, renewals, wait, limit, requests];
   if (counts.includes(undefined)) return null;
   return {
-    item: { loan_period_days: period ?? null, renewals_allowed: renewals ?? 0 },
+    item: {
+      loan_period_days: period ?? null,
+      renewals_allowed: renewals ?? 0,
+      renew_not_before_days: wait ?? null,
+    },
     limit: limit ?? null,
     requests: requests ?? null,
+    hardDue: boxes.hardDue === "" ? null : boxes.hardDue,
   };
 }
 
 /**
- * The period and renewals boxes, and the two limit boxes where `withLimit`, started
+ * Whether a hard due date typed in the box ended before now: the server caps
+ * nothing with one, so a date left from last term would read as in force.
+ */
+function hasPassed(day: string): boolean {
+  const end = endOfDayInstant(day);
+  return end !== null && Date.parse(end) < Date.now();
+}
+
+/**
+ * The item half's boxes (period, renewals, the wait before a renewal), and the
+ * borrower half's (two limits, the hard due date) where `withBorrower`, started
  * from `rule` and saved whole once every box reads. One home for how a box is
  * read, so the terms per category and per collection cannot read one apart.
  */
 function TermsBoxes({
   rule,
-  withLimit,
+  withBorrower,
   isSaving,
   saveLabel,
   onSave,
@@ -119,8 +143,9 @@ function TermsBoxes({
   rule: ShelfTermsIn & {
     max_concurrent_loans?: number | null;
     max_open_requests?: number | null;
+    hard_due_on?: string | null;
   };
-  withLimit: boolean;
+  withBorrower: boolean;
   isSaving: boolean;
   saveLabel: string;
   onSave: (read: Read) => void;
@@ -129,8 +154,10 @@ function TermsBoxes({
   const [boxes, setBoxes] = useState<Boxes>({
     period: asText(rule.loan_period_days),
     renewals: asText(rule.renewals_allowed),
+    wait: asText(rule.renew_not_before_days),
     limit: asText(rule.max_concurrent_loans),
     requests: asText(rule.max_open_requests),
+    hardDue: rule.hard_due_on ?? "",
   });
   const [unreadable, setUnreadable] = useState(false);
   const box = (name: keyof Boxes) => (value: string) =>
@@ -155,7 +182,13 @@ function TermsBoxes({
         value={boxes.renewals}
         onChange={box("renewals")}
       />
-      {withLimit && (
+      <NumberField
+        label={t("settings.circulation.renewWait")}
+        value={boxes.wait}
+        onChange={box("wait")}
+        min={1}
+      />
+      {withBorrower && (
         <>
           <NumberField
             label={t("settings.circulation.limit")}
@@ -169,6 +202,20 @@ function TermsBoxes({
             onChange={box("requests")}
             min={1}
           />
+          <label className="block">
+            <span className="text-sm">{t("settings.circulation.hardDue")}</span>
+            <input
+              type="date"
+              className="w-full rounded-lg border border-paper-300 p-2"
+              value={boxes.hardDue}
+              onChange={(event) => box("hardDue")(event.target.value)}
+            />
+          </label>
+          {hasPassed(boxes.hardDue) && (
+            <p className="text-sm text-paper-600 dark:text-paper-400">
+              {t("settings.circulation.hardDuePassed")}
+            </p>
+          )}
         </>
       )}
       <Button disabled={isSaving} onClick={save}>
@@ -204,14 +251,15 @@ export default function RuleFields({
   return (
     <TermsBoxes
       rule={rule}
-      withLimit
+      withBorrower
       isSaving={isSaving}
       saveLabel={saveLabel}
-      onSave={({ item, limit, requests }) =>
+      onSave={({ item, limit, requests, hardDue }) =>
         onSave({
           ...item,
           max_concurrent_loans: limit,
           max_open_requests: requests,
+          hard_due_on: hardDue,
           pickup_hold_days: rule.pickup_hold_days,
         })
       }
@@ -220,8 +268,8 @@ export default function RuleFields({
 }
 
 /**
- * A collection's or a cell's terms as boxes: the period and renewals only, as
- * a row naming a collection carries no limit (Q194).
+ * A collection's or a cell's terms as boxes: the item half only, as
+ * a row naming a collection carries no limit (Q194) and no hard due date (Q318).
  */
 export function ShelfRuleFields({
   rule,
@@ -237,7 +285,7 @@ export function ShelfRuleFields({
   return (
     <TermsBoxes
       rule={rule}
-      withLimit={false}
+      withBorrower={false}
       isSaving={isSaving}
       saveLabel={saveLabel}
       onSave={({ item }) => onSave(item)}

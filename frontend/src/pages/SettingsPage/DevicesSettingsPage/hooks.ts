@@ -1,14 +1,14 @@
 /**
  * Data access for the Devices route: the joined stations and Lecterns, the
  * code that joins one, a device that asked for an admin, and the register's
- * own writes over a joined device.
+ * own writes over a joined device, and the print roles its printers share.
  *
  * Every `error` member is `unknown`, for the reason the Data route's hooks
  * give: the generated mutations declare a type nothing at runtime constructs.
  * Narrow with `classifyError` in `components/ErrorState.tsx`.
  */
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import {
@@ -23,6 +23,13 @@ import {
   useRevokeStation,
 } from "../../../api/generated/endpoints/stations/stations";
 import { useListLabelStocks } from "../../../api/generated/endpoints/labels/labels";
+import {
+  getListPrintRolesQueryKey,
+  useHoldPrintRole,
+  useLetGoOfPrintRole,
+  useListPrintRoles,
+  useSetPrintLayout,
+} from "../../../api/generated/endpoints/printing/printing";
 import { useListUsers } from "../../../api/generated/endpoints/users/users";
 import {
   StationKind,
@@ -30,6 +37,9 @@ import {
   type DeviceWaitingOut,
   type LabelStockOut,
   type PrinterIn,
+  type PrintLayoutIn,
+  type PrintRole,
+  type PrintRoleOut,
   type StationCodeOut,
   type StationOpen,
   type StationOut,
@@ -119,8 +129,8 @@ export function useStations(enabled: boolean): UseStationsResult {
   });
   const members = useListUsers({ query: { enabled, retry: false } });
 
-  const refresh = () =>
-    void queryClient.invalidateQueries({ queryKey: getListStationsQueryKey() });
+  // The roles too: a printer on a revoked device holds a role offline.
+  const refresh = () => refreshDevices(queryClient);
 
   const open = useOpenStation({
     mutation: {
@@ -298,18 +308,13 @@ export interface UseDeviceRegisterResult {
 
 /**
  * The register's writes over one joined device: its name and its declared
- * printers. Each asks the list again on success, which is where the modal
- * reads the device from, so nothing here keeps a copy of it.
+ * printers. Each asks the list and the roles again on success; the list is
+ * where the modal reads the device from, so nothing here keeps a copy of it.
  */
 export function useDeviceRegister(enabled: boolean): UseDeviceRegisterResult {
   const queryClient = useQueryClient();
   const stocks = useListLabelStocks({ query: { enabled, retry: false } });
-  const refresh = {
-    onSuccess: () =>
-      void queryClient.invalidateQueries({
-        queryKey: getListStationsQueryKey(),
-      }),
-  };
+  const refresh = { onSuccess: () => refreshDevices(queryClient) };
   const renaming = useRenameStation({ mutation: refresh });
   const declaring = useDeclarePrinter({ mutation: refresh });
   const removing = useRemovePrinter({ mutation: refresh });
@@ -336,5 +341,79 @@ export function useDeviceRegister(enabled: boolean): UseDeviceRegisterResult {
     isWorking: renaming.isPending || declaring.isPending || removing.isPending,
     error: renaming.error ?? declaring.error ?? removing.error,
     clear,
+  };
+}
+
+/**
+ * Asks the device list and the print roles again. Both, after any write over
+ * a device or a printer: a role's holders are printers, so removing one, or
+ * revoking its device, changes what the roles show.
+ */
+function refreshDevices(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({ queryKey: getListStationsQueryKey() });
+  void queryClient.invalidateQueries({ queryKey: getListPrintRolesQueryKey() });
+}
+
+export interface UsePrintRolesResult {
+  /** Every role, as the server orders them, with its layout, holders and queue. */
+  roles: PrintRoleOut[];
+  isLoading: boolean;
+  /** A list query's failure, so `unknown`. See the module docstring. */
+  error: unknown;
+  setLayout: (role: PrintRole, layout: PrintLayoutIn) => void;
+  hold: (role: PrintRole, printerId: number) => void;
+  letGo: (role: PrintRole, printerId: number) => void;
+  /** Any of the three writes is in flight. */
+  isWorking: boolean;
+  /** The last write's failure, until another write starts: the server's refusal, said as it says it. */
+  actionError: unknown;
+}
+
+/**
+ * The print roles (ticket 825 phase 14): what each prints on, the printers
+ * sharing it, and how many jobs wait. **Every refusal is the server's**, from
+ * the one rule its job doors also apply: a printer loaded otherwise, a role
+ * not laid out yet, a card on a station not acting as an admin.
+ *
+ * Polled as the device list is, so "online" moves on while the page is open.
+ */
+export function usePrintRoles(enabled: boolean): UsePrintRolesResult {
+  const queryClient = useQueryClient();
+  const list = useListPrintRoles({
+    query: { enabled, retry: false, refetchInterval: POLL_OPEN_MS },
+  });
+  const refresh = {
+    onSuccess: () =>
+      void queryClient.invalidateQueries({
+        queryKey: getListPrintRolesQueryKey(),
+      }),
+  };
+  const laying = useSetPrintLayout({ mutation: refresh });
+  const holding = useHoldPrintRole({ mutation: refresh });
+  const lettingGo = useLetGoOfPrintRole({ mutation: refresh });
+  // Each write starts from no failure, so an old one never sits beside a later success.
+  const clear = () => {
+    laying.reset();
+    holding.reset();
+    lettingGo.reset();
+  };
+  return {
+    roles: list.data ?? [],
+    isLoading: list.isLoading,
+    error: list.error,
+    setLayout: (role, layout) => {
+      clear();
+      laying.mutate({ role, data: layout });
+    },
+    hold: (role, printerId) => {
+      clear();
+      holding.mutate({ role, printerId });
+    },
+    letGo: (role, printerId) => {
+      clear();
+      lettingGo.mutate({ role, printerId });
+    },
+    isWorking: laying.isPending || holding.isPending || lettingGo.isPending,
+    actionError: laying.error ?? holding.error ?? lettingGo.error,
   };
 }

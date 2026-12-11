@@ -37,6 +37,7 @@ import evidence
 import file_references
 import lending
 import logs
+import printing
 import reading
 import shelf
 from book_columns import DESCRIBED_BY_THE_INSTANCE, FILLABLE_FROM_ANOTHER_ROW, INSTANCE_TEXT
@@ -62,6 +63,7 @@ from models import (
     OnlineLink,
     PendingHeading,
     Pickup,
+    PrintJobItem,
     Quote,
     ReadingProgress,
     ReadwiseBook,
@@ -347,6 +349,15 @@ def _carry_pickups(fold: _Fold) -> None:
     _moves_wholesale(Pickup)(fold)
 
 
+def _carry_print_items(fold: _Fold) -> None:
+    """Delegated: `printing.py` owns every `print_job_items` row.
+
+    One item per job is left naming the survivor, since a job naming two of the
+    folded copies would otherwise print the survivor's label twice.
+    """
+    printing.resolve_merge(fold.db, fold.keeper.id, fold.loser_ids)
+
+
 def _carry_reading_records(fold: _Fold) -> None:
     """Delegated: `reading.py` owns every `user_books` row, merge included.
 
@@ -446,6 +457,8 @@ TRANSFERS: Final[tuple[_Transfer, ...]] = (
     # Pickups travel, and a survivor that would hold two live ones refuses
     # the merge: `_carry_pickups`.
     _Transfer(_table(Pickup.__tablename__), _carry_pickups),
+    # A queued label follows the copy that survives, one per job: `_carry_print_items`.
+    _Transfer(_table(PrintJobItem.__tablename__), _carry_print_items),
     # Progress carries no uniqueness, so unlike the reading records below there
     # is nothing to resolve: two Members' readings of what turned out to be one
     # Book are two histories of one Book.

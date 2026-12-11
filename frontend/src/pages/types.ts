@@ -24,6 +24,7 @@ import {
   CatalogueSource,
   LendingWillingness,
   OwnershipStatus,
+  PrintRole,
   ReadStatus,
   RecordOrigin,
   RegisteredCatalogue,
@@ -715,3 +716,15 @@ export function heldForText(
   if (held.initial === null) return t("desk.heldOneName", { surname });
   return t("desk.held", { surname, initial: held.initial });
 }
+
+/**
+ * What each print role is called. Here because two pages name the roles: the
+ * Devices settings, which lay them out and give them printers, and the fetch
+ * inbox's print queue, which lists their jobs.
+ */
+export const PRINT_ROLE_LABELS: Record<PrintRole, MessageKey> = {
+  [PrintRole.pickup_slip]: "print.role.pickupSlip",
+  [PrintRole.spine_label]: "print.role.spineLabel",
+  [PrintRole.item_label]: "print.role.itemLabel",
+  [PrintRole.library_card]: "print.role.libraryCard",
+};

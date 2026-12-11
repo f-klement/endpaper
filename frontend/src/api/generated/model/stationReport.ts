@@ -5,6 +5,7 @@
  * Catalogue, lend and track a collection of books, on the shelf and in files, shared by the people who use it.
  * OpenAPI spec version: 1.0.0
  */
+import type { UsbPrinter } from "./usbPrinter.ts";
 
 /**
  * What a station reports of itself: evidence for the admin, never detection.
@@ -14,10 +15,14 @@
  * `navigator.userAgentData` where the browser offers it; `cameras` how many
  * video inputs `enumerateDevices()` lists; `wedge_input` whether keyboard
  * wedge input arrived since the last report, which the server stamps with
- * its own clock rather than taking a time from the device.
+ * its own clock rather than taking a time from the device; `usb_printers` the
+ * USB printer class devices the browser was granted through WebUSB, null
+ * where it offers no WebUSB. The page sends only printer class devices, and
+ * nothing here can check that: the class is the device's word too.
  */
 export interface StationReport {
   browser?: string | null;
   cameras?: number | null;
+  usb_printers?: UsbPrinter[] | null;
   wedge_input?: boolean;
 }

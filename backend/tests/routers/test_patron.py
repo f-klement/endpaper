@@ -3,7 +3,7 @@
 import dataclasses
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, get_args
 
 import pytest
@@ -1059,6 +1059,59 @@ class TestMyCard:
         res = client.post(f"{CARD}/{loan}/renew", headers=_session(client, "anna.k"))
 
         assert (res.status_code, res.json()["detail"]["code"]) == (409, code)
+
+    def test_a_renewal_before_the_wait_is_refused_too_soon_and_the_card_says_when(
+        self, client, admin, db, two
+    ):
+        """Ticket 855, Q317: the member sees the reason and the date."""
+        circulation.set_rule(db, dataclasses.replace(_rule(10), renew_not_before_days=7))
+        db.commit()
+        loan = _lend(db, admin["user"]["id"], two[0], "Out")
+        due = db.get(Loan, loan).due_at
+        headers = _session(client, "anna.k")
+
+        res = client.post(f"{CARD}/{loan}/renew", headers=headers)
+        [row] = client.get(CARD, headers=headers).json()["open"]
+
+        assert (res.status_code, res.json()["detail"]["code"]) == (409, lending.TOO_SOON)
+        shown = datetime.fromisoformat(row["renewable_from"]).replace(tzinfo=None)
+        assert shown == datetime.combine((due - timedelta(days=7)).date(), time())
+
+    def test_a_renewal_from_the_card_past_the_hard_due_date_is_shortened_to_it(self, client, admin, db, two):
+        """Ticket 855, Q318: shortened to the day's last minute, with no hours or zone stored."""
+        hard = (now() + timedelta(days=20)).date()
+        circulation.set_rule(db, dataclasses.replace(_rule(10), hard_due_on=hard))
+        db.commit()
+        loan = _lend(db, admin["user"]["id"], two[0], "Out")
+
+        res = client.post(f"{CARD}/{loan}/renew", headers=_session(client, "anna.k"))
+
+        db.expire_all()
+        assert (res.status_code, db.get(Loan, loan).due_at) == (200, datetime.combine(hard, time(23, 59)))
+
+    def test_a_loan_already_due_at_the_hard_due_date_is_marked_on_the_card(self, client, admin, db, two):
+        """Ticket 855, Q318: a renewal there would add nothing, so the card offers none."""
+        hard = (now() + timedelta(days=5)).date()
+        circulation.set_rule(db, dataclasses.replace(_rule(10), hard_due_on=hard))
+        loan = _lend(db, admin["user"]["id"], two[0], "Out")
+        db.get(Loan, loan).due_at = datetime.combine(hard, time(23, 59))
+        db.commit()
+
+        [row] = client.get(CARD, headers=_session(client, "anna.k")).json()["open"]
+
+        assert (row["renewals_left"], row["at_hard_due_date"]) == (2, True)
+
+    def test_a_loan_kept_past_its_hard_due_date_stays_marked_on_the_card(self, client, admin, db, two):
+        """Ticket 855, Q318: the date has passed, and a renewal still adds nothing."""
+        hard = (now() - timedelta(days=2)).date()
+        circulation.set_rule(db, dataclasses.replace(_rule(10), hard_due_on=hard))
+        loan = _lend(db, admin["user"]["id"], two[0], "Out")
+        db.get(Loan, loan).due_at = datetime.combine(hard, time(23, 59))
+        db.commit()
+
+        [row] = client.get(CARD, headers=_session(client, "anna.k")).json()["open"]
+
+        assert row["at_hard_due_date"] is True
 
     def test_renew_of_a_loan_claimed_returned_is_refused_claimed_returned(self, client, admin, db, two):
         """Owner, Q242 of ticket 844."""
@@ -2196,6 +2249,23 @@ class TestMyFees:
         # moved, so the late days are owed and the loan is late no longer.
         body = client.get(FEES, headers=headers).json()
         assert ([fee["late_days"] for fee in body["fees"]], body["late"]) == ([5], [])
+
+    def test_the_patrons_renew_held_at_a_passed_hard_due_date_freezes_no_fee(
+        self, client, admin, db, two, charging
+    ):
+        """Ticket 855, Q318: the due date stays, so a fee frozen now would be
+        charged again at the return."""
+        circulation.set_rule(
+            db, dataclasses.replace(_rule(10), hard_due_on=(now() - timedelta(days=2)).date())
+        )
+        db.commit()
+        loan = _late(db, admin["user"]["id"], two[0], charging, "Out", days=5)
+        headers = _session(client, "anna.k")
+
+        res = client.post(f"{CARD}/{loan}/renew", headers=headers)
+
+        body = client.get(FEES, headers=headers).json()
+        assert (res.json()["at_hard_due_date"], body["fees"]) == (True, [])
 
     def test_the_patrons_renew_at_the_limit_is_fee_blocked_and_writes_nothing(
         self, client, admin, db, two, charging

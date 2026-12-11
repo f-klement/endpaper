@@ -5179,6 +5179,11 @@
       "DeskResultOut": {
         "description": "What a desk action did.\n\n`done` carries the one copy acted on, as it now stands. `choose` acted on\nnothing: the scan named several copies the action applies to (out, for a\nreturn or a renewal; on the shelf, for a checkout), each of those is\nlisted, and the desk sends the action again with the `book_id` it picked.\n`requested` lent nothing: the copy is on an approval shelf and a member\nchecked it out, so `request` is the request an admin now answers.\n`found` is a return scan of a lost copy: no loan closed, the copy is back\non the shelf, and the lost loan stays lost (ticket 844). `held` is a\nreturn, or a found copy, that a patron waits for: the copy is put aside\nfor the first in its title's queue as a requested pickup, and `held` names\nthem, so the desk marks it ready with the book in hand (ticket 843).\n`used` recorded a copy read in the building without a loan, and changed\nnothing about it (analytics INH2).",
         "properties": {
+          "at_hard_due_date": {
+            "default": false,
+            "title": "At Hard Due Date",
+            "type": "boolean"
+          },
           "copies": {
             "items": {
               "$ref": "#/components/schemas/DeskCopyOut"
@@ -10608,6 +10613,18 @@
       "LoanRuleIn": {
         "description": "The loan rule. `models.LoanRule` says what each field means.",
         "properties": {
+          "hard_due_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hard Due On"
+          },
           "loan_period_days": {
             "anyOf": [
               {
@@ -10653,6 +10670,19 @@
             "minimum": 1.0,
             "title": "Pickup Hold Days",
             "type": "integer"
+          },
+          "renew_not_before_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renew Not Before Days"
           },
           "renewals_allowed": {
             "maximum": 99.0,
@@ -12765,8 +12795,13 @@
         "type": "object"
       },
       "PatronCardLoanOut": {
-        "description": "One loan on a patron's card, open or back.\n\n`title` and `author` are null for a copy since removed from the catalogue,\nwhich the card names \"a removed item\" with its dates. `renewals_left` is\nwhat the loan rule still allows on this loan, 0 when it gives no loan\nperiod; null on a loan that is back. `in_building` marks a loan lent\nfor the day in the reading room (ticket 848), which is never renewed: what\nthe loan was, not where the copy stands.\n\n`lost_at` is set on a loan closed as lost, at the instant `returned_at`\ncarries, so the card says lost and never back. `claimed_returned_at` is set\non an open loan the patron told the desk came back (ticket 844). **The\ndates alone, never who declared or recorded either, nor where a\nreplacement charge's figure came from** (844 design section 8).",
+        "description": "One loan on a patron's card, open or back.\n\n`title` and `author` are null for a copy since removed from the catalogue,\nwhich the card names \"a removed item\" with its dates. `renewals_left` is\nwhat the loan rule still allows on this loan, 0 when it gives no loan\nperiod; null on a loan that is back. `in_building` marks a loan lent\nfor the day in the reading room (ticket 848), which is never renewed: what\nthe loan was, not where the copy stands.\n\n`lost_at` is set on a loan closed as lost, at the instant `returned_at`\ncarries, so the card says lost and never back. `claimed_returned_at` is set\non an open loan the patron told the desk came back (ticket 844). **The\ndates alone, never who declared or recorded either, nor where a\nreplacement charge's figure came from** (844 design section 8).\n\n`renewable_from` is when an open loan may first be renewed, where its\nrule waits until a number of days before the due date and that moment is\nstill ahead (`lending.renewable_from`); null otherwise (ticket 855).\n\n`at_hard_due_date` is true on an open loan already due at its terms'\nhard due date (`circulation.hard_due`): a renewal could add nothing, so\nthe card offers none (ticket 855).",
         "properties": {
+          "at_hard_due_date": {
+            "default": false,
+            "title": "At Hard Due Date",
+            "type": "boolean"
+          },
           "author": {
             "anyOf": [
               {
@@ -12830,6 +12865,18 @@
           "overdue": {
             "title": "Overdue",
             "type": "boolean"
+          },
+          "renewable_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renewable From"
           },
           "renewals_left": {
             "anyOf": [
@@ -16090,6 +16137,144 @@
         "title": "PlannedLabel",
         "type": "object"
       },
+      "PrintJobOut": {
+        "description": "A job a member may print by hand: its role, when it was queued, and how many items are left.\n\nNames nobody: what the job prints is the PDF's, rendered at delivery.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "items": {
+            "title": "Items",
+            "type": "integer"
+          },
+          "queued_at": {
+            "format": "date-time",
+            "title": "Queued At",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/PrintRole"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PrintJobState"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "state",
+          "queued_at",
+          "items"
+        ],
+        "title": "PrintJobOut",
+        "type": "object"
+      },
+      "PrintJobState": {
+        "description": "Where one print job stands (`models.PrintJob`). Constrained by `ck_print_jobs_state`.\n\nA claim whose lease has run out reads as due again before anything stores\nit (`printing.claim`), so a printer that went offline mid job holds nothing.",
+        "enum": [
+          "due",
+          "claimed",
+          "sent"
+        ],
+        "title": "PrintJobState",
+        "type": "string"
+      },
+      "PrintLayoutIn": {
+        "description": "What a role prints on: a paper size for a slip, a label stock for anything else.\n\n**Exactly one of the two**, as `models.PrintRoleLayout` stores it. Which\none a role takes, and whether the stock exists, are the route's to check.",
+        "properties": {
+          "paper": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaperSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stock": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stock"
+          }
+        },
+        "title": "PrintLayoutIn",
+        "type": "object"
+      },
+      "PrintRole": {
+        "description": "What a print job carries, which decides who may receive it (ticket 825, Q122).\n\n**Held by printers, not by devices**: a printer an admin declared on a\nstation holds a role through `models.RoleHolder`, several printers may hold\none role, and whichever claims a job first prints it. Spine and item labels\nare two roles because a library often loads them on different stocks.",
+        "enum": [
+          "pickup_slip",
+          "spine_label",
+          "item_label",
+          "library_card"
+        ],
+        "title": "PrintRole",
+        "type": "string"
+      },
+      "PrintRoleOut": {
+        "description": "One role as the settings show it: its layout, its holders and how many jobs wait.\n\n`paper` and `stock` are both null until an admin lays the role out, and a\nrole with no layout takes no holder. `waiting` counts jobs with something\nleft to print, and `online` how many holders could claim one now.",
+        "properties": {
+          "holders": {
+            "items": {
+              "$ref": "#/components/schemas/RoleHolderOut"
+            },
+            "title": "Holders",
+            "type": "array"
+          },
+          "online": {
+            "title": "Online",
+            "type": "integer"
+          },
+          "paper": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PaperSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/PrintRole"
+          },
+          "stock": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stock"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "paper",
+          "stock",
+          "holders",
+          "waiting",
+          "online"
+        ],
+        "title": "PrintRoleOut",
+        "type": "object"
+      },
       "PrinterIn": {
         "description": "An admin declaring a printer on a station: its name, and what it is loaded with.\n\n**Exactly one of `paper` and `stock`**, as `models.Printer` stores it. The\nstock is checked against the library's stocks by the route, which reads\nthe database.",
         "properties": {
@@ -18354,6 +18539,42 @@
         "title": "RightsOut",
         "type": "object"
       },
+      "RoleHolderOut": {
+        "description": "One printer holding a role, and the device it is declared on.",
+        "properties": {
+          "name": {
+            "maxLength": 60,
+            "title": "Name",
+            "type": "string"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "printer_id": {
+            "title": "Printer Id",
+            "type": "integer"
+          },
+          "station": {
+            "maxLength": 60,
+            "title": "Station",
+            "type": "string"
+          },
+          "station_id": {
+            "title": "Station Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "printer_id",
+          "name",
+          "station_id",
+          "station",
+          "online"
+        ],
+        "title": "RoleHolderOut",
+        "type": "object"
+      },
       "RosterAction": {
         "description": "One change to this library's catalogue configuration, as the history records it.\n\nOwner, 2026-11-25: every source configuration change is recorded, so an\ninstitution can justify its configuration to somebody else.\n`roster_log.record` is the one writer and `models.CatalogueRosterEvent` the\nrow. **Behind `models.DegradingEnum` rather than a CHECK**, because the set\ngrows with what an admin can change, and a member an older build does not\nknow reads as unknown rather than failing the history panel.",
         "enum": [
@@ -19398,7 +19619,7 @@
       },
       "ShelfTermsIn": {
         "additionalProperties": false,
-        "description": "A collection's or a cell's loan terms: the period and the renewals and\nno limit, since a limit is about the borrower (owner, Q194).\n`models.LoanRule` says what each field means. **A limit sent is refused\nwith 422** rather than dropped, so a client believing it set one learns\nit did not.",
+        "description": "A collection's or a cell's loan terms: the period, the renewals and how\nsoon a renewal may come, and no limit and no hard due date, since those\nare about the borrower (owner, Q194, Q318). `models.LoanRule` says what\neach field means. **A limit or a hard due date sent is refused with 422**\nrather than dropped, so a client believing it set one learns it did not.",
         "properties": {
           "loan_period_days": {
             "anyOf": [
@@ -19412,6 +19633,19 @@
               }
             ],
             "title": "Loan Period Days"
+          },
+          "renew_not_before_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renew Not Before Days"
           },
           "renewals_allowed": {
             "maximum": 99.0,
@@ -19783,6 +20017,20 @@
             ],
             "title": "Reported Cameras"
           },
+          "reported_usb_printers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UsbPrinter"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Usb Printers"
+          },
           "state": {
             "enum": [
               "pending",
@@ -19823,6 +20071,7 @@
           "reported_browser",
           "reported_cameras",
           "wedge_seen_at",
+          "reported_usb_printers",
           "printers"
         ],
         "title": "StationOut",
@@ -19861,7 +20110,7 @@
         "type": "object"
       },
       "StationReport": {
-        "description": "What a station reports of itself: evidence for the admin, never detection.\n\n**Every field is the device's own word**, so each is bounded and none is\ntrusted for anything but showing. `browser` is the brand and version from\n`navigator.userAgentData` where the browser offers it; `cameras` how many\nvideo inputs `enumerateDevices()` lists; `wedge_input` whether keyboard\nwedge input arrived since the last report, which the server stamps with\nits own clock rather than taking a time from the device.",
+        "description": "What a station reports of itself: evidence for the admin, never detection.\n\n**Every field is the device's own word**, so each is bounded and none is\ntrusted for anything but showing. `browser` is the brand and version from\n`navigator.userAgentData` where the browser offers it; `cameras` how many\nvideo inputs `enumerateDevices()` lists; `wedge_input` whether keyboard\nwedge input arrived since the last report, which the server stamps with\nits own clock rather than taking a time from the device; `usb_printers` the\nUSB printer class devices the browser was granted through WebUSB, null\nwhere it offers no WebUSB. The page sends only printer class devices, and\nnothing here can check that: the class is the device's word too.",
         "properties": {
           "browser": {
             "anyOf": [
@@ -19887,6 +20136,21 @@
               }
             ],
             "title": "Cameras"
+          },
+          "usb_printers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UsbPrinter"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usb Printers"
           },
           "wedge_input": {
             "default": false,
@@ -22670,7 +22934,8 @@
           "lost",
           "lcp_licences",
           "reports",
-          "tallies"
+          "tallies",
+          "printing"
         ],
         "title": "Ticker",
         "type": "string"
@@ -22715,6 +22980,41 @@
         ],
         "title": "Transport",
         "type": "string"
+      },
+      "UsbPrinter": {
+        "description": "A USB printer a station's browser was granted through WebUSB, by its own word.\n\nDetected, not declared: the browser read the device's descriptors after an\nadmin picked it in the browser's chooser. The ids are the USB vendor and\nproduct ids, 16 bits each; `name` the product name string the device\ncarries, null where it carries none.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "product_id": {
+            "maximum": 65535.0,
+            "minimum": 0.0,
+            "title": "Product Id",
+            "type": "integer"
+          },
+          "vendor_id": {
+            "maximum": 65535.0,
+            "minimum": 0.0,
+            "title": "Vendor Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "vendor_id",
+          "product_id"
+        ],
+        "title": "UsbPrinter",
+        "type": "object"
       },
       "UserCreate": {
         "description": "Registration. The length floor is a policy for *new* passwords only.\n\n**The address is optional and stays optional**, which is the whole of the\ncompatibility story: an account with none must keep working, because that is\nevery account that existed before the column did. A client that sends no\n`email` creates exactly the account it created before.",
@@ -38867,7 +39167,7 @@
     },
     "/api/loans/desk/checkout": {
       "post": {
-        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says.",
+        "description": "Lend the scanned copy to the patron whose card was scanned, due as the patron's terms say.\n\n**An admin's, and in library mode every member's** (`_desk_lender`). The\ncard resolves to an id and no name, so the screen the queue reads shows\nnobody. A member's checkout of a copy on an approval shelf answers 202\nwith `outcome: requested`, unless an approval put it aside for this patron,\nwhen it lends due as the request asked (`_due_on_collection`). The\nloan itself is `_lend`'s, so the loan limit, digital, withdrawn, not for\nloan and already out refusals hold here exactly as at `POST /api/loans`,\nand so does the admin's `acknowledge_limit`, refused 403 from a station\nwhoever it was enrolled for. A station\nreads a private copy as absent, as `_scanned` says, and refuses a copy on\na reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`\nand `_refuse_approval_at_a_station` say. A\nbalance at the fee limit is a 409 `fees_due` until the same request comes\nagain with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date\npast the patron's hard due date is shortened to it (`circulation.capped`),\nand `at_hard_due_date` says so.",
         "operationId": "desk_checkout",
         "requestBody": {
           "content": {
@@ -39133,7 +39433,7 @@
     },
     "/api/loans/desk/renew": {
       "post": {
-        "description": "Give the scanned copy's open loan another loan period, as the borrower's terms allow.\n\nThe terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),\nso a category, a shelf or their terms changed while the loan is out apply\nfrom this renewal (owner, Q70 A); a typed name, and a member in a\nhousehold, renew under `circulation.fallback_terms`.\n\n**A member renews only a loan made to them; an admin renews any** (owner,\n2026-11-23). Membership may be open to anybody, and a patron's loan is one\nonly an admin could have issued, so another member may not change what the\npatron owes. What the rule refuses, and why an overdue loan may be\nrenewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;\nanother member's loan is a 403. A station reads a private copy as absent,\nas `_scanned` says.",
+        "description": "Give the scanned copy's open loan another loan period, as the borrower's terms allow.\n\nThe terms are the borrower's for the copy as filed now (`circulation.borrower_terms`),\nso a category, a shelf or their terms changed while the loan is out apply\nfrom this renewal (owner, Q70 A); a typed name, and a member in a\nhousehold, renew under `circulation.fallback_terms`.\n\n**A member renews only a loan made to them; an admin renews any** (owner,\n2026-11-23). Membership may be open to anybody, and a patron's loan is one\nonly an admin could have issued, so another member may not change what the\npatron owes. What the rule refuses, and why an overdue loan may be\nrenewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;\nanother member's loan is a 403. A station reads a private copy as absent,\nas `_scanned` says. A renewal past the hard due date is shortened to it\nrather than refused (`circulation.settle_due`), and `at_hard_due_date`\nsays so.",
         "operationId": "desk_renew",
         "requestBody": {
           "content": {
@@ -42983,7 +43283,7 @@
     },
     "/api/patron/loans/{loan_id}/renew": {
       "post": {
-        "description": "Renew one of the patron's own open loans, under the loan rule exactly as the desk does.\n\n404 for a loan that is not this patron's, is back, or whose copy was\nremoved, one answer for all three. A refusal of the rule is a 409 carrying\nits `code`, as at the desk (`lending.renew`).\n\n**Frozen first, then refused at the fee limit** (ticket 831): a late\nloan's fee is written before the limit is read, so the renewal that would\ntake the balance to the limit is a 409 `fee_blocked`, the code a request at\nthe limit answers (`circulation.may_file`), and nothing is written.\nThe desk never refuses a renewal for fees; the patron is sent to it. A\nrenewal stamps the terms the patron borrows under now (`fees.stamp`), as\nthe desk's does.",
+        "description": "Renew one of the patron's own open loans, under the loan rule exactly as the desk does.\n\n404 for a loan that is not this patron's, is back, or whose copy was\nremoved, one answer for all three. A refusal of the rule is a 409 carrying\nits `code`, as at the desk (`lending.renew`).\n\n**Frozen first, then refused at the fee limit** (ticket 831): a late\nloan's fee is written before the limit is read, so the renewal that would\ntake the balance to the limit is a 409 `fee_blocked`, the code a request at\nthe limit answers (`circulation.may_file`), and nothing is written.\nThe desk never refuses a renewal for fees; the patron is sent to it. A\nrenewal stamps the terms the patron borrows under now (`fees.stamp`), as\nthe desk's does. A renewal before the rule's wait is a 409 `too_soon`, and\none past the hard due date is shortened to it, as at the desk.",
         "operationId": "patron_renew",
         "parameters": [
           {
@@ -45229,6 +45529,413 @@
           "pickups"
         ],
         "x-station": true
+      }
+    },
+    "/api/print/jobs": {
+      "get": {
+        "description": "The jobs the caller may print by hand, oldest first, with how many items each has left.\n\nLibrary cards to an admin alone: a card's sheet carries the full card number.",
+        "operationId": "list_print_jobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PrintJobOut"
+                  },
+                  "title": "Response List Print Jobs",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Print Jobs",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
+    "/api/print/jobs/{job_id}/printed": {
+      "post": {
+        "description": "Mark a job printed by hand. 404 for one the caller may not print, or with nothing left in it.",
+        "operationId": "mark_print_job_printed",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Job Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Mark Print Job Printed",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
+    "/api/print/roles": {
+      "get": {
+        "description": "Every print role: what it prints on, which printers hold it, and how many jobs wait. Admin only.",
+        "operationId": "list_print_roles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PrintRoleOut"
+                  },
+                  "title": "Response List Print Roles",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Print Roles",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
+    "/api/print/roles/{role}": {
+      "put": {
+        "description": "Lay a role out on a paper size or a label stock. Admin only.\n\nEvery role back. 400 for a stock the library does not have; 409 for a\npaper size on a label role or a stock on a slip, and while a holder is\nloaded with anything else.",
+        "operationId": "set_print_layout",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PrintRole"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrintLayoutIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PrintRoleOut"
+                  },
+                  "title": "Response Set Print Layout",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Set Print Layout",
+        "tags": [
+          "printing"
+        ]
+      }
+    },
+    "/api/print/roles/{role}/holders/{printer_id}": {
+      "delete": {
+        "description": "Take a role from a printer. Admin only. 404 when it did not hold it.",
+        "operationId": "let_go_of_print_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PrintRole"
+            }
+          },
+          {
+            "in": "path",
+            "name": "printer_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Printer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Let Go Of Print Role",
+        "tags": [
+          "printing"
+        ]
+      },
+      "put": {
+        "description": "Give a role to a printer as one of its holders. Admin only.\n\nEvery role back. 404 for a printer on no live device; 409 for a role with\nno layout yet, a printer loaded with anything else, and the card role on a\nstation not acting as an admin.",
+        "operationId": "hold_print_role",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PrintRole"
+            }
+          },
+          {
+            "in": "path",
+            "name": "printer_id",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Printer Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PrintRoleOut"
+                  },
+                  "title": "Response Hold Print Role",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Hold Print Role",
+        "tags": [
+          "printing"
+        ]
       }
     },
     "/api/public/books": {
@@ -48077,7 +48784,7 @@
     },
     "/api/stations/report": {
       "post": {
-        "description": "A station telling the admin what it is: its browser, its cameras, wedge input. 409 from a session.\n\nEvidence for the admin's list and nothing else: no rule reads it.",
+        "description": "A station telling the admin what it is. 409 from a session.\n\nIts browser, cameras, USB printers and wedge input: evidence for the admin's\nlist and nothing else, which no rule reads.",
         "operationId": "report_station",
         "requestBody": {
           "content": {

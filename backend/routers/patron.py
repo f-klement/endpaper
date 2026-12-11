@@ -602,9 +602,7 @@ def _card(db: DbSession, patron: Patron, at: datetime) -> PatronCardOut:
     back, total = mine.back_since(cutoff).page(0, CARD_LOANS_MAX, *lending.NEWEST_BACK_FIRST)
 
     def row(loan: Loan) -> PatronCardLoanOut:
-        rule = terms(loan.book.collection_id)
-        left = lending.renewals_left(loan, rule.loan_period_days, rule.renewals_allowed)
-        return serialisation.patron_card_loan(loan, at, left)
+        return _card_loan(db, loan, terms(loan.book.collection_id), at)
 
     return PatronCardOut(
         open=[row(loan) for loan in out],
@@ -634,7 +632,8 @@ def patron_renew(loan_id: RowId, signed_in: SignedInAs, db: DbSession) -> Patron
     the limit answers (`circulation.may_file`), and nothing is written.
     The desk never refuses a renewal for fees; the patron is sent to it. A
     renewal stamps the terms the patron borrows under now (`fees.stamp`), as
-    the desk's does.
+    the desk's does. A renewal before the rule's wait is a 409 `too_soon`, and
+    one past the hard due date is shortened to it, as at the desk.
     """
     at = now()
     loan = Loans.lent_to_patron(db, signed_in[1].id).open().with_id(loan_id)
@@ -642,19 +641,21 @@ def patron_renew(loan_id: RowId, signed_in: SignedInAs, db: DbSession) -> Patron
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Loan not found.")
     rule = _terms(db, signed_in[1], loan.book.collection_id)
     # Frozen first, as at the desk: the renewal moves the due date past the
-    # late days owed. A refusal below raises before the commit, so the fee is
-    # written only with the renewal.
+    # late days owed. A refusal below raises before the commit, and a renewal
+    # that left the due date as it was rolls it back (`circulation.settle_due`),
+    # so the fee is written only with a renewal.
     fees.freeze(db, loan, at)
     _refuse_at_the_fee_limit(db, signed_in[1].id)
     try:
-        lending.extend(
+        renewed = lending.extend(
             db,
             loan,
             at,
             rule.loan_period_days,
             rule.renewals_allowed,
-            lambda due: circulation.on_an_open_day(db, due),
+            circulation.settle_due(db, loan, rule, at),
             wanted=lending.wanted(db, loan.book, at, library_today=circulation.library_today(db, at)),
+            wait=circulation.renewal_wait(db, rule),
             door=LoanDoor.SELF_SERVICE,
         )
     except lending.RenewalRefused as refused:
@@ -662,10 +663,12 @@ def patron_renew(loan_id: RowId, signed_in: SignedInAs, db: DbSession) -> Patron
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
         ) from refused
-    fees.stamp(db, loan, loan.book)
-    db.commit()
-    left = lending.renewals_left(loan, rule.loan_period_days, rule.renewals_allowed)
-    return serialisation.patron_card_loan(loan, at, left)
+    if renewed:
+        fees.stamp(db, loan, loan.book)
+        db.commit()
+    else:
+        db.rollback()
+    return _card_loan(db, loan, rule, at)
 
 
 def _refuse_at_the_fee_limit(db: Session, patron_id: int) -> None:
@@ -691,6 +694,17 @@ def _count_the_refusal(db: Session, loan: Loan, refused: lending.RenewalRefused,
     db.rollback()
     lending.count_refusal(db, loan, refused, at)
     db.commit()
+
+
+def _card_loan(db: DbSession, loan: Loan, rule: circulation.Rule, at: datetime) -> PatronCardLoanOut:
+    """One loan on the card with what `rule` still allows on it: the renewals
+    left, and while any are, when the rule's wait lets the first of them come,
+    and whether the loan is already due at the hard due date, where a renewal
+    would add nothing (`circulation.at_hard_due_date`)."""
+    left = lending.renewals_left(loan, rule.loan_period_days, rule.renewals_allowed)
+    waits = lending.renewable_from(loan, at, circulation.renewal_wait(db, rule)) if left else None
+    capped = left > 0 and circulation.at_hard_due_date(db, loan, rule, at)
+    return serialisation.patron_card_loan(loan, at, left, waits, at_hard_due_date=capped)
 
 
 def _terms(db: DbSession, patron: Patron, collection_id: int | None) -> circulation.Rule:

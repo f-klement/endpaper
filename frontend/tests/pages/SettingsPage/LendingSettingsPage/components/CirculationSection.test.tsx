@@ -126,6 +126,8 @@ describe("CirculationSection", () => {
       max_concurrent_loans: null,
       max_open_requests: 5,
       pickup_hold_days: 3,
+      renew_not_before_days: null,
+      hard_due_on: null,
     });
   });
 

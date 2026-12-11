@@ -21,7 +21,7 @@ const STATION_MODES: readonly StripMode[] = [
 interface StationPageProps {
   /** The member the station acts as, whose account the scan page writes under. */
   accountId: number;
-  /** Whether that member is an admin, who may check a copy out in a household too. */
+  /** Whether that member is an admin, who may check a copy out in a household too, and look for a USB printer. */
   isAdmin: boolean;
   /** The station's name, from the marker. */
   label: string;
@@ -56,7 +56,7 @@ export default function StationPage({
 }: StationPageProps) {
   const { t } = useTranslation();
   const leaving = useLeave(onLeave);
-  useStationReport();
+  const report = useStationReport();
   // Check out is every member's in library mode and an admin's in a
   // household, at a station as at the desk (owner, Q94 of ticket 824).
   const libraryMode = useLibraryMode();
@@ -68,6 +68,11 @@ export default function StationPage({
           {t("station.banner", { label })}
         </p>
         <StationModes libraryMode={libraryMode} />
+        {isAdmin && report.findUsbPrinter !== null && (
+          <Button variant="secondary" size="sm" onClick={report.findUsbPrinter}>
+            {t("station.findUsbPrinter")}
+          </Button>
+        )}
         <Button
           variant="secondary"
           size="sm"

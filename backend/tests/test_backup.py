@@ -3492,9 +3492,11 @@ class TestLoanTermsSurvive:
         limits = self._restored_request_limits(client, admin, db, written_before_one_figure=False)
         assert set(limits.values()) == {None}
 
-    @pytest.mark.parametrize("edit", [{"max_concurrent_loans": 2}, {"collection_id": 999}])
+    @pytest.mark.parametrize(
+        "edit", [{"max_concurrent_loans": 2}, {"hard_due_on": "2027-01-31"}, {"collection_id": 999}]
+    )
     def test_a_hand_edited_collections_terms_row_is_refused_with_a_400(self, client, admin, db, edit):
-        """A limit on a collection's row, or a collection the archive lacks."""
+        """A limit or a hard due date on a collection's row, or a collection the archive lacks."""
         import circulation
         from models import Collection
 

@@ -640,6 +640,9 @@ afterEach((context) => {
     } else {
       delete (navigator as { mediaDevices?: unknown }).mediaDevices;
     }
+    // **And WebUSB**, which `doubles/webUsb.ts` installs; no environment here
+    // has one, so taking it off is the restore.
+    delete (navigator as { usb?: unknown }).usb;
   }
 
   // **The inflater, asked of the memo seeded at module scope.** Neither

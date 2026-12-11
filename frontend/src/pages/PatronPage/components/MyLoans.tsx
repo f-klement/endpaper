@@ -23,6 +23,7 @@ import HoldDates from "./HoldDates";
 
 const REFUSAL_TEXT: Record<RenewRefusal, MessageKey> = {
   renewalsExhausted: "patron.loans.refused.renewalsExhausted",
+  tooSoon: "patron.loans.refused.tooSoon",
   noLoanPeriod: "patron.loans.refused.noLoanPeriod",
   renewedJustNow: "patron.loans.refused.renewedJustNow",
   wanted: "patron.loans.refused.wanted",
@@ -141,7 +142,7 @@ function OpenLoan({
       <DueLine loan={loan} />
       <Claimed loan={loan} />
       <RenewalsLeft loan={loan} />
-      {renewable(loan) && <RenewButton card={card} loan={loan} title={title} />}
+      {renewable(loan) && <RenewOrWhy card={card} loan={loan} title={title} />}
       {refused !== null && (
         <p role="alert" className="text-sm text-red-700 dark:text-red-400">
           {t(REFUSAL_TEXT[refused])}
@@ -158,6 +159,39 @@ function OpenLoan({
  */
 function renewable(loan: PatronCardLoanOut): boolean {
   return loan.title !== null && (loan.renewals_left ?? 0) > 0;
+}
+
+/**
+ * Renew, or in its place why not: a loan already due at its terms' hard due
+ * date (Q318), where a renewal would add nothing, or the day the wait ends.
+ */
+function RenewOrWhy({
+  card,
+  loan,
+  title,
+}: {
+  card: UsePatronCardResult;
+  loan: PatronCardLoanOut;
+  title: string;
+}) {
+  const { t } = useTranslation();
+  if (loan.at_hard_due_date)
+    return <p className={QUIET}>{t("patron.loans.atHardDueDate")}</p>;
+  if (loan.renewable_from) return <RenewableFrom from={loan.renewable_from} />;
+  return <RenewButton card={card} loan={loan} title={title} />;
+}
+
+/**
+ * In place of Renew while the loan rule's wait runs (Q317): the server would
+ * refuse the renewal as too soon, so the card names the day it opens instead.
+ */
+function RenewableFrom({ from }: { from: string }) {
+  const { t, locale } = useTranslation();
+  return (
+    <p className={QUIET}>
+      {t("patron.loans.renewableFrom", { date: longMonthDate(from, locale) })}
+    </p>
+  );
 }
 
 /**

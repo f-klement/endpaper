@@ -1044,10 +1044,71 @@ class TestWhatAStationReports:
         client.post("/api/stations/report", json={"cameras": 0}, headers=headers)
         assert client.get("/api/stations", headers=admin["headers"]).json()[0]["wedge_seen_at"] == first
 
+    def test_its_usb_printers_are_listed_as_the_last_report_names_them(self, client, admin, member):
+        headers = _join(client, admin, member)
+        granted = [{"vendor_id": 0x04B8, "product_id": 0x0202, "name": "TM-T88V"}]
+
+        def listed():
+            return client.get("/api/stations", headers=admin["headers"]).json()[0]["reported_usb_printers"]
+
+        client.post("/api/stations/report", json={"usb_printers": granted}, headers=headers)
+        assert listed() == granted
+        client.post("/api/stations/report", json={}, headers=headers)
+        assert listed() is None
+
+    def test_a_usb_name_with_a_lone_surrogate_is_refused_not_failed(self, client, admin, member):
+        # The browser replaces it before sending (`lib/station.ts`), so this is a client that does not.
+        headers = _join(client, admin, member)
+        body = b'{"usb_printers": [{"vendor_id": 1, "product_id": 1, "name": "\\ud800x"}]}'
+
+        sent = {**headers, "Content-Type": "application/json"}
+        res = client.post("/api/stations/report", content=body, headers=sent)
+
+        assert res.status_code == 422
+
+    @pytest.mark.parametrize(
+        ("said", "listed"),
+        [("TM\x07-T88\n", "TM-T88"), ("  \t ", None)],
+        ids=["control characters removed", "a blank name is none"],
+    )
+    def test_a_usb_name_is_tidied_as_a_browsers_is(self, client, admin, member, said, listed):
+        headers = _join(client, admin, member)
+        body = {"usb_printers": [{"vendor_id": 1, "product_id": 1, "name": said}]}
+        client.post("/api/stations/report", json=body, headers=headers)
+        shown = client.get("/api/stations", headers=admin["headers"]).json()[0]["reported_usb_printers"]
+        assert shown == [{"vendor_id": 1, "product_id": 1, "name": listed}]
+
+    def test_a_stored_list_past_a_later_bound_reads_as_not_said_rather_than_failing_the_list(
+        self, client, admin, member, db
+    ):
+        _join(client, admin, member)
+        stored = json.dumps([{"vendor_id": 1, "product_id": n, "name": "x" * 200} for n in range(20)])
+        db.execute(update(Station).values(reported_usb_printers=stored))
+        db.commit()
+
+        res = client.get("/api/stations", headers=admin["headers"])
+
+        assert res.status_code == 200
+        assert res.json()[0]["reported_usb_printers"] is None
+
     @pytest.mark.parametrize(
         "body",
-        [{"cameras": 17}, {"cameras": -1}, {"browser": "x" * 81}],
-        ids=["too many cameras", "fewer than none", "a browser past its bound"],
+        [
+            {"cameras": 17},
+            {"cameras": -1},
+            {"browser": "x" * 81},
+            {"usb_printers": [{"vendor_id": 1, "product_id": n} for n in range(9)]},
+            {"usb_printers": [{"vendor_id": 0x10000, "product_id": 1}]},
+            {"usb_printers": [{"vendor_id": 1, "product_id": 1, "name": "x" * 81}]},
+        ],
+        ids=[
+            "too many cameras",
+            "fewer than none",
+            "a browser past its bound",
+            "more usb printers than a desk holds",
+            "a vendor id past 16 bits",
+            "a usb name past its bound",
+        ],
     )
     def test_a_report_past_its_bounds_is_refused(self, client, admin, member, body):
         headers = _join(client, admin, member)

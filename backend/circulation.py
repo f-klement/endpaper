@@ -18,12 +18,13 @@ fallback.
 ## Loan terms follow the shelf, then the borrower's category
 
 A loan's terms split in two by what each is about. **The item half**, the
-period and the renewals, comes from the first row found of `(category,
-collection)`, `(default, collection)`, `(category, default)`, `(default,
-default)`: the copy's collection outranks the borrower's category (owner,
-Q192), so a short shelf stays short for a category with terms of its own, and
-a cell is where an exception goes. **The borrower half**, the open loan and
-open request limits, is the category's alone (Q194): `(category, default)`,
+period, the renewals and how soon before the due date a renewal may come,
+comes from the first row found of `(category, collection)`, `(default,
+collection)`, `(category, default)`, `(default, default)`: the copy's
+collection outranks the borrower's category (owner, Q192), so a short shelf
+stays short for a category with terms of its own, and a cell is where an
+exception goes. **The borrower half**, the open loan and open request limits
+and the hard due date, is the category's alone (Q194): `(category, default)`,
 then `(default, default)`. A key the borrower or the copy lacks is skipped.
 `_precedence` is the one spelling, and it differs from `fees._precedence` on
 purpose: a fee is about who pays, a period about the thing borrowed.
@@ -140,6 +141,8 @@ class Rule:
     max_concurrent_loans: int | None
     max_open_requests: int | None
     pickup_hold_days: int = PICKUP_HOLD_DEFAULT_DAYS
+    renew_not_before_days: int | None = None
+    hard_due_on: date | None = None
 
 
 #: The rule an empty `loan_rules` table reads as: four weeks, two renewals, no
@@ -236,7 +239,10 @@ def terms_for(db: Session, category_id: int | None, collection_id: int | None = 
     item = _first(rows, _precedence(category_id, collection_id))
     limits = _first(rows, _precedence(category_id, None))
     return replace(
-        limits[1], loan_period_days=item[1].loan_period_days, renewals_allowed=item[1].renewals_allowed
+        limits[1],
+        loan_period_days=item[1].loan_period_days,
+        renewals_allowed=item[1].renewals_allowed,
+        renew_not_before_days=item[1].renew_not_before_days,
     )
 
 
@@ -281,6 +287,8 @@ def _as_rule(row: LoanRule) -> Rule:
         max_concurrent_loans=row.max_concurrent_loans,
         max_open_requests=row.max_open_requests,
         pickup_hold_days=row.pickup_hold_days,
+        renew_not_before_days=row.renew_not_before_days,
+        hard_due_on=row.hard_due_on,
     )
 
 
@@ -773,7 +781,7 @@ def set_rule(
     """Replace the terms for one key, None being the default on either side.
     Writes the key's one row, creating it the first time. A key naming a
     collection carries no limits (`ck_loan_rules_shelf_sets_no_limits`), so
-    the caller passes None for both. Does not commit."""
+    the caller passes None for both, and for the hard due date. Does not commit."""
     row = _row(db, category_id, collection_id)
     if row is None:
         row = LoanRule(category_id=category_id, collection_id=collection_id)
@@ -783,6 +791,8 @@ def set_rule(
     row.max_concurrent_loans = new.max_concurrent_loans
     row.max_open_requests = new.max_open_requests
     row.pickup_hold_days = new.pickup_hold_days
+    row.renew_not_before_days = new.renew_not_before_days
+    row.hard_due_on = new.hard_due_on
 
 
 def remove_terms(db: Session, category_id: int | None, collection_id: int | None = None) -> None:
@@ -817,10 +827,132 @@ def _row(db: Session, category_id: int | None, collection_id: int | None) -> Loa
 
 def due_at(db: Session, issued: datetime, current: Rule) -> datetime | None:
     """When a loan issued at the desk at `issued` is due, or None for no due
-    date: the loan period on, then onto an open day (`on_an_open_day`)."""
+    date: the loan period on, then onto an open day (`on_an_open_day`), then
+    no later than the hard due date (`capped`)."""
     if current.loan_period_days is None:
         return None
-    return on_an_open_day(db, issued + timedelta(days=current.loan_period_days))
+    return capped(db, on_an_open_day(db, issued + timedelta(days=current.loan_period_days)), current, issued)
+
+
+def hard_due(db: Session, current: Rule, now: datetime) -> datetime | None:
+    """The moment no due date issued at `now` under `current` passes: the
+    library's last closing on its `hard_due_on`, else 23:59 there, local as
+    `reading_room_due` reads it. **Where the hours close that day, the last
+    open day before it** (`_last_open_day`), so no loan is made due on a day
+    the library is shut: a hard due date shortens, never lengthens (owner, Q318).
+
+    None where the terms set none, **and where the date's own moment is not
+    after `now`**: a term that has ended caps no new loan, so a date left
+    from last term lends nothing due in the past. Where only the last open
+    day before it has passed, as at a lend on the closed days the term ends
+    on, the date itself caps, since a cap already past would make the loan
+    overdue at the desk. A loan already out reads `_held_cap`. Naive UTC."""
+    term = _term(db, current)
+    if term is None:
+        return None
+    end, shortened = term
+    if end <= now:
+        return None
+    return shortened if shortened > now else end
+
+
+def _term(db: Session, current: Rule) -> tuple[datetime, datetime] | None:
+    """The hard due date's own end, the library's last closing on it else
+    23:59 there, and the closing of the last open day on or before it, which
+    is the end itself where no hours are stored; None where `current` sets
+    none. Naive UTC, whatever the time now."""
+    if current.hard_due_on is None:
+        return None
+    calendar = _calendar(db)
+    end = _closing_moment(db, calendar, current.hard_due_on)
+    if calendar is None:
+        return end, end
+    return end, _closing_moment(db, calendar, _last_open_day(current.hard_due_on, calendar[0].closed_on))
+
+
+def _held_cap(db: Session, due: datetime | None, current: Rule, now: datetime) -> datetime | None:
+    """The cap a loan already out and due at `due` keeps under `current`.
+
+    **A loan due on or before the hard due date's own end, under the
+    borrower's terms as they stand, keeps the closing of the date's last open
+    day as its cap**, while that closing is after `now`. **Once it is not, the
+    cap is that closing or `due`, whichever is earlier**, so the cap is never
+    a moment both past and later than the loan's due date: renewing adds
+    nothing and is flagged (`settle_due` holds why). Without it, a student who
+    keeps a book past the end of term renews it a whole loan period past that
+    end, or onto the passed end itself, still overdue. **A loan due after
+    that end**, as one lent once the term ended, reads `hard_due` at `now`,
+    so last term's date blocks nothing new. Naive UTC."""
+    term = _term(db, current)
+    if term is not None and due is not None and due <= term[0]:
+        return term[1] if term[1] > now else min(term[1], due)
+    return hard_due(db, current, now)
+
+
+def at_hard_due_date(db: Session, loan: Loan, current: Rule | None, now: datetime) -> bool:
+    """Whether `loan` is due at or past the cap it keeps (`_held_cap`), so a
+    renewal would add nothing: the one reading the desk's answer and the
+    patron's card share."""
+    if current is None or loan.due_at is None:
+        return False
+    cap = _held_cap(db, loan.due_at, current, now)
+    return cap is not None and loan.due_at >= cap
+
+
+def _closing_moment(db: Session, calendar: tuple[OpeningHours, tzinfo] | None, day: date) -> datetime:
+    """`_closing_on` that day in the library's zone, else UTC, as naive UTC."""
+    closes = datetime.combine(day, _closing_on(calendar, day), tzinfo=fees.zone(db) or UTC)
+    return closes.astimezone(UTC).replace(tzinfo=None)
+
+
+def _last_open_day(day: date, closed: Callable[[date], bool]) -> date:
+    """`day` when the library is open on it, else the last open day before
+    it, within `OPEN_DAY_SEARCH_DAYS`; `day` itself when there is none that near."""
+    for back in range(OPEN_DAY_SEARCH_DAYS + 1):
+        candidate = day - timedelta(days=back)
+        if not closed(candidate):
+            return candidate
+    return day
+
+
+def renewal_wait(db: Session, current: Rule) -> lending.Wait | None:
+    """`current`'s `renew_not_before_days` counted in the library's days, in
+    its zone else UTC, as `library_today` reads the day; None for no wait.
+    What both doors that renew and the patron's card pass `lending`."""
+    days = current.renew_not_before_days
+    return None if days is None else lending.Wait(days, fees.zone(db) or UTC)
+
+
+def capped(db: Session, due: datetime, current: Rule, now: datetime) -> datetime:
+    """`due`, shortened to `hard_due` where it would pass it (owner, Q318 of
+    ticket 855): shortened, never refused. Naive UTC in and out."""
+    return _no_later(due, hard_due(db, current, now))
+
+
+def settle_due(db: Session, loan: Loan, current: Rule, now: datetime) -> Callable[[datetime], datetime]:
+    """What a renewal of `loan` at `now` under `current` does to the due date
+    it computed: onto an open day, then no later than the cap the loan keeps
+    (`_held_cap`). Both doors that renew pass it to `lending.extend`, so
+    neither renews past a hard due date, before the date or after it.
+
+    **A renewal never sets a due date that is not later than both `now` and
+    the loan's current due date** (owner, Q318). Where the settled date would
+    not be, the renewal changes nothing, spends no renewal, charges nothing
+    twice, and is flagged at the hard due date on the card and the desk. It
+    holds here because every cap `_held_cap` answers is either after `now` or
+    no later than the due date, and the renewal starts from the later of the
+    two: so the settled date is later than both, or no later than the due
+    date, which `lending.renew` answers as no renewal. `at_hard_due_date`
+    reads the same cap, so the flag and the no renewal cannot part. Both doors
+    roll back the late fee they froze first where `lending.extend` answers
+    False, since the due date it was frozen against stays and the return
+    charges those days again."""
+    cap = _held_cap(db, loan.due_at, current, now)
+    return lambda due: _no_later(on_an_open_day(db, due), cap)
+
+
+def _no_later(due: datetime, cap: datetime | None) -> datetime:
+    return due if cap is None or due <= cap else cap
 
 
 #: When a reading room loan is due where the hours give no closing that is
@@ -877,6 +1009,8 @@ def move_off_closed_days(db: Session, admin: User, days: Collection[date], now: 
     loan never moves (`_due_on`). **A loan of a
     member's private copy keeps its date**, since the loans are read through
     the Shelf and the admin does not see it; the count answered leaves it out.
+    **Never past the hard due date of the borrower's terms as they stand**
+    (`_within_term`).
     Does not commit.
     """
     calendar = _calendar(db)
@@ -885,11 +1019,31 @@ def move_off_closed_days(db: Session, admin: User, days: Collection[date], now: 
     hours, zone = calendar
     moved = 0
     for loan, due in _due_on(db, admin, {day for day in days if hours.closed_on(day)}, now, zone):
-        later = _onto_open_day(due, hours.closed_on, zone)
+        later = _within_term(db, loan, due, _onto_open_day(due, hours.closed_on, zone), now)
         if later != due:
             lending.reschedule(loan, later)
             moved += 1
     return moved
+
+
+def _within_term(db: Session, loan: Loan, due: datetime, later: datetime, now: datetime) -> datetime:
+    """`later`, the open day a closure moves `loan` to from `due`, held to
+    the cap the loan keeps (`_held_cap`) under a hard due date: moved back to
+    the last open day on or before the date, as the hours now read, rather
+    than past it (owner, Q318). **The terms are the ones a renewal reads**,
+    `fallback_terms` where `borrower_terms` answers None, as for a typed
+    name, so a move never carries a loan past the date its renewal stops at.
+    **`due` itself where that closing is not after `now`**, since a move into
+    the past would make the loan overdue; it then stays on its closed day,
+    inside the term. A loan due after the date's end moves as any other."""
+    shelf = loan.book.collection_id
+    current = borrower_terms(
+        db, loan.loaned_to_patron_id, loan.loaned_to_user_id, collection_id=shelf
+    ) or fallback_terms(db, shelf)
+    term = _term(db, current)
+    if term is None or due > term[0] or later <= term[1]:
+        return later
+    return term[1] if term[1] > now else due
 
 
 def closed_days_due(db: Session, admin: User, now: datetime) -> list[date]:

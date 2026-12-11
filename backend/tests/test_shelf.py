@@ -549,6 +549,7 @@ BOOK_CHILDREN = frozenset(
         "loans",
         "notes",
         "pickups",
+        "print_job_items",
         "quotes",
         "reading_progress",
         "readwise_books",
@@ -587,6 +588,9 @@ BOOK_CHILDREN = frozenset(
 #: member on every row and their own ownership rule: `reading.py` owns
 #: `user_books` and `reading_progress` the same way this module owns `books`,
 #: and the routers own the rest per row.
+#: `print_job_items` has no member either and is not here: its rows are a
+#: job's, reached by the job's role (`printing.roles_for`), and `printing`
+#: counts the copies one names only through the Shelf.
 #: `digital_references` is the fourth and it was classified by hand like the
 #: rest. It carries no `added_by_user_id` **on purpose**: a column of that shape
 #: is exactly the counter-example above, so a reference that is a claim about a
@@ -955,6 +959,12 @@ ARCHIVE_TABLES_DECLARATION: Final = (
     "`_REQUIRED_TABLES`, like every table added after # `FORMAT_VERSION` 1. A restored row a "
     "build cannot send is listed and # skipped by `mail_text.voice`, which checks every row it "
     'loads. ("mail_text_overrides", MailTextOverride), '
+    "# The print queue (ticket 825): each role's layout, the printers # holding it, then the jobs and "
+    "the ids each prints, after every table # those name. Carried so a restore keeps the holders an "
+    "admin chose and # a week of reprints; a claim's lease runs out on its own. Absent from # "
+    "`_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1. "
+    '("print_role_layouts", PrintRoleLayout), ("role_holders", RoleHolder), ("print_jobs", PrintJob), '
+    '("print_job_items", PrintJobItem), '
     '("settings", Setting), ) )'
 )
 
@@ -1538,7 +1548,9 @@ BOOK_OWNED_READERS = {
             "r the copy that survives, and an # admin answers two on it as any two. _Transfer(_table(LoanReq"
             "uest.__tablename__), _moves_wholesale(LoanRequest)), # Pickups travel, and a survivor that "
             "would hold two live ones refuses # the merge: `_carry_pickups`. _Transfer(_table(Pickup.__tab"
-            "lename__), _carry_pickups), # Progress carries no uniqueness, so unlik"
+            "lename__), _carry_pickups), # A queued label follows the copy that survives, one per "
+            "job: `_carry_print_items`. _Transfer(_table(PrintJobItem.__tablename__), _carry_print_items), "
+            "# Progress carries no uniqueness, so unlik"
             "e the reading records below there # is nothing to resolve: two Members' readings of what turned"
             " out to be one # Book are two histories of one Book. _Transfer(_table(ReadingProgress.__tablena"
             "me__), _moves_wholesale(ReadingProgress)), _Transfer(_table(reading.RECORDS_TABLE), _carry_read"

@@ -349,7 +349,7 @@ function ShelfEditor({
           <ShelfRuleFields
             // Keyed on the answer, so one read again after a lost write
             // reaches the boxes rather than the first answer staying in them.
-            key={`${answer.own}/${answer.rule.loan_period_days}/${answer.rule.renewals_allowed}`}
+            key={`${answer.own}/${answer.rule.loan_period_days}/${answer.rule.renewals_allowed}/${answer.rule.renew_not_before_days}`}
             rule={answer.rule}
             isSaving={terms.isSaving}
             saveLabel={t("settings.loanTerms.save")}

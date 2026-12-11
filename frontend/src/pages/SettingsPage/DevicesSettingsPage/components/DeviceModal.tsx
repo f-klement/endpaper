@@ -6,6 +6,7 @@ import {
   type LabelStockOut,
   type PrinterIn,
   type StationOut,
+  type UsbPrinter,
 } from "../../../../api/generated/model";
 import { Button, ErrorState, Modal } from "../../../../components";
 import { useTranslation, type Translate } from "../../../../i18n";
@@ -132,6 +133,7 @@ function Reported({ station }: { station: StationOut }) {
           </li>
           <li>{browserLine(station.reported_browser, t)}</li>
           <li>{camerasLine(station.reported_cameras, t)}</li>
+          <li>{usbLine(station.reported_usb_printers, t)}</li>
           <li>
             {station.wedge_seen_at === null
               ? t("settings.devicesWedgeNever")
@@ -154,6 +156,27 @@ function camerasLine(cameras: number | null, t: Translate): string {
   return cameras === null
     ? t("settings.devicesCamerasUnknown")
     : t("settings.devicesCameras", { count: String(cameras) });
+}
+
+/**
+ * The USB printers as the browser found them: each by its product name where
+ * it carries one, and always by its vendor and product ids, which tell two
+ * printers of one name apart. Null is a browser without WebUSB, which is not a
+ * station without a printer.
+ */
+function usbLine(printers: UsbPrinter[] | null, t: Translate): string {
+  if (printers === null) return t("settings.devicesUsbUnknown");
+  if (printers.length === 0) return t("settings.devicesUsbNone");
+  const named = printers.map(({ vendor_id, product_id, name }) => {
+    const ids = `${usbId(vendor_id)}:${usbId(product_id)}`;
+    return name == null ? ids : `${name} (${ids})`;
+  });
+  return t("settings.devicesUsb", { printers: named.join(", ") });
+}
+
+/** A USB id as `lsusb` and the USB ID repository write it: four hex digits. */
+function usbId(id: number): string {
+  return id.toString(16).padStart(4, "0");
 }
 
 /** The printers declared on a station, removing one, and declaring another. */

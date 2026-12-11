@@ -379,6 +379,48 @@ describe("DeskPage", () => {
     );
   });
 
+  it("words a renewal refused before the loan rule's wait ends", async () => {
+    api.on("/api/loans/desk/renew", {
+      status: 409,
+      body: { detail: { message: "x", code: "too_soon" } },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+    await scan(ISBN);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This loan may not be renewed yet: its loan rule allows a renewal only in the last days before it is due.",
+    );
+  });
+
+  it("says a renewal cut short by the hard due date is due then", async () => {
+    api.on("/api/loans/desk/renew", {
+      body: { outcome: "done", copies: [copy()], at_hard_due_date: true },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Renew" }));
+    await scan(ISBN);
+
+    expect(
+      await screen.findByText(
+        "Due at the hard due date of the patron's category.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of a hard due date on a renewal that did not reach it", async () => {
+    api.on("/api/loans/desk/renew", {
+      body: { outcome: "done", copies: [copy()], at_hard_due_date: false },
+    });
+    renderWithProviders(<DeskPage canCheckOut={false} />);
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Renew" }));
+    await scan(ISBN);
+
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(screen.queryByText(/hard due date/)).not.toBeInTheDocument();
+  });
+
   it("words a renewal refused for a loan claimed returned in German", async () => {
     api.on("/api/loans/desk/renew", {
       status: 409,

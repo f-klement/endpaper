@@ -2,10 +2,13 @@
 and how long loan history is kept."""
 
 import logging
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import get_args
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from sqlalchemy.exc import IntegrityError
 
 import accession
@@ -32,6 +35,7 @@ from models import (
 from schemas.fees import FeeTermsIn
 from schemas.library import OpeningHours, WeeklyHours
 from shelf import Shelf, join_station
+from tests.strategies import witness
 
 NOW = datetime(2026, 11, 22, 12, 0)
 
@@ -956,6 +960,60 @@ class TestMovingLoansOffANewClosure:
         hidden = _out(db, lender, datetime(2026, 12, 8, 10), private=True)
         assert circulation.move_off_closed_days(db, lender, self.CLOSURE, NOW) == 0
         assert db.get(Loan, hidden.id).due_at == datetime(2026, 12, 8, 10)
+
+    def test_a_loan_to_a_typed_name_moves_no_later_than_the_default_terms_hard_due_date(self, db, lender):
+        """A typed name renews under the default terms, so a closure reads them
+        too: due Tuesday inside a closure ending on the hard due date, the loan
+        falls due at Monday's closing, 18:00 in Vienna, not on Thursday."""
+        _hours(db, closed=self.CLOSURE)
+        circulation.set_rule(db, replace(FORTNIGHT, hard_due_on=date(2026, 12, 9)))
+        db.commit()
+        loan = _out(db, lender, datetime(2026, 12, 8, 10))
+        assert circulation.move_off_closed_days(db, lender, self.CLOSURE, NOW) == 1
+        db.commit()
+        assert db.get(Loan, loan.id).due_at == datetime(2026, 12, 7, 17)
+
+
+#: Hours from `_RENEWED_FROM` to a loan's due date, days to its hard due date,
+#: and hours to the renewal, each either side, so the date may be ahead, on a
+#: closed Sunday or passed, and the loan due before, at or after it.
+_A_RENEWAL = st.tuples(st.integers(-40 * 24, 40 * 24), st.integers(-30, 30), st.integers(-40 * 24, 40 * 24))
+_RENEWED_FROM = datetime(2026, 12, 1, 12)
+
+
+def _due_before_a_passed_date(drawn: tuple[int, int, int]) -> bool:
+    due, hard, at = drawn
+    return due < hard * 24 < at - 24
+
+
+class TestARenewalIsLaterThanNowAndTheDueDateOrNothing:
+    """`circulation.settle_due`'s invariant, through `lending.renew` and
+    `at_hard_due_date`, under hours closing every Sunday in Vienna."""
+
+    @pytest.mark.property
+    @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+    @given(drawn=_A_RENEWAL)
+    def test_a_renewal_settles_later_than_both_or_changes_nothing_and_is_flagged(self, db, drawn):
+        _hours(db)
+        due_hours, hard_days, at_hours = drawn
+        due = _RENEWED_FROM + timedelta(hours=due_hours)
+        now = _RENEWED_FROM + timedelta(hours=at_hours)
+        rule = replace(FORTNIGHT, hard_due_on=_RENEWED_FROM.date() + timedelta(days=hard_days))
+        loan = Loan(due_at=due, renewals=0, in_building=False)
+
+        settle = circulation.settle_due(db, loan, rule, now)
+        renewed = lending.renew(
+            loan, now, rule.loan_period_days, rule.renewals_allowed, settle, wanted=False, wait=None
+        )
+
+        if renewed:
+            assert (loan.due_at or due) > max(now, due)
+        else:
+            assert (loan.due_at, loan.renewals) == (due, 0)
+            assert circulation.at_hard_due_date(db, loan, rule, now)
+
+    def test_the_renewals_reach_a_loan_due_before_a_hard_due_date_that_has_passed(self):
+        witness(_A_RENEWAL, _due_before_a_passed_date, reaches="a loan due before a passed hard due date")
 
 
 class TestTheClosedDaysAheadALoanIsDueOn:

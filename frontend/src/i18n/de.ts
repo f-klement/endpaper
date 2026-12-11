@@ -1039,6 +1039,7 @@ export const de: Messages = {
   "libraryStats.part.returned": "Zurückgegeben",
   "libraryStats.part.renewalsExhausted": "Keine Verlängerung mehr frei",
   "libraryStats.part.renewedJustNow": "Kurz zuvor verlängert",
+  "libraryStats.part.tooSoon": "Zu früh zum Verlängern",
   "libraryStats.part.wanted": "Vorgemerkt",
   "libraryStats.part.noLoanPeriod": "Keine Leihfrist",
   "libraryStats.part.readingRoom": "Lesesaalausleihe",
@@ -1820,6 +1821,9 @@ export const de: Messages = {
   "settings.devicesCamerasUnknown": "Kameras: nicht angegeben",
   "settings.devicesWedge": "Scannereingabe zuletzt {ago}",
   "settings.devicesWedgeNever": "Keine Scannereingabe gesehen",
+  "settings.devicesUsb": "USB-Drucker: {printers}",
+  "settings.devicesUsbNone": "USB-Drucker: keiner gefunden",
+  "settings.devicesUsbUnknown": "USB-Drucker: nicht angegeben",
   "settings.devicesPrinters": "Drucker",
   "settings.devicesPrintersNone": "Kein Drucker angegeben.",
   "settings.devicesPrinterName": "Name des Druckers",
@@ -1883,6 +1887,7 @@ export const de: Messages = {
   "station.scanning": "Scannen",
   "station.catalogue": "Katalog",
   "station.pickups": "Abholungen",
+  "station.findUsbPrinter": "USB-Drucker suchen",
   "lectern.joining": "Dieser Computer wird als Lesepult angebunden",
   "lectern.noCode":
     "Diese Adresse enthält keinen Code. Die Adresse öffnen, die ein Admin zeigt.",
@@ -2638,12 +2643,17 @@ export const de: Messages = {
   "patron.loans.noDue": "Ohne Fälligkeitsdatum",
   "patron.loans.overdue": "Überfällig",
   "patron.loans.renewalsLeft": "Verbleibende Verlängerungen: {count}",
+  "patron.loans.renewableFrom": "Verlängerbar ab {date}.",
+  "patron.loans.atHardDueDate":
+    "Fällig am letzten Tag, bis zu dem Ausleihen laufen dürfen, daher nicht verlängerbar.",
   "patron.loans.claimed": "Am {date} als zurückgegeben gemeldet.",
   "patron.loans.renew": "Verlängern",
   "patron.loans.renewing": "Wird verlängert...",
   "patron.loans.renewTitle": "{title} verlängern",
   "patron.loans.refused.renewalsExhausted":
     "Diese Ausleihe wurde so oft verlängert, wie die Bibliothek es erlaubt.",
+  "patron.loans.refused.tooSoon":
+    "Diese Ausleihe kann noch nicht verlängert werden. Bitte näher am Rückgabedatum noch einmal versuchen.",
   "patron.loans.refused.readingRoom":
     "Dies wurde für den Tag im Lesesaal ausgeliehen und wird nicht verlängert.",
   "patron.loans.refused.noLoanPeriod":
@@ -4274,6 +4284,8 @@ export const de: Messages = {
   "desk.used": "Nutzung erfasst. Das Exemplar kommt zurück ins Regal.",
   "desk.refundDue":
     "Darauf ist eine Erstattung aus den Gebühren der Person fällig.",
+  "desk.atHardDueDate":
+    "Fällig zum festen Rückgabedatum der Kategorie der Person.",
   "desk.held":
     "Das Exemplar zur Abholung zurücklegen: vorgemerkt für {surname}, {initial}.",
   "desk.heldOneName":
@@ -4299,6 +4311,8 @@ export const de: Messages = {
     "Dieser Ausweis wurde ersetzt: ihn bitte aufbewahren und nach dem aktuellen fragen.",
   "desk.refused.renewalsExhausted":
     "Diese Ausleihe wurde so oft verlängert, wie die Ausleihregel erlaubt.",
+  "desk.refused.tooSoon":
+    "Diese Ausleihe kann noch nicht verlängert werden: die Ausleihregel erlaubt eine Verlängerung erst in den letzten Tagen vor der Rückgabe.",
   "desk.refused.readingRoom":
     "Eine Lesesaalausleihe gilt für den Tag und wird nicht verlängert.",
   "desk.refused.claimedReturned":
@@ -4398,6 +4412,50 @@ export const de: Messages = {
   "pickups.refused.nothingToPutBack":
     "Für dieses Exemplar ist nichts zurückzustellen.",
   "pickups.refused.nothingIn": "Von diesem Titel ist kein Exemplar mehr da.",
+  "print.role.pickupSlip": "Abholzettel",
+  "print.role.spineLabel": "Rückenetiketten",
+  "print.role.itemLabel": "Exemplaretiketten",
+  "print.role.libraryCard": "Bibliotheksausweise",
+  "print.queue.title": "Druckwarteschlange",
+  "print.queue.loadFailed":
+    "Die Druckwarteschlange konnte nicht geladen werden.",
+  "print.queue.markFailed":
+    "Der Auftrag konnte nicht als gedruckt markiert werden. Bitte erneut versuchen.",
+  "print.queue.gone":
+    "Dieser Auftrag wartet nicht mehr: Jemand hat ihn zuerst gedruckt, oder es ist nichts mehr darin zu drucken.",
+  "print.queue.itemsOne": "Ein Eintrag",
+  "print.queue.items": "{count} Einträge",
+  "print.queue.queuedAt": "Eingereiht {date}, {time}",
+  "print.queue.due": "Wartet auf einen Drucker",
+  "print.queue.claimed": "Ein Drucker hat ihn übernommen",
+  "print.queue.markPrinted": "Als gedruckt markieren",
+  "print.roles.title": "Druckaufgaben",
+  "print.roles.hint":
+    "Jede Aufgabe druckt auf ein Papierformat oder einen Etikettenbogen und lässt sich einem Drucker oder mehreren geben; der Drucker, der einen Auftrag zuerst übernimmt, druckt ihn.",
+  "print.roles.loadFailed": "Die Druckaufgaben konnten nicht geladen werden.",
+  "print.roles.writeFailed": "Diese Aufgabe konnte nicht geändert werden.",
+  "print.roles.cardHint":
+    "Bibliotheksausweise werden nur an einer Station gedruckt, die als Admin handelt.",
+  "print.roles.nothingWaiting": "Nichts wartet.",
+  "print.roles.waiting": "Wartend: {count}.",
+  "print.roles.waitingNoneOnline": "Wartend: {count}, kein Drucker online.",
+  "print.roles.layout": "{role} drucken auf",
+  "print.roles.layoutNone": "Noch nicht gewählt",
+  "print.roles.layOutFirst":
+    "Bitte erst wählen, worauf diese Aufgabe druckt, dann einen Drucker.",
+  "print.roles.holder": "{printer} an {station}",
+  "print.roles.offline": "Offline",
+  "print.roles.letGoFor": "{role} von {printer} nehmen",
+  "print.roles.noPrinter":
+    "Kein Drucker an einer verbundenen Station ist damit bestückt. Drucker werden am Gerät angelegt.",
+  "print.roles.holderPick": "Ein Drucker für {role}",
+  "print.roles.give": "Aufgabe geben",
+  "print.roles.refused.wrongKind":
+    "Abholzettel werden auf einem Papierformat gedruckt, alle anderen Aufgaben auf einem Etikettenbogen.",
+  "print.roles.refused.holdersDiffer":
+    "Ein Drucker mit dieser Aufgabe ist anders bestückt. Bitte ihn erst umrüsten oder entfernen.",
+  "print.roles.refused.stockMismatch":
+    "Dieser Drucker ist mit etwas anderem bestückt, als diese Aufgabe druckt.",
   "scanModes.label": "Was ein Scan hier bewirkt",
   "scanModes.acquire": "Erwerben",
   "scanModes.circulate": "Ausleihtheke",
@@ -4506,6 +4564,12 @@ export const de: Messages = {
   "settings.circulation.period":
     "Leihfrist in Tagen (leer für kein Fälligkeitsdatum)",
   "settings.circulation.renewals": "Erlaubte Verlängerungen",
+  "settings.circulation.renewWait":
+    "Verlängerung frühestens so viele Tage vor der Rückgabe (leer für jederzeit)",
+  "settings.circulation.hardDue":
+    "Festes Rückgabedatum: Theke und Verlängerungen kürzen ein Rückgabedatum auf den letzten Öffnungstag an oder vor diesem Datum (leer für keines)",
+  "settings.circulation.hardDuePassed":
+    "Dieses Datum ist vorbei: Es kürzt keine neue Ausleihe, und eine bis dahin fällige Ausleihe wird nicht weiter verlängert.",
   "settings.circulation.limit": "Ausleihen pro Person (leer für unbegrenzt)",
   "settings.circulation.requestLimit":
     "Offene Anfragen pro Person (leer für unbegrenzt)",

@@ -366,9 +366,11 @@ class TestTheOverdueTicker:
         import cycle each), so without this hand over nothing purges and no
         month end is taken on the ticker's beat; nor is any LCP licence polled,
         nor any search term digest deleted at its fortnight (owner, Q304 A), nor
-        any report mailed (`reports` reads `analytics`, which imports `notifications`)."""
+        any print job deleted a week after it was sent, nor any report mailed
+        (`reports` reads `analytics`, which imports `notifications`)."""
         import lcp_licences
         import patron_access
+        import printing
         import reports
         import snapshots
         import tallies
@@ -379,6 +381,7 @@ class TestTheOverdueTicker:
             patron_access.purge,
             snapshots.catch_up,
             tallies.forget_search_terms,
+            printing.purge,
             lcp_licences.poll,
             reports.tick,
         ]

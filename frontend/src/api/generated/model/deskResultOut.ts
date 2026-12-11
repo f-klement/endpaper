@@ -28,6 +28,7 @@ import type { LoanRequestOut } from "./loanRequestOut.ts";
  * nothing about it (analytics INH2).
  */
 export interface DeskResultOut {
+  at_hard_due_date?: boolean;
   copies: DeskCopyOut[];
   held?: HeldForOut | null;
   outcome: DeskResultOutOutcome;

@@ -47,6 +47,7 @@ const station: StationOut = {
   reported_at: null,
   reported_browser: null,
   reported_cameras: null,
+  reported_usb_printers: null,
   wedge_seen_at: null,
 };
 

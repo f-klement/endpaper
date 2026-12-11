@@ -982,9 +982,10 @@ export const getReportStationUrl = () => {
 };
 
 /**
- * A station telling the admin what it is: its browser, its cameras, wedge input. 409 from a session.
+ * A station telling the admin what it is. 409 from a session.
  *
- * Evidence for the admin's list and nothing else: no rule reads it.
+ * Its browser, cameras, USB printers and wedge input: evidence for the admin's
+ * list and nothing else, which no rule reads.
  * @summary Report Station
  */
 export const reportStation = async (
@@ -1050,9 +1051,10 @@ export type ReportStationMutationError = Refusal | HTTPValidationError;
 export type ReportStationMutationVariables = { data: StationReport };
 
 /**
- * A station telling the admin what it is: its browser, its cameras, wedge input. 409 from a session.
+ * A station telling the admin what it is. 409 from a session.
  *
- * Evidence for the admin's list and nothing else: no rule reads it.
+ * Its browser, cameras, USB printers and wedge input: evidence for the admin's
+ * list and nothing else, which no rule reads.
  * @summary Report Station
  */
 export const useReportStation = <

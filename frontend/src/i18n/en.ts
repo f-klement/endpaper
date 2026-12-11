@@ -1081,6 +1081,7 @@ export const en = {
   "libraryStats.part.returned": "Returned",
   "libraryStats.part.renewalsExhausted": "No renewals left",
   "libraryStats.part.renewedJustNow": "Renewed a moment before",
+  "libraryStats.part.tooSoon": "Too early to renew",
   "libraryStats.part.wanted": "Somebody waiting",
   "libraryStats.part.noLoanPeriod": "No loan period",
   "libraryStats.part.readingRoom": "Reading room loan",
@@ -1927,6 +1928,9 @@ export const en = {
   "settings.devicesCamerasUnknown": "Cameras: not said",
   "settings.devicesWedge": "Scanner input last seen {ago}",
   "settings.devicesWedgeNever": "No scanner input seen",
+  "settings.devicesUsb": "USB printers: {printers}",
+  "settings.devicesUsbNone": "USB printers: none found",
+  "settings.devicesUsbUnknown": "USB printers: not said",
   "settings.devicesPrinters": "Printers",
   "settings.devicesPrintersNone": "No printer declared.",
   "settings.devicesPrinterName": "Printer name",
@@ -1989,6 +1993,7 @@ export const en = {
   "station.scanning": "Scanning",
   "station.catalogue": "Catalogue",
   "station.pickups": "Pickups",
+  "station.findUsbPrinter": "Find a USB printer",
   "lectern.joining": "Joining this computer as a Lectern",
   "lectern.noCode":
     "This address carries no code. Open the address an admin shows you.",
@@ -2783,12 +2788,17 @@ export const en = {
   "patron.loans.noDue": "No due date",
   "patron.loans.overdue": "Overdue",
   "patron.loans.renewalsLeft": "Renewals left: {count}",
+  "patron.loans.renewableFrom": "You can renew this from {date}.",
+  "patron.loans.atHardDueDate":
+    "Due on the last day your loans may run, so it cannot be renewed.",
   "patron.loans.claimed": "You told us you returned this on {date}.",
   "patron.loans.renew": "Renew",
   "patron.loans.renewing": "Renewing...",
   "patron.loans.renewTitle": "Renew {title}",
   "patron.loans.refused.renewalsExhausted":
     "This loan has been renewed as often as the library allows.",
+  "patron.loans.refused.tooSoon":
+    "This loan cannot be renewed yet. Please try again closer to its due date.",
   "patron.loans.refused.readingRoom":
     "This was lent for the day in the reading room and is not renewed.",
   "patron.loans.refused.noLoanPeriod":
@@ -4541,6 +4551,7 @@ export const en = {
   "desk.used": "Use recorded. The copy goes back on its shelf.",
   // No amount and no name: the desk screen faces the queue (ticket 844).
   "desk.refundDue": "A refund is due on it, from the patron's fees.",
+  "desk.atHardDueDate": "Due at the hard due date of the patron's category.",
   "desk.held":
     "Put the copy aside for collection: held for {surname}, {initial}.",
   "desk.heldOneName": "Put the copy aside for collection: held for {surname}.",
@@ -4563,6 +4574,8 @@ export const en = {
     "This card was replaced: keep it and ask for the current one.",
   "desk.refused.renewalsExhausted":
     "This loan has been renewed as often as the loan rule allows.",
+  "desk.refused.tooSoon":
+    "This loan may not be renewed yet: its loan rule allows a renewal only in the last days before it is due.",
   "desk.refused.readingRoom":
     "A reading room loan is for the day and is not renewed.",
   "desk.refused.claimedReturned":
@@ -4653,6 +4666,51 @@ export const en = {
   "pickups.refused.notLive": "This pickup is already closed.",
   "pickups.refused.nothingToPutBack": "This copy has nothing to put back.",
   "pickups.refused.nothingIn": "No copy of this title is in any more.",
+  // The print queue (ticket 825 phase 14): the roles a library's printers
+  // share, in Settings, Devices, and the jobs a member prints by hand from the
+  // fetch inbox.
+  "print.role.pickupSlip": "Pickup slips",
+  "print.role.spineLabel": "Spine labels",
+  "print.role.itemLabel": "Item labels",
+  "print.role.libraryCard": "Library cards",
+  "print.queue.title": "Print queue",
+  "print.queue.loadFailed": "Could not load the print queue.",
+  "print.queue.markFailed": "Could not mark that job printed. Try again.",
+  "print.queue.gone":
+    "That job is no longer waiting: somebody printed it first, or nothing in it is left to print.",
+  "print.queue.itemsOne": "One item",
+  "print.queue.items": "{count} items",
+  "print.queue.queuedAt": "Queued {date}, {time}",
+  "print.queue.due": "Waiting for a printer",
+  "print.queue.claimed": "A printer has taken it",
+  "print.queue.markPrinted": "Mark as printed",
+  "print.roles.title": "Print roles",
+  "print.roles.hint":
+    "Each role prints on one paper size or label stock. Give it to one printer or several; whichever takes a job first prints it.",
+  "print.roles.loadFailed": "Could not load the print roles.",
+  "print.roles.writeFailed": "Could not change that role.",
+  "print.roles.cardHint":
+    "Library cards print only on a station acting as an admin.",
+  "print.roles.nothingWaiting": "Nothing waiting.",
+  "print.roles.waiting": "{count} waiting.",
+  "print.roles.waitingNoneOnline": "{count} waiting, no printer online.",
+  "print.roles.layout": "{role} print on",
+  "print.roles.layoutNone": "Not chosen yet",
+  "print.roles.layOutFirst":
+    "Choose what this role prints on before giving it a printer.",
+  "print.roles.holder": "{printer} at {station}",
+  "print.roles.offline": "Offline",
+  "print.roles.letGoFor": "Take {role} from {printer}",
+  "print.roles.noPrinter":
+    "No printer on a joined station is loaded with this. Declare one on its device.",
+  "print.roles.holderPick": "A printer for {role}",
+  "print.roles.give": "Give the role",
+  "print.roles.refused.wrongKind":
+    "A pickup slip is laid out on a paper size, and every other role on a label stock.",
+  "print.roles.refused.holdersDiffer":
+    "A printer holding this role is loaded with something else. Move or remove it first.",
+  "print.roles.refused.stockMismatch":
+    "This printer is loaded with something other than what this role prints on.",
   "scanModes.label": "What a scan does here",
   "scanModes.acquire": "Acquire",
   "scanModes.circulate": "Desk",
@@ -4752,6 +4810,12 @@ export const en = {
   "settings.circulation.title": "Circulation desk",
   "settings.circulation.period": "Loan period in days (blank for no due date)",
   "settings.circulation.renewals": "Renewals allowed",
+  "settings.circulation.renewWait":
+    "Renewal opens this many days before the due date (blank for any time)",
+  "settings.circulation.hardDue":
+    "Hard due date: the desk and renewals shorten a due date to the last open day on or before this date (blank for none)",
+  "settings.circulation.hardDuePassed":
+    "This date has passed: it shortens no new loan, and a loan due by it renews no further.",
   "settings.circulation.limit":
     "Loans one patron may hold (blank for no limit)",
   "settings.circulation.requestLimit":

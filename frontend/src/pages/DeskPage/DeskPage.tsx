@@ -42,6 +42,7 @@ const REFUSALS: Record<string, MessageKey> = {
   loan_limit: "desk.refused.loanLimit",
   card_withdrawn: "desk.refused.cardWithdrawn",
   renewals_exhausted: "desk.refused.renewalsExhausted",
+  too_soon: "desk.refused.tooSoon",
   renewed_just_now: "desk.refused.renewedJustNow",
   reading_room: "desk.refused.readingRoom",
   no_loan_period: "desk.refused.noLoanPeriod",
@@ -641,7 +642,8 @@ const ANSWER_TEXT: Record<DeskResultOutOutcome, MessageKey> = {
  * with Ready beside it: the copy is in hand (`HeldFor`).
  * A found copy whose replacement was paid says a refund is due, held for a
  * patron or not, with no amount and no name (ticket 844): the patron's fees
- * hold both.
+ * hold both. A checkout or renewal cut short by the category's hard due date
+ * says so (Q318): the loan is due sooner than its period would make it.
  */
 function AnswerLine({ result }: { result: DeskResultOut }) {
   const { t } = useTranslation();
@@ -653,6 +655,7 @@ function AnswerLine({ result }: { result: DeskResultOut }) {
         <p role="status">{t(ANSWER_TEXT[result.outcome])}</p>
       )}
       {result.refund_due === true && <p>{t("desk.refundDue")}</p>}
+      {result.at_hard_due_date === true && <p>{t("desk.atHardDueDate")}</p>}
     </>
   );
 }

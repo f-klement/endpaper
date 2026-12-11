@@ -155,8 +155,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("Content-Security-Policy", _CSP)
         response.headers.setdefault(
             "Permissions-Policy",
-            # The barcode scanner needs the camera; nothing needs the rest.
-            "camera=(self), microphone=(), geolocation=(), interest-cohort=()",
+            # The scanner needs the camera and the WebUSB printer chooser the usb; nothing needs the rest.
+            "camera=(self), usb=(self), microphone=(), geolocation=(), interest-cohort=()",
         )
 
         # **Every response, not only a handler's.** A header set from a route

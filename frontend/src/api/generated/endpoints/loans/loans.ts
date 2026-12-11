@@ -2783,7 +2783,9 @@ export const getDeskCheckoutUrl = () => {
  * a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
  * and `_refuse_approval_at_a_station` say. A
  * balance at the fee limit is a 409 `fees_due` until the same request comes
- * again with `acknowledge_fees_due`, as `_refuse_fees_due` says.
+ * again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
+ * past the patron's hard due date is shortened to it (`circulation.capped`),
+ * and `at_hard_due_date` says so.
  * @summary Desk Checkout
  */
 export const deskCheckout = async (
@@ -2864,7 +2866,9 @@ export type DeskCheckoutMutationVariables = { data: DeskCheckoutIn };
  * a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
  * and `_refuse_approval_at_a_station` say. A
  * balance at the fee limit is a 409 `fees_due` until the same request comes
- * again with `acknowledge_fees_due`, as `_refuse_fees_due` says.
+ * again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
+ * past the patron's hard due date is shortened to it (`circulation.capped`),
+ * and `at_hard_due_date` says so.
  * @summary Desk Checkout
  */
 export const useDeskCheckout = <
@@ -3159,7 +3163,9 @@ export const getDeskRenewUrl = () => {
  * patron owes. What the rule refuses, and why an overdue loan may be
  * renewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;
  * another member's loan is a 403. A station reads a private copy as absent,
- * as `_scanned` says.
+ * as `_scanned` says. A renewal past the hard due date is shortened to it
+ * rather than refused (`circulation.settle_due`), and `at_hard_due_date`
+ * says so.
  * @summary Desk Renew
  */
 export const deskRenew = async (
@@ -3238,7 +3244,9 @@ export type DeskRenewMutationVariables = { data: DeskScanIn };
  * patron owes. What the rule refuses, and why an overdue loan may be
  * renewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;
  * another member's loan is a 403. A station reads a private copy as absent,
- * as `_scanned` says.
+ * as `_scanned` says. A renewal past the hard due date is shortened to it
+ * rather than refused (`circulation.settle_due`), and `at_hard_due_date`
+ * says so.
  * @summary Desk Renew
  */
 export const useDeskRenew = <

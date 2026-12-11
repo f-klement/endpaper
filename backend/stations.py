@@ -19,6 +19,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal, cast
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import CursorResult, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -29,7 +30,7 @@ from accounts import now
 from auth import LECTERN_PASS_DAYS, SEEN_EVERY, STATION_TOKEN_DAYS
 from enums import PaperSize, StationKind
 from models import DEVICE_ASK_ADDRESS_MAX, DeviceAsk, Printer, Station, User
-from schemas.station import StationState
+from schemas.station import StationReport, StationState, UsbPrinter
 
 logger = logging.getLogger("endpaper.auth")
 
@@ -389,23 +390,46 @@ def rename(db: Session, station: Station, label: str, admin: User) -> None:
     )
 
 
-def report(
-    db: Session, station: Station, browser: str | None, cameras: int | None, wedge_input: bool
-) -> None:
+#: The stored form of `Station.reported_usb_printers`, read and written here alone.
+_USB_PRINTERS: Final = TypeAdapter(list[UsbPrinter])
+
+
+def report(db: Session, station: Station, said: StationReport) -> None:
     """Record what `station` says of itself, each field already bounded by its schema.
 
     **The server's clock, never the device's**: wedge input is stamped now
     when the device says some arrived, and left as it was otherwise, so the
     admin reads when it was last seen rather than whether it was in the last
-    minute.
+    minute. Every other field is replaced, a null included, so the register
+    shows the last report rather than a blend of several.
     """
     current = now()
     station.reported_at = current
-    station.reported_browser = browser
-    station.reported_cameras = cameras
-    if wedge_input:
+    station.reported_browser = said.browser
+    station.reported_cameras = said.cameras
+    station.reported_usb_printers = (
+        None if said.usb_printers is None else _USB_PRINTERS.dump_json(said.usb_printers).decode()
+    )
+    if said.wedge_input:
         station.wedge_seen_at = current
     db.commit()
+
+
+def usb_printers(station: Station) -> list[UsbPrinter] | None:
+    """The USB printers `station` last reported, or null where it has not said.
+
+    **A row the schema no longer accepts reads as not said**, never raises:
+    the bounds are numbers that move, and an old row failing them would
+    otherwise answer the admin's whole devices list with a 500. The next
+    report overwrites it.
+    """
+    stored = station.reported_usb_printers
+    if stored is None:
+        return None
+    try:
+        return _USB_PRINTERS.validate_json(stored)
+    except ValidationError:
+        return None
 
 
 def printers_of(db: Session, station_ids: list[int]) -> dict[int, list[Printer]]:

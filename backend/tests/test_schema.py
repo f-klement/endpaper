@@ -10464,6 +10464,37 @@ class TestACopyWaitsOnTheCounterAsItsRuleSays:
         assert days == [7]
 
 
+class TestARenewalWaitsAndATermEnds:
+    """`f855c3a7d2e9`: a renewal's wait and a hard due date on `loan_rules`, off on every row there."""
+
+    PREVIOUS: Final = "d825e14a6b31"
+    REVISION: Final = "f855c3a7d2e9"
+
+    def test_the_upgrade_turns_both_off_and_refuses_a_hard_due_date_on_a_collection(self):
+        at_revision(self.PREVIOUS)
+        with engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO loan_rules (loan_period_days, renewals_allowed) VALUES (21, 3)")
+            )
+            shelf = connection.execute(
+                text("INSERT INTO collections (name, name_folded) VALUES ('DVDs', 'dvds') RETURNING id")
+            ).scalar_one()
+
+        schema.upgrade_to(self.REVISION)
+
+        with engine.connect() as connection:
+            rows = connection.execute(text("SELECT renew_not_before_days, hard_due_on FROM loan_rules")).all()
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO loan_rules (collection_id, loan_period_days, renewals_allowed, hard_due_on) "
+                    "VALUES (:shelf, 7, 0, '2027-01-31')"
+                ),
+                {"shelf": shelf},
+            )
+        assert [tuple(row) for row in rows] == [(None, None)]
+
+
 class TestALostLoanIsCharged:
     """`a844c5e7b3d9`: the replacement and processing fees and the found settlement (ticket 844)."""
 

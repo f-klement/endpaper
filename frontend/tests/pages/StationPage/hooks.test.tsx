@@ -14,6 +14,7 @@ import {
   useStationReport,
 } from "../../../src/pages/StationPage/hooks";
 import { stationPreference } from "../../../src/lib/station";
+import { installWebUsb, usbDevice } from "../../doubles/webUsb";
 import { makeUser } from "../../factories";
 import { mockApi, renderHookWithProviders, type MockApi } from "../../utils";
 
@@ -161,7 +162,7 @@ describe("a station reporting itself", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(reports()).toEqual([
-      { browser: null, cameras: null, wedge_input: false },
+      { browser: null, cameras: null, usb_printers: null, wedge_input: false },
     ]);
   });
 
@@ -200,5 +201,89 @@ describe("a station reporting itself", () => {
     await vi.advanceTimersByTimeAsync(60_000);
 
     expect(reports()).toHaveLength(1);
+  });
+});
+
+describe("a station finding a USB printer", () => {
+  const PRINTER = usbDevice(0x07, "TM-T88V");
+
+  beforeEach(() => {
+    api.on("/api/stations/report", { status: 204 }, "POST");
+  });
+
+  it("reports a granted printer and not a granted device of another class", async () => {
+    installWebUsb([PRINTER, usbDevice(0x03, "Keyboard", { productId: 7 })]);
+    renderHookWithProviders(() => useStationReport());
+
+    await waitFor(() => expect(reports()).toHaveLength(1));
+    expect(reports()[0]).toEqual(
+      expect.objectContaining({
+        usb_printers: [
+          { vendor_id: 0x04b8, product_id: 0x0202, name: "TM-T88V" },
+        ],
+      }),
+    );
+  });
+
+  it("asks the chooser for printers alone and reports the one picked at once", async () => {
+    const chooser = installWebUsb([], PRINTER);
+    const { result } = renderHookWithProviders(() => useStationReport());
+    await waitFor(() => expect(reports()).toHaveLength(1));
+
+    act(() => result.current.findUsbPrinter?.());
+
+    expect(chooser).toHaveBeenCalledWith({ filters: [{ classCode: 0x07 }] });
+    await waitFor(() => expect(reports()).toHaveLength(2));
+    expect(reports()[1]).toEqual(
+      expect.objectContaining({
+        usb_printers: [
+          { vendor_id: 0x04b8, product_id: 0x0202, name: "TM-T88V" },
+        ],
+      }),
+    );
+  });
+
+  describe("on a fake clock", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("reports nothing more when the chooser closes with nothing picked", async () => {
+      const chooser = installWebUsb([]);
+      const { result } = renderHookWithProviders(() => useStationReport());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reports()).toHaveLength(1);
+
+      act(() => result.current.findUsbPrinter?.());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(chooser).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(reports()).toHaveLength(1);
+    });
+
+    it("does not send a second report a minute later for wedge input a pick already reported", async () => {
+      installWebUsb([], PRINTER);
+      const { result } = renderHookWithProviders(() => useStationReport());
+      await vi.advanceTimersByTimeAsync(0);
+      wedgeTypes();
+
+      act(() => result.current.findUsbPrinter?.());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reports()).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(reports()).toHaveLength(2);
+    });
+  });
+
+  it("offers no search where the browser has no WebUSB", () => {
+    const { result } = renderHookWithProviders(() => useStationReport());
+
+    expect(result.current.findUsbPrinter).toBeNull();
   });
 });

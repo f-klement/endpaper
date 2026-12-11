@@ -32,12 +32,13 @@
  * rule, so only a hand spelt fetch could hide there.
  */
 
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import StationPage from "../../../src/pages/StationPage";
 import { installCamera } from "../../doubles/camera";
+import { installWebUsb } from "../../doubles/webUsb";
 import { committedSchema } from "../../committedSchema";
 import { sourceModules } from "../../sourceModules";
 import { mockApi, renderWithProviders, type MockApi } from "../../utils";
@@ -460,6 +461,58 @@ describe("what a station draws", () => {
     ).toBeInTheDocument();
     expect(current()).toEqual(["Pickups"]);
     expect(screen.queryByRole("link", { name: "Back to the desk" })).toBeNull();
+  });
+
+  it("offers an admin's station a USB printer search where the browser has WebUSB", () => {
+    installWebUsb([]);
+    renderAt("/scan", true);
+
+    expect(
+      screen.getByRole("button", { name: "Find a USB printer" }),
+    ).toBeInTheDocument();
+  });
+
+  it("offers a member's station no USB printer search", () => {
+    installWebUsb([]);
+    renderAt("/scan");
+
+    expect(
+      screen.queryByRole("button", { name: "Find a USB printer" }),
+    ).toBeNull();
+  });
+
+  it("draws no print queue at /pickups, and asks its doors nothing", async () => {
+    api.on("/api/settings/features", {
+      body: {
+        google_books_ready: false,
+        goodreads_lookup_enabled: false,
+        default_locale: "en",
+        library_mode: true,
+      },
+    });
+    api.on("/api/pickups/counts", {
+      body: { to_fetch: 0, on_the_counter: 0, to_put_back: 0, to_fill: 0 },
+    });
+    api.on(/\/api\/pickups\?/, { body: [] });
+    api.on("/api/print/jobs", {
+      body: [
+        {
+          id: 21,
+          role: "pickup_slip",
+          state: "due",
+          queued_at: "2026-12-01T09:30:00Z",
+          items: 3,
+        },
+      ],
+    });
+    renderAt("/pickups");
+    await screen.findByRole("heading", { name: "Pickups" });
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+
+    expect(screen.queryByRole("region", { name: "Print queue" })).toBeNull();
+    expect(
+      api.calls.filter((call) => call.url.includes("/api/print/")),
+    ).toEqual([]);
   });
 
   it("offers a household station no fetch inbox", () => {

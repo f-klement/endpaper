@@ -341,6 +341,8 @@ LEFT_OUT: Final = (
     "erasure removed the loans and cleared the patron from the fees, receipts and refunds.",
     "Which loan request a pickup was filed from: the request is listed under `requests` with its "
     "own dates, and the link is the desk's bookkeeping, saying nothing the two rows do not.",
+    "The print queue: `print_job_items` holds only the id of a pickup, a copy or a patron's card "
+    "waiting to print, for at most a week after it was sent, and an erasure deletes it with the patron.",
     "In `record`, `open_loans` lists only the copies the exporting admin may see; `loans` lists every loan.",
 )
 

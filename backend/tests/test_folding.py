@@ -28,9 +28,18 @@ import accession
 import covers
 import folding
 import models
+import printing
 from database import Base, engine
-from enums import OwnershipStatus, PickupState
-from models import Book, Classification, DigitalReference, User, children_of_books, children_of_instances
+from enums import OwnershipStatus, PickupState, PrintRole
+from models import (
+    Book,
+    Classification,
+    DigitalReference,
+    PrintJobItem,
+    User,
+    children_of_books,
+    children_of_instances,
+)
 from routers.books import report_digital_reference
 from schemas import MAX_CLASSIFICATIONS_PER_BOOK, MAX_DIGITAL_REFERENCES_PER_BOOK
 from schemas.digital import DigitalReferenceIn
@@ -1223,6 +1232,20 @@ class TestAMergeCarriesAPickupOrRefusesTwo:
         db.refresh(lapsed)
         assert lapsed.state == PickupState.LAPSED
         assert db.query(models.Pickup).filter_by(book_id=keeper.id).count() == 2
+
+
+class TestAMergeLeavesOneLabelPerJob:
+    def test_a_job_naming_the_keeper_and_the_copy_merged_into_it_prints_one_label(self, admin, make_book, db):
+        keeper = db.get(Book, make_book(admin["headers"], title="Dune")["id"])
+        loser = db.get(Book, make_book(admin["headers"], title="Dune (copy)")["id"])
+        both = [keeper.id, loser.id]
+        job_id = printing.enqueue(db, PrintRole.SPINE_LABEL, datetime(2026, 12, 1), book_ids=both).id
+        db.commit()
+        folding.fold(db, keeper, [loser])
+        db.delete(loser)
+        db.commit()
+        named = db.scalars(select(PrintJobItem.book_id).where(PrintJobItem.job_id == job_id)).all()
+        assert named == [keeper.id]
 
 
 class TestAMergeCarriesTheQueue:

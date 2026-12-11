@@ -125,6 +125,9 @@ class DeskResultOut(BaseModel):
     #: A found copy's paid replacement is due back to its patron (ticket 844).
     #: Only the mark: the desk shows no money and no name.
     refund_due: bool = False
+    #: The loan a checkout issued or a renewal extended is due at its terms'
+    #: hard due date: shortened to it, or landed on it (ticket 855, Q318).
+    at_hard_due_date: bool = False
 
 
 class LoanRuleIn(BaseModel):
@@ -135,6 +138,8 @@ class LoanRuleIn(BaseModel):
     max_concurrent_loans: int | None = Field(ge=1, le=RENEWALS_MAX * 10)
     max_open_requests: int | None = Field(ge=1, le=RENEWALS_MAX * 10)
     pickup_hold_days: int = Field(default=PICKUP_HOLD_DEFAULT_DAYS, ge=1, le=LOAN_PERIOD_MAX_DAYS)
+    renew_not_before_days: int | None = Field(default=None, ge=1, le=LOAN_PERIOD_MAX_DAYS)
+    hard_due_on: date | None = None
 
 
 class MemberCategory(BaseModel):
@@ -148,16 +153,17 @@ class MemberCategory(BaseModel):
 
 
 class ShelfTermsIn(BaseModel):
-    """A collection's or a cell's loan terms: the period and the renewals and
-    no limit, since a limit is about the borrower (owner, Q194).
-    `models.LoanRule` says what each field means. **A limit sent is refused
-    with 422** rather than dropped, so a client believing it set one learns
-    it did not."""
+    """A collection's or a cell's loan terms: the period, the renewals and how
+    soon a renewal may come, and no limit and no hard due date, since those
+    are about the borrower (owner, Q194, Q318). `models.LoanRule` says what
+    each field means. **A limit or a hard due date sent is refused with 422**
+    rather than dropped, so a client believing it set one learns it did not."""
 
     model_config = ConfigDict(extra="forbid")
 
     loan_period_days: int | None = Field(ge=1, le=LOAN_PERIOD_MAX_DAYS)
     renewals_allowed: int = Field(ge=0, le=RENEWALS_MAX)
+    renew_not_before_days: int | None = Field(default=None, ge=1, le=LOAN_PERIOD_MAX_DAYS)
 
 
 class TermsKeyOut(BaseModel):

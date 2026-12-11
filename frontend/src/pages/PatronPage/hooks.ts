@@ -216,6 +216,7 @@ export function usePatron(): UsePatronResult {
  */
 export type RenewRefusal =
   | "renewalsExhausted"
+  | "tooSoon"
   | "noLoanPeriod"
   | "renewedJustNow"
   | "wanted"
@@ -227,6 +228,7 @@ export type RenewRefusal =
 
 const RENEW_REFUSAL_BY_CODE: Partial<Record<string, RenewRefusal>> = {
   renewals_exhausted: "renewalsExhausted",
+  too_soon: "tooSoon",
   no_loan_period: "noLoanPeriod",
   renewed_just_now: "renewedJustNow",
   wanted: "wanted",

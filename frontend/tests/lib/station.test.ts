@@ -10,7 +10,9 @@ import {
   NO_KEYS,
   stationPreference,
   type KeyRun,
+  usbPrinters,
 } from "../../src/lib/station";
+import { usbDevice } from "../doubles/webUsb";
 
 describe("the enrolment address", () => {
   it("carries the secret in the fragment, which a browser never sends", () => {
@@ -90,5 +92,47 @@ describe("wedge input", () => {
 
   it("lets Shift pass without breaking the run", () => {
     expect(typed(["A", "Shift", "B", "C", "D", "Enter"], 10).wedge).toBe(true);
+  });
+});
+
+describe("the USB printers a station reports", () => {
+  it("reports a device whose interface is of the printer class", () => {
+    expect(usbPrinters([usbDevice(0x07, "TM-T88V")])).toEqual([
+      { vendor_id: 0x04b8, product_id: 0x0202, name: "TM-T88V" },
+    ]);
+  });
+
+  it("reports a device of the printer class on the device itself", () => {
+    const printer = usbDevice(0xff, "ZD421", { deviceClass: 0x07 });
+    expect(usbPrinters([printer])).toHaveLength(1);
+  });
+
+  it("does not report a device of another class", () => {
+    expect(usbPrinters([usbDevice(0x03, "Keyboard")])).toEqual([]);
+  });
+
+  it("reports a printer that carries no name as having none", () => {
+    expect(usbPrinters([usbDevice(0x07)])[0]?.name).toBeNull();
+  });
+
+  it("reports no more printers than the server keeps", () => {
+    const printers = Array.from({ length: 9 }, (_, n) =>
+      usbDevice(0x07, "P", { productId: n }),
+    );
+    expect(usbPrinters(printers).map((p) => p.product_id)).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7,
+    ]);
+  });
+
+  it("replaces a lone surrogate in a name, which the server could not store", () => {
+    expect(usbPrinters([usbDevice(0x07, "\uD800x")])[0]?.name).toBe("�x");
+  });
+
+  it("cuts a long name to the server's bound without splitting a character", () => {
+    // Two printer glyphs, each two UTF-16 units: one fits, and whole.
+    const name = `${"x".repeat(79)}\u{1F5A8}\u{1F5A8}`;
+    expect(usbPrinters([usbDevice(0x07, name)])[0]?.name).toBe(
+      `${"x".repeat(79)}\u{1F5A8}`,
+    );
   });
 });

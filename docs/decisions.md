@@ -31662,3 +31662,74 @@ session and dropped on contention.
 - **The library wide tile counts days and the table lists whole months.** Where one file was the
   only one full in a month, a reader joining the two learns which days it was full. No patron is
   named, and a loans tile per day already allows the same inference.
+
+### WebUSB detection is evidence, as every other reported fact is (2026-12-10)
+
+The station page sends only USB class 0x07 devices (on the device or on any interface) from
+`getDevices()`, at most eight. The server bounds the list and the ids but cannot check the class,
+which is the device's word. The list is one JSON column on `stations`, replaced by each report,
+since it is shown and never queried; a stored list past a later bound reads as not said rather than
+failing the stations list. A detected printer is not a declared one: printing through it is a later
+phase.
+
+### The print queue holds ids, never a document (2026-12-10)
+
+A print job names copies and cards by id, and what it prints is read when the job is claimed. A
+closed pickup's item drops out on read, through `lending.pickup_is_open`, rather than at every door
+that closes a pickup. A claim is a conditional update under a five minute lease and reads as due
+once the lease has lapsed. One `printing.refusal` rule serves both the settings and the claim, so a
+layout changed or a member demoted after an assignment stops delivery at once. A role's layout
+change is refused while a holder is loaded otherwise, rather than dropping the holder.
+
+- **A job is printable by a viewer only when every live copy it names is on the viewer's Shelf.**
+  The inbox lists and marks only those, and a holder's station claims only those, for the member it
+  acts as; a Lectern acts as nobody and prints no copy. A partial count was refused: it told a
+  member a mixed job existed, and marking it closed the hidden copies' labels unprinted.
+- **The inbox panel is not mounted at a station**, rather than widening the station scope to the
+  print doors. It is a lazy panel under the member's pickups page, so the station's import graph
+  never reaches the print routes.
+
+### A renewal may wait, and a category may carry a hard due date (2026-12-10)
+
+**The renewal wait (Q317).** A loan rule may refuse a renewal until N days before the due date
+(`renew_not_before_days`), set on the loan rule row with the item half (collection, then category)
+and off by default. The days are the library's: the wait opens at midnight, in the library's zone
+else UTC, starting the day N days before the due date's day there, as the loan period lands a due
+date on a day, so the hour a loan is due at and a change of clocks move nothing. It is refused as
+`too_soon`, and the patron's card shows the day it opens, which is the moment the server enforces.
+It sits on the loan rule row so ticket 892's per branch rules carry it unchanged.
+
+**The hard due date (Q318).** A patron category's terms may carry `hard_due_on`, the borrower half
+and never on a collection row. A desk due date, an approval's and a renewal's are shortened to the
+library's last closing that day, else 23:59 local, never refused; the desk answers
+`at_hard_due_date`.
+
+- **Where the hours close on the date, the last open day on or before it closes the loan**, so a
+  hard due date shortens and never lengthens. Where that open day has already closed but the date
+  has not, a new loan is due at the date's own end, so none is issued overdue.
+- **A renewal never sets a due date that is not later than both now and the loan's current due
+  date.** Where it would not, it changes nothing, spends no renewal, counts nothing and writes no
+  late fee (the fee frozen before it is rolled back, so the return charges those days once), and is
+  flagged on the card in place of Renew and at the desk. The invariant is written once, in the
+  docstring of `circulation.settle_due`, and held in `_held_cap`, which `at_hard_due_date` reads
+  too, so the refusal and the flag cannot part. Without it, a student keeping a book past term
+  renews it a whole period past the term's end, or onto the passed end, still overdue.
+- **The cap is not stored.** A date changed, cleared or moved to another category applies from the
+  next renewal. A loan due after the date's end, as one lent once the term ended, is uncapped, so
+  last term's date blocks nothing new, and the editor says so under the box.
+- **Moving loans off a newly closed day holds a capped loan to the last open day on or before the
+  date**, under the terms a renewal reads (the default, or the shelf's for a typed name), back
+  rather than past it. Where that day has already closed, the loan keeps its date. A date typed by
+  the lender on the book page stays the lender's.
+- A category without terms of its own falls back to the default row's whole, as Q140 rules.
+
+**Overdue loans (Q319).** The ruling of 2026-11-23 stands: an overdue loan may be renewed, and the
+wait never refuses one, since its wait opened before its due date. An overdue loan held at a hard
+due date that has passed renews to nothing (Q318).
+
+**The screens.** The patron's card shows the day a renewal opens, or that the loan is at the hard
+due date, in place of Renew, rather than offering a button the server would refuse or that would
+add nothing. The desk keeps its renew mode open and words the `too_soon` refusal as it does every
+other rule refusal. The hard due date is set in a category's terms editor and the default terms
+only; a collection's editor offers no box for it, matching the server's refusal of one on a
+collection row.

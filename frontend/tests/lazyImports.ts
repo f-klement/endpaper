@@ -80,6 +80,7 @@ const LOADERS: Record<string, () => Promise<unknown>> = {
     import("../src/pages/PatronResetPage"),
   "pages/PatronsPage/index.ts": () => import("../src/pages/PatronsPage"),
   "pages/PickupsPage/index.ts": () => import("../src/pages/PickupsPage"),
+  "pages/PrintQueue/index.ts": () => import("../src/pages/PrintQueue"),
   "pages/QuotesPage/index.ts": () => import("../src/pages/QuotesPage"),
   "pages/ScanPage/index.ts": () => import("../src/pages/ScanPage"),
   "pages/SeriesPage/index.ts": () => import("../src/pages/SeriesPage"),

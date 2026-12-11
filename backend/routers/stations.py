@@ -119,6 +119,7 @@ def _station_out(db: DbSession, station: Station, printers: list[Printer] | None
         reported_browser=station.reported_browser,
         reported_cameras=station.reported_cameras,
         wedge_seen_at=station.wedge_seen_at,
+        reported_usb_printers=stations.usb_printers(station),
         printers=[PrinterOut.model_validate(printer, from_attributes=True) for printer in printers],
     )
 
@@ -276,14 +277,15 @@ def report_station(
     # unbounded ok: set by `get_current_user` from a station row, never by the caller.
     station_id: Annotated[int | None, Depends(enrolled_station)],
 ) -> None:
-    """A station telling the admin what it is: its browser, its cameras, wedge input. 409 from a session.
+    """A station telling the admin what it is. 409 from a session.
 
-    Evidence for the admin's list and nothing else: no rule reads it.
+    Its browser, cameras, USB printers and wedge input: evidence for the admin's
+    list and nothing else, which no rule reads.
     """
     station = stations.live(db, station_id) if station_id is not None else None
     if station is None:
         raise HTTPException(status_code=409, detail="Only a station reports itself.")
-    stations.report(db, station, payload.browser, payload.cameras, payload.wedge_input)
+    stations.report(db, station, payload)
 
 
 def _redeemed(payload: StationRedeem, request: Request, db: DbSession, kind: StationKind) -> Station | None:

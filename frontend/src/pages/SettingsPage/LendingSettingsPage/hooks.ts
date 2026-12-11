@@ -515,6 +515,7 @@ function itemHalf(rule: LoanRuleIn): ShelfTermsIn {
   return {
     loan_period_days: rule.loan_period_days,
     renewals_allowed: rule.renewals_allowed,
+    renew_not_before_days: rule.renew_not_before_days ?? null,
   };
 }
 

@@ -8,6 +8,7 @@
 import type { PrinterOut } from "./printerOut.ts";
 import type { StationKind } from "./stationKind.ts";
 import type { StationOutState } from "./stationOutState.ts";
+import type { UsbPrinter } from "./usbPrinter.ts";
 
 /**
  * One joined device, as the admin's list shows it. Never carries the secret.
@@ -29,6 +30,7 @@ export interface StationOut {
   reported_at: string | null;
   reported_browser: string | null;
   reported_cameras: number | null;
+  reported_usb_printers: UsbPrinter[] | null;
   state: StationOutState;
   wedge_seen_at: string | null;
 }

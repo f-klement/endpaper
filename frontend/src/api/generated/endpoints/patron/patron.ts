@@ -1594,7 +1594,8 @@ export const getPatronRenewUrl = (loanId: number) => {
  * the limit answers (`circulation.may_file`), and nothing is written.
  * The desk never refuses a renewal for fees; the patron is sent to it. A
  * renewal stamps the terms the patron borrows under now (`fees.stamp`), as
- * the desk's does.
+ * the desk's does. A renewal before the rule's wait is a 409 `too_soon`, and
+ * one past the hard due date is shortened to it, as at the desk.
  * @summary Patron Renew
  */
 export const patronRenew = async (
@@ -1667,7 +1668,8 @@ export type PatronRenewMutationVariables = { loanId: number };
  * the limit answers (`circulation.may_file`), and nothing is written.
  * The desk never refuses a renewal for fees; the patron is sent to it. A
  * renewal stamps the terms the patron borrows under now (`fees.stamp`), as
- * the desk's does.
+ * the desk's does. A renewal before the rule's wait is a 409 `too_soon`, and
+ * one past the hard due date is shortened to it, as at the desk.
  * @summary Patron Renew
  */
 export const usePatronRenew = <

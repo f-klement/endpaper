@@ -159,7 +159,7 @@ which. The layers group them:
 | Identity | accounts, sessions and the three sign in backends |
 | Protocols and notifications | what speaks a protocol other than this API: the SRU server, KOReader sync, the OPDS and Readwise readers, the OAI-PMH harvester, the overdue digest and mail |
 | Imports and files | applying a parsed export, reading one service's export, backup and restore, the covers directory, and label sheets drawn as a PDF |
-| Domain | the rules about Books, Members and their records: the Shelf, reading status, lending, merging two Books, tags, categories, classifications, custom fields, highlights |
+| Domain | the rules about Books, Members and their records: the Shelf, reading status, lending, merging two Books, tags, categories, classifications, custom fields, highlights, and the print queue (`printing.py`, which imports `lending.py` and `shelf.py` to read what a job prints) |
 | Settings | runtime settings and sealed catalogue logins |
 | Catalogue | asking outside catalogues: targets as data, the order, the fetch, the decoders and the record type |
 | Contracts | `schemas/`, the request and response models, one module per domain |
@@ -196,6 +196,7 @@ The pages, read from `src/pages/`:
 - [`PatronResetPage`](../frontend/src/pages/PatronResetPage)
 - [`PatronsPage`](../frontend/src/pages/PatronsPage)
 - [`PickupsPage`](../frontend/src/pages/PickupsPage)
+- [`PrintQueue`](../frontend/src/pages/PrintQueue)
 - [`PublicCataloguePage`](../frontend/src/pages/PublicCataloguePage)
 - [`QuotesPage`](../frontend/src/pages/QuotesPage)
 - [`ScanPage`](../frontend/src/pages/ScanPage)
@@ -245,6 +246,7 @@ listed.
 | Routers | [`routers/patron.py`](../backend/routers/patron.py) | A patron's own door: joining with the desk's invite, signing in, and what a session reaches. |
 | Routers | [`routers/patron_validation.py`](../backend/routers/patron_validation.py) | The patron validation door: EZproxy asks whether a patron is valid, and an admin names its callers. |
 | Routers | [`routers/patrons.py`](../backend/routers/patrons.py) | Patrons: the admin's register of borrowers who are not members, and the member's search at the desk. |
+| Routers | [`routers/printing.py`](../backend/routers/printing.py) | The print queue's doors: each role's layout and holders for an admin, and route (a) for a member. |
 | Routers | [`routers/public.py`](../backend/routers/public.py) | The catalogue as a reader with no account sees it. |
 | Routers | [`routers/reader_apps.py`](../backend/routers/reader_apps.py) | The OPDS 2.0 feed for a member's reader apps: their loans, the files they may borrow, a borrow, a download, and an LCP licence. `reader_feed.py` holds what each document says and who is asking. |
 | Routers | [`routers/readwise.py`](../backend/routers/readwise.py) | A member's Readwise token and their pull, behind the ordinary session. |
@@ -313,6 +315,7 @@ listed.
 | Domain | [`marking.py`](../backend/marking.py) | The marks a lent file carries: the copy of an EPUB or a PDF a delivery streams, with its loan's opaque mark written into it on the fly. |
 | Domain | [`patrons.py`](../backend/patrons.py) | Patrons: finding one, issuing and replacing their card, and erasing one so that no loan keeps their name. |
 | Domain | [`pending_headings.py`](../backend/pending_headings.py) | A harvest's headings, held on the Book until an admin confirms or discards them. |
+| Domain | [`printing.py`](../backend/printing.py) | The print queue: every `print_jobs` row, each role's layout and the printers holding it. |
 | Domain | [`reading.py`](../backend/reading.py) | One Member's reading of the Books in this Library, and the only place a `user_books` row is read or written. |
 | Domain | [`recognition.py`](../backend/recognition.py) | Which existing Book a record is, as one Member sees it. |
 | Domain | [`registry.py`](../backend/registry.py) | The curated catalogue registry this build ships, what picking an entry writes, and the picks a lookup plan asks at its tail. |
@@ -382,12 +385,12 @@ one. Generated from the import statements, function local imports included.
 ```mermaid
 flowchart TB
   app["App, 3 modules"]
-  routers["Routers, 34 modules"]
+  routers["Routers, 35 modules"]
   request["Request support, 2 modules"]
   identity["Identity, 5 modules"]
   protocols["Protocols and notifications, 15 modules"]
   files["Imports and files, 8 modules"]
-  domain["Domain, 39 modules"]
+  domain["Domain, 40 modules"]
   settings["Settings, 2 modules"]
   catalogue["Catalogue, 18 modules"]
   contracts["Contracts, 1 module"]

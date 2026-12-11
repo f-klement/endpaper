@@ -34,9 +34,21 @@ const DEFAULT_RULE = {
   max_open_requests: 5,
 };
 
-const WEEK: ShelfTermsIn = { loan_period_days: 7, renewals_allowed: 1 };
-const FORTNIGHT: ShelfTermsIn = { loan_period_days: 14, renewals_allowed: 3 };
-const MONTH: ShelfTermsIn = { loan_period_days: 28, renewals_allowed: 2 };
+const WEEK: ShelfTermsIn = {
+  loan_period_days: 7,
+  renewals_allowed: 1,
+  renew_not_before_days: null,
+};
+const FORTNIGHT: ShelfTermsIn = {
+  loan_period_days: 14,
+  renewals_allowed: 3,
+  renew_not_before_days: null,
+};
+const MONTH: ShelfTermsIn = {
+  loan_period_days: 28,
+  renewals_allowed: 2,
+  renew_not_before_days: null,
+};
 
 function shelf(id: number, name: string): CollectionOut {
   return { id, name, access: CollectionAccess.open };

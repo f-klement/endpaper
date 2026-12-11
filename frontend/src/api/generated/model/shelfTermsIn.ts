@@ -7,14 +7,15 @@
  */
 
 /**
- * A collection's or a cell's loan terms: the period and the renewals and
- * no limit, since a limit is about the borrower (owner, Q194).
- * `models.LoanRule` says what each field means. **A limit sent is refused
- * with 422** rather than dropped, so a client believing it set one learns
- * it did not.
+ * A collection's or a cell's loan terms: the period, the renewals and how
+ * soon a renewal may come, and no limit and no hard due date, since those
+ * are about the borrower (owner, Q194, Q318). `models.LoanRule` says what
+ * each field means. **A limit or a hard due date sent is refused with 422**
+ * rather than dropped, so a client believing it set one learns it did not.
  */
 export interface ShelfTermsIn {
   loan_period_days: number | null;
+  renew_not_before_days?: number | null;
   /**
    * @minimum 0
    * @maximum 99

@@ -172,6 +172,9 @@ class TestContentSecurityPolicy:
 
 
 class TestPermissionsPolicy:
+    def test_usb_is_allowed_for_a_stations_printer_chooser(self, headers):
+        assert "usb=(self)" in headers["permissions-policy"]
+
     def test_camera_is_allowed_for_the_scanner(self, headers):
         assert "camera=(self)" in headers["permissions-policy"]
 

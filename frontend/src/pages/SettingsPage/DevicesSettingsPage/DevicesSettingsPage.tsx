@@ -4,15 +4,24 @@ import { SettingsSection } from "../../components";
 import AdminSettings from "../components/AdminSettings";
 import SettingsSubPage from "../components/SettingsSubPage";
 import { useSettings } from "../hooks";
+import PrintRolesSection from "./components/PrintRolesSection";
 import StationsSection from "./components/StationsSection";
-import { useDeviceRegister, useStations, useWaitingDevice } from "./hooks";
+import {
+  useDeviceRegister,
+  usePrintRoles,
+  useStations,
+  useWaitingDevice,
+} from "./hooks";
 
 interface DevicesSettingsPageProps {
   /** Under proxy auth the upstream owns identity, so no device joins. */
   mode: AuthMode;
 }
 
-/** Settings, Devices: the joined stations and Lecterns, and joining another. */
+/**
+ * Settings, Devices: the joined stations and Lecterns, joining another, and
+ * the print roles their printers share.
+ */
 export default function DevicesSettingsPage({
   mode,
 }: DevicesSettingsPageProps) {
@@ -26,28 +35,38 @@ export default function DevicesSettingsPage({
   const stations = useStations(loaded);
   const waitingDevice = useWaitingDevice();
   const register = useDeviceRegister(loaded);
+  const roles = usePrintRoles(loaded);
 
   return (
     <SettingsSubPage icon="camera" title={t("settings.devices.title")}>
       <AdminSettings state={state}>
         {() =>
           offersStations ? (
-            <SettingsSection title={t("settings.stations")} icon="user">
-              <StationsSection
-                stations={stations.stations}
-                members={stations.members}
-                isLoading={stations.isLoading}
-                error={stations.error}
-                code={stations.code}
-                offersLecterns={state.settings?.library_mode === true}
-                onOpen={stations.open}
-                onRevoke={stations.revoke}
-                isWorking={stations.isWorking}
-                actionError={stations.actionError}
-                device={waitingDevice}
-                register={register}
-              />
-            </SettingsSection>
+            <>
+              <SettingsSection title={t("settings.stations")} icon="user">
+                <StationsSection
+                  stations={stations.stations}
+                  members={stations.members}
+                  isLoading={stations.isLoading}
+                  error={stations.error}
+                  code={stations.code}
+                  offersLecterns={state.settings?.library_mode === true}
+                  onOpen={stations.open}
+                  onRevoke={stations.revoke}
+                  isWorking={stations.isWorking}
+                  actionError={stations.actionError}
+                  device={waitingDevice}
+                  register={register}
+                />
+              </SettingsSection>
+              <SettingsSection title={t("print.roles.title")} icon="tag">
+                <PrintRolesSection
+                  roles={roles}
+                  stations={stations.stations}
+                  stocks={register.stocks}
+                />
+              </SettingsSection>
+            </>
           ) : (
             <p className="text-sm text-paper-600 dark:text-paper-400">
               {t("settings.devicesUnderProxy")}

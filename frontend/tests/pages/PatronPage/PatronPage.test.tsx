@@ -545,6 +545,57 @@ describe("PatronPage, the patron's own loans", () => {
     expect(screen.queryByRole("button", { name: "Renew Momo" })).toBeNull();
   });
 
+  it("names the day a renewal opens in place of Renew while the loan rule's wait runs", async () => {
+    api.on(
+      LOANS,
+      {
+        body: {
+          ...ANNAS_CARD,
+          open: [{ ...OUT, renewable_from: "2026-11-26T10:00:00Z" }],
+        },
+      },
+      "GET",
+    );
+    await openCard();
+
+    expect(
+      screen.getByText("You can renew this from November 26, 2026."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renew Momo" })).toBeNull();
+  });
+
+  it("says why in place of Renew on a loan already due at the hard due date", async () => {
+    api.on(
+      LOANS,
+      { body: { ...ANNAS_CARD, open: [{ ...OUT, at_hard_due_date: true }] } },
+      "GET",
+    );
+    await openCard();
+
+    expect(
+      screen.getByText(
+        "Due on the last day your loans may run, so it cannot be renewed.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renew Momo" })).toBeNull();
+  });
+
+  it("words a renewal refused as too soon", async () => {
+    api.on(
+      RENEW_MOMO,
+      { status: 409, body: { detail: { message: "x", code: "too_soon" } } },
+      "POST",
+    );
+    const user = userEvent.setup();
+    await openCard();
+
+    await user.click(screen.getByRole("button", { name: "Renew Momo" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This loan cannot be renewed yet. Please try again closer to its due date.",
+    );
+  });
+
   it("renews a loan and asks for the card again", async () => {
     api.on(RENEW_MOMO, { body: { ...OUT, renewals_left: 1 } }, "POST");
     const user = userEvent.setup();

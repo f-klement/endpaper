@@ -23,6 +23,7 @@ import lending
 import notifications
 import patron_access
 import patrons
+import printing
 import serialisation
 import settings_store
 import tallies
@@ -1339,7 +1340,9 @@ def desk_renew(
     patron owes. What the rule refuses, and why an overdue loan may be
     renewed, is `lending.renew`'s. A refusal is a 409 carrying the rule's `code`;
     another member's loan is a 403. A station reads a private copy as absent,
-    as `_scanned` says.
+    as `_scanned` says. A renewal past the hard due date is shortened to it
+    rather than refused (`circulation.settle_due`), and `at_hard_due_date`
+    says so.
     """
     now = _now()
     scanned = _scanned(payload, db, current_user)
@@ -1356,18 +1359,20 @@ def desk_renew(
     )
     current = terms or circulation.fallback_terms(db, shelf)
     # Frozen first: the renewal moves the due date past the late days owed. A
-    # refusal below raises before the commit, so the fee is written only with
-    # the renewal.
+    # refusal below raises before the commit, and a renewal that left the due
+    # date as it was rolls it back (`circulation.settle_due`), so the fee is
+    # written only with a renewal.
     fees.freeze(db, loan, now)
     try:
-        lending.extend(
+        renewed = lending.extend(
             db,
             loan,
             now,
             current.loan_period_days,
             current.renewals_allowed,
-            lambda due: circulation.on_an_open_day(db, due),
+            circulation.settle_due(db, loan, current, now),
             wanted=lending.wanted(db, books[0], now, library_today=circulation.library_today(db, now)),
+            wait=circulation.renewal_wait(db, current),
             door=_door(db, LoanDoor.DESK),
         )
     except lending.RenewalRefused as refused:
@@ -1375,9 +1380,16 @@ def desk_renew(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail={"message": str(refused), "code": refused.code}
         ) from refused
-    fees.stamp(db, loan, books[0])
-    db.commit()
-    return DeskResultOut(outcome="done", copies=serialisation.desk_copies(books, db, now))
+    if renewed:
+        fees.stamp(db, loan, books[0])
+        db.commit()
+    else:
+        db.rollback()
+    return DeskResultOut(
+        outcome="done",
+        copies=serialisation.desk_copies(books, db, now),
+        at_hard_due_date=circulation.at_hard_due_date(db, loan, current, now),
+    )
 
 
 def _count_the_refusal(db: Session, loan: Loan, refused: lending.RenewalRefused, now: datetime) -> None:
@@ -1466,7 +1478,9 @@ def desk_checkout(
     a reserved or an approval shelf outright, as `_refuse_reserved_at_a_station`
     and `_refuse_approval_at_a_station` say. A
     balance at the fee limit is a 409 `fees_due` until the same request comes
-    again with `acknowledge_fees_due`, as `_refuse_fees_due` says.
+    again with `acknowledge_fees_due`, as `_refuse_fees_due` says. A due date
+    past the patron's hard due date is shortened to it (`circulation.capped`),
+    and `at_hard_due_date` says so.
     """
     now = _now()
     scanned = _scanned(payload, db, current_user)
@@ -1482,7 +1496,12 @@ def desk_checkout(
         response.status_code = status.HTTP_202_ACCEPTED
         filed = _requests_out(db, current_user, [lent], now)[0]
         return DeskResultOut(outcome="requested", copies=copies, request=filed)
-    return DeskResultOut(outcome="done", copies=copies)
+    current = circulation.borrower_terms(db, patron_id, None, collection_id=books[0].collection_id)
+    return DeskResultOut(
+        outcome="done",
+        copies=copies,
+        at_hard_due_date=circulation.at_hard_due_date(db, lent, current, now),
+    )
 
 
 def _lend_at_the_desk(
@@ -2062,9 +2081,11 @@ def _approved_due_at(
     found: LoanRequest, now: datetime, current: circulation.Rule, db: Session
 ) -> datetime | None:
     """When a request's loan issued at `now` is due: the period asked for, from
-    now and onto an open day, else the loan rule's."""
+    now and onto an open day, else the loan rule's; either no later than the
+    hard due date (`circulation.capped`)."""
     if found.due_at is not None and found.due_at > found.requested_at:
-        return circulation.on_an_open_day(db, now + (found.due_at - found.requested_at))
+        asked = circulation.on_an_open_day(db, now + (found.due_at - found.requested_at))
+        return circulation.capped(db, asked, current, now)
     return circulation.due_at(db, now, current)
 
 
@@ -2225,6 +2246,8 @@ def _rule_out(terms: circulation.Rule) -> LoanRuleIn:
         max_concurrent_loans=terms.max_concurrent_loans,
         max_open_requests=terms.max_open_requests,
         pickup_hold_days=terms.pickup_hold_days,
+        renew_not_before_days=terms.renew_not_before_days,
+        hard_due_on=terms.hard_due_on,
     )
 
 
@@ -2235,6 +2258,8 @@ def _rule_in(payload: LoanRuleIn) -> circulation.Rule:
         max_concurrent_loans=payload.max_concurrent_loans,
         max_open_requests=payload.max_open_requests,
         pickup_hold_days=payload.pickup_hold_days,
+        renew_not_before_days=payload.renew_not_before_days,
+        hard_due_on=payload.hard_due_on,
     )
 
 
@@ -2354,6 +2379,15 @@ def _shelf_rows_told(db: Session, admin: User) -> list[LoanRule]:
     return [row for row in rows if row.collection_id not in withheld]
 
 
+def _shelf_rule(source: LoanRule | circulation.Rule) -> ShelfTermsIn:
+    """The item half of a row or a rule, as a collection's terms carry it."""
+    return ShelfTermsIn(
+        loan_period_days=source.loan_period_days,
+        renewals_allowed=source.renewals_allowed,
+        renew_not_before_days=source.renew_not_before_days,
+    )
+
+
 def _own_shelf_terms(row: LoanRule) -> ShelfTermsOut:
     key = TermsKeyOut(category_id=row.category_id, collection_id=row.collection_id)
     return ShelfTermsOut(
@@ -2361,7 +2395,7 @@ def _own_shelf_terms(row: LoanRule) -> ShelfTermsOut:
         collection_id=cast(int, row.collection_id),
         own=True,
         source=key,
-        rule=ShelfTermsIn(loan_period_days=row.loan_period_days, renewals_allowed=row.renewals_allowed),
+        rule=_shelf_rule(row),
     )
 
 
@@ -2372,16 +2406,23 @@ def _shelf_terms_out(db: Session, category_id: int | None, collection: Collectio
         collection_id=collection.id,
         own=source == (category_id, collection.id),
         source=None if source is None else TermsKeyOut(category_id=source[0], collection_id=source[1]),
-        rule=ShelfTermsIn(loan_period_days=rule.loan_period_days, renewals_allowed=rule.renewals_allowed),
+        rule=_shelf_rule(rule),
     )
 
 
 def _set_shelf_terms(
     db: Session, category_id: int | None, collection: Collection, payload: ShelfTermsIn
 ) -> ShelfTermsOut:
-    # No limits: a row naming a collection carries none (Q194), and the CHECK
-    # `ck_loan_rules_shelf_sets_no_limits` refuses one that does.
-    rule = circulation.Rule(payload.loan_period_days, payload.renewals_allowed, None, None)
+    # No limits and no hard due date: a row naming a collection carries none
+    # (Q194, Q318), and `ck_loan_rules_shelf_sets_no_limits` and
+    # `ck_loan_rules_shelf_sets_no_hard_due` refuse one that does.
+    rule = circulation.Rule(
+        payload.loan_period_days,
+        payload.renewals_allowed,
+        None,
+        None,
+        renew_not_before_days=payload.renew_not_before_days,
+    )
     circulation.set_rule(db, rule, category_id, collection.id)
     _commit_terms(db)
     return _shelf_terms_out(db, category_id, collection)
@@ -2534,6 +2575,10 @@ def prune_loans(db: DbSession, current_user: AdminUser) -> PruneOut:
     removed = circulation.prune(db, at)
     patron_access.purge(db, at)
     tallies.forget_search_terms(db, at)
+    # The print jobs past their week (Q129) go here as on the ticker, so a cron
+    # deployment keeps no sent job, with its pickup and patron ids, for ever.
+    # Outside the docstring, which the committed API schema carries.
+    printing.purge(db, at)
     db.commit()
     return PruneOut(removed=removed)
 

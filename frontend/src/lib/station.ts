@@ -9,6 +9,7 @@
  * It holds the station's name and nothing secret.
  */
 
+import type { UsbPrinter } from "../api/generated/model";
 import { declarePreference } from "./preference";
 
 /** The widest name a station may have, as the server's `STATION_LABEL_MAX` caps it. */
@@ -101,4 +102,71 @@ export function keyRun(run: KeyRun, key: string, at: number): KeyRun {
     return { count: 0, at, wedge: fast && run.count >= WEDGE_MIN_KEYS };
   if (key.length !== 1) return { ...run, wedge: false };
   return { count: fast ? run.count + 1 : 1, at, wedge: false };
+}
+
+/** The USB class code of a printer, on a device or on one of its interfaces. */
+export const USB_PRINTER_CLASS = 0x07;
+/** The most USB printers the server keeps, as `StationReport` caps them. */
+const MAX_USB_PRINTERS = 8;
+/** The longest product name the server keeps, as `UsbPrinter` caps it. */
+const MAX_USB_NAME_LENGTH = 80;
+
+/** What is read of a WebUSB `USBInterface`: each alternate setting's class. */
+interface UsbInterfaceLike {
+  alternates: readonly { interfaceClass: number }[];
+}
+
+/** What is read of a WebUSB `USBDevice`, which the DOM types omit. */
+export interface UsbDeviceLike {
+  vendorId: number;
+  productId: number;
+  productName?: string;
+  deviceClass: number;
+  configurations: readonly { interfaces: readonly UsbInterfaceLike[] }[];
+}
+
+/**
+ * Whether `device` is a printer. A printer mostly says so on an interface
+ * rather than on the device, whose class is then 0, so both are read.
+ */
+function isUsbPrinter(device: UsbDeviceLike): boolean {
+  if (device.deviceClass === USB_PRINTER_CLASS) return true;
+  for (const { interfaces } of device.configurations)
+    for (const { alternates } of interfaces)
+      for (const { interfaceClass } of alternates)
+        if (interfaceClass === USB_PRINTER_CLASS) return true;
+  return false;
+}
+
+/**
+ * `name` with each lone UTF-16 surrogate replaced. A device's name string is
+ * firmware's, so a malformed one is ordinary; sent as it is, JSON carries it
+ * as an escape the server cannot store, and the whole report is refused on
+ * every load while the device stays granted.
+ */
+function wellFormed(name: string): string {
+  return name.replace(/\p{Surrogate}/gu, "�");
+}
+
+/** `name` cut to the server's bound by characters, so no surrogate pair is split in two. */
+function productName(name: string | undefined): string | null {
+  const kept = Array.from(wellFormed(name ?? "")).slice(0, MAX_USB_NAME_LENGTH);
+  return kept.join("") || null;
+}
+
+/**
+ * The printers among the USB devices this browser was granted, as a station
+ * reports them. **Only printers**: the chooser offers printers alone, but
+ * `getDevices()` answers every device the origin was ever granted, so a
+ * device of another class is dropped here rather than reported.
+ */
+export function usbPrinters(devices: readonly UsbDeviceLike[]): UsbPrinter[] {
+  return devices
+    .filter(isUsbPrinter)
+    .slice(0, MAX_USB_PRINTERS)
+    .map((device) => ({
+      vendor_id: device.vendorId,
+      product_id: device.productId,
+      name: productName(device.productName),
+    }));
 }

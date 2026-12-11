@@ -454,6 +454,18 @@ describe("LibraryStatisticsPage collection and circulation figures", () => {
     expect(await screen.findByText("Reading room loan")).toBeInTheDocument();
   });
 
+  it("names a renewal refused before the loan rule's wait ended", async () => {
+    api.on(OVERVIEW, {
+      body: overview([
+        tile(StatisticsMetric.renewals_refused, 3, {
+          reading: banded("too_soon"),
+        }),
+      ]),
+    });
+    renderWithProviders(<LibraryStatisticsPage />);
+    expect(await screen.findByText("Too early to renew")).toBeInTheDocument();
+  });
+
   it("draws the collection table and the weeding list on the collection tab", async () => {
     api.on(OVERVIEW, {
       body: overview(

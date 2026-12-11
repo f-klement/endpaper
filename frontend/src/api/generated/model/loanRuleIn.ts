@@ -10,6 +10,7 @@
  * The loan rule. `models.LoanRule` says what each field means.
  */
 export interface LoanRuleIn {
+  hard_due_on?: string | null;
   loan_period_days: number | null;
   max_concurrent_loans: number | null;
   max_open_requests: number | null;
@@ -18,6 +19,7 @@ export interface LoanRuleIn {
    * @maximum 3650
    */
   pickup_hold_days?: number;
+  renew_not_before_days?: number | null;
   /**
    * @minimum 0
    * @maximum 99

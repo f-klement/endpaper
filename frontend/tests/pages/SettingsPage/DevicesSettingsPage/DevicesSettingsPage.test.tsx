@@ -3,7 +3,7 @@
  *
  * The register is an admin's and is refused under proxy auth, so what matters
  * is the request **not** made: a member, or any reader under proxy auth, is
- * never asked about the stations.
+ * never asked about the stations or the print roles their printers share.
  */
 
 import { act, screen, waitFor } from "@testing-library/react";
@@ -43,6 +43,7 @@ const JOINED = {
   reported_at: null,
   reported_browser: null,
   reported_cameras: null,
+  reported_usb_printers: null,
   wedge_seen_at: null,
 };
 
@@ -55,15 +56,42 @@ beforeEach(() => {
   api.on("/api/stations", { body: [JOINED] }, "GET");
   api.on(/\/api\/users$/, { body: [] });
   api.on("/api/labels/stocks", { body: [] });
+  api.on("/api/print/roles", { body: [] }, "GET");
 });
 
 const stationCalls = () =>
-  api.calls.filter((call) => call.url.includes("/api/stations"));
+  api.calls.filter(
+    (call) =>
+      call.url.includes("/api/stations") || call.url.includes("/api/print/"),
+  );
 
 describe("DevicesSettingsPage", () => {
   it("draws the joined devices for an admin", async () => {
     renderWithProviders(<DevicesSettingsPage mode={AuthMode.local} />);
     expect(await screen.findByText("Online now")).toBeInTheDocument();
+  });
+
+  it("draws the print roles for an admin", async () => {
+    api.on(
+      "/api/print/roles",
+      {
+        body: [
+          {
+            role: "pickup_slip",
+            paper: "a4",
+            stock: null,
+            holders: [],
+            waiting: 2,
+            online: 0,
+          },
+        ],
+      },
+      "GET",
+    );
+    renderWithProviders(<DevicesSettingsPage mode={AuthMode.local} />);
+    expect(
+      await screen.findByText("2 waiting, no printer online."),
+    ).toBeInTheDocument();
   });
 
   it("asks nothing about the stations under proxy auth", async () => {

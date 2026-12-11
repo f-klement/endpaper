@@ -10,6 +10,7 @@ import {
 import { useListVisitBooksInfinite } from "../../api/generated/endpoints/visit/visit";
 import type {
   PageVisitBookOut,
+  UsbPrinter,
   UserOut,
   VisitBookOut,
 } from "../../api/generated/model";
@@ -20,6 +21,9 @@ import {
   NO_KEYS,
   stationPreference,
   type BrowserBrand,
+  USB_PRINTER_CLASS,
+  usbPrinters,
+  type UsbDeviceLike,
 } from "../../lib/station";
 import {
   catalogueParams,
@@ -207,6 +211,19 @@ interface AgentData {
   userAgentData?: { brands?: readonly BrowserBrand[] };
 }
 
+/** What is used of `navigator.usb`, which Chromium alone offers and the DOM types omit. */
+interface WebUsb {
+  getDevices(): Promise<UsbDeviceLike[]>;
+  requestDevice(options: {
+    filters: { classCode: number }[];
+  }): Promise<UsbDeviceLike>;
+}
+
+/** `navigator.usb` where the browser offers it. */
+function webUsb(): WebUsb | undefined {
+  return (navigator as { usb?: WebUsb }).usb;
+}
+
 /** How many cameras the browser lists, or null where it lists nothing or refuses. */
 async function cameraCount(): Promise<number | null> {
   try {
@@ -219,16 +236,39 @@ async function cameraCount(): Promise<number | null> {
   }
 }
 
+/** The USB printers this browser was granted, or null where it offers no WebUSB or refuses. */
+async function grantedUsbPrinters(): Promise<UsbPrinter[] | null> {
+  const usb = webUsb();
+  if (usb === undefined) return null;
+  try {
+    return usbPrinters(await usb.getDevices());
+  } catch {
+    return null;
+  }
+}
+
+/** A station's report, and the one thing it does on an admin's say. */
+export interface UseStationReportResult {
+  /**
+   * Opens the browser's chooser for a USB printer and reports what it then
+   * holds; null where the browser offers no WebUSB. Called straight from a
+   * press, since the chooser opens only on a user gesture.
+   */
+  findUsbPrinter: (() => void) | null;
+}
+
 /**
- * The station telling the admin what it is: its browser and cameras once on
- * load, and again after wedge input, **at most once a minute**, so a scanner
- * reading a shelf sends one report rather than one per book.
+ * The station telling the admin what it is: its browser, cameras and granted
+ * USB printers once on load, and again after wedge input, **at most once a
+ * minute**, so a scanner reading a shelf sends one report rather than one per
+ * book. A USB printer picked in the chooser is reported at once.
  *
  * Evidence for the admin's register and nothing else; a refused report says
  * nothing to the person scanning, so it is sent with `mutate` and forgotten.
  */
-export function useStationReport(): void {
+export function useStationReport(): UseStationReportResult {
   const send = useReportStation().mutate;
+  const reportNow = useRef<() => void>(() => {});
 
   useEffect(() => {
     let lastSent = Number.NEGATIVE_INFINITY;
@@ -237,19 +277,22 @@ export function useStationReport(): void {
     let wedgeSeen = false;
 
     const report = () => {
+      clearTimeout(waiting);
       waiting = undefined;
       lastSent = Date.now();
       const wedgeInput = wedgeSeen;
       wedgeSeen = false;
       const agent = (navigator as AgentData).userAgentData;
-      void cameraCount().then((cameras) =>
-        send({
-          data: {
-            browser: browserBrand(agent?.brands),
-            cameras,
-            wedge_input: wedgeInput,
-          },
-        }),
+      void Promise.all([cameraCount(), grantedUsbPrinters()]).then(
+        ([cameras, usb]) =>
+          send({
+            data: {
+              browser: browserBrand(agent?.brands),
+              cameras,
+              usb_printers: usb,
+              wedge_input: wedgeInput,
+            },
+          }),
       );
     };
     const onKey = (event: KeyboardEvent) => {
@@ -262,12 +305,30 @@ export function useStationReport(): void {
       );
     };
 
+    reportNow.current = report;
     report();
     // The capture phase, so a field that stops the key from bubbling still lets it be seen.
     window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
       clearTimeout(waiting);
+      reportNow.current = () => {};
     };
   }, [send]);
+
+  const usb = webUsb();
+  return {
+    findUsbPrinter:
+      usb === undefined
+        ? null
+        : () => {
+            usb
+              .requestDevice({ filters: [{ classCode: USB_PRINTER_CLASS }] })
+              .then(
+                () => reportNow.current(),
+                // Closing the chooser with nothing picked refuses; nothing changed.
+                () => {},
+              );
+          },
+  };
 }

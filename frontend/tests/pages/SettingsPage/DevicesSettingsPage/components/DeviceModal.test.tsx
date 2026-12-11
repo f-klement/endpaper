@@ -33,6 +33,7 @@ const station: StationOut = {
   reported_at: null,
   reported_browser: null,
   reported_cameras: null,
+  reported_usb_printers: null,
   wedge_seen_at: null,
 };
 
@@ -112,6 +113,34 @@ describe("DeviceModal", () => {
   it("says a camera count the browser would not give is not said, not none", () => {
     draw({ ...station, reported_at: "2026-11-20T11:00:00Z" });
     expect(screen.getByText("Cameras: not said")).toBeInTheDocument();
+  });
+
+  it("names each USB printer the browser found, with its ids", () => {
+    draw({
+      ...station,
+      reported_at: "2026-11-20T11:00:00Z",
+      reported_usb_printers: [
+        { vendor_id: 0x04b8, product_id: 0x0202, name: "TM-T88V" },
+        { vendor_id: 0x0a5f, product_id: 0x0166, name: null },
+      ],
+    });
+    expect(
+      screen.getByText("USB printers: TM-T88V (04b8:0202), 0a5f:0166"),
+    ).toBeInTheDocument();
+  });
+
+  it("tells a browser without WebUSB from one that found no printer", () => {
+    const { redraw } = draw({
+      ...station,
+      reported_at: "2026-11-20T11:00:00Z",
+    });
+    expect(screen.getByText("USB printers: not said")).toBeInTheDocument();
+    redraw({
+      ...station,
+      reported_at: "2026-11-20T11:00:00Z",
+      reported_usb_printers: [],
+    });
+    expect(screen.getByText("USB printers: none found")).toBeInTheDocument();
   });
 
   it("declares a printer loaded with the paper picked", async () => {

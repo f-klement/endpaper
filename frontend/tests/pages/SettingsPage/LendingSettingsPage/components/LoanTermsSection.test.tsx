@@ -32,6 +32,8 @@ const DEFAULT_RULE: LoanRuleIn = {
   renewals_allowed: 2,
   max_concurrent_loans: null,
   max_open_requests: 5,
+  renew_not_before_days: null,
+  hard_due_on: null,
 };
 
 const STAFF_RULE: LoanRuleIn = {

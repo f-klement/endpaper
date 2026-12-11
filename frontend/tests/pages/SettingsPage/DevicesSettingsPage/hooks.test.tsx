@@ -1,7 +1,8 @@
 /**
  * Tests for src/pages/SettingsPage/DevicesSettingsPage/hooks.ts: when a
  * station's code leaves the screen; a device that asked for an admin, found
- * and approved by its code; and the register's writes over a joined device.
+ * and approved by its code; the register's writes over a joined device; and
+ * the print roles, asked again whenever a printer under them changes.
  *
  * The code is hidden by a rule of this module's own, so it is pinned here;
  * the page test drives the rest through the screen.
@@ -14,6 +15,7 @@ import { getListStationsQueryKey } from "../../../../src/api/generated/endpoints
 import { ApiError } from "../../../../src/api/mutator";
 import {
   useDeviceRegister,
+  usePrintRoles,
   useStations,
   useWaitingDevice,
 } from "../../../../src/pages/SettingsPage/DevicesSettingsPage/hooks";
@@ -345,5 +347,68 @@ describe("the register's writes", () => {
     act(() => result.current.register.clear());
 
     await waitFor(() => expect(result.current.register.error).toBeNull());
+  });
+});
+
+describe("the print roles", () => {
+  const ROLES = "/api/print/roles";
+  const rolesAsked = () =>
+    api.calls.filter(
+      (call) => call.method === "GET" && call.url.endsWith(ROLES),
+    ).length;
+
+  function holding() {
+    api.on("/api/users", { body: [] });
+    api.on("/api/labels/stocks", { body: [] });
+    api.on("/api/stations", { body: [] }, "GET");
+    api.on(ROLES, { body: [] }, "GET");
+    return renderHookWithProviders(() => ({
+      register: useDeviceRegister(true),
+      roles: usePrintRoles(true),
+    }));
+  }
+
+  it("asks the roles again once a printer is removed, since it may have held one", async () => {
+    api.on("/api/stations/3/printers/9", { status: 204 }, "DELETE");
+    const { result } = holding();
+    await waitFor(() => expect(rolesAsked()).toBe(1));
+
+    act(() => result.current.register.removePrinter(3, 9));
+
+    await waitFor(() => expect(rolesAsked()).toBe(2));
+  });
+
+  it("gives a role to a printer and asks the roles again", async () => {
+    api.on(`${ROLES}/spine_label/holders/9`, { body: [] }, "PUT");
+    const { result } = holding();
+    await waitFor(() => expect(rolesAsked()).toBe(1));
+
+    act(() => result.current.roles.hold("spine_label", 9));
+
+    await waitFor(() => expect(rolesAsked()).toBe(2));
+    expect(api.lastCall(`${ROLES}/spine_label/holders/9`, "PUT")).toBeDefined();
+  });
+
+  it("says a refused holder as the server said it", async () => {
+    api.on(
+      `${ROLES}/library_card/holders/9`,
+      {
+        status: 409,
+        body: {
+          detail: "Library cards print only on a station acting as an admin.",
+        },
+      },
+      "PUT",
+    );
+    const { result } = holding();
+
+    act(() => result.current.roles.hold("library_card", 9));
+
+    await waitFor(() =>
+      expect(result.current.roles.actionError).toBeInstanceOf(ApiError),
+    );
+    expect((result.current.roles.actionError as ApiError).message).toBe(
+      "Library cards print only on a station acting as an admin.",
+    );
   });
 });

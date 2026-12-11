@@ -69,6 +69,36 @@ class PrinterOut(BaseModel):
     created_at: UtcDateTime
 
 
+#: The most USB printers one report may name. A desk holds one or two; past
+#: this a list is no longer evidence of anything.
+REPORTED_USB_PRINTERS_MAX: Final = 8
+
+#: The longest product name a USB printer may report, as a browser's own is.
+REPORTED_USB_NAME_MAX: Final = 80
+
+
+class UsbPrinter(BaseModel):
+    """A USB printer a station's browser was granted through WebUSB, by its own word.
+
+    Detected, not declared: the browser read the device's descriptors after an
+    admin picked it in the browser's chooser. The ids are the USB vendor and
+    product ids, 16 bits each; `name` the product name string the device
+    carries, null where it carries none.
+    """
+
+    vendor_id: int = Field(ge=0, le=0xFFFF)
+    product_id: int = Field(ge=0, le=0xFFFF)
+    name: str | None = Field(default=None, max_length=REPORTED_USB_NAME_MAX)
+
+    @field_validator("name")
+    @classmethod
+    def tidy(cls, value: str | None) -> str | None:
+        """`StationReport.tidy`'s rule."""
+        if value is None:
+            return None
+        return one_line_without_invisible_characters(value) or None
+
+
 class StationOut(BaseModel):
     """One joined device, as the admin's list shows it. Never carries the secret."""
 
@@ -102,6 +132,9 @@ class StationOut(BaseModel):
     reported_browser: str | None
     reported_cameras: int | None
     wedge_seen_at: UtcDateTime | None
+    #: The USB printers its browser was granted, as last reported; null where
+    #: the browser offers no WebUSB or has not said.
+    reported_usb_printers: list[UsbPrinter] | None
     #: The printers an admin declared on it, oldest first.
     printers: list[PrinterOut]
 
@@ -252,12 +285,16 @@ class StationReport(BaseModel):
     `navigator.userAgentData` where the browser offers it; `cameras` how many
     video inputs `enumerateDevices()` lists; `wedge_input` whether keyboard
     wedge input arrived since the last report, which the server stamps with
-    its own clock rather than taking a time from the device.
+    its own clock rather than taking a time from the device; `usb_printers` the
+    USB printer class devices the browser was granted through WebUSB, null
+    where it offers no WebUSB. The page sends only printer class devices, and
+    nothing here can check that: the class is the device's word too.
     """
 
     browser: str | None = Field(default=None, max_length=REPORTED_BROWSER_MAX)
     cameras: int | None = Field(default=None, ge=0, le=REPORTED_CAMERAS_MAX)
     wedge_input: bool = False
+    usb_printers: list[UsbPrinter] | None = Field(default=None, max_length=REPORTED_USB_PRINTERS_MAX)
 
     @field_validator("browser")
     @classmethod

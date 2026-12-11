@@ -20,6 +20,7 @@ export * from "./patron/patron.ts";
 export * from "./patron-validation/patron-validation.ts";
 export * from "./patrons/patrons.ts";
 export * from "./pickups/pickups.ts";
+export * from "./printing/printing.ts";
 export * from "./public/public.ts";
 export * from "./readwise/readwise.ts";
 export * from "./settings/settings.ts";

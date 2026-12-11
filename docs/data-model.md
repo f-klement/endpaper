@@ -122,13 +122,29 @@ has passed. `stations.py` is the only writer apart from deleting the member, whi
 a restore, which replaces the table, and `auth`, which reads the row on every request a device
 makes, so a revocation or a lapse takes effect at once, and stamps `last_seen_at` at most once
 a minute; a device seen within two minutes is listed online. `reported_*` and `wedge_seen_at`
-are what a station last reported of itself (its browser, its camera count, when keyboard wedge
-input last arrived), shown to the admin and read by no rule.
+are what a station last reported of itself (its browser, its camera count, the USB printers
+its browser was granted through WebUSB as a JSON list, when keyboard wedge input last
+arrived), shown to the admin and read by no rule.
 
 **`printers`.** A printer an admin declared on a station, since no browser can list one: a
 name unique on its station, and what it is loaded with, exactly one of a `paper` size or a
 label `stock` named as the label stocks name it. Deleted with its station. `stations.py` is
 the only writer apart from that cascade and a restore.
+
+**`print_role_layouts` and `role_holders`.** The print queue's settings. A print role (pickup
+slip, spine label, item label, library card) is laid out on exactly one of a `paper` size (a
+slip) or a label `stock` (every other role), one row per role once an admin sets it.
+`role_holders` names the printers holding a role, several to a role; a holder
+must be loaded with the role's layout, and the card role goes only to a printer on a station
+whose member is an admin, since a card carries the full card number.
+
+**`print_jobs` and `print_job_items`.** The print queue itself. A job is one role's
+`state` (`due`, `claimed` under a five minute `lease_until` by `claimed_by_printer_id`, or
+`sent` at `sent_at`), and its items name exactly one pickup, copy or patron each, deleted
+with what they name. A claim past its lease reads as due, so another holder takes it. **A
+job holds ids, never a document**: a closed pickup's item prints nothing, and a job is
+deleted seven days after it was sent or once nothing in it is left to print. `printing.py`
+is the only writer apart from the cascades and a restore.
 
 **`device_asks`.** A device asking to be joined, from the ask to its approval or its expiry
 ten minutes on; nothing else is kept. `code_hash` is a SHA-256 of the eight character code

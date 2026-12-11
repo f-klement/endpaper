@@ -138,6 +138,9 @@ from models import (
     PendingHeading,
     Pickup,
     Printer,
+    PrintJob,
+    PrintJobItem,
+    PrintRoleLayout,
     Quote,
     ReadingProgress,
     ReadwiseBook,
@@ -145,6 +148,7 @@ from models import (
     Refund,
     RefusedRequest,
     RegisterMonth,
+    RoleHolder,
     SearchTerm,
     Setting,
     SnapshotMonth,
@@ -648,6 +652,15 @@ _TABLES: tuple[tuple[str, Any, Table], ...] = tuple(
         # `FORMAT_VERSION` 1. A restored row a build cannot send is listed and
         # skipped by `mail_text.voice`, which checks every row it loads.
         ("mail_text_overrides", MailTextOverride),
+        # The print queue (ticket 825): each role's layout, the printers
+        # holding it, then the jobs and the ids each prints, after every table
+        # those name. Carried so a restore keeps the holders an admin chose and
+        # a week of reprints; a claim's lease runs out on its own. Absent from
+        # `_REQUIRED_TABLES`, like every table added after `FORMAT_VERSION` 1.
+        ("print_role_layouts", PrintRoleLayout),
+        ("role_holders", RoleHolder),
+        ("print_jobs", PrintJob),
+        ("print_job_items", PrintJobItem),
         ("settings", Setting),
     )
 )
@@ -1820,10 +1833,11 @@ def _refuse_a_colliding_pair(tables: dict[str, Any]) -> None:
 
 
 def _refuse_terms_on_a_shelf_it_cannot_hold(tables: dict[str, Any]) -> None:
-    """Refuse an archive whose `loan_rules` name a collection it lacks, or set a limit on one.
+    """Refuse an archive whose `loan_rules` name a collection it lacks, or set
+    a limit or a hard due date on one.
 
-    Only a hand edited archive holds either: the export writes what the foreign
-    key and `ck_loan_rules_shelf_sets_no_limits` let stand. Without this the
+    Only a hand edited archive holds any: the export writes what the foreign
+    key and the two `ck_loan_rules_shelf_sets_` CHECKs let stand. Without this the
     insert raises `IntegrityError`, which is not `RestoreError`, so the route
     answers 500 rather than 400 and names neither the row nor the shelf.
     """
@@ -1841,6 +1855,11 @@ def _refuse_a_shelf_row(row: dict[str, Any], shelf: str, held: bool) -> None:
         raise RestoreError(
             f"This backup holds loan terms for collection {shelf} that set a limit. "
             "A collection's terms carry a period and renewals only."
+        )
+    if row.get("hard_due_on") is not None:
+        raise RestoreError(
+            f"This backup holds loan terms for collection {shelf} that set a hard due date. "
+            "A hard due date is a patron category's."
         )
 
 

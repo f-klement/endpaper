@@ -97,10 +97,10 @@ import itertools
 import logging
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, assert_never, cast
 
-from sqlalchemy import CursorResult, Row, Select, and_, delete, func, not_, select, text, update
+from sqlalchemy import CursorResult, Row, Select, and_, delete, exists, func, not_, select, text, update
 from sqlalchemy.orm import Query, Session, aliased, contains_eager, joinedload, object_session
 from sqlalchemy.orm.util import AliasedClass
 from sqlalchemy.sql.elements import ColumnElement, UnaryExpression
@@ -966,15 +966,34 @@ CLAIMED_RETURNED: Final = "claimed_returned"
 RENEWAL_REPEAT_WINDOW: Final = timedelta(minutes=5)
 
 
+#: The `code` a renewal earlier than its rule's `renew_not_before_days` is
+#: refused with (owner, Q317 of ticket 855). An overdue loan is never too
+#: soon, so the ruling that an overdue loan may be renewed (2026-11-23) stands.
+TOO_SOON: Final = "too_soon"
+
+
+@dataclass(frozen=True)
+class Wait:
+    """A loan rule's `renew_not_before_days` and the zone its days are counted
+    in: the library's, else UTC (`circulation.renewal_wait`). **Library days,
+    not 24 hour steps back from the due moment**, as the loan period lands a
+    due date on a day there: a loan due on the 29th with a wait of 7 renews
+    from local midnight starting the 22nd, whatever hour it is due at."""
+
+    days: int
+    zone: tzinfo
+
+
 def renew(
     loan: Loan,
     now: datetime,
     period_days: int | None,
     renewals_allowed: int,
-    open_day: Callable[[datetime], datetime],
+    settle: Callable[[datetime], datetime],
     *,
     wanted: bool,
-) -> None:
+    wait: Wait | None,
+) -> bool:
     """Give this open loan another loan period, if the rule has one to give.
 
     **From the later of the due date and now**, so renewing early adds a whole
@@ -988,14 +1007,37 @@ def renew(
     a shelf marked open since it was issued does not make it renewable.
     Refused when the rule issues no due date, since there is nothing to extend,
     while a patron waits for the copy, within `RENEWAL_REPEAT_WINDOW` of the
-    last renewal, and once
-    `renewals_allowed` renewals have been made. `open_day` moves the new due
-    date off a closed day (`circulation.on_an_open_day`). Does not commit.
+    last renewal, once `renewals_allowed` renewals have been made, and before
+    `renewable_from` (`TOO_SOON`). `settle` moves the new due date off a
+    closed day and to the hard due date (`circulation.settle_due`).
 
-    **`wanted` is required and keyword only** (`lending.wanted`), so no door
-    renewing a loan can leave the queue out (ticket 843, design section 3):
-    both doors that renew, the desk and the patron's card, pass it.
+    **Whether it renewed**: where `settle` leaves no date later than the one
+    the loan has, as for a loan already due at its hard due date, the loan is
+    left as it was, its renewals unspent, and False is answered, so the
+    caller counts no renewal. A hard due date shortens a renewal, never the
+    loan. Does not commit.
+
+    **`wanted` and `wait` are required and keyword only**
+    (`lending.wanted`), so no door renewing a loan can leave the queue or the
+    rule's wait out (ticket 843, design section 3): both doors that renew, the
+    desk and the patron's card, pass them.
     """
+    period = _refuse_unrenewable(loan, period_days, wanted)
+    _refuse_over_limits(loan, now, renewals_allowed, wait)
+    start = max(loan.due_at or now, now)
+    settled = settle(start + timedelta(days=period))
+    if loan.due_at is not None and settled <= loan.due_at:
+        return False
+    loan.due_at = settled
+    loan.renewals = loan.renewals + 1
+    loan.renewed_at = now
+    return True
+
+
+def _refuse_unrenewable(loan: Loan, period_days: int | None, wanted: bool) -> int:
+    """The refusals of a loan that cannot be renewed at all, checked first and in
+    this order: closed, claimed returned, reading room, no loan period, wanted.
+    Answers the loan period, which the refusal of none has just proved there is."""
     if not is_open(loan):
         raise AlreadyClosed(f"loan {loan.id} has come back, so there is nothing to renew")
     _refuse_while_claimed(loan)
@@ -1006,16 +1048,41 @@ def renew(
             "no_loan_period", "The loan rule sets no loan period, so there is nothing to renew."
         )
     _refuse_while_wanted(wanted)
+    return period_days
+
+
+def _refuse_over_limits(loan: Loan, now: datetime, renewals_allowed: int, wait: Wait | None) -> None:
+    """The refusals of a loan the rule would renew, checked after the others and in
+    this order: renewed a moment ago, renewals used up, too soon."""
     if loan.renewed_at is not None and now - loan.renewed_at < RENEWAL_REPEAT_WINDOW:
         raise RenewalRefused("renewed_just_now", "This loan was renewed a moment ago.")
     if loan.renewals >= renewals_allowed:
         raise RenewalRefused(
             "renewals_exhausted", "This loan has been renewed as often as the loan rule allows."
         )
-    start = max(loan.due_at or now, now)
-    loan.due_at = open_day(start + timedelta(days=period_days))
-    loan.renewals = loan.renewals + 1
-    loan.renewed_at = now
+    _refuse_too_soon(loan, now, wait)
+
+
+def renewable_from(loan: Loan, now: datetime, wait: Wait | None) -> datetime | None:
+    """When this loan may first be renewed under `wait`: midnight starting the
+    day `wait.days` before its due date, both read in `wait.zone`; where that
+    is still after `now`. Else None, as for no wait, no due date, or a loan
+    already overdue. What `renew` refuses on and the patron's card shows. Naive UTC."""
+    if wait is None or loan.due_at is None:
+        return None
+    due_on = loan.due_at.replace(tzinfo=UTC).astimezone(wait.zone).date()
+    opens = datetime.combine(due_on - timedelta(days=wait.days), time(), tzinfo=wait.zone)
+    first = opens.astimezone(UTC).replace(tzinfo=None)
+    return first if first > now else None
+
+
+def _refuse_too_soon(loan: Loan, now: datetime, wait: Wait | None) -> None:
+    """`RenewalRefused` `TOO_SOON` before `renewable_from`."""
+    if wait is not None and renewable_from(loan, now, wait) is not None:
+        raise RenewalRefused(
+            TOO_SOON,
+            f"This loan may be renewed only in the last {wait.days} days before it is due.",
+        )
 
 
 def _refuse_while_claimed(loan: Loan) -> None:
@@ -1094,20 +1161,24 @@ def extend(
     now: datetime,
     period_days: int | None,
     renewals_allowed: int,
-    open_day: Callable[[datetime], datetime],
+    settle: Callable[[datetime], datetime],
     *,
     wanted: bool,
+    wait: Wait | None,
     door: LoanDoor,
-) -> None:
-    """`renew`, and count the renewal at `door`.
+) -> bool:
+    """`renew`, and count the renewal at `door`; whether it renewed.
 
-    Raises `RenewalRefused` as `renew` does, having counted nothing.
+    Raises `RenewalRefused` as `renew` does, having counted nothing, and
+    counts nothing where `renew` left the loan as it was.
     """
-    renew(loan, now, period_days, renewals_allowed, open_day, wanted=wanted)
+    if not renew(loan, now, period_days, renewals_allowed, settle, wanted=wanted, wait=wait):
+        return False
     _count_at(db, tallies.Measure.RENEWED, loan, now, door)
     log_on_commit(
         db, logger, "Renewed a loan", "loan.renewed", loan_id=loan.id, renewals=loan.renewals, door=door
     )
+    return True
 
 
 def count_refusal(db: Session, loan: Loan, refused: RenewalRefused, now: datetime) -> None:
@@ -1343,6 +1414,18 @@ def _live_pickup(now: datetime) -> ColumnElement[bool]:
     """
     lapsed = (Pickup.state == PickupState.READY) & (Pickup.expires_at <= now)
     return Pickup.state.in_(LIVE_PICKUP_STATES) & ~lapsed
+
+
+def pickup_is_open(pickup_id: Any) -> ColumnElement[bool]:
+    """Whether the pickup with id `pickup_id` is still in a live state, whatever its date.
+
+    For a reader that follows a pickup it holds a reference to (the print queue),
+    which cares whether the pickup was closed and not whether its copy is still
+    held at this instant, so it takes the state alone. A second reading of
+    `Pickup.state` outside this module is what `TestOnlyTheLendingDeskReads...`
+    refuses.
+    """
+    return exists().where(Pickup.id == pickup_id, Pickup.state.in_(LIVE_PICKUP_STATES))
 
 
 def unavailable_on(db: Session, book_ids: Collection[int], now: datetime) -> frozenset[int]:
